@@ -13,7 +13,7 @@
   flex-direction: column;
   min-height: 0;
   min-width: 252px;
-  max-width: 328px;
+  max-width: calc(68px + 260px * var(--font-scale));
   padding: 20px 12px;
   background: var(--bg-secondary);
   border: 1px solid var(--border);
@@ -170,13 +170,13 @@
 }
 
 .settings-general-language {
-  flex: 1 1 auto;
+  flex: 1 0 calc(116px + 150px * var(--font-scale));
 }
 
 .settings-general-device {
-  flex: 0 0 auto;
-  /* Fixed to the longest locale and LAN URL so the QR never moves. */
-  width: calc(302px + 536px * var(--font-scale));
+  /* Sized to the longest locale and LAN URL at 100%–130%; shrinks at 140%–150%
+     when a wider sidebar leaves less room beside Language. */
+  flex: 0 1 calc(302px + 536px * var(--font-scale));
   padding-bottom: 20px;
 }
 
@@ -1093,6 +1093,7 @@
 
 .tsp-tabs {
   display: flex;
+  min-width: 0;
   gap: 14px;
   margin-bottom: 12px;
   font-size: 15px;
@@ -1100,10 +1101,14 @@
 }
 
 .tsp-tab {
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-secondary);
   padding-bottom: 3px;
   border-bottom: 2px solid transparent;
   opacity: 0.7;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tsp-tab.active {
