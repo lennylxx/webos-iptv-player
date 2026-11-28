@@ -11,6 +11,7 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const HTTP_URL = /^(https?):\/\/([^\/?#]*)([^#]*)/i;
 const HOST = /^[A-Za-z0-9.\-_~%\[\]:]+$/;
 const SNIFF_BYTES = 1024;
+export const MAX_PROXY_PATH_LENGTH = 8192;
 
 function removeDotSegments(path: string): string {
   const input = path.split('/');
@@ -76,9 +77,10 @@ export function proxyUrl(prefix: string, absolute: string): string | null {
 
 /** The session token and upstream URL a proxy path names, or null. */
 export function targetFromPath(path: string): { token: string; url: string } | null {
-  const match = /^\/p\/([0-9a-f]{32})\/(https?)\/([^\/?#]+)([^#]*)$/.exec(path);
+  if (path.length > MAX_PROXY_PATH_LENGTH) return null;
+  const match = /^\/p\/([0-9a-f]{32})\/(https?)\/([^\/?#]+)([\/?][^#]*)?$/.exec(path);
   if (!match || !HOST.test(match[3])) return null;
-  let rest = match[4];
+  let rest = match[4] || '';
   if (!rest || rest.charAt(0) === '?') rest = '/' + rest;
   return { token: match[1], url: match[2] + '://' + match[3] + rest };
 }

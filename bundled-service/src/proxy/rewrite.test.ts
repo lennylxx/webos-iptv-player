@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { proxyUrl, resolveUri, rewriteDash, rewriteHls, sniffManifest, targetFromPath } from './rewrite';
+import {
+  MAX_PROXY_PATH_LENGTH,
+  proxyUrl,
+  resolveUri,
+  rewriteDash,
+  rewriteHls,
+  sniffManifest,
+  targetFromPath,
+} from './rewrite';
 
 const PREFIX = 'http://127.0.0.1:1/p/' + 'a'.repeat(32);
 const map = (absolute: string): string | null => proxyUrl(PREFIX, absolute);
@@ -28,6 +36,14 @@ describe('proxyUrl and targetFromPath', () => {
     expect(url).toBe(PREFIX + '/https/host:8443/a/b.m3u8?t=1');
     const target = targetFromPath(url!.slice('http://127.0.0.1:1'.length));
     expect(target).toEqual({ token: 'a'.repeat(32), url: 'https://host:8443/a/b.m3u8?t=1' });
+    expect(targetFromPath('/p/' + 'a'.repeat(32) + '/http/host')).toEqual({
+      token: 'a'.repeat(32),
+      url: 'http://host/',
+    });
+    expect(targetFromPath('/p/' + 'a'.repeat(32) + '/http/host?t=1')).toEqual({
+      token: 'a'.repeat(32),
+      url: 'http://host/?t=1',
+    });
   });
 
   it('rejects non-http URLs and malformed paths', () => {
@@ -35,6 +51,24 @@ describe('proxyUrl and targetFromPath', () => {
     expect(proxyUrl(PREFIX, 'skd://key')).toBeNull();
     expect(targetFromPath('/p/short/http/host/a')).toBeNull();
     expect(targetFromPath('/p/' + 'a'.repeat(32) + '/ftp/host/a')).toBeNull();
+    expect(targetFromPath('/p/' + 'a'.repeat(32) + '/http/host#frag')).toBeNull();
+  });
+
+  it('caps path length and rejects adversarial paths without backtracking', () => {
+    const base = '/p/' + 'a'.repeat(32) + '/http/host/';
+    const atLimit = base + 'x'.repeat(MAX_PROXY_PATH_LENGTH - base.length);
+    expect(atLimit.length).toBe(MAX_PROXY_PATH_LENGTH);
+    expect(targetFromPath(atLimit)).toEqual({
+      token: 'a'.repeat(32),
+      url: 'http://host/' + 'x'.repeat(MAX_PROXY_PATH_LENGTH - base.length),
+    });
+
+    expect(targetFromPath(atLimit + 'x')).toBeNull();
+
+    const adversarial = '/p/' + 'a'.repeat(32) + '/http/' + 'a'.repeat(50000) + '#';
+    const started = Date.now();
+    expect(targetFromPath(adversarial)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(100);
   });
 });
 
