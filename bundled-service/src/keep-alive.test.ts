@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createKeepAlive, type ActivityManagerLike } from './keep-alive';
 import { registerLanService } from './lan/service';
 
-vi.mock('./lan/server', () => ({
-  startServer: () => Promise.resolve({ server: { close: (cb: (e?: Error) => void) => cb() }, port: 1234 }),
-}));
+const startServer = vi.hoisted(() => vi.fn(() =>
+  Promise.resolve({ server: { close: (cb: (e?: Error) => void) => cb() }, port: 1234 })));
+vi.mock('./lan/server', () => ({ startServer }));
 
 // Shaped like webos-service's ActivityManager: create answers asynchronously
 // with the activity object, and complete releases only that object.
@@ -67,11 +67,32 @@ describe('createKeepAlive', () => {
 });
 
 describe('LAN service keepAlive', () => {
-  it('completes the created activity on stop', async () => {
-    const manager = fakeManager();
+  function wire(manager: ActivityManagerLike) {
     const handlers: Record<string, (msg: { respond: (r: unknown) => void }) => void> = {};
     registerLanService({ register: (method, handler) => { handlers[method] = handler; }, activityManager: manager },
       'data');
+    return handlers;
+  }
+
+  it('opens no LAN port until the app calls start', async () => {
+    startServer.mockClear();
+    const manager = fakeManager();
+    const handlers = wire(manager);
+    await tick();
+    expect(startServer).not.toHaveBeenCalled();
+    expect(manager.live.size).toBe(0);
+    const respond = vi.fn();
+    handlers.start({ respond });
+    await tick();
+    expect(startServer).toHaveBeenCalledTimes(1);
+    expect(respond).toHaveBeenCalledWith({ running: true, port: 1234 });
+    expect(manager.live.size).toBe(1);
+  });
+
+  it('completes the created activity on stop', async () => {
+    const manager = fakeManager();
+    const handlers = wire(manager);
+    handlers.start({ respond: () => undefined });
     await tick();
     expect(manager.live.size).toBe(1);
     handlers.stop({ respond: () => undefined });

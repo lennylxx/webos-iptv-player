@@ -429,7 +429,10 @@ new port and current state.
 
 The service process itself stays alive across stop/start cycles — only
 the HTTP server is torn down. Luna respawns the process on cold start
-(first call to `start` after a TV reboot or app uninstall).
+(first call to `start` after a TV reboot or app uninstall). The HTTP
+server binds only on `start`: a process spawned by any other method,
+such as a dev-mode reminder alert at air time with the app closed,
+opens no LAN port.
 
 ## Why this shape?
 

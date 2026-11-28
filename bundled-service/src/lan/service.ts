@@ -42,21 +42,17 @@ export function startLanStandalone(dataDir: string): void {
 export function registerLanService(service: LunaService, dataDir: string): void {
   let server: http.Server | null = null;
   let actualPort: number | null = null;
-  // Buffer for `start` messages that arrive before the HTTP server has finished
-  // binding. We respond synchronously once the bind resolves to avoid using
-  // `await` inside the Luna handler — async handlers break the message/activity
-  // scoping in webos-service and cause the service process to exit after the
-  // first respond().
+  // `start` messages that arrive while the HTTP server is binding; each is
+  // answered once the bind settles.
   const pendingStarts: Array<{ respond: (r: unknown) => void }> = [];
   // Subscribers to the `serviceEvents` push channel. Each entry is a Luna msg
   // retained from a subscribe request; the service calls msg.respond() to push.
   const subscribers: LunaMsg[] = [];
   const setupActions = new SetupActionStore();
   const setupState = new SetupStateStore();
-  // The HTTP server is bound eagerly at wire-up AND lazily on `start` after a
-  // `stop`, since the service process stays alive across the cycle (webos-service
-  // holds the Luna bus connection, keeping Node's event loop running even after
-  // we close the HTTP server and complete the keepAlive activity).
+  // The HTTP server binds only on `start`, never at wire-up: other methods
+  // (e.g. a dev-mode reminder at air time) spawn this process with the app
+  // closed, and must not open a LAN port.
   const keepAlive = createKeepAlive(() => service.activityManager, 'keepAlive', log);
   let bindInProgress = false;
 
@@ -96,10 +92,6 @@ export function registerLanService(service: LunaService, dataDir: string): void 
       pendingStarts.length = 0;
     });
   }
-
-  // Eager bind at wire-up — keeps cold-start latency low for the first
-  // `start` call (most common case).
-  ensureServer();
 
   service.register('start', (msg) => {
     log.info('start method invoked');
