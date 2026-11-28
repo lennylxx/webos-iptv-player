@@ -110,21 +110,37 @@ export class AssSubtitles {
     const video = this.video;
     if (!overlay || !video || !this.Ass) return false;
     // assjs starts drawing frames only on a later play/playing event, so an
-    // instance made mid-playback would freeze; keep its handler to start it.
+    // instance made mid-playback or while paused would stay blank; keep its
+    // seeking/playing handlers to draw the current frame and start the loop.
+    // On webOS hardware video planes, video.requestVideoFrameCallback exists
+    // on Chromium 87+ but never fires, so hide it during construction to force
+    // requestAnimationFrame.
     let start: EventListener | null = null;
-    const own = Object.prototype.hasOwnProperty.call(video, 'addEventListener');
+    let seek: EventListener | null = null;
+    const target = video as unknown as { requestVideoFrameCallback?: unknown };
+    const ownAdd = Object.prototype.hasOwnProperty.call(video, 'addEventListener');
     const add = video.addEventListener;
+    const ownVfc = Object.prototype.hasOwnProperty.call(target, 'requestVideoFrameCallback');
+    const vfcDesc = ownVfc ? Object.getOwnPropertyDescriptor(target, 'requestVideoFrameCallback') : undefined;
     video.addEventListener = function (this: HTMLVideoElement, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
-      if (type === 'playing' && typeof listener === 'function') start = listener;
+      if (typeof listener === 'function') {
+        if (type === 'playing') start = listener;
+        else if (type === 'seeking') seek = listener;
+      }
       return add.call(this, type, listener, options);
     } as typeof video.addEventListener;
+    Object.defineProperty(target, 'requestVideoFrameCallback', { configurable: true, writable: true, value: undefined });
     try {
       this.ass = new this.Ass(content, video, { container: overlay }) as AssInstance;
     } finally {
-      if (own) video.addEventListener = add;
+      if (ownAdd) video.addEventListener = add;
       else delete (video as Partial<HTMLVideoElement>).addEventListener;
+      if (ownVfc && vfcDesc) Object.defineProperty(target, 'requestVideoFrameCallback', vfcDesc);
+      else delete target.requestVideoFrameCallback;
     }
     if (this.delay) { try { this.ass.delay = this.delay; } catch { /* older assjs */ } }
+    const onSeek = seek as EventListener | null;
+    if (onSeek && !this.delay) onSeek.call(video, new Event('seeking'));
     const playing = start as EventListener | null;
     if (playing && !video.paused) playing.call(video, new Event('playing'));
     return true;

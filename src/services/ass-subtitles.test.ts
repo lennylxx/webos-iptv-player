@@ -4,14 +4,34 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 // assjs is loaded lazily via a dynamic import inside `show`; stub the whole
 // module so the real DOM renderer never runs and each instance is observable.
 const { fetchTextMock, assInstances, FakeASS } = vi.hoisted(() => {
-  const assInstances: Array<{ content: string; video: unknown; container: HTMLElement; destroyed: boolean; delay: number; started: number }> = [];
+  const assInstances: Array<{
+    content: string;
+    video: unknown;
+    container: HTMLElement;
+    destroyed: boolean;
+    delay: number;
+    started: number;
+    seeked: number;
+    sawVfc: boolean;
+  }> = [];
   class FakeASS {
     private i: number;
     constructor(public content: string, public video: HTMLVideoElement, public opt: { container: HTMLElement }) {
-      const i = assInstances.push({ content, video, container: opt.container, destroyed: false, delay: 0, started: 0 }) - 1;
+      const sawVfc = Boolean((video as HTMLVideoElement & { requestVideoFrameCallback?: unknown }).requestVideoFrameCallback);
+      const i = assInstances.push({
+        content,
+        video,
+        container: opt.container,
+        destroyed: false,
+        delay: 0,
+        started: 0,
+        seeked: 0,
+        sawVfc,
+      }) - 1;
       this.i = i;
-      // Like assjs, frames start on a play event.
+      // Like assjs, frames start on a play event and redraw immediately on seeking.
       video.addEventListener('playing', () => { assInstances[i].started++; });
+      video.addEventListener('seeking', () => { assInstances[i].seeked++; });
     }
     set delay(v: number) { assInstances[this.i].delay = v; }
     get delay() { return assInstances[this.i].delay; }
@@ -170,6 +190,26 @@ describe('AssSubtitles', () => {
     await subs.show(0);
     subs.setText(0, 'again');
     expect(assInstances.map(instance => instance.started)).toEqual([1, 1]);
+    expect(assInstances.map(instance => instance.seeked)).toEqual([1, 1]);
     expect(Object.prototype.hasOwnProperty.call(video, 'addEventListener')).toBe(false);
+  });
+
+  it('draws the current frame immediately when shown or redrawn while paused', async () => {
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => true });
+    subs.attach(video, container, [{ id: 'a1', name: 'Alpha', lang: 'l1', url: '', text: 'body' }]);
+    await subs.show(0);
+    subs.setText(0, 'translated');
+    expect(assInstances.map(instance => instance.started)).toEqual([0, 0]);
+    expect(assInstances.map(instance => instance.seeked)).toEqual([1, 1]);
+  });
+
+  it('hides requestVideoFrameCallback during assjs construction and restores it afterward', async () => {
+    const vfc = vi.fn();
+    const target = video as unknown as { requestVideoFrameCallback?: unknown };
+    Object.defineProperty(target, 'requestVideoFrameCallback', { configurable: true, writable: true, value: vfc });
+    subs.attach(video, container, [{ id: 'a1', name: 'Alpha', lang: 'l1', url: '', text: 'body' }]);
+    await subs.show(0);
+    expect(assInstances[0].sawVfc).toBe(false);
+    expect(target.requestVideoFrameCallback).toBe(vfc);
   });
 });

@@ -85,8 +85,11 @@ the `-1` Off / `-2` CC sentinels). `applySubtitleChoice` routes by range: an ASS
 sidecar (`AssSubtitles.show(i)`) and disables every native track; a native index or Off calls
 `AssSubtitles.hide()` — **one path draws at a time**. A `gen` counter guards a race where a newer
 selection/stop lands mid-fetch; `stop` calls `AssSubtitles.destroy()` to tear down the instance
-and drop the overlay. `assjs` starts drawing frames only on a `play`/`playing` event, so an instance made
-while the video already plays (a pick or a redraw mid-playback) is started at once.
+and drop the overlay. `assjs` starts drawing frames only on a `play`/`playing` event and prefers
+`video.requestVideoFrameCallback` when present — which exists on webOS Chromium 87+ hardware video
+planes but never fires. `AssSubtitles.render` hides `requestVideoFrameCallback` during construction
+so `assjs` uses `requestAnimationFrame`, triggers its `seeking` handler to paint the current frame
+even while paused, and triggers `playing` when the video is already playing.
 
 Memory is unchanged: an ASS pick is remembered by name/lang under the same
 `vod:<account>:<kind>:<itemId>` key, and `chooseSubtitleIndex` matches it across all options
