@@ -369,6 +369,12 @@ describe('TV input key map', () => {
     expect(parseInputArgs(['key', 'home'])).toMatchObject({ command: 'key', keys: ['home'] });
     expect(() => parseInputArgs(['key', 'home', '--cdp'])).toThrow(/--cdp cannot send home/);
   });
+
+  it('sends the volume keys only through the TV input devices', () => {
+    expect(['vol-up', 'vol-down', 'mute'].map((name) => KEYS.get(name))).toEqual([[115, null], [114, null], [113, null]]);
+    expect(parseInputArgs(['key', 'vol-up', 'vol-down'])).toMatchObject({ command: 'key', keys: ['vol-up', 'vol-down'] });
+    expect(() => parseInputArgs(['key', 'mute', '--cdp'])).toThrow(/--cdp cannot send mute/);
+  });
 });
 
 describe('TV pointer planning', () => {

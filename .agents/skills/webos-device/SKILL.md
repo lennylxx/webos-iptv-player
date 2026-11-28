@@ -74,6 +74,8 @@ Notes:
   it back on. Use them only when the user asks.
 - `tv.sh input key home` opens webOS Home and sends the app to the
   background; use it to test suspend and resume.
+- `tv.sh input key vol-up`, `vol-down`, and `mute` press the remote's
+  volume keys; webOS handles them and the page sees no key event.
 
 ## When the device is required
 
