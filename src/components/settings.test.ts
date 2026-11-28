@@ -2984,6 +2984,99 @@ describe('Settings.handleAction', () => {
       .toBe('subtitles');
   });
 
+  it('leaves room for the focus glow when revealing a control in the settings scroller', () => {
+    settings.render();
+    Focus.setBase(() => settings.focusScope);
+    const main = container.querySelector<HTMLElement>('.settings-scroll')!;
+    const subdl = container.querySelector<HTMLElement>('#subdl-key')!;
+    let scrolled = 0;
+    Object.defineProperty(main, 'scrollTop', {
+      configurable: true, get: () => scrolled, set: (v: number) => { scrolled = v; },
+    });
+    Object.defineProperty(main, 'scrollHeight', { value: 2000, configurable: true });
+    Object.defineProperty(main, 'clientHeight', { value: 600, configurable: true });
+    main.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600 } as DOMRect);
+    subdl.getBoundingClientRect = () => ({
+      top: 570 - scrolled,
+      bottom: 620 - scrolled,
+      height: 50,
+    } as DOMRect);
+
+    settings.focusScope.focus('=subdl-key', 'key');
+    Focus.flush();
+
+    // Scrolled past the input's bottom edge by at least 24px so the 20px glow clears the scroller.
+    expect(scrolled).toBeGreaterThanOrEqual(44);
+    expect(subdl.getBoundingClientRect().bottom).toBeLessThanOrEqual(600 - 24);
+  });
+
+  it('does not log a clipped repair when nudging a control inside the glow margin only', () => {
+    settings.render();
+    Focus.setBase(() => settings.focusScope);
+    const main = container.querySelector<HTMLElement>('.settings-scroll')!;
+    const subdl = container.querySelector<HTMLElement>('#subdl-key')!;
+    let scrolled = 0;
+    Object.defineProperty(main, 'scrollTop', {
+      configurable: true, get: () => scrolled, set: (v: number) => { scrolled = v; },
+    });
+    Object.defineProperty(main, 'scrollHeight', { value: 2000, configurable: true });
+    Object.defineProperty(main, 'clientHeight', { value: 600, configurable: true });
+    main.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600 } as DOMRect);
+    // Fully inside viewport (bottom 590 <= 600) but within the 24px glow margin.
+    subdl.getBoundingClientRect = () => ({
+      top: 540 - scrolled,
+      bottom: 590 - scrolled,
+      height: 50,
+    } as DOMRect);
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      settings.focusScope.focus('=subdl-key', 'key');
+      Focus.flush();
+      expect(scrolled).toBe(14);
+      // Scroll back into the 24px margin (still unclipped) so the second pass reaches the return line.
+      scrolled = 0;
+      settings.focusScope.focus('=subdl-key', 'key');
+      Focus.flush();
+      expect(scrolled).toBe(14);
+      const clippedLogs = logSpy.mock.calls.filter(args => args.join(' ').includes('reason=clipped'));
+      expect(clippedLogs).toHaveLength(0);
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('uses instant scroll-behavior=auto when revealing repeated key moves in settings', () => {
+    settings.render();
+    Focus.setBase(() => settings.focusScope);
+    const main = container.querySelector<HTMLElement>('.settings-scroll')!;
+    const subdl = container.querySelector<HTMLElement>('#subdl-key')!;
+    const assrt = container.querySelector<HTMLElement>('#assrt-key')!;
+    let scrolled = 0;
+    const behaviors: string[] = [];
+    Object.defineProperty(main, 'scrollTop', {
+      configurable: true,
+      get: () => scrolled,
+      set: (v: number) => {
+        behaviors.push(main.style.getPropertyValue('scroll-behavior'));
+        scrolled = v;
+      },
+    });
+    Object.defineProperty(main, 'scrollHeight', { value: 2000, configurable: true });
+    Object.defineProperty(main, 'clientHeight', { value: 600, configurable: true });
+    main.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600 } as DOMRect);
+    subdl.getBoundingClientRect = () => ({ top: 610 - scrolled, bottom: 660 - scrolled, height: 50 } as DOMRect);
+    assrt.getBoundingClientRect = () => ({ top: 720 - scrolled, bottom: 770 - scrolled, height: 50 } as DOMRect);
+
+    settings.focusScope.focus('=subdl-key', 'key');
+    Focus.flush();
+    settings.focusScope.focus('=assrt-key', 'key');
+    Focus.flush();
+
+    expect(behaviors).toEqual(['', 'auto']);
+    expect(main.style.getPropertyValue('scroll-behavior')).toBe('');
+  });
+
   it('updates the weak active category when content scrolling reaches the bottom', async () => {
     settings.render();
     const main = container.querySelector<HTMLElement>('.settings-scroll')!;

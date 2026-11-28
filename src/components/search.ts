@@ -916,6 +916,7 @@ export class Search {
   }
 
   handleAction(action: Action): void {
+    const wasPending = this.focusPending;
     this.focusPending = false;
     if (this.resumePrompt.visible) {
       this.resumePrompt.handleAction(action);
@@ -928,6 +929,12 @@ export class Search {
         if (!this.nav.move('up')) this.handlers.onRevealTabBar();
         return;
       case 'down':
+        if (!this.nav.move('down') && !this.firstResult()
+          && (this.queryPending || this.pendingIndex || this.catalogLoading || this.channelsArriving())) {
+          if (wasPending && this.focusWaitingInBox) this.focusPending = true;
+          else this.focusFirstResult();
+        }
+        return;
       case 'left':
       case 'right':
         this.nav.move(action);
@@ -1074,13 +1081,16 @@ export class Search {
       if (!this.active || sessionId !== this.workerSession || this.account?.id !== account.id) return;
       if (!indexed) this.indexLost(sessionId, reason, 'catalog');
       else if (this.workerIndexReady) this.markWorkerIndexReady(account);
-      if (this.query.trim()) await this.startQuery(++this.queryGeneration);
+      // Keep current results and focus on screen when they already belong to this query.
+      const keep = !this.queryPending && this.queryFrame === null;
+      if (this.query.trim()) await this.startQuery(++this.queryGeneration, keep);
     };
     void this.loadCatalog(account).then(async (sources) => {
       if (!this.active || sessionId !== this.workerSession || this.account?.id !== account.id) return;
       if (this.workerIndexLost) {
         // The rebuild re-reads the lists; a post of this copy could land after its own.
-        if (this.query.trim()) await this.startQuery(++this.queryGeneration);
+        const keep = !this.queryPending && this.queryFrame === null;
+        if (this.query.trim()) await this.startQuery(++this.queryGeneration, keep);
         return;
       }
       const movies = sources.movies && this.indexedVod !== this.allVod;
@@ -1240,6 +1250,13 @@ export class Search {
     }
   }
 
+  private firstResult(): HTMLElement | null {
+    // Enter from the box opens results; the AI search, which spends a
+    // request, takes the focus only when there are none.
+    return this.container.querySelector<HTMLElement>('.search-results [data-focusable]:not([data-search-ask])')
+      ?? this.container.querySelector<HTMLElement>('.search-results [data-search-ask]');
+  }
+
   /** Move focus into the first result (called when the tab bar's search box
    *  hands off with Enter / Down). */
   focusFirstResult(): void {
@@ -1248,25 +1265,30 @@ export class Search {
     if (this.queryFrame !== null) {
       this.cancelScheduledQuery();
       void this.startQuery(this.queryGeneration);
-      return;
     }
     this.applyPendingFocus();
+  }
+
+  private waitInSearchBox(): void {
+    if (!this.focusWaitingInBox) {
+      this.focusWaitingInBox = true;
+      this.handlers.onRevealTabBar();
+    }
   }
 
   // Waits out superseded queries and a catalog still loading: only a render of
   // the latest query with something to focus completes the handoff.
   private applyPendingFocus(): void {
-    if (!this.focusPending || !this.active || this.queryPending) return;
-    // Enter from the box opens results; the AI search, which spends a
-    // request, takes the focus only when there are none.
-    const first = this.container.querySelector<HTMLElement>('.search-results [data-focusable]:not([data-search-ask])')
-      ?? this.container.querySelector<HTMLElement>('.search-results [data-search-ask]');
+    if (!this.focusPending || !this.active) return;
+    if (this.queryPending) {
+      // Wait in the search box, not on a blank screen, while the query runs.
+      this.waitInSearchBox();
+      return;
+    }
+    const first = this.firstResult();
     if (!first && (this.catalogLoading || this.pendingIndex || this.channelsArriving())) {
       // Wait in the search box, not on a blank screen, for the catalog or channels.
-      if (!this.focusWaitingInBox) {
-        this.focusWaitingInBox = true;
-        this.handlers.onRevealTabBar();
-      }
+      this.waitInSearchBox();
       return;
     }
     const waited = this.focusWaitingInBox;
@@ -1992,8 +2014,7 @@ export class Search {
     if (!preserveOffsets) this.resetVirtualOffsets();
     // Measured right before the render, so a key pressed while it ranked counts.
     const anchor = generation === this.expansionGeneration ? this.focusAnchor() : null;
-    this.render();
-    if (anchor) this.keepFocusAnchor(anchor);
+    this.renderKeepingFocus(preserveOffsets, anchor);
     this.applyPendingFocus();
     // Typing settled while this unsettled ranking ran, so the settled one the
     // pause asked for found no answer to check yet: run it now.
@@ -2001,6 +2022,72 @@ export class Search {
     if (settledKey !== null && this.expansion.settledOn(query)) {
       void Promise.resolve().then(() => this.applyExpansion(settledKey));
     }
+  }
+
+  private renderKeepingFocus(
+    preserveOffsets: boolean,
+    anchor: { key: string; top: number } | null = null,
+  ): void {
+    const focused = preserveOffsets
+      && Focus.owner() === this.focusScope
+      && this.nav.focused
+      && this.container.contains(this.nav.focused)
+      ? this.nav.focused
+      : null;
+    const focusedKey = focused?.dataset.key ?? null;
+    const activeRing = InputMode.current === 'keys' && !this.focusScope.concealed;
+    this.render();
+    if (anchor) this.keepFocusAnchor(anchor);
+    if (focused && (!this.nav.focused || !this.container.contains(this.nav.focused))) {
+      if (activeRing) {
+        const replacement = (focusedKey ? this.revealFocusedKey(focusedKey) : null) ?? this.firstResult();
+        if (replacement) this.nav.focus(replacement);
+        else this.handlers.onRevealTabBar();
+      } else {
+        const replacement = (focusedKey ? this.resolveKey(focusedKey) : null) ?? this.firstResult();
+        this.nav.focused = replacement;
+        this.focusScope.track(replacement?.dataset.key ?? null);
+      }
+    }
+  }
+
+  private revealFocusedKey(key: string): HTMLElement | null {
+    const found = this.resolveKey(key);
+    if (found) return found;
+    let section: 'channels-rail' | 'programmes' | 'movies' | 'series' | null = null;
+    let index = -1;
+    if (key.startsWith('ch:')) {
+      const chIdx = parseInt(key.slice(3), 10);
+      section = 'channels-rail';
+      index = this.visibleChannels.findIndex(ch => PlaylistService.indexOf(ch) === chIdx);
+    } else if (key.startsWith('v:')) {
+      const streamId = key.slice(2);
+      section = 'movies';
+      index = this.visibleMovies.findIndex(v => v.streamId === streamId);
+    } else if (key.startsWith('s:')) {
+      const seriesId = key.slice(2);
+      section = 'series';
+      index = this.visibleSeries.findIndex(s => s.seriesId === seriesId);
+    } else if (key.startsWith('p:')) {
+      const parts = key.slice(2).split(':');
+      const chIdx = parseInt(parts[0], 10);
+      const startMs = parseInt(parts[1], 10);
+      section = 'programmes';
+      index = this.visiblePrograms.findIndex(
+        r => r.channelIndex === chIdx && r.programme.start.getTime() === startMs,
+      );
+    }
+    if (!section || index < 0) return null;
+    const horizontal = section !== 'programmes';
+    const scroll = this.container.querySelector<HTMLElement>(`[data-search-virtual="${section}"]`);
+    this.virtualizers()[section].ensureVisible(
+      index,
+      horizontal
+        ? this.railContentWidth(scroll)
+        : scroll?.clientHeight || SEARCH_LIST_VIEWPORT,
+    );
+    this.render();
+    return this.resolveKey(key);
   }
 
   // The page's lists prepared for ranking; one set serves several queries.
@@ -3116,7 +3203,7 @@ export class Search {
     this.showResults(results);
     this.queryPending = false;
     if (!preserveOffsets) this.resetVirtualOffsets();
-    this.render();
+    this.renderKeepingFocus(preserveOffsets);
     this.applyPendingFocus();
     return true;
   }

@@ -145,7 +145,7 @@
 .settings-scroll {
   flex: 1 1 auto;
   min-height: 0;
-  padding: 0 12px 32px;
+  padding: 20px 27px 32px;
   overflow-y: auto;
 }
 
@@ -584,7 +584,7 @@
   display: flex;
   justify-content: flex-end;
   gap: 16px;
-  padding: 20px 12px 8px;
+  padding: 20px 27px 8px;
   background: var(--bg-primary);
   border-top: 1px solid var(--border);
 }

@@ -22,6 +22,35 @@ test.describe('Settings navigation', () => {
     await expect(page.locator('.playlist-url').first()).toHaveValue(PLAYLIST_URL);
   });
 
+  test('SubDL key input focus ring clears the settings scroll container edges', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('#view-settings')).toBeVisible();
+
+    await page.locator('[data-settings-target="subtitles"]').click();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('#subdl-key')).toHaveClass(/focused/);
+
+    const clearance = await page.evaluate(() => {
+      const scroll = document.querySelector<HTMLElement>('.settings-scroll')!;
+      const input = document.querySelector<HTMLElement>('#subdl-key')!;
+      const s = scroll.getBoundingClientRect();
+      const i = input.getBoundingClientRect();
+      return {
+        left: i.left - s.left,
+        right: s.right - i.right,
+        top: i.top - s.top,
+        bottom: s.bottom - i.bottom,
+      };
+    });
+
+    // Focus glow is 20px outside the input border box; every side must clear it.
+    expect(clearance.left).toBeGreaterThanOrEqual(20);
+    expect(clearance.right).toBeGreaterThanOrEqual(20);
+    expect(clearance.top).toBeGreaterThanOrEqual(20);
+    expect(clearance.bottom).toBeGreaterThanOrEqual(20);
+  });
+
   test('an open dropdown closes on an outside click or Back before leaving Settings', async ({ page }) => {
     await page.goto('/');
     const dropdown = page.locator('#app-language');

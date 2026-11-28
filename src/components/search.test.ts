@@ -3148,6 +3148,195 @@ describe('Search', () => {
     expect(row()?.getAttribute('data-key')).toBe(key);
   });
 
+  it('keeps the focused result while a catalog refresh reruns the query', async () => {
+    catalogMock.getSearchCatalogExpiresAt.mockResolvedValue(Date.now() + 60000);
+    const { view } = await openWith({ vod: [vod('10', 'Alpha One')] });
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls.at(-1)![0] as (key: string) => void;
+    Focus.setBase(() => view.focusScope);
+    await view.setQuery('alpha');
+    view.focusFirstResult();
+    Focus.flush();
+    const focused = (): Element | null => container.querySelector('.catalog-tile.focused');
+    expect(focused()?.getAttribute('data-key')).toBe('v:10');
+
+    const hold = holdWorkerTask(task => task === 'search.query');
+    try {
+      catalogMock.loadAllVodStreams.mockResolvedValue([vod('10', 'Alpha One'), vod('11', 'Alpha Two')]);
+      refreshed('x1|vod_all');
+      await vi.waitFor(() => expect(hold.held).toBe(true));
+      Focus.flush();
+      expect(view.focusScope.focusKey).toBe('v:10');
+      expect(focused()?.getAttribute('data-key')).toBe('v:10');
+      hold.release();
+      await vi.waitFor(() => expect(container.textContent).toContain('Alpha Two'));
+    } finally {
+      hold.restore();
+    }
+    Focus.flush();
+    expect(view.focusScope.focusKey).toBe('v:10');
+    expect(focused()?.getAttribute('data-key')).toBe('v:10');
+  });
+
+  it('moves focus to the first remaining result when a catalog refresh removes the focused one', async () => {
+    catalogMock.getSearchCatalogExpiresAt.mockResolvedValue(Date.now() + 60000);
+    const { view } = await openWith({ vod: [vod('10', 'Alpha One'), vod('11', 'Alpha Two')] });
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls.at(-1)![0] as (key: string) => void;
+    Focus.setBase(() => view.focusScope);
+    await view.setQuery('alpha');
+    view.focusFirstResult();
+    Focus.flush();
+    expect(container.querySelector('.catalog-tile.focused')?.getAttribute('data-key')).toBe('v:10');
+
+    catalogMock.loadAllVodStreams.mockResolvedValue([vod('11', 'Alpha Two')]);
+    refreshed('x1|vod_all');
+    await vi.waitFor(() => expect(container.querySelector('[data-key="v:10"]')).toBeNull());
+    Focus.flush();
+    expect(view.focusScope.focusKey).toBe('v:11');
+    expect(container.querySelector('.catalog-tile.focused')?.getAttribute('data-key')).toBe('v:11');
+  });
+
+  it('does not paint a focus ring when a catalog refresh removes a result while the ring is concealed', async () => {
+    catalogMock.getSearchCatalogExpiresAt.mockResolvedValue(Date.now() + 60000);
+    const { view, handlers } = await openWith({ vod: [vod('10', 'Alpha One'), vod('11', 'Alpha Two')] });
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls.at(-1)![0] as (key: string) => void;
+    Focus.setBase(() => view.focusScope);
+    await view.setQuery('alpha');
+    view.focusFirstResult();
+    Focus.flush();
+    view.focusScope.conceal();
+    Focus.flush();
+    expect(container.querySelector('.catalog-tile.focused')).toBeNull();
+
+    catalogMock.loadAllVodStreams.mockResolvedValue([vod('11', 'Alpha Two')]);
+    refreshed('x1|vod_all');
+    await vi.waitFor(() => expect(container.querySelector('[data-key="v:10"]')).toBeNull());
+    Focus.flush();
+    expect(view.focusScope.concealed).toBe(true);
+    expect(view.focusScope.focusKey).toBe('v:11');
+    expect(container.querySelector('.catalog-tile.focused')).toBeNull();
+    expect(handlers.onRevealTabBar).not.toHaveBeenCalled();
+  });
+
+  it('keeps focus in the search box when Down is pressed while a query is running', async () => {
+    const box = document.createElement('input');
+    box.className = 'tab-bar-search-input';
+    document.body.appendChild(box);
+    try {
+      const { view, handlers } = await openWith({ vod: [vod('10', 'Alpha One')] });
+      handlers.onRevealTabBar.mockImplementation(() => box.focus());
+      handlers.onReleaseTabBar.mockImplementation(() => box.blur());
+      Focus.setBase(() => view.focusScope);
+
+      const hold = holdWorkerTask(task => task === 'search.query');
+      try {
+        const querying = view.setQuery('alpha');
+        await vi.waitFor(() => expect(hold.held).toBe(true));
+
+        // Down from the search box while results are still loading keeps the ring in the box.
+        box.blur();
+        view.focusFirstResult();
+        expect(handlers.onRevealTabBar).toHaveBeenCalledTimes(1);
+        expect(document.activeElement).toBe(box);
+
+        // A second Down from the box (TabBar blurs the input before handoff) restores box focus too.
+        box.blur();
+        view.focusFirstResult();
+        expect(handlers.onRevealTabBar).toHaveBeenCalledTimes(2);
+        expect(document.activeElement).toBe(box);
+
+        // A Down routed directly to Search while the box is already active does not re-reveal.
+        view.handleAction('down');
+        expect(handlers.onRevealTabBar).toHaveBeenCalledTimes(2);
+        expect(document.activeElement).toBe(box);
+
+        hold.release();
+        await querying;
+      } finally {
+        hold.restore();
+      }
+      Focus.flush();
+      expect(handlers.onReleaseTabBar).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('.catalog-tile.focused')?.getAttribute('data-key')).toBe('v:10');
+    } finally {
+      box.remove();
+    }
+  });
+
+  it('resets virtual rail offsets when a catalog refresh lands before a scheduled query frame runs', async () => {
+    catalogMock.getSearchCatalogExpiresAt.mockResolvedValue(Date.now() + 60000);
+    const many = Array.from({ length: 40 }, (_, i) => vod(String(i), `Alpha ${i}`));
+    const { view } = await openWith({ vod: many });
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls.at(-1)![0] as (key: string) => void;
+    await view.setQuery('alpha');
+
+    const rail = container.querySelector<HTMLElement>('[data-search-virtual="movies"]')!;
+    rail.scrollLeft = 2400;
+    rail.dispatchEvent(new Event('scroll', { bubbles: true }));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    expect(rail.scrollLeft).toBe(2400);
+
+    // Type a new query (deferred to rAF) and receive a catalog refresh before that frame fires.
+    view.scheduleQuery('alpha 1');
+    catalogMock.loadAllVodStreams.mockResolvedValue(many.slice(0, 20));
+    refreshed('x1|vod_all');
+    await vi.waitFor(() => {
+      const nextRail = container.querySelector<HTMLElement>('[data-search-virtual="movies"]');
+      expect(nextRail).not.toBeNull();
+      expect(nextRail!.scrollLeft).toBe(0);
+    });
+  });
+
+  it('keeps focus on a movie pushed outside the virtual rail window by prepended refresh results', async () => {
+    catalogMock.getSearchCatalogExpiresAt.mockResolvedValue(Date.now() + 60000);
+    const { view } = await openWith({ vod: [vod('target', 'Alpha Target')] });
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls.at(-1)![0] as (key: string) => void;
+    Focus.setBase(() => view.focusScope);
+    await view.setQuery('alpha');
+    view.focusFirstResult();
+    Focus.flush();
+    expect(container.querySelector('.catalog-tile.focused')?.getAttribute('data-key')).toBe('v:target');
+
+    // Prepend 30 higher-ranked movies so `v:target` moves past the initial virtual window.
+    const prepended = Array.from({ length: 30 }, (_, i) => vod(String(i), `Alpha ${String(i).padStart(2, '0')}`));
+    catalogMock.loadAllVodStreams.mockResolvedValue([...prepended, vod('target', 'Alpha Target')]);
+    refreshed('x1|vod_all');
+    await vi.waitFor(() => expect(container.querySelector('[data-key="v:target"]')?.classList.contains('focused')).toBe(true));
+    Focus.flush();
+    expect(view.focusScope.focusKey).toBe('v:target');
+  });
+
+  it('resets virtual rail offsets when a catalog refresh overtakes a pending query', async () => {
+    catalogMock.getSearchCatalogExpiresAt.mockResolvedValue(Date.now() + 60000);
+    const many = Array.from({ length: 40 }, (_, i) => vod(String(i), `Alpha ${i}`));
+    const { view } = await openWith({ vod: many });
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls.at(-1)![0] as (key: string) => void;
+    await view.setQuery('alpha');
+
+    const rail = container.querySelector<HTMLElement>('[data-search-virtual="movies"]')!;
+    rail.scrollLeft = 2400;
+    rail.dispatchEvent(new Event('scroll', { bubbles: true }));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    expect(rail.scrollLeft).toBe(2400);
+
+    const hold = holdWorkerTask(task => task === 'search.query');
+    try {
+      const querying = view.setQuery('alpha 1');
+      await vi.waitFor(() => expect(hold.held).toBe(true));
+
+      catalogMock.loadAllVodStreams.mockResolvedValue(many.slice(0, 20));
+      refreshed('x1|vod_all');
+      hold.release();
+      await querying;
+      await vi.waitFor(() => {
+        const nextRail = container.querySelector<HTMLElement>('[data-search-virtual="movies"]');
+        expect(nextRail).not.toBeNull();
+        expect(nextRail!.scrollLeft).toBe(0);
+      });
+    } finally {
+      hold.restore();
+    }
+  });
+
   it('lets go of a guide replaced while Search is closed, then finds the new one', async () => {
     playlistMock.channels = [chan('Alpha')];
     const replaced = prog('Old Report', Date.now() + 3600000, Date.now() + 7200000);
@@ -4635,5 +4824,27 @@ describe('Search AI search', () => {
     await vi.waitFor(() => expect(diagEvents(info, 'search.ask.outcome')).toHaveLength(2));
     expect(diagEvents(info, 'search.ask.outcome')[1]).toContain('outcome=cancelled');
     info.mockRestore();
+  });
+
+  it('recovers focus when a catalog refresh removes the focused AI result', async () => {
+    catalogMock.getSearchCatalogExpiresAt.mockResolvedValue(Date.now() + 60000);
+    llmMock.isReady.mockImplementation((feature?: string) => feature === 'search-ask');
+    askMock.mockResolvedValue(reply({ types: ['movie'], keywords: ['alpha'] }));
+    const { view } = await openWith({ vod: [vod('10', 'Alpha One'), vod('11', 'Alpha Two')] });
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls.at(-1)![0] as (key: string) => void;
+    Focus.setBase(() => view.focusScope);
+    await view.setQuery('alpha movies');
+    pressAsk(view);
+    await asked(view, 'shown');
+    view.focusFirstResult();
+    Focus.flush();
+    expect(container.querySelector('.catalog-tile.focused')?.getAttribute('data-key')).toBe('v:10');
+
+    catalogMock.loadAllVodStreams.mockResolvedValue([vod('11', 'Alpha Two')]);
+    refreshed('x1|vod_all');
+    await vi.waitFor(() => expect(container.querySelector('[data-key="v:10"]')).toBeNull());
+    Focus.flush();
+    expect(view.focusScope.focusKey).toBe('v:11');
+    expect(container.querySelector('.catalog-tile.focused')?.getAttribute('data-key')).toBe('v:11');
   });
 });
