@@ -1293,7 +1293,10 @@ export class Settings {
                     ${dropdown(
                       'live-reconnect-attempts',
                       LIVE_RECONNECT_ATTEMPT_OPTIONS.map(value => ({
-                        value: String(value), label: String(value),
+                        value: String(value),
+                        label: value === CONFIG.PLAYER.LIVE_RECONNECT_UNLIMITED
+                          ? t('settings.liveReconnectUnlimited')
+                          : String(value),
                       })),
                       String(liveReconnectAttempts),
                     )}

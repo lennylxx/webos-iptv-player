@@ -236,7 +236,7 @@ const {
 
 vi.mock('../services/storage-service', () => ({
   NUMBER_ENTRY_OSD_TIMEOUT_MS_OPTIONS: [1200, 1800, 2500, 3000, 3500],
-  LIVE_RECONNECT_ATTEMPT_OPTIONS: [0, 1, 2, 3, 4, 5],
+  LIVE_RECONNECT_ATTEMPT_OPTIONS: [0, 1, 2, 3, 4, 5, -1],
   PLAYER_OSD_TIMEOUT_MS_OPTIONS: [3000, 5000, 8000, 10000, 12000],
   REFRESH_INTERVAL_HOUR_OPTIONS: [0, 1, 3, 6, 12, 24],
   XTREAM_CATALOG_REFRESH_HOUR_OPTIONS: [1, 3, 6, 12, 24],
@@ -615,7 +615,9 @@ describe('Settings.render', () => {
     expect(Array.from(container.querySelectorAll<HTMLElement>(
       '#live-reconnect-attempts [data-dropdown-value]',
     )).map(option => option.dataset.dropdownValue))
-      .toEqual(['0', '1', '2', '3', '4', '5']);
+      .toEqual(['0', '1', '2', '3', '4', '5', '-1']);
+    expect(container.querySelector('#live-reconnect-attempts [data-dropdown-value="-1"]')?.textContent?.trim())
+      .toBe('Unlimited');
     expect(items[2].querySelector('.settings-item-title')?.textContent)
       .toBe('HTTP headers');
     expect(Array.from(container.querySelectorAll<HTMLElement>(

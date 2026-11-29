@@ -368,6 +368,7 @@ export class Player {
       pollMs: CONFIG.PLAYER.STALL_POLL_MS,
       freezeTicks: CONFIG.PLAYER.STALL_FREEZE_TICKS,
       maxReloads: CONFIG.PLAYER.DEFAULT_LIVE_RECONNECT_ATTEMPTS,
+      stableMs: CONFIG.PLAYER.LIVE_RECONNECT_STABLE_MS,
     });
     this.startupWatchdog = new StartupWatchdog({
       probe: (): StartupProbe => {
@@ -423,7 +424,12 @@ export class Player {
       if (this.liveSessionActive && !this.vod) this.rememberLiveAudio();
       update();
     });
-    onCurrent('error', () => this.onError(el.error?.code === 4 ? 'unsupported' : undefined));
+    onCurrent('error', () => {
+      // A live stream that already played is a supported format; a later
+      // MEDIA_ERR_SRC_NOT_SUPPORTED (e.g. HTTP 403/458 kick) uses the reconnect budget.
+      const reconnect = this.channelPlayed && this.liveSessionActive && !this.catchupInfo && !this.vod;
+      this.onError(el.error?.code === 4 && !reconnect ? 'unsupported' : undefined);
+    });
     // Resource selection starts here. Until then readyState/networkState still
     // describe the previous stream — on webOS the content-type probe can defer
     // the attach by up to MANIFEST_TIMEOUT — and recreateVideoEl() loads a
@@ -599,10 +605,21 @@ export class Player {
 
   private recoveryState(recovery: StallRecovery): string {
     const p = recovery.probe;
+    const limit = Number.isFinite(recovery.maxReloads) ? String(recovery.maxReloads) : 'unlimited';
     return `frozen=${String(recovery.frozenMs)}ms reloads=${String(recovery.reloadCount)}` +
-      `/${String(recovery.maxReloads)} t=${p.currentTime.toFixed(3)}` +
+      `/${limit} t=${p.currentTime.toFixed(3)}` +
       ` ready=${String(p.readyState)} network=${String(p.networkState)}` +
       ` paused=${String(p.paused)} seeking=${String(p.seeking)}`;
+  }
+
+  // Shares StallWatchdog's reload counter across stalls and errors.
+  private liveReconnectDelayMs(): number {
+    if (!this.stallWatchdog.hasReloadBudget()) return CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS;
+    const attempt = Math.min(this.stallWatchdog.currentReloadCount(), 10);
+    return Math.min(
+      CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS * Math.pow(2, attempt),
+      CONFIG.PLAYER.LIVE_RECONNECT_MAX_DELAY_MS,
+    );
   }
 
   // A reload would restart Luna before its deadline could fall back to the
@@ -632,33 +649,45 @@ export class Player {
     // as it does one still waiting on its PlayReady client. A proxied stream
     // is released too: the TV pauses the element before the app hears it is
     // hidden, and a paused player keeps fetching through its session.
-    this.wasPlayingBeforeHide = !this.videoEl.paused || this.pipeline.isLunaActive()
-      || this.pipeline.isLunaPending() || this.pipeline.isSourcePending()
-      || this.pipeline.isProxyPending() || this.pipeline.isProxied();
-    if (this.wasPlayingBeforeHide) {
-      // Save catch-up position and remember it for resume() BEFORE the element is destroyed.
-      // Prefer a not-yet-applied resume seek: if we suspend before loadedmetadata
-      // seeks to pendingResumeSecs, currentTime is still 0 and would otherwise
-      // collapse the resume point to the start on the next play().
-      if (this.catchupInfo) {
-        this.catchupSuspendPos = Math.max(
-          this.playbackPosition(),
-          this.pendingResumeSecs,
-          this.pendingSeekTarget ?? 0,
-        );
-        this.saveCatchupProgress();
-      }
-      this.saveChannelResume();
-      // A proxied stream reopens its session on resume, a finite one where it
-      // was, and a paused one paused again.
-      if (this.pipeline.isLunaActive() || this.lunaRestore || this.pipeline.isProxied()) {
-        this.captureLunaResume(this.videoEl, this.currentChannel);
-      }
-      this.stallWatchdog.stop();
-      this.tracks.suspend();
-      this.pipeline.destroy();
-      this.recreateVideoEl();
+    const liveRecovering = this.liveSessionActive && !this.catchupInfo && !this.liveFailure
+      && !this.userPaused && (this.startupPending || this.stallWatchdog.currentReloadCount() > 0);
+    if (!this.videoEl.paused || this.errorRetryPending
+        || this.errorAdvanceTimer !== null || liveRecovering || this.pipeline.isLunaActive()
+        || this.pipeline.isLunaPending() || this.pipeline.isSourcePending()
+        || this.pipeline.isProxyPending() || this.pipeline.isProxied()) {
+      this.suspendCurrentChannel();
     }
+  }
+
+  private suspendCurrentChannel(): void {
+    if (!this.videoEl || !this.currentChannel) return;
+    this.wasPlayingBeforeHide = true;
+    this.cancelErrorAdvance();
+    // Save catch-up position and remember it for resume() BEFORE the element is destroyed.
+    // Prefer a not-yet-applied resume seek: if we suspend before loadedmetadata
+    // seeks to pendingResumeSecs, currentTime is still 0 and would otherwise
+    // collapse the resume point to the start on the next play().
+    if (this.catchupInfo) {
+      this.catchupSuspendPos = Math.max(
+        this.playbackPosition(),
+        this.pendingResumeSecs,
+        this.pendingSeekTarget ?? 0,
+      );
+      this.saveCatchupProgress();
+    }
+    this.saveChannelResume();
+    // A proxied stream reopens its session on resume, a finite one where it
+    // was, and a paused one paused again.
+    if (this.pipeline.isLunaActive() || this.lunaRestore || this.pipeline.isProxied()) {
+      this.captureLunaResume(this.videoEl, this.currentChannel);
+    } else if (this.userPaused) {
+      const { position, paused } = this.captureResumePoint(this.videoEl, this.currentChannel);
+      if (paused) this.lunaResume = { channel: this.currentChannel, position, paused: true };
+    }
+    this.stallWatchdog.stop();
+    this.tracks.suspend();
+    this.pipeline.destroy();
+    this.recreateVideoEl();
   }
 
   private captureResumePoint(el: HTMLVideoElement, channel: Channel): LunaResume & {
@@ -1062,7 +1091,11 @@ export class Player {
     this.loadStream(url, channel.extras, { headers: channelHttpHeaders(channel) });
     this.showOSD();
     if (!this.livePreviewMode) show(this.container);
-    this.stallWatchdog.start(isWebOS(), StorageService.getLiveReconnectAttempts());
+    const reconnectLimit = StorageService.getLiveReconnectAttempts();
+    this.stallWatchdog.start(
+      isWebOS(),
+      reconnectLimit === CONFIG.PLAYER.LIVE_RECONNECT_UNLIMITED ? Infinity : reconnectLimit,
+    );
   }
 
   isVod(): boolean { return this.vod !== null; }
@@ -1738,6 +1771,12 @@ export class Player {
 
   private onError(reason?: 'unsupported'): void {
     if (!this.playbackActive || this.wasPlayingBeforeHide || this.liveFailure) return;
+    if (this.hidden && !this.vod) {
+      // A paused live/catch-up stream kept alive while hidden errored; tear it
+      // down now and re-tune once visible, preserving progress and pause state.
+      this.suspendCurrentChannel();
+      return;
+    }
     if (this.errorAdvanceTimer !== null) return;
     if (this.escalateStartup()) return;
     if (this.reopenProxy()) return;
@@ -1805,13 +1844,14 @@ export class Player {
       this.livePlaybackStatus = 'buffering';
       this.onPlaybackStateChanged();
       this.osd.updateMessage(t('player.reconnecting'), true);
+      const delayMs = this.liveReconnectDelayMs();
       this.errorAdvanceTimer = setTimeout(() => {
         this.errorAdvanceTimer = null;
         this.errorRetryPending = false;
         if (this.stallWatchdog.recoverFromError() && isWebOS()) {
           this.stallWatchdog.resume();
         }
-      }, 2000);
+      }, delayMs);
       return;
     }
     this.failLive('playback_error');

@@ -34,6 +34,7 @@ describe('StorageService', () => {
       expect(StorageService.getLiveReconnectAttempts()).toBe(attempts);
     }
     expect(() => StorageService.setLiveReconnectAttempts(6)).toThrow(RangeError);
+    expect(() => StorageService.setLiveReconnectAttempts(-2)).toThrow(RangeError);
     expect(() => StorageService.setLiveReconnectAttempts(NaN)).toThrow(RangeError);
     StorageService.set('live_reconnect_attempts', '5');
     expect(StorageService.getLiveReconnectAttempts())

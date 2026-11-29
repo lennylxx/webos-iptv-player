@@ -104,6 +104,7 @@ a new term after review, add a row here.
 | First-trailer notice (prompt title) | Watch on YouTube? | 在 YouTube 中观看？ |
 | First-trailer notice confirm button | Open YouTube | 打开 YouTube |
 | Trailer launch failure (toast) | Couldn't open YouTube. | 无法打开 YouTube。 |
+| Live reconnect unlimited option | Unlimited | 无限制 |
 
 ## Rejected wordings
 

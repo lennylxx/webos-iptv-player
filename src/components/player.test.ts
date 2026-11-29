@@ -1792,7 +1792,7 @@ describe('Player live playback', () => {
     expect(second).not.toBe(video);
 
     second.dispatchEvent(new Event('error'));
-    vi.advanceTimersByTime(2000);
+    vi.advanceTimersByTime(4000);
     expect(container.querySelector('video')).not.toBe(second);
     expect(playlistMock.getByIndex).not.toHaveBeenCalled();
   });
@@ -1819,14 +1819,18 @@ describe('Player live playback', () => {
     const first = container.querySelector('video')!;
     first.dispatchEvent(new Event('error'));
     first.dispatchEvent(new Event('error'));
-    vi.advanceTimersByTime(2000);
+    vi.advanceTimersByTime(3999);
+    expect(container.querySelector('video')).toBe(first);
+    vi.advanceTimersByTime(1);
     const second = container.querySelector('video')!;
     expect(second).not.toBe(first);
     first.dispatchEvent(new Event('error'));
-    vi.advanceTimersByTime(2000);
+    vi.advanceTimersByTime(8000);
     expect(container.querySelector('video')).toBe(second);
     second.dispatchEvent(new Event('error'));
-    vi.advanceTimersByTime(2000);
+    vi.advanceTimersByTime(7999);
+    expect(container.querySelector('video')).toBe(second);
+    vi.advanceTimersByTime(1);
     const third = container.querySelector('video')!;
     expect(third).not.toBe(second);
     expect(healthMock.recordPlaybackFailure).not.toHaveBeenCalled();
@@ -1840,6 +1844,314 @@ describe('Player live playback', () => {
       .toHaveBeenCalledWith(CHANNEL, 'playback_error');
     await flush();
     expect(onHealthChanged).toHaveBeenCalledOnce();
+  });
+
+  it('reconnects a played live channel on MEDIA_ERR_SRC_NOT_SUPPORTED (code 4)', async () => {
+    playlistMock.channels = [{}, {}];
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+    video = document.createElement('video');
+    container.appendChild(video);
+    player.init(video);
+    player.play(0);
+    await flush();
+
+    // Channel produces a frame, then server kicks it (e.g. HTTP 403/458 -> code 4).
+    video.dispatchEvent(new Event('playing'));
+    Object.defineProperty(video, 'error', { configurable: true, value: { code: 4, message: '' } });
+    video.dispatchEvent(new Event('error'));
+    expect(healthMock.recordPlaybackFailure).not.toHaveBeenCalled();
+    expect(container.querySelector('#player-osd .osd-message')?.textContent)
+      .toBe(t('player.reconnecting'));
+
+    vi.advanceTimersByTime(2000);
+    const reloaded = container.querySelector('video')!;
+    expect(reloaded).not.toBe(video);
+    expect(healthMock.recordPlaybackFailure).not.toHaveBeenCalled();
+  });
+
+  it('keeps reconnecting with capped backoff when set to Unlimited and resets after recovery', async () => {
+    playlistMock.channels = [{}, {}];
+    vi.mocked(StorageService.getLiveReconnectAttempts)
+      .mockReturnValueOnce(CONFIG.PLAYER.LIVE_RECONNECT_UNLIMITED);
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+    video = document.createElement('video');
+    container.appendChild(video);
+    player.init(video);
+    player.play(0);
+    await flush();
+
+    const expectedDelays = [2000, 4000, 8000, 15000, 15000];
+    let current = video;
+    for (const delay of expectedDelays) {
+      current.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(delay - 1);
+      expect(container.querySelector('video')).toBe(current);
+      vi.advanceTimersByTime(1);
+      const next = container.querySelector('video')!;
+      expect(next).not.toBe(current);
+      current = next;
+    }
+    expect(healthMock.recordPlaybackFailure).not.toHaveBeenCalled();
+
+    // A brief burst or long freeze does not reset backoff; continuous playback does.
+    Object.defineProperty(current, 'paused', { configurable: true, value: false });
+    Object.defineProperty(current, 'currentTime', { configurable: true, value: 1 });
+    current.dispatchEvent(new Event('playing'));
+    current.dispatchEvent(new Event('timeupdate'));
+    vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_STABLE_MS);
+    Object.defineProperty(current, 'currentTime', { configurable: true, value: 2 });
+    current.dispatchEvent(new Event('timeupdate'));
+    current.dispatchEvent(new Event('error'));
+    vi.advanceTimersByTime(14999);
+    expect(container.querySelector('video')).toBe(current);
+    vi.advanceTimersByTime(1);
+    current = container.querySelector('video')!;
+
+    // Continuous forward playback across LIVE_RECONNECT_STABLE_MS resets backoff to 2s.
+    Object.defineProperty(current, 'paused', { configurable: true, value: false });
+    Object.defineProperty(current, 'currentTime', { configurable: true, value: 1 });
+    current.dispatchEvent(new Event('playing'));
+    current.dispatchEvent(new Event('timeupdate'));
+    for (let s = 2; s <= 11; s++) {
+      vi.advanceTimersByTime(1000);
+      Object.defineProperty(current, 'currentTime', { configurable: true, value: s });
+      current.dispatchEvent(new Event('timeupdate'));
+    }
+    current.dispatchEvent(new Event('error'));
+    vi.advanceTimersByTime(1999);
+    expect(container.querySelector('video')).toBe(current);
+    vi.advanceTimersByTime(1);
+    expect(container.querySelector('video')).not.toBe(current);
+    expect(healthMock.recordPlaybackFailure).not.toHaveBeenCalled();
+  });
+
+  it('stops a pending Unlimited reconnect on suspend and re-tunes on resume', async () => {
+    playlistMock.channels = [{}, {}];
+    vi.mocked(StorageService.getLiveReconnectAttempts)
+      .mockReturnValueOnce(CONFIG.PLAYER.LIVE_RECONNECT_UNLIMITED);
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+    video = document.createElement('video');
+    container.appendChild(video);
+    player.init(video);
+    player.play(0);
+    await flush();
+
+    // Error arrives while element is paused (as on a 403/458 kick reload), then app hides.
+    video.dispatchEvent(new Event('error'));
+    player.suspend();
+    const suspendedEl = container.querySelector('video')!;
+    expect(suspendedEl).not.toBe(video);
+
+    // No background reloads fire while suspended.
+    vi.advanceTimersByTime(30000);
+    expect(container.querySelector('video')).toBe(suspendedEl);
+    expect(suspendedEl.getAttribute('src')).toBeNull();
+
+    // Returning to the foreground re-tunes the channel.
+    player.resume();
+    await flush();
+    expect(container.querySelector('video')?.src).toContain(CHANNEL.url);
+  });
+
+  it('stops an in-flight Unlimited reconnect reload on suspend and re-tunes on resume', async () => {
+    playlistMock.channels = [{}, {}];
+    vi.mocked(StorageService.getLiveReconnectAttempts)
+      .mockReturnValueOnce(CONFIG.PLAYER.LIVE_RECONNECT_UNLIMITED);
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+    video = document.createElement('video');
+    container.appendChild(video);
+    player.init(video);
+    player.play(0);
+    await flush();
+
+    // Error -> backoff timer fires -> new element is loading (paused=true, no timer pending).
+    video.dispatchEvent(new Event('error'));
+    vi.advanceTimersByTime(2000);
+    const reloadingEl = container.querySelector('video')!;
+    expect(reloadingEl).not.toBe(video);
+
+    // App hides while the reload is in flight: must tear down and ignore further errors.
+    player.suspend();
+    const suspendedEl = container.querySelector('video')!;
+    expect(suspendedEl).not.toBe(reloadingEl);
+
+    suspendedEl.dispatchEvent(new Event('error'));
+    vi.advanceTimersByTime(30000);
+    expect(container.querySelector('video')).toBe(suspendedEl);
+    expect(suspendedEl.getAttribute('src')).toBeNull();
+
+    // Returning to the foreground re-tunes the channel.
+    player.resume();
+    await flush();
+    expect(container.querySelector('video')?.src).toContain(CHANNEL.url);
+  });
+
+  it('re-tunes a paused live channel on resume if it errored while hidden', async () => {
+    playlistMock.channels = [{}, {}];
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+    video = document.createElement('video');
+    container.appendChild(video);
+    player.init(video);
+    player.play(0);
+    await flush();
+
+    // User pauses a playing live channel, then hides the app.
+    video.dispatchEvent(new Event('playing'));
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    player.handleAction('pause');
+    Object.defineProperty(video, 'paused', { configurable: true, value: true });
+    player.suspend();
+
+    // Stream errors while hidden: must tear down without retrying in background.
+    video.dispatchEvent(new Event('error'));
+    const tornDown = container.querySelector('video')!;
+    expect(tornDown).not.toBe(video);
+    expect(tornDown.getAttribute('src')).toBeNull();
+    vi.advanceTimersByTime(30000);
+    expect(container.querySelector('video')).toBe(tornDown);
+
+    // Returning to the foreground re-tunes and preserves the user's pause once playing.
+    player.resume();
+    await flush();
+    const resumed = container.querySelector('video')!;
+    expect(resumed.src).toContain(CHANNEL.url);
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+    resumed.dispatchEvent(new Event('playing'));
+    await flush();
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+  });
+
+  it('preserves catch-up position and pause state if a paused catch-up errors while hidden', async () => {
+    const catchupChannel = {
+      ...CHANNEL,
+      catchup: 'default',
+      catchupSource: 'http://host/catchup?start=${start}&end=${end}',
+    };
+    playlistMock.channels = [catchupChannel];
+    playlistMock.getByIndex.mockReturnValue(catchupChannel);
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+    video = document.createElement('video');
+    container.appendChild(video);
+    player.init(video);
+    player.play(0, { title: 'Show', start: 1000, end: 4600, description: '', icon: '', resumeSecs: 30 });
+    await flush();
+
+    // Advance to 420s, pause, and hide the app.
+    video.dispatchEvent(new Event('playing'));
+    Object.defineProperty(video, 'duration', { configurable: true, value: 3600 });
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 420 });
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    player.handleAction('pause');
+    Object.defineProperty(video, 'paused', { configurable: true, value: true });
+    player.suspend();
+
+    // Idle paused connection drops while hidden: torn down immediately with no background retry.
+    video.dispatchEvent(new Event('error'));
+    const tornDown = container.querySelector('video')!;
+    expect(tornDown).not.toBe(video);
+    expect(tornDown.getAttribute('src')).toBeNull();
+    vi.advanceTimersByTime(30000);
+    expect(container.querySelector('video')).toBe(tornDown);
+
+    // Resuming re-tunes, seeks back to 420s (not 30s), and re-pauses once playing.
+    player.resume();
+    await flush();
+    const resumed = container.querySelector('video')!;
+    Object.defineProperty(resumed, 'duration', { configurable: true, value: 3600 });
+    resumed.dispatchEvent(new Event('loadedmetadata'));
+    expect(resumed.currentTime).toBe(420);
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+    resumed.dispatchEvent(new Event('playing'));
+    await flush();
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+  });
+
+  it('still surfaces a VOD error when a paused VOD errors while hidden', async () => {
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+    video = document.createElement('video');
+    container.appendChild(video);
+    player.init(video);
+    const vodBack = vi.fn();
+    player.playVod({
+      kind: 'vod',
+      accountId: 'acc1',
+      itemId: 'm1',
+      title: 'Movie 1',
+      poster: '',
+      url: 'http://host/movie.mp4',
+      subtitles: [],
+      resumeSecs: 0,
+      onBack: vodBack,
+    });
+    await flush();
+
+    video.dispatchEvent(new Event('playing'));
+    Object.defineProperty(video, 'paused', { configurable: true, value: true });
+    player.suspend();
+    video.dispatchEvent(new Event('error'));
+    expect(vodBack).toHaveBeenCalledOnce();
+  });
+
+  it('retries repeated code 4 kicks indefinitely under Unlimited with backoff and resets after 10s', async () => {
+    playlistMock.channels = [{}, {}];
+    vi.mocked(StorageService.getLiveReconnectAttempts)
+      .mockReturnValueOnce(CONFIG.PLAYER.LIVE_RECONNECT_UNLIMITED);
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+    video = document.createElement('video');
+    container.appendChild(video);
+    player.init(video);
+    player.play(0);
+    await flush();
+
+    // Channel plays first, then gets repeatedly kicked with code 4 (HTTP 403/458).
+    video.dispatchEvent(new Event('playing'));
+    const expectedDelays = [2000, 4000, 8000, 15000, 15000];
+    let current = video;
+    for (const delay of expectedDelays) {
+      Object.defineProperty(current, 'error', { configurable: true, value: { code: 4, message: '' } });
+      current.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(delay - 1);
+      expect(container.querySelector('video')).toBe(current);
+      vi.advanceTimersByTime(1);
+      const next = container.querySelector('video')!;
+      expect(next).not.toBe(current);
+      current = next;
+    }
+    expect(healthMock.recordPlaybackFailure).not.toHaveBeenCalled();
+
+    // After 10s of continuous playback, a subsequent code 4 kick starts back at 2s.
+    Object.defineProperty(current, 'paused', { configurable: true, value: false });
+    Object.defineProperty(current, 'currentTime', { configurable: true, value: 1 });
+    current.dispatchEvent(new Event('playing'));
+    current.dispatchEvent(new Event('timeupdate'));
+    for (let s = 2; s <= 11; s++) {
+      vi.advanceTimersByTime(1000);
+      Object.defineProperty(current, 'currentTime', { configurable: true, value: s });
+      current.dispatchEvent(new Event('timeupdate'));
+    }
+    Object.defineProperty(current, 'error', { configurable: true, value: { code: 4, message: '' } });
+    current.dispatchEvent(new Event('error'));
+    vi.advanceTimersByTime(1999);
+    expect(container.querySelector('video')).toBe(current);
+    vi.advanceTimersByTime(1);
+    expect(container.querySelector('video')).not.toBe(current);
+    expect(healthMock.recordPlaybackFailure).not.toHaveBeenCalled();
   });
 
   it('cancels a pending reconnect if the original live stream resumes', async () => {

@@ -190,4 +190,93 @@ describe('StallWatchdog', () => {
     expect(reload.mock.calls.length).toBeGreaterThan(reloadsAtEscalation);
     expect(escalated).toBe(1);
   });
+
+  it('keeps reloading without escalating when maxReloads is Infinity', () => {
+    const wd = new StallWatchdog({
+      probe: () => frozen(0),
+      onReload, onEscalate, ...OPTS,
+    });
+    wd.start(false, Infinity);
+    for (let i = 1; i <= 8; i++) {
+      expect(wd.hasReloadBudget()).toBe(true);
+      expect(wd.currentReloadCount()).toBe(i - 1);
+      expect(wd.recoverFromError()).toBe(true);
+      expect(wd.currentReloadCount()).toBe(i);
+    }
+    expect(onReload).toHaveBeenCalledTimes(8);
+    expect(onEscalate).not.toHaveBeenCalled();
+
+    expect(wd.observeProgress(1)).toBe(true);
+    expect(wd.currentReloadCount()).toBe(0);
+  });
+
+  it('requires continuous forward progress before resetting reloadCount when stableMs is set', () => {
+    const wd = new StallWatchdog({
+      probe: () => frozen(0),
+      onReload, onEscalate, ...OPTS,
+      stableMs: 10000,
+    });
+    wd.start(false, Infinity);
+    expect(wd.recoverFromError()).toBe(true);
+    expect(wd.currentReloadCount()).toBe(1);
+
+    // A 9s gap (e.g. pause or freeze) restarts the stability window instead of counting as progress.
+    expect(wd.observeProgress(1)).toBe(true);
+    vi.advanceTimersByTime(9000);
+    expect(wd.observeProgress(2)).toBe(true);
+    expect(wd.currentReloadCount()).toBe(1);
+
+    // Continuous 1s steps for 9s still hold reloadCount; the 10th second resets it.
+    let t = 2;
+    for (let i = 0; i < 9; i++) {
+      vi.advanceTimersByTime(1000);
+      expect(wd.observeProgress(++t)).toBe(true);
+      expect(wd.currentReloadCount()).toBe(1);
+    }
+    vi.advanceTimersByTime(1000);
+    expect(wd.observeProgress(++t)).toBe(true);
+    expect(wd.currentReloadCount()).toBe(0);
+  });
+
+  it('keeps the stability window across buffered watchdog ticks between timeupdates', () => {
+    let time = 0;
+    let ready = 4;
+    const wd = new StallWatchdog({
+      probe: () => playing(time, ready),
+      onReload, onEscalate,
+      pollMs: 2000,
+      freezeTicks: 5,
+      maxReloads: Infinity,
+      stableMs: 10000,
+    });
+    wd.start(true, Infinity);
+    expect(wd.recoverFromError()).toBe(true);
+    expect(wd.currentReloadCount()).toBe(1);
+    wd.resume();
+
+    // timeupdate advances time right before each 2s poll tick so tick() sees
+    // currentTime === lastTime with readyState=4; the 10s window must still complete.
+    for (let i = 1; i <= 6; i++) {
+      time = i * 2;
+      expect(wd.observeProgress(time)).toBe(true);
+      vi.advanceTimersByTime(2000);
+    }
+    expect(wd.currentReloadCount()).toBe(0);
+
+    // An unbuffered freeze tick (readyState < 3) clears the stability window.
+    expect(wd.recoverFromError()).toBe(true);
+    expect(wd.currentReloadCount()).toBe(1);
+    wd.resume();
+    time = 100;
+    expect(wd.observeProgress(time)).toBe(true);
+    ready = 1;
+    vi.advanceTimersByTime(2000);
+    ready = 4;
+    for (let i = 1; i <= 4; i++) {
+      time += 2;
+      expect(wd.observeProgress(time)).toBe(true);
+      vi.advanceTimersByTime(2000);
+    }
+    expect(wd.currentReloadCount()).toBe(1);
+  });
 });
