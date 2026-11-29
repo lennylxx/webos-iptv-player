@@ -1,9 +1,22 @@
-import { test, expect, routeLiveManifest, enterTab, NOW, startClock, runTimers, type Page, type RingAuditApi } from './helpers';
+import { test, expect, routeLiveManifest, NOW, startClock, runTimers, type Page, type RingAuditApi } from './helpers';
 import { E2E_ENV } from '../playwright.config';
 import { seedXtream } from './fixtures/xtream';
 import { channelPlaylist, guide } from './fixtures/live';
-import { KEYS, SURFACE_IDS, hover, type Gap } from './navigation-helpers';
+import { KEYS, SURFACE_IDS, type Gap } from './navigation-helpers';
 import type { SurfaceId } from '../src/navigation/scope-ids';
+import {
+  type Need, type Surface, HALF_HOUR, GUIDE_START, CATCHUP_PROGRAMMES, GUIDE_CHANNELS,
+  REMOTE_KEYS, channelKey, channelUrl, pressRemote,
+} from './fuzz/shared';
+import { tabbarFuzzSurfaces } from './fuzz/tabbar';
+import { liveFuzzSurfaces } from './fuzz/live';
+import { guideFuzzSurfaces } from './fuzz/guide';
+import { catalogFuzzSurfaces } from './fuzz/catalog';
+import { searchFuzzSurfaces } from './fuzz/search';
+import { playerFuzzSurfaces } from './fuzz/player';
+import { settingsFuzzSurfaces } from './fuzz/settings';
+import { parentalFuzzSurfaces } from './fuzz/parental';
+import { reminderFuzzSurfaces } from './fuzz/reminders';
 
 // A seeded random walk of D-pad keys, pointer moves and clicks, and wheel
 // steps across every section, checking the focus invariants after each step.
@@ -16,30 +29,11 @@ import type { SurfaceId } from '../src/navigation/scope-ids';
 //                             takes its setup from the first FOCUS_FUZZ_SURFACE
 //                             family and FOCUS_FUZZ_SEED
 //
-// Each surface family (SURFACES) keeps the walk on one screen: it adds the
-// data that screen needs, re-enters it with a scripted step whenever the walk
-// leaves (Back first from where the tab bar is gone), mostly turns Back into
-// arrows, never clicks the tab bar, and never activates what its `avoid`
-// lists. A prompt the walk dismisses simply opens again.
-//
-//   detail             Movie and Series details, resumed so every round action
-//                      shows; odd seeds use long names at 150%
-//   catalog-grid       a Movies or Series category grid and its sidebar, opened
-//                      from All Categories, or Movies' Continue Watching or
-//                      managed Watchlist; odd seeds use long names at 150%
-//   search             typed queries, results, and the recent-searches dropdown
-//   settings           every category; only SETTINGS_SAFE controls activate
-//   parental           the parental-control manager behind a created PIN
-//   parental-accounts  the manager's account menu
-//   parental-pin       the PIN prompt; it types wrong digits, never the PIN
-//   reminders          the reminder manager, from Settings or the guide
-//   reminder-prompt    due reminders; a reload brings dismissed ones back
-//   confirm            a confirmation prompt, never confirmed
-//   catchup            the guide's resume prompt for a part-watched programme
-//   live-categories    the Xtream live-category picker
-//   subtitle-search    the VOD player's online-subtitle results
-//   subtitle-offset    the VOD player's subtitle sync adjuster
-//   channel-editor     the Live list's edit mode, with the color keys
+// Each surface family (defined by scope under e2e/fuzz/) keeps the walk on
+// one screen: it adds the data that screen needs, re-enters it with a scripted
+// step whenever the walk leaves (Back first from where the tab bar is gone),
+// mostly turns Back into arrows, never clicks the tab bar, and never activates
+// what its `avoid` lists. A prompt the walk dismisses simply opens again.
 //
 // A failure prints the seed and the step log; its JSON steps replay verbatim.
 // Timing makes it too noisy for CI, so only `npm run test:fuzz` runs the
@@ -61,56 +55,10 @@ const KNOWN_FAILING: Record<string, string> = {};
 // Surfaces no family enters: a `todo` a family should cover, or covered
 // `elsewhere`.
 const FUZZ_GAPS: Partial<Record<SurfaceId, Gap>> = {
-  'tabbar.accounts': { todo: 'only the plain walk opens it, at random' },
   'tabbar:tabs': { elsewhere: 'e2e/tab-bar.spec.ts walks it' },
-  'live.channels:browse': { todo: 'the plain walk starts on it, but asserts no scope' },
-  'live.channels:rename': { todo: 'the channel-editor family renames only at random' },
-  'live.channels:new-group': { todo: 'the channel-editor family opens it only at random' },
-  'live.channels:favorites': { todo: 'no family picks favorites' },
-  'guide.grid:schedule': { todo: 'only the plain walk and the reminders family pass through it' },
-  'guide.grid:timeline': { todo: 'no family sets the timeline layout' },
-  'movies.catalog:browse': { todo: 'the detail family only passes through it' },
-  'series.catalog:browse': { todo: 'the detail family only passes through it' },
-  'series.catalog:manage': { todo: 'no family manages a collection' },
-  'guide.groups': { todo: 'only the plain walk opens it, at random' },
-  'view.player': { todo: 'the walks leave the player after a few steps' },
-  'view.search': { todo: 'the search family enters at the box and reaches the results only by keys' },
-  'search.history': { todo: 'the search family enters at the box and drops it down only at random' },
-  'player.menu:main': { todo: 'the subtitle families only pass through the menu' },
-  'player.menu:audio': { todo: 'the subtitle families only pass through the menu' },
-  'player.menu:subtitles': { todo: 'the subtitle families only pass through the menu' },
-  'player.menu:translate': { todo: 'the subtitle families only pass through the menu' },
-  'player.menu:speed': { todo: 'the subtitle families only pass through the menu' },
-  'player.menu:aspect': { todo: 'the subtitle families only pass through the menu' },
-  'player.menu:quality': { todo: 'the subtitle families only pass through the menu' },
-  'live.channels:group-picker': { todo: 'the channel-editor family opens it only at random' },
-  'live.channels:guide-picker': { todo: 'the channel-editor family opens it only at random' },
-  'live.channels:guide-offset': { todo: 'the channel-editor family opens it only at random' },
-  'movies.catalog:menu': { todo: 'no family opens a catalog menu' },
-  'series.catalog:menu': { todo: 'no family opens a catalog menu' },
-  'view.settings:menu': { todo: 'the settings family opens dropdowns only at random' },
-  'player.sidebar': { todo: 'only the plain walk opens it, at random' },
-  'prompt.search': { todo: "no family for Search's resume prompt" },
-  'prompt.parental': { todo: 'the parental family avoids what asks it' },
-  'prompt.parental-review': { todo: 'no family opens the suggestion review' },
-  'prompt.live_categories.accounts': { todo: 'the live-categories family only opens it at random' },
-  'prompt.theme_editor': { todo: 'no family for the theme editor' },
-  'prompt.theme_editor_view:view': { todo: 'no family for the theme editor' },
-  'prompt.theme_editor_view:menu': { todo: 'no family for the theme editor' },
-  'prompt.theme_color_picker': { todo: 'no family for the theme editor' },
-  'prompt.movies.collection': { todo: 'no family for the prompt' },
-  'prompt.movies.trailer': { todo: 'no family for the prompt' },
-  'prompt.series.collection': { todo: 'no family for the prompt' },
-  'prompt.series.trailer': { todo: 'no family for the prompt' },
 };
 
-type SurfaceName = 'detail' | 'catalog-grid' | 'search' | 'settings' | 'parental' | 'parental-accounts' | 'parental-pin' | 'reminders'
-  | 'reminder-prompt' | 'confirm' | 'catchup' | 'live-categories' | 'subtitle-search'
-  | 'subtitle-offset' | 'channel-editor';
-
-// Data a surface needs on top of the shared Xtream setup.
-type Need = 'resume' | 'watchlist' | 'catchup' | 'reminders' | 'due-reminders' | 'second-account'
-  | 'live-categories' | 'search-history';
+type SurfaceName = string;
 
 type Step =
   | { kind: 'key'; key: string }
@@ -119,29 +67,6 @@ type Step =
   | { kind: 'move' | 'click'; x: number; y: number; target: string }
   | { kind: 'wheel'; x: number; y: number; dy: number; target: string }
   | { kind: 'enter'; surface: SurfaceName; variant?: string };
-
-interface Surface {
-  // Any visible match means the walk is on the surface.
-  shows: string;
-  // Where `enter` can start: wherever this shows.
-  from: string;
-  // Lives in the full-screen player, which the walk otherwise leaves soon.
-  player?: boolean;
-  needs: Need[];
-  enter: (page: Page, variant: string | undefined) => Promise<void>;
-  variants?: string[];
-  // The scope that owns the keys once `enter` shows the surface, by variant
-  // where that differs.
-  scope: SurfaceId | Record<string, SurfaceId>;
-  // Never clicked or activated with OK on this surface.
-  avoid: string[];
-  // Remote keys the walk adds there (REMOTE_KEYS).
-  keys?: string[];
-  // What the walk puts in a focused text box: replaced, or typed on.
-  text?: { kind: 'fill' | 'type'; values: string[] };
-  // Odd seeds use long names at 150%.
-  pseudo?: boolean;
-}
 
 type SurfaceState = 'present' | 'closed' | 'away';
 
@@ -189,16 +114,6 @@ function pick<T>(rand: () => number, list: T[]): T {
   return list[Math.floor(rand() * list.length)];
 }
 
-const HALF_HOUR = 30 * 60 * 1000;
-// The guide's first programme, four before the one airing now.
-const GUIDE_START = NOW.getTime() - 4 * HALF_HOUR;
-// Part-watched aired programmes, the first one the catchup enter opens.
-const CATCHUP_PROGRAMMES = [2, 0, 1, 3];
-const GUIDE_CHANNELS = 12;
-
-// Color keys the remote has and a desktop keyboard lacks; dispatched by code.
-const REMOTE_KEYS: Record<string, number> = { Red: 403, Green: 404, Yellow: 405, Blue: 406 };
-
 // Settings saves nothing until Save, but some rows act at once: removing or
 // switching off a source, clearing data or the cache, resetting, refreshing,
 // running the channel health check, and the language (applied on Save, but
@@ -221,111 +136,16 @@ const SETTINGS_SAFE = [
   '#cancel-settings',
 ];
 
-const CONFIRM = '[data-confirm-action="confirm"]';
-const TAB_BAR = '.tab-bar-item[data-section="settings"]';
-const PARENTAL_AVOID = ['[data-parental-change-pin]', '#view-parental-controls .source-toggle', '[data-parental-back]'];
-
 const SURFACES: Record<SurfaceName, Surface> = {
-  'detail': {
-    scope: { movies: 'movies.catalog:detail', series: 'series.catalog:detail' },
-    shows: '#view-movies .detail-actions, #view-series .detail-actions',
-    from: TAB_BAR, needs: ['resume'], enter: enterDetail, variants: ['movies', 'series'], avoid: [], pseudo: true,
-  },
-  'catalog-grid': {
-    scope: {
-      movies: 'movies.catalog:grid', series: 'series.catalog:grid',
-      continue: 'movies.catalog:grid', watchlist: 'movies.catalog:manage',
-    },
-    shows: '#view-movies .catalog-sidebar, #view-series .catalog-sidebar',
-    from: TAB_BAR, needs: ['resume', 'watchlist'], enter: enterCatalogGrid,
-    variants: ['movies', 'series', 'continue', 'watchlist'],
-    // A title opens its detail, which leaves the grid; Clear and Remove
-    // empty the rows the walk came for.
-    avoid: ['.catalog-grid .catalog-tile', '[data-collection-action="clear"]', '[data-collection-action="remove"]'],
-    pseudo: true,
-  },
-  'search': {
-    // The search box lives in the tab bar.
-    scope: 'tabbar:search',
-    shows: '.tab-bar-search.expanded',
-    from: TAB_BAR, needs: ['search-history'], enter: enterSearch,
-    // Clearing the recent searches would leave nothing to drop down.
-    avoid: ['[data-history-clear]'],
-    // An emptied box drops the recent searches down.
-    text: { kind: 'fill', values: ['ch', 'Ch 1', 'show', 'Show 2', 'movie', 'Movie 1-', 'series', 'zz', '', '', ''] },
-  },
-  'settings': {
-    scope: 'view.settings:pane',
-    shows: '#view-settings',
-    from: TAB_BAR, needs: [], enter: enterSettings,
-    variants: ['general', 'sources', 'guide', 'appearance', 'playback', 'subtitles', 'advanced', 'data'],
-    avoid: [],
-  },
-  'parental': {
-    scope: 'view.parental-controls',
-    shows: '#view-parental-controls',
-    from: TAB_BAR, needs: ['second-account'], enter: enterParental,
-    // Changing the PIN or switching the controls off ends the family.
-    avoid: PARENTAL_AVOID,
-    keys: ['Red', 'Green', 'Blue'],
-  },
-  'parental-accounts': {
-    scope: 'parental.account_menu',
-    shows: '#view-parental-controls .account-menu',
-    from: `#view-parental-controls, ${TAB_BAR}`, needs: ['second-account'], enter: enterParentalAccounts, avoid: PARENTAL_AVOID,
-  },
-  'parental-pin': {
-    scope: 'prompt.parental_pin',
-    shows: '.parental-pin-prompt:not(.hidden)',
-    from: TAB_BAR, needs: [], enter: enterParentalPin, avoid: [],
-    // Wrong digits only, so the prompt errs and locks out but never opens.
-    text: { kind: 'type', values: ['5', '7'] },
-  },
-  'reminders': {
-    scope: 'view.reminders',
-    shows: '#view-reminders',
-    from: TAB_BAR, needs: ['reminders'], enter: enterReminders, variants: ['settings', 'epg'], avoid: [CONFIRM],
-  },
-  'reminder-prompt': {
-    scope: 'prompt.reminder',
-    shows: '.reminder-prompt:not(.hidden)',
-    from: 'body', needs: ['due-reminders'], enter: enterReminderPrompt, avoid: [],
-  },
-  'confirm': {
-    scope: { settings: 'prompt.settings', reminders: 'prompt.reminder_manager' },
-    shows: '.confirmation-prompt:not(.hidden)',
-    from: TAB_BAR, needs: ['reminders'], enter: enterConfirm, variants: ['settings', 'reminders'], avoid: [CONFIRM],
-  },
-  'catchup': {
-    scope: 'prompt.epg',
-    shows: '.catchup-resume-prompt:not(.hidden)',
-    from: TAB_BAR, needs: ['catchup'], enter: enterCatchup,
-    // Start over clears the progress the prompt needs.
-    avoid: ['.catchup-resume-btn[data-action="start-over"]'],
-  },
-  'live-categories': {
-    scope: 'prompt.live_categories',
-    shows: '.live-category-picker',
-    from: TAB_BAR, needs: ['live-categories', 'second-account'], enter: enterLiveCategories, avoid: [],
-    keys: ['Red', 'Green', 'Yellow'],
-  },
-  'subtitle-search': {
-    scope: 'player.subtitle_search',
-    shows: '#subtitle-search .subs-overlay',
-    from: `#view-player, ${TAB_BAR}`, player: true, needs: [], enter: enterSubtitleSearch, avoid: [],
-    text: { kind: 'fill', values: ['Movie', 'one', ''] },
-  },
-  'subtitle-offset': {
-    scope: 'player.subtitle_offset',
-    shows: '#subtitle-offset:not(.hidden)',
-    from: `#view-player, ${TAB_BAR}`, player: true, needs: [], enter: enterSubtitleOffset, avoid: [],
-  },
-  'channel-editor': {
-    scope: 'live.channels:edit',
-    shows: '#view-channels .channel-view.editing',
-    from: TAB_BAR, needs: [], enter: enterChannelEditor, variants: ['live', 'settings'], avoid: [],
-    keys: ['Red', 'Green', 'Blue', 'Yellow'],
-  },
+  ...tabbarFuzzSurfaces,
+  ...liveFuzzSurfaces,
+  ...guideFuzzSurfaces,
+  ...catalogFuzzSurfaces,
+  ...searchFuzzSurfaces,
+  ...playerFuzzSurfaces,
+  ...settingsFuzzSurfaces,
+  ...parentalFuzzSurfaces,
+  ...reminderFuzzSurfaces,
 };
 
 function scopeOf(surface: Surface, variant: string | undefined): SurfaceId {
@@ -333,21 +153,6 @@ function scopeOf(surface: Surface, variant: string | undefined): SurfaceId {
   const scope = surface.scope[variant ?? ''];
   if (!scope) throw new Error(`no scope for the ${variant ?? 'missing'} variant`);
   return scope;
-}
-
-// Mirrors channelKey() in src/utils/channel.ts.
-function channelKey(url: string): string {
-  const stable = url.split('#')[0].split('?')[0];
-  let h = 0x811c9dc5;
-  for (let i = 0; i < stable.length; i++) {
-    h ^= stable.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(16).padStart(8, '0');
-}
-
-function channelUrl(i: number): string {
-  return `http://host/${i}.m3u8`;
 }
 
 async function seed(page: Page, needs: Need[], pseudo: boolean): Promise<void> {
@@ -586,14 +391,27 @@ async function probe(page: Page, input: string, pointer: { x: number; y: number 
       const hit = document.elementFromPoint(pt.x, pt.y);
       const f = hit && hit.closest('[data-focusable], [data-hover-target]');
       if (f) {
+        const tlSurface = f.matches('.epg-tl-surface');
+        const tlCellUnder = tlSurface && Array.from(f.querySelectorAll('.tl-cell:not(.is-empty)')).some((cell) => {
+          if (!api.visible(cell)) return false;
+          const r = cell.getBoundingClientRect();
+          return pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom;
+        });
+        const tlRing = tlCellUnder ? document.querySelector('#view-epg .epg-tl-focus.focused') : null;
+        const tlRingBox = tlRing ? tlRing.getBoundingClientRect() : null;
+        const tlRingLit = !!tlRingBox && tlRingBox.width > 0 && tlRingBox.height > 0
+          && pt.x >= tlRingBox.left - 4 && pt.x <= tlRingBox.right + 4
+          && pt.y >= tlRingBox.top - 4 && pt.y <= tlRingBox.bottom + 4;
         underPointer = {
           desc: api.describe(f),
-          lit: lit.some((el) => el.contains(f) || f.contains(el)),
+          lit: lit.some((el) => el.contains(f) || f.contains(el)) || tlRingLit,
           inModal: !!owner && modal && owner.contains(f),
           inTabBar: !!f.closest('.tab-bar'),
-          cssHover: !!f.closest('#epg-channels, #epg-dates, #view-epg .epg-filter-control'),
+          cssHover: !!f.closest('#epg-channels, #epg-dates, #view-epg .epg-filter-control') || (tlSurface && !tlCellUnder),
           behindMenu: !!document.querySelector('#view-epg .epg-group-button[aria-expanded="true"]')
-            || [...document.querySelectorAll('.catalog-sort .dropdown.open')].some((menu) => !menu.contains(f)),
+            || [...document.querySelectorAll('.dropdown.open .dropdown-menu, .channel-view > .group-picker')]
+              .filter((menu) => api.visible(menu))
+              .some((menu) => !menu.contains(f)),
           caret: document.activeElement instanceof HTMLInputElement && document.activeElement !== f
             && !!owner && owner.contains(document.activeElement),
         };
@@ -667,256 +485,6 @@ function warnings(step: Step, p: Probe): string[] {
 
 function signature(p: Probe): string {
   return JSON.stringify([p.shown, p.owner, p.activeTab, p.rings.map((r) => r.desc), p.inputFocused, p.modalText, p.toasts]);
-}
-
-// A press where it lands, as the pointer would: no actionability waits, so a
-// covered or moving target is still the walk's to hit.
-async function clickAt(page: Page, selector: string, timeout = 5000): Promise<boolean> {
-  const el = page.locator(selector).first();
-  if (!await el.waitFor({ state: 'visible', timeout }).then(() => true, () => false)) return false;
-  await el.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => undefined);
-  const box = await el.boundingBox();
-  if (!box) return false;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 2 });
-  await page.mouse.down();
-  await page.mouse.up();
-  return true;
-}
-
-// For controls that slide in: waits until they stand still and take the click.
-async function clickStill(page: Page, selector: string, timeout = 3000): Promise<boolean> {
-  return page.locator(selector).first().click({ timeout }).then(() => true, () => false);
-}
-
-async function waitShown(page: Page, selector: string, timeout = 5000): Promise<boolean> {
-  return page.locator(selector).first().waitFor({ state: 'visible', timeout }).then(() => true, () => false);
-}
-
-async function openTab(page: Page, section: Parameters<typeof enterTab>[1]): Promise<boolean> {
-  return enterTab(page, section).then(() => true, () => false);
-}
-
-async function openSettings(page: Page, category: string): Promise<boolean> {
-  return await openTab(page, 'settings') && clickAt(page, `[data-settings-target="${category}"]`);
-}
-
-async function enterDetail(page: Page, section: string | undefined): Promise<void> {
-  const view = section === 'series' ? 'series' : 'movies';
-  if (!await openTab(page, view)) return;
-  const tile = page.locator(`#view-${view} .catalog-tile[data-item-id]`).first();
-  if (!await tile.waitFor({ timeout: 5000 }).then(() => true, () => false)) return;
-  await hover(tile);
-  await page.keyboard.press('Enter');
-  // After a click on the shown section's tab, the first key only shows the ring.
-  if (!await waitShown(page, `#view-${view} .detail-actions`, 1500)) {
-    await page.keyboard.press('Enter');
-    await waitShown(page, `#view-${view} .detail-actions`);
-  }
-}
-
-// `continue` and `watchlist` go on to that sidebar row, and the Watchlist
-// grid on to managing it.
-async function enterCatalogGrid(page: Page, variant: string | undefined): Promise<void> {
-  const view = variant === 'series' ? 'series' : 'movies';
-  if (!await openTab(page, view)) return;
-  const entry = page.locator(`#view-${view} [data-all-categories]`);
-  if (!await entry.waitFor({ timeout: 5000 }).then(() => true, () => false)) return;
-  await hover(entry);
-  await page.keyboard.press('Enter');
-  // After a click on the shown section's tab, the first key only shows the ring.
-  if (!await waitShown(page, `#view-${view} .catalog-sidebar`, 1500)) {
-    await page.keyboard.press('Enter');
-    if (!await waitShown(page, `#view-${view} .catalog-sidebar`)) return;
-  }
-  if (variant !== 'continue' && variant !== 'watchlist') return;
-  // The sidebar alone would count as the surface; a variant that fell short
-  // of its collection would walk a category grid unnoticed.
-  const row = page.locator(`#view-movies [data-sidebar-key="side:${variant}"]`);
-  await expect(row, `the ${variant} sidebar row`).toBeVisible();
-  await hover(row);
-  await page.keyboard.press('Enter');
-  await expect(row, `the ${variant} grid`).toHaveClass(/active/);
-  if (variant !== 'watchlist') return;
-  const manage = page.locator('#view-movies [data-collection-action="manage"]');
-  await expect(manage, 'Manage').toBeVisible();
-  await hover(manage);
-  await page.keyboard.press('Enter');
-  await expect(page.locator('#view-movies .catalog-grid.catalog-managing'), 'managing').toHaveCount(1);
-}
-
-async function enterSearch(page: Page): Promise<void> {
-  if (await openTab(page, 'search')) await waitShown(page, '.tab-bar-search.expanded');
-}
-
-async function enterSettings(page: Page, category: string | undefined): Promise<void> {
-  await openSettings(page, category ?? 'general');
-}
-
-// Types the PIN, twice when the prompt creates it.
-async function passPin(page: Page): Promise<void> {
-  const input = page.locator('.parental-pin-prompt:not(.hidden) .parental-pin-input');
-  for (let i = 0; i < 2; i++) {
-    if (!await input.waitFor({ timeout: i ? 1000 : 5000 }).then(() => true, () => false)) return;
-    await input.fill('1234');
-    // The next stage clears the box; a passed PIN closes the prompt.
-    await expect.poll(() => input.evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value).join(''))).toBe('');
-  }
-}
-
-async function enterParental(page: Page): Promise<void> {
-  if (!await openSettings(page, 'general') || !await clickAt(page, '#manage-parental-controls')) return;
-  await passPin(page);
-  await waitShown(page, '#view-parental-controls');
-}
-
-async function enterParentalAccounts(page: Page): Promise<void> {
-  if (!await page.locator('#view-parental-controls').isVisible()) await enterParental(page);
-  // Only the rules tab shows the avatar.
-  const avatar = '#view-parental-controls .parental-account-slot .account-avatar';
-  if (!await page.locator(avatar).isVisible()) await clickAt(page, '[data-parental-tab="rules"]', 1000);
-  if (await clickAt(page, avatar)) await waitShown(page, '#view-parental-controls .account-menu');
-}
-
-async function enterParentalPin(page: Page): Promise<void> {
-  if (!await openSettings(page, 'general')) return;
-  // The first time creates the PIN, so the prompt from then on verifies it.
-  if (await page.locator('#manage-parental-controls.btn-primary').count()) {
-    await enterParental(page);
-    await page.keyboard.press('Escape');
-    if (!await waitShown(page, '#view-settings')) return;
-  }
-  if (await clickAt(page, '#manage-parental-controls')) await waitShown(page, '.parental-pin-prompt:not(.hidden)');
-}
-
-async function enterReminders(page: Page, from: string | undefined): Promise<void> {
-  const opened = from === 'epg'
-    ? await openTab(page, 'epg') && await clickAt(page, '.epg-reminder-entry')
-    : await openSettings(page, 'guide') && await clickAt(page, '#manage-reminders');
-  if (opened) await waitShown(page, '#view-reminders');
-}
-
-// The app scans for due reminders when it becomes visible; once the walk has
-// answered them all, a reload stores them again.
-async function enterReminderPrompt(page: Page): Promise<void> {
-  const prompt = '.reminder-prompt:not(.hidden)';
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  if (await waitShown(page, prompt, 1000)) return;
-  await page.reload();
-  await waitShown(page, '#view-channels [data-list-position="0"]', 10_000);
-  await waitShown(page, prompt);
-}
-
-async function enterConfirm(page: Page, from: string | undefined): Promise<void> {
-  if (from === 'reminders') {
-    await enterReminders(page, 'settings');
-    if (!await clickAt(page, '.reminder-manager-clear')) return;
-  } else if (!await openSettings(page, 'data') || !await clickAt(page, '#clear-recently-watched')) {
-    return;
-  }
-  await waitShown(page, '.confirmation-prompt:not(.hidden)');
-}
-
-// Opens the first part-watched programme on a channel with a guide, from
-// today or, just after midnight, the day before.
-async function enterCatchup(page: Page): Promise<void> {
-  if (!await openTab(page, 'epg') || !await waitShown(page, '#epg-channels [data-channel-idx]')) return;
-  const channel = await page.evaluate((count) => {
-    const guided = (el: Element | null) => !!el && Number(el.getAttribute('data-channel-idx')) < count;
-    if (guided(document.querySelector('#epg-channels .epg-channel-item.selected'))) return null;
-    const item = Array.from(document.querySelectorAll('#epg-channels [data-channel-idx]')).find(guided);
-    return item ? item.getAttribute('data-channel-idx') : null;
-  }, GUIDE_CHANNELS);
-  if (channel !== null) await clickAt(page, `#epg-channels [data-channel-idx="${channel}"]`);
-  const today = Number(await page.locator('#epg-dates .epg-date-item.today').getAttribute('data-day-index')
-    .catch(() => null));
-  const programme = `#epg-programmes .epg-programme-item[data-key="${GUIDE_START + CATCHUP_PROGRAMMES[0] * HALF_HOUR}"]`;
-  for (const day of [today, today - 1]) {
-    const date = `#epg-dates .epg-date-item[data-day-index="${day}"]`;
-    if (!await page.locator(`${date}.selected`).count()) await clickAt(page, date, 1000);
-    if (!await waitShown(page, programme, 1000)) continue;
-    if (await clickAt(page, programme)) await waitShown(page, '.catchup-resume-prompt:not(.hidden)');
-    return;
-  }
-}
-
-async function enterLiveCategories(page: Page): Promise<void> {
-  if (await openSettings(page, 'sources') && await clickAt(page, '.xtream-card .xtream-live-categories')) {
-    await waitShown(page, '.live-category-picker');
-  }
-}
-
-// Opens the VOD menu's Subtitles pane, playing a movie first unless one
-// plays. False when the player shows something else.
-async function openSubtitleMenu(page: Page): Promise<boolean> {
-  if (!await page.locator('#view-player').isVisible()) {
-    await enterDetail(page, 'movies');
-    // Played before its info loads, a movie has no sidecar subtitles to sync.
-    await waitShown(page, '#view-movies .detail-plot');
-    const play = page.locator('#view-movies [data-action="play"]').first();
-    if (!await play.waitFor({ timeout: 5000 }).then(() => true, () => false)) return false;
-    await hover(play);
-    await page.keyboard.press('Enter');
-    if (!await waitShown(page, '#player-osd .osd-channel-name')) return false;
-  }
-  await page.mouse.move(1700, 540);
-  await page.mouse.move(1900, 540);
-  if (!await waitShown(page, '#player-menu.visible')) return false;
-  if (!await page.locator('#player-menu [data-menu-action="__subs_open__"]').count()) {
-    await clickStill(page, '#player-menu [data-menu-action="__menu_back__"]');
-  }
-  if (!await clickStill(page, '#player-menu [data-menu-action="__subs_open__"]')) return false;
-  return waitShown(page, '#player-menu [data-menu-action="__subs_search__"]', 1000);
-}
-
-// From a live channel's player, Back to where a movie can start.
-async function openVodSubtitleMenu(page: Page): Promise<boolean> {
-  if (await openSubtitleMenu(page)) return true;
-  if (!await page.locator('#view-player').isVisible()) return false;
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
-  if (!await waitShown(page, '.tab-bar-item[data-section="movies"]')) return false;
-  return openSubtitleMenu(page);
-}
-
-async function enterSubtitleSearch(page: Page): Promise<void> {
-  if (!await openVodSubtitleMenu(page)) return;
-  if (await clickStill(page, '#player-menu [data-menu-action="__subs_search__"]')) {
-    await waitShown(page, '#subtitle-search .subs-overlay');
-  }
-}
-
-// Sync lists only once a shiftable subtitle is on: pick the sidecar, reopen.
-async function enterSubtitleOffset(page: Page): Promise<void> {
-  if (!await openVodSubtitleMenu(page)) return;
-  const offset = '#player-menu [data-menu-action="__subs_offset__"]';
-  if (!await page.locator(offset).count()) {
-    // Without its sidecar, back out, so the next enter plays the movie again.
-    if (!await clickStill(page, '#player-menu [data-menu-action="__subs_track__"][data-track-index="2000"]')) {
-      await page.keyboard.press('Escape');
-      await page.keyboard.press('Escape');
-      return;
-    }
-    await clickStill(page, '#player-menu [data-menu-action="__subs_open__"]');
-  }
-  if (await clickStill(page, offset)) await waitShown(page, '#subtitle-offset:not(.hidden)');
-}
-
-async function enterChannelEditor(page: Page, from: string | undefined): Promise<void> {
-  if (from === 'settings') {
-    if (!await openSettings(page, 'sources') || !await clickAt(page, '#edit-channel-list')) return;
-  } else {
-    if (!await openTab(page, 'live') || !await waitShown(page, '#view-channels [data-list-position="0"]')) return;
-    // Recently Watched can't be edited, and Favorites picks favorites instead.
-    await clickAt(page, '#view-channels .group-item[data-key="g:builtin:all"]', 1000);
-    await pressRemote(page, 'Yellow');
-  }
-  await waitShown(page, '#view-channels .channel-view.editing');
-}
-
-async function pressRemote(page: Page, key: string): Promise<void> {
-  await page.evaluate((code) => {
-    document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: code, bubbles: true }));
-  }, REMOTE_KEYS[key]);
 }
 
 function describeStep(s: Step): string {
@@ -1024,6 +592,7 @@ async function runWalk(page: Page, label: string,
   const pseudo = !!surface?.pseudo && (opts.seed ?? 0) % 2 === 1;
   const avoid = surface?.avoid ?? [];
   await seed(page, surface?.needs ?? [], pseudo);
+  await surface?.seed?.(page);
   // From NOW, as the guide is built, but running: the walk's key timing reads it.
   await startClock(page);
   await page.goto(pseudo ? '/?pseudo=1' : '/');

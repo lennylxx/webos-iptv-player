@@ -8,6 +8,7 @@ import {
   type LiveCategoryPickerOptions,
 } from './live-category-picker';
 import { Focus } from '../navigation/focus-scope';
+import { FocusRing } from '../navigation/focus-ring';
 
 const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
 vi.mock('./toast', () => ({ showToast: toastMock }));
@@ -249,10 +250,54 @@ describe('LiveCategoryPicker', () => {
     it('closes an open menu with Back instead of closing the picker', async () => {
       await open({ accounts: ACCOUNTS, onSwitch: vi.fn() });
       clickAvatar();
+      // Leaving by pointer conceals the picker's ring; closing by key restores it.
+      root().dispatchEvent(new CustomEvent('nav:unhover', { bubbles: true }));
       picker.handleAction('back');
+      Focus.flush();
       expect(root().querySelector('.account-menu')).toBeNull();
       expect(picker.visible).toBe(true);
       expect(options.onDone).not.toHaveBeenCalled();
+      expect(slot().querySelector('.account-avatar')?.classList.contains('focused')).toBe(true);
+
+      // Yellow closes the menu the same way.
+      clickAvatar();
+      root().dispatchEvent(new CustomEvent('nav:unhover', { bubbles: true }));
+      picker.handleAction('yellow');
+      Focus.flush();
+      expect(root().querySelector('.account-menu')).toBeNull();
+      expect(slot().querySelector('.account-avatar')?.classList.contains('focused')).toBe(true);
+    });
+
+    it('re-lights the avatar when a pointer click on it closes the menu while hovered', async () => {
+      await open({ accounts: ACCOUNTS, onSwitch: vi.fn() });
+      const avatar = slot().querySelector<HTMLElement>('.account-avatar')!;
+      FocusRing.hover(slot());
+      try {
+        clickAvatar();
+        root().dispatchEvent(new CustomEvent('nav:unhover', { bubbles: true }));
+        clickAvatar();
+        Focus.flush();
+        expect(root().querySelector('.account-menu')).toBeNull();
+        expect(avatar.classList.contains('focused')).toBe(true);
+      } finally {
+        FocusRing.unhover(slot());
+      }
+    });
+
+    // Regression: the pointer on the avatar lit it beside the open menu's row.
+    it('keeps the avatar dark under the pointer while its menu is open', async () => {
+      await open({ accounts: ACCOUNTS, onSwitch: vi.fn() });
+      Focus.install();
+      try {
+        clickAvatar();
+        expect(Focus.owner()?.id).toBe('prompt.live_categories.accounts');
+        slot().dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+        Focus.flush();
+        expect(slot().querySelector('.account-avatar')!.classList.contains('focused')).toBe(false);
+        expect(slot().querySelector('[data-key="acc:a1"]')!.classList.contains('focused')).toBe(true);
+      } finally {
+        Focus.uninstall();
+      }
     });
   });
 

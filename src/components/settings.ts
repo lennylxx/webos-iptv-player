@@ -726,7 +726,11 @@ export class Settings {
       const back = e.key === 'Escape' || e.keyCode === CONFIG.KEYS.BACK;
       const up = e.key === 'ArrowUp' || e.keyCode === CONFIG.KEYS.UP;
       const down = e.key === 'ArrowDown' || e.keyCode === CONFIG.KEYS.DOWN;
-      if (e.key !== 'Enter' && !up && !down && !back) return;
+      if (e.key !== 'Enter' && !up && !down && !back) {
+        const key = this.keyOf(input);
+        if (key) this.revealControl(key);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       this.notedKey = null;
@@ -757,6 +761,10 @@ export class Settings {
 
     this.container.addEventListener('input', (e: Event) => {
       const input = e.target as HTMLInputElement;
+      if (input.tagName === 'INPUT') {
+        const key = this.keyOf(input);
+        if (key) this.revealControl(key);
+      }
       if (input.id === 'ai-base-url') {
         this.guardAiSecrets(input.value);
         this.forgetStaleDetection();
@@ -1862,6 +1870,8 @@ export class Settings {
       });
     } else if (el.tagName === 'INPUT') {
       (el as HTMLInputElement).focus();
+      const key = this.keyOf(el);
+      if (key) this.revealControl(key);
     }
   }
 

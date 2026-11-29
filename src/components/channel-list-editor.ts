@@ -124,20 +124,32 @@ export class ChannelListEditor {
     this.container.addEventListener('nav:hover', (event: Event) => {
       const target = event.target;
       const active = document.activeElement;
-      if (!this.epgPickerFor || !this.epgKeyboardVisible
+      if (!this.epgPickerFor
           || !(target instanceof HTMLElement)
           || target.dataset.epgPosition === undefined
           || !(active instanceof HTMLInputElement)
           || !active.classList.contains('epg-mapping-search')) return;
-      this.updateEpgPointerHover(target);
-      event.stopImmediatePropagation();
+      if (this.epgKeyboardVisible) {
+        this.updateEpgPointerHover(target);
+        event.stopImmediatePropagation();
+      } else {
+        // Drop the search caret before SpatialNav rings the hovered option.
+        active.blur();
+      }
     }, true);
-    // An open text field keeps every key, so a hover outside it must not
-    // light another control while the field keeps its caret.
+    // An open text field or picker keeps every key, so a hover outside it
+    // must not light a control behind it.
     this.container.addEventListener('nav:hover', (event: Event) => {
-      if ((!this.renaming && !this.newGroupOpen) || !(event.target instanceof Node)) return;
-      const input = this.container.querySelector<HTMLElement>('.edit-text-input');
-      const region = input?.closest<HTMLElement>('.group-picker, [data-focusable]') ?? input;
+      if (!(event.target instanceof Node)) return;
+      let region: HTMLElement | null;
+      if (this.renaming || this.newGroupOpen) {
+        const input = this.container.querySelector<HTMLElement>('.edit-text-input');
+        region = input?.closest<HTMLElement>('.group-picker, [data-focusable]') ?? input;
+      } else if (this.groupPickerFor || this.epgPickerFor || this.epgOffsetFor) {
+        region = this.container.querySelector<HTMLElement>('.group-picker');
+      } else {
+        return;
+      }
       if (region?.contains(event.target)) return;
       event.stopImmediatePropagation();
     }, true);
@@ -389,6 +401,7 @@ export class ChannelListEditor {
       return true;
     }
     if (this.epgPickerFor) {
+      const key = this.epgPickerFor;
       this.epgPickerFor = null;
       this.epgPickerChannel = null;
       this.epgQuery = '';
@@ -398,16 +411,21 @@ export class ChannelListEditor {
       this.epgFocusPosition = -1;
       this.epgKeyboardVisible = false;
       this.epgVirtualizer.setScrollOffset(0);
+      this.refocus = this.refocusKeyFor({ kind: 'channel', key });
       this.options.render();
       return true;
     }
     if (this.epgOffsetFor) {
+      const key = this.epgOffsetFor;
       this.epgOffsetFor = null;
+      this.refocus = this.refocusKeyFor({ kind: 'channel', key });
       this.options.render();
       return true;
     }
     if (this.groupPickerFor) {
+      const key = this.groupPickerFor;
       this.groupPickerFor = null;
+      this.refocus = this.refocusKeyFor({ kind: 'channel', key });
       this.options.render();
       return true;
     }

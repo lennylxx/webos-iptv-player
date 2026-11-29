@@ -3,6 +3,8 @@ import { html, raw, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { SpatialNav, isFocusMove } from '../navigation/spatial-nav';
 import { Focus, Tier, type FocusScope } from '../navigation/focus-scope';
+import { isHovered } from '../navigation/focus-ring';
+import { InputMode } from '../navigation/input-mode';
 import { t } from '../i18n';
 import { createLogger } from '../utils/logger';
 import type { XtreamLiveCategory } from '../services/xtream-client';
@@ -137,7 +139,7 @@ export class LiveCategoryPicker {
   handleAction(action: Action): void {
     if (!this.visible || !this.nav) return;
     if (this.switcher?.menuOpen) {
-      if (action === 'yellow') this.switcher.closeMenu();
+      if (action === 'yellow') this.switcher.closeMenu('key');
       else this.switcher.handleAction(action);
       return;
     }
@@ -213,6 +215,12 @@ export class LiveCategoryPicker {
       when: () => !!this.switcher?.menuOpen,
       onAction: (action) => this.handleAction(action),
     });
+    // The open menu lights its own row, so its avatar stays dark under the
+    // pointer rather than show a second ring.
+    el.addEventListener('nav:hover', (event: Event) => {
+      if (this.switcher?.menuOpen && event.target instanceof Element
+          && event.target.hasAttribute('data-live-category-avatar')) event.stopImmediatePropagation();
+    }, true);
     this.nav = new SpatialNav(el, undefined, { scope });
     el.addEventListener('nav:hover', () => {
       this.footerReturnEntry = null;
@@ -362,7 +370,17 @@ export class LiveCategoryPicker {
       this.switcher = new AccountSwitcher(slot, {
         onSelect: id => this.switchAccount(id),
         onMenuOpen: () => { if (this.menuScope) Focus.push(this.menuScope); },
-        onMenuClose: () => { if (this.menuScope) Focus.pop(this.menuScope); },
+        onMenuClose: (reason, hit) => {
+          if (this.menuScope) Focus.pop(this.menuScope);
+          if (!this.visible || reason === 'host') return;
+          if (reason === 'choose' && this.state !== 'ready') return;
+          const avatar = reason === 'toggle' ? hit?.closest('.account-avatar') : null;
+          if (reason === 'key' || InputMode.current === 'keys') {
+            this.nav?.focus(slot, 'key');
+          } else if (avatar && isHovered(avatar)) {
+            this.nav?.focus(slot, 'pointer');
+          }
+        },
         onMenuHover: () => this.nav?.focus(slot, 'pointer'),
       });
       this.switcher.init();

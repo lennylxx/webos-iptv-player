@@ -1149,6 +1149,31 @@ describe('Settings.render', () => {
     expect(container.querySelector('.cache-usage-ring-used')
       ?.getAttribute('stroke-dasharray')).toBe('0.0 100');
   });
+
+  it('scrolls a partially clipped input into view when clicked', () => {
+    settings.render();
+    const main = container.querySelector<HTMLElement>('.settings-scroll')!;
+    const input = container.querySelector<HTMLInputElement>('#subdl-key')!;
+    Object.defineProperty(main, 'clientHeight', { configurable: true, value: 800 });
+    Object.defineProperty(main, 'scrollHeight', { configurable: true, value: 2000 });
+    main.scrollTop = 200;
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function stub(this: Element): DOMRect {
+      if (this === main) return new DOMRect(333, 136, 1527, 812);
+      if (this === input) return new DOMRect(360, 908, 1473, 54);
+      return new DOMRect(0, 0, 0, 0);
+    };
+    try {
+      input.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(main.scrollTop).toBeGreaterThan(200);
+      // Typing or pasting into a scrolled-away input reveals it again.
+      main.scrollTop = 200;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(main.scrollTop).toBeGreaterThan(200);
+    } finally {
+      Element.prototype.getBoundingClientRect = original;
+    }
+  });
 });
 
 describe('Settings theme picker', () => {

@@ -389,8 +389,12 @@ function installRingAudit(recordNone: boolean): void {
     // The bare full-screen player has nothing to focus.
     const barePlayer = shown.length === 1 && shown[0] === 'view-player';
     // A parked ring on screen with none lit means the owner never took it back,
-    // unless the owner was entered by the pointer and waits for a key.
-    const parked = rings.length === 0
+    // unless the owner was entered by the pointer and waits for a key, or is a
+    // modal with no focusable hovered (the pointer moved to its chrome, scrim,
+    // or outside it, so the modal hides its ring while rings behind stay parked).
+    const modalLeft = !keyboard && owner?.getAttribute('data-ring-owner') === 'modal'
+      && !owner.querySelector('[data-focusable]:hover, [data-hover-target]:hover');
+    const parked = rings.length === 0 && !modalLeft
       && Array.from(document.querySelectorAll('.focused-parked'))
         .some((el) => visible(el) && !el.closest('[data-ring-owner="deferred"]'));
     const kind = rings.length > 1 ? 'multiple'

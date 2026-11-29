@@ -894,6 +894,75 @@ describe('ChannelList edit mode', () => {
     expect(input.dataset.searchQuery).toBe('Guide B');
   });
 
+  // Regression: a hover on a footer hint behind the open guide picker lit
+  // it beside the picker's search box, which kept the caret.
+  it('keeps a hover behind the open guide picker from lighting the list', async () => {
+    enterEdit();
+    hover(channelItems()[1]);
+    list.handleAction('select');
+    hover(container.querySelector<HTMLElement>('[data-epg-action]')!);
+    list.handleAction('select');
+    await waitForEpgSearch();
+    expect(list.focusScope.surface).toBe('live.channels:guide-picker');
+    const focusedBefore = container.querySelector('.focused');
+
+    const hint = container.querySelector<HTMLElement>('.edit-hints [data-focusable]')!;
+    expect(hint.closest('.epg-mapping-picker')).toBeNull();
+    hover(hint);
+    Focus.flush();
+
+    expect(hint.classList.contains('focused')).toBe(false);
+    expect(container.querySelector('.focused')).toBe(focusedBefore);
+    expect(list.focusScope.surface).toBe('live.channels:guide-picker');
+  });
+
+  it('blurs the search input when hovering an EPG option so only one focus indicator shows', async () => {
+    enterEdit();
+    hover(channelItems()[1]);
+    list.handleAction('select');
+    hover(container.querySelector<HTMLElement>('[data-epg-action]')!);
+    list.handleAction('select');
+    await waitForEpgSearch();
+    const input = container.querySelector<HTMLInputElement>('.epg-mapping-search')!;
+    input.focus();
+    const option = container.querySelector<HTMLElement>('.epg-mapping-option')!;
+    hover(option);
+    Focus.flush();
+    expect(document.activeElement).not.toBe(input);
+    expect(option.classList.contains('focused')).toBe(true);
+  });
+
+  it('scrolls a grabbed channel back into view when Back closes the group picker', () => {
+    const savedRaw = data.raw;
+    try {
+      // Long enough list that scrollOffset 500 stays scrolled without refocus.
+      data.raw = Array.from({ length: 30 }, (_, i) => ({
+        id: `c${String(i)}`, name: `Ch ${String(i)}`, url: `http://host/${String(i)}`, group: 'News',
+        logo: '', tvgId: '', tvgName: '', index: i, extras: null, playlistIds: ['p1'],
+        catchup: '', catchupSource: '', catchupDays: 0,
+      }));
+      playlistMock.applyCustomization();
+      enterEdit();
+      hover(channelItems()[0]);
+      list.handleAction('select');
+      list.handleAction('red');
+      expect(container.querySelector('.group-picker')).not.toBeNull();
+      const main = container.querySelector<HTMLElement>('.channel-main')!;
+      Object.defineProperty(main, 'clientHeight', { configurable: true, value: 400 });
+      const virtualizer = (list as unknown as { channelVirtualizer: { scrollOffset: number; setScrollOffset(n: number): void } })
+        .channelVirtualizer;
+      virtualizer.setScrollOffset(500);
+      main.scrollTop = 500;
+      expect(list.handleBack()).toBe(true);
+      Focus.flush();
+      expect(virtualizer.scrollOffset).toBe(0);
+      expect(channelItems()[0].classList.contains('focused')).toBe(true);
+    } finally {
+      data.raw = savedRaw;
+      playlistMock.applyCustomization();
+    }
+  });
+
   it('logs the fallback for a failing worker once, not again while the retry is pending', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     // Only the faked clock (and vi.waitFor's 50 ms polls) can end the delay.
