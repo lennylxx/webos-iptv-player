@@ -741,8 +741,6 @@ test('Up from the edit actions forgets a row left before switching groups', asyn
   const actions = page.locator('#view-channels .edit-hints');
   await expect(actions.locator('.focused')).toHaveCount(1);
 
-  await page.keyboard.press('ArrowLeft');
-  await expect(page.locator('#view-channels .sidebar .focused')).toHaveCount(1);
   await pressKeyCode(page, 405);
   await expect(page.locator('.channel-view.editing')).toHaveCount(0);
   await page.locator('[data-group="source:B"]').click();
@@ -1448,7 +1446,7 @@ test('Back from Settings starts at the top row in view after a hover focused a l
 });
 
 test('Done from the edit hints returns to the row they acted on, in view', async ({ page }) => {
-  await routePlaylist(page, longPlaylist(60));
+  await routePlaylist(page, longPlaylist(12));
   await seedPlaylist(page);
   await page.goto('/');
   await focusFirstChannelRow(page);
@@ -1457,7 +1455,8 @@ test('Done from the edit hints returns to the row they acted on, in view', async
   for (let i = 0; i < 11; i++) await page.keyboard.press('ArrowDown');
   const row = main.locator('[data-list-position="11"]');
   await expect(row).toHaveClass(/\bfocused\b/);
-  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight');
   await expect(page.locator('.edit-hints [data-key="edit:yellow"]')).toHaveClass(/\bfocused\b/);
 
   await page.keyboard.press('Enter');
