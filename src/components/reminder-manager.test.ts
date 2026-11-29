@@ -199,6 +199,44 @@ describe('ReminderManager', () => {
     expect(toastMock).toHaveBeenCalledWith('All reminders cleared');
   });
 
+  it('keeps Left/Right on their own line between the header and the rows', () => {
+    state.reminders = [
+      reminder({ channelKey: 'ch1', startMs: 3000 }),
+      reminder({ channelKey: 'ch2', startMs: 4000 }),
+    ];
+    manager.open(2000);
+    const [first, second] = Array.from(container.querySelectorAll('.reminder-manager-remove'));
+    const tops = new Map<Element | null, number>([
+      [container.querySelector('.reminder-manager-back'), 0],
+      [container.querySelector('.reminder-manager-clear'), 0],
+      [first, 100],
+      [second, 150],
+    ]);
+    const lefts = new Map<Element | null, number>([
+      [container.querySelector('.reminder-manager-clear'), 200],
+      [first, 400],
+      [second, 400],
+    ]);
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const top = tops.get(this);
+      return top === undefined ? new DOMRect(0, 0, 0, 0) : new DOMRect(lefts.get(this) ?? 0, top, 100, 40);
+    });
+    try {
+      manager.handleAction('down');
+      manager.handleAction('left');
+      expect(ringed('.reminder-manager-remove')?.dataset.channelKey).toBe('ch2');
+      manager.handleAction('up');
+      manager.handleAction('up');
+      expect(ringed('.reminder-manager-clear')).not.toBeNull();
+      manager.handleAction('right');
+      expect(ringed('.reminder-manager-clear')).not.toBeNull();
+      manager.handleAction('down');
+      expect(ringed('.reminder-manager-remove')?.dataset.channelKey).toBe('ch1');
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
   it('returns through the Back control', () => {
     manager.open(2000);
     manager.handleAction('back');

@@ -522,7 +522,10 @@ export class ChannelListEditor {
       return this.container.querySelector<HTMLElement>('.epg-mapping-search');
     }
     if (this.groupPickerFor) {
-      return this.container.querySelector<HTMLElement>('.group-picker [data-focusable]');
+      // The new-group field is the picker's only control while it is open.
+      return this.container.querySelector<HTMLElement>(this.newGroupOpen
+        ? '.group-picker .edit-text-input'
+        : '.group-picker [data-focusable]');
     }
     return null;
   }
@@ -656,7 +659,7 @@ export class ChannelListEditor {
       <div class="group-picker" data-nav-container>
         <div class="group-picker-title">${t('channel.editMoveToGroup')}</div>
         ${this.newGroupOpen
-          ? html`<input class="edit-text-input" data-key="new-group" type="text"
+          ? html`<input class="edit-text-input" data-key="new-group" data-focusable type="text"
                         placeholder="${t('channel.editNewGroupName')}">`
           : html`
             <div class="group-picker-list">
@@ -1599,7 +1602,8 @@ export class ChannelListEditor {
   private renderEditHints(): Safe {
     const grabbed = !!this.grabbed;
     return html`
-      <div class="edit-hints">
+      <div class="edit-hints"
+           data-nav-container data-nav-leave-left="" data-nav-leave-right="" data-nav-leave-down="">
         ${okHint(grabbed ? t('channel.editDrop') : t('channel.editGrab'))}
         ${keyHint('green', t('channel.editHide'), 'edit:green', { 'data-edit-action': 'green' })}
         ${keyHint('blue', t('channel.editRename'), 'edit:blue', { 'data-edit-action': 'blue' })}
@@ -1629,7 +1633,8 @@ export class ChannelListEditor {
       ? t('channel.favoriteDeselectAll')
       : t('channel.favoriteSelectAll');
     return html`
-      <div class="edit-hints favorite-hints">
+      <div class="edit-hints favorite-hints"
+           data-nav-container data-nav-leave-left="" data-nav-leave-right="" data-nav-leave-down="">
         ${okHint(t('channel.favoriteSelect'))}
         ${keyHint('blue', selectAllLabel, 'favorite:blue', { 'data-favorite-action': 'blue' })}
         ${keyHint('red', t('channel.favoriteRemoveSelected', { count: selected }), 'favorite:red',
@@ -1641,7 +1646,8 @@ export class ChannelListEditor {
 
   private renderFavoriteManageHint(): Safe {
     return html`
-      <div class="edit-hints favorite-manage-hint">
+      <div class="edit-hints favorite-manage-hint"
+           data-nav-container data-nav-leave-left="" data-nav-leave-right="" data-nav-leave-down="">
         <button class="edit-hint edit-action" data-key="favorite:manage"
                 data-focusable data-favorite-manage>
           ${t('channel.favoriteManage')}

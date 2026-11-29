@@ -54,16 +54,19 @@ describe('AccountSwitcher', () => {
     expect(slot.querySelector('.account-menu-item.current .account-menu-name')?.textContent).toBe('Bravo');
   });
 
-  it('down/up move the highlighted row; select fires onSelect and closes', () => {
+  it('down/up move the highlighted row, stopping at the ends; select fires onSelect and closes', () => {
+    const focused = () => slot.querySelector('.account-menu-item.focused .account-menu-name')?.textContent;
     sw.setAccounts(A, 'a1'); // highlight starts on the current row (index 0)
     sw.openMenu();
-    sw.handleAction('down'); // -> a2
-    expect(slot.querySelector('.account-menu-item.focused .account-menu-name')?.textContent).toBe('Bravo');
-    // Test up wrap-around: from index 0 (a1) to last row (a3/Charlie)
-    sw.setAccounts(A, 'a1');
-    sw.openMenu();
-    sw.handleAction('up'); // wraps from index 0 to index 2
-    expect(slot.querySelector('.account-menu-item.focused .account-menu-name')?.textContent).toBe('Charlie');
+    sw.handleAction('down');
+    expect(focused()).toBe('Bravo');
+    sw.handleAction('up');
+    sw.handleAction('up');
+    expect(focused()).toBe('Alpha');
+    sw.handleAction('down');
+    sw.handleAction('down');
+    sw.handleAction('down');
+    expect(focused()).toBe('Charlie');
     // Test select fires onSelect and closes
     sw.handleAction('select');
     expect(onSelect).toHaveBeenCalledWith('a3');

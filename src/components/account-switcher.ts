@@ -88,11 +88,11 @@ export class AccountSwitcher {
     const n = this.accounts.length;
     switch (action) {
       case 'up':
-        this.menuIndex = (this.menuIndex - 1 + n) % n;
+        this.menuIndex = Math.max(0, this.menuIndex - 1);
         this.highlight('key');
         break;
       case 'down':
-        this.menuIndex = (this.menuIndex + 1) % n;
+        this.menuIndex = Math.min(n - 1, this.menuIndex + 1);
         this.highlight('key');
         break;
       case 'select':

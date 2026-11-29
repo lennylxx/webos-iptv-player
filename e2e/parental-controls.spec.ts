@@ -473,9 +473,9 @@ test('the account menu opened from the D-pad shows one ring and Back returns it 
 
   const view = page.locator('#view-parental-controls');
   const avatar = view.locator('.account-avatar');
-  await page.keyboard.press('ArrowDown');
+  // Up from the group column to the header tabs, then Right to the account avatar.
   for (let step = 0; step < 8 && !(await avatar.evaluate(el => el.classList.contains('focused'))); step++) {
-    await page.keyboard.press(step < 4 ? 'ArrowRight' : 'ArrowUp');
+    await page.keyboard.press(step < 4 ? 'ArrowUp' : 'ArrowRight');
   }
   await expect(avatar).toHaveClass(/\bfocused\b/);
 
@@ -862,6 +862,8 @@ for (const key of ['ArrowLeft', 'Enter'] as const) {
     await view.locator('[data-parental-group]').filter({ hasText: 'Cat A' }).click();
     await expect(view.locator('[data-parental-item]').first()).toContainText('Movie 0');
     await page.mouse.move(0, 0);
+    // First key unconceals the clicked group; second Right enters the items column.
+    await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowRight');
     for (let step = 0; step < 5; step++) await page.keyboard.press('ArrowDown');
     await expect(view.locator('[data-parental-item].focused')).toHaveAttribute('data-parental-item', '5');
@@ -922,6 +924,7 @@ test('a focused row scrolled away and back by the wheel still shows its ring', a
   await view.locator('[data-parental-group]').filter({ hasText: 'Cat A' }).click();
   await expect(view.locator('[data-parental-item]').first()).toContainText('Movie 0');
   await page.mouse.move(0, 0);
+  await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowRight');
   for (let step = 0; step < 5; step++) await page.keyboard.press('ArrowDown');
   const row = view.locator('[data-parental-item="5"]');
@@ -986,6 +989,7 @@ test('Down from a scrolled-away last item leaves the list as it would in view', 
   await page.mouse.move(0, 0);
   await expect(view.locator('[data-parental-item]').first()).toContainText('Movie 0');
   await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
   for (let step = 0; step < 39; step++) await page.keyboard.press('ArrowDown');
   await expect(last).toHaveClass(/\bfocused\b/);
   const focusedKey = () => page.evaluate(() =>
@@ -993,7 +997,7 @@ test('Down from a scrolled-away last item leaves the list as it would in view', 
 
   await page.keyboard.press('ArrowDown');
   const inView = await focusedKey();
-  expect(inView).not.toBe('vod:x1:40');
+  expect(inView).toBe('parental:back');
   await page.keyboard.press('ArrowUp');
   await expect(last).toHaveClass(/\bfocused\b/);
 

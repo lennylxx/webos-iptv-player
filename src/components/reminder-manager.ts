@@ -93,7 +93,8 @@ export class ReminderManager {
     morph(this.container, html`
       <div class="reminder-manager-view">
         <header class="reminder-manager-hero">
-          <div class="reminder-manager-actions">
+          <div class="reminder-manager-actions" data-nav-container
+               data-nav-leave-left="" data-nav-leave-right="">
             <button class="reminder-manager-back" data-focusable data-key="back"
                     data-reminder-action="back">
               <span class="reminder-manager-button-icon">${raw(BACK_ICON)}</span>
@@ -116,7 +117,8 @@ export class ReminderManager {
         </header>
         ${reminders.length
           ? html`
-            <div class="reminder-manager-list">
+            <div class="reminder-manager-list" data-nav-container
+                 data-nav-leave-left="" data-nav-leave-right="">
               ${groups.map(group => this.reminderGroup(group))}
             </div>`
           : html`

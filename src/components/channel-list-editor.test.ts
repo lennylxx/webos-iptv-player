@@ -1656,6 +1656,99 @@ describe('ChannelList edit mode', () => {
     expect(container.querySelector('.group-picker')).toBeNull();
   });
 
+  it('rings only the new-group field while it is open', () => {
+    enterEdit();
+    hover(channelItems()[0]);
+    list.handleAction('select');
+    list.handleAction('red');
+    hover(Array.from(container.querySelectorAll<HTMLElement>('.group-picker-option'))
+      .find(el => el.dataset.groupChoice === 'new')!);
+    list.handleAction('select');
+    Focus.flush();
+    const input = container.querySelector('.edit-text-input');
+    expect(Array.from(container.querySelectorAll('.focused'))).toEqual([input]);
+  });
+
+  describe('D-pad lines', () => {
+    const place = (el: Element, left: number, top: number, width: number, height: number): void => {
+      (el as HTMLElement).getBoundingClientRect = () => ({
+        x: left, y: top, left, top, right: left + width, bottom: top + height, width, height,
+        toJSON: () => ({}),
+      });
+    };
+    const focusedKey = (): string | undefined => {
+      Focus.flush();
+      return container.querySelector<HTMLElement>('.focused')?.dataset.key;
+    };
+    // jsdom has no layout: rows fill the list, and the footer covers its
+    // bottom from y 200, over the third row.
+    const layout = (): void => {
+      const main = container.querySelector<HTMLElement>('.channel-main')!;
+      place(main, 380, 0, 1400, 300);
+      Object.defineProperty(main, 'clientHeight', { configurable: true, value: 300 });
+      channelItems().forEach((item, i) => place(item, 400, i * 88, 1360, 84));
+      place(container.querySelector('.edit-hints')!, 380, 200, 1400, 100);
+      Array.from(container.querySelectorAll('.edit-hints [data-focusable]'))
+        .forEach((el, i) => place(el, 400 + i * 150, 230, 120, 40));
+    };
+
+    it('keeps Right on a channel row instead of jumping to the footer', () => {
+      enterEdit();
+      layout();
+      hover(channelItems()[1]);
+      list.handleAction('right');
+      expect(focusedKey()).toBe('ch:1');
+    });
+
+    it('keeps Right on Done instead of jumping up to a row', () => {
+      data.favorites = data.channels.map(channelKey);
+      list.render();
+      hover(container.querySelector<HTMLElement>('[data-group="builtin:favorites"]')!);
+      list.handleAction('select');
+      hover(container.querySelector<HTMLElement>('[data-favorite-manage]')!);
+      list.handleAction('select');
+      layout();
+      hover(container.querySelector<HTMLElement>('[data-favorite-action="yellow"]')!);
+      list.handleAction('right');
+      expect(focusedKey()).toBe('favorite:yellow');
+    });
+
+    it('scrolls a row the footer covers into view', () => {
+      enterEdit();
+      layout();
+      hover(channelItems()[1]);
+      list.handleAction('down');
+      expect(focusedKey()).toBe('ch:2');
+      const virtualizer = (list as unknown as { channelVirtualizer: { scrollOffset: number } })
+        .channelVirtualizer;
+      expect(virtualizer.scrollOffset).toBe(3 * 88 - 200);
+    });
+
+    it('scrolls a remembered row the footer covers when Right enters from a group', () => {
+      enterEdit();
+      layout();
+      hover(channelItems()[2]);
+      const group = container.querySelector<HTMLElement>('.group-item[data-group="builtin:all"]')!;
+      place(group, 0, 0, 300, 60);
+      hover(group);
+      list.handleAction('right');
+      expect(focusedKey()).toBe('ch:2');
+      const virtualizer = (list as unknown as { channelVirtualizer: { scrollOffset: number } })
+        .channelVirtualizer;
+      expect(virtualizer.scrollOffset).toBe(3 * 88 - 200);
+    });
+
+    it('accounts for the footer when render ensures a focused row is visible', () => {
+      enterEdit();
+      layout();
+      hover(channelItems()[2]);
+      list.render(true);
+      const virtualizer = (list as unknown as { channelVirtualizer: { scrollOffset: number } })
+        .channelVirtualizer;
+      expect(virtualizer.scrollOffset).toBe(3 * 88 - 200);
+    });
+  });
+
   it('keeps new-group input open when its name already exists', () => {
     enterEdit();
     hover(channelItems()[0]);

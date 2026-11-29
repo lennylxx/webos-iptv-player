@@ -1373,12 +1373,14 @@ export class ParentalControls {
       { id: 'options', label: t('parental.tabOptions') },
     ];
     const inItems = this.focusArea === 'item' && !!currentGroup;
+    const account = this.tab === 'rules' && !!this.currentAccount();
     morph(this.container, html`
       <div class="parental-view">
         <header class="parental-header">
           <div class="parental-heading">
             <h2>${t('settings.parentalControls')}</h2>
-            <div class="playlist-tabs parental-tabs" data-nav-container>
+            <div class="playlist-tabs parental-tabs" data-nav-container data-nav-leave-left=""
+                 data-nav-leave-right="${account ? '.parental-account-slot' : ''}">
               ${tabs.map(tab => html`
                 <div class="playlist-tab ${tab.id === this.tab ? 'active' : ''}"
                      data-focusable data-key="parental-tab:${tab.id}"
@@ -1389,7 +1391,8 @@ export class ParentalControls {
           ${this.renderAccount()}
         </header>
         ${this.tab === 'rules' ? this.renderRules(currentGroup) : this.renderOptions()}
-        <div class="edit-hints parental-hints">
+        <div class="edit-hints parental-hints" data-nav-container
+             data-nav-leave-left="" data-nav-leave-right="" data-nav-leave-down="">
           ${this.tab === 'rules' ? html`
             ${okHint(t('parental.toggleLock'))}
             ${keyHint('red', inItems ? t('parental.lockAllIn', { name: currentGroup.name }) : t('parental.lockAll'),
@@ -1415,7 +1418,8 @@ export class ParentalControls {
   private renderAccount(): Safe {
     const current = this.tab === 'rules' ? this.currentAccount() : undefined;
     return html`
-      <div class="parental-account ${current ? '' : 'hidden'}" data-nav-container>
+      <div class="parental-account ${current ? '' : 'hidden'}" data-nav-container
+           data-nav-leave-left=".parental-tabs .playlist-tab.active" data-nav-leave-right="">
         <span class="parental-account-name">${current?.name ?? ''}</span>
         <div class="parental-account-slot" data-key="parental-account-slot" data-morph-preserve
              data-focusable data-parental-avatar></div>
@@ -1467,7 +1471,7 @@ export class ParentalControls {
     return html`
       <div class="parental-toolbar">
         ${this.xtreamAccounts().length ? html`
-          <div class="parental-kinds" data-nav-container>${
+          <div class="parental-kinds" data-nav-container data-nav-leave-left="" data-nav-leave-right="">${
             toggleGroup('parental-kind', kinds.map(kind => ({ value: kind.id, label: kind.label })), this.kind)
           }</div>` : ''}
         ${this.groups.length ? html`
@@ -1634,7 +1638,8 @@ export class ParentalControls {
   private column(title: string, note: Safe, rows: Safe[], kind: string): Safe {
     return html`
       <section class="parental-column parental-column-${kind}" data-nav-container
-               data-nav-enter="last-focused">
+               data-nav-enter="last-focused" data-nav-leave-left="" data-nav-leave-right=""
+               data-nav-leave-down="${kind === 'item' ? "[data-key='parental:back']" : "[data-key='parental:red']"}">
         <header class="parental-column-head"><h3>${title}</h3>${note}</header>
         <div class="parental-list" data-parental-list="${kind}">${rows}</div>
       </section>`;

@@ -382,7 +382,7 @@ export class ChannelList {
     let wantedPosition = `ch:${String(wantedIndex)}` === wantedKey
       ? positionOfGlobal(filteredChannels, wantedIndex) : -1;
     if (!showingRecent && ensureFocus && wantedPosition >= 0) {
-      this.channelVirtualizer.ensureVisible(wantedPosition, viewportHeight);
+      this.channelVirtualizer.ensureVisible(wantedPosition, this.channelViewportHeight(previousMain));
     } else if (!showingRecent && ensureFocus && !wantedKey && !this.detachedKey()
         && this.playingIndex >= 0) {
       wantedPosition = positionOfGlobal(filteredChannels, this.playingIndex);
@@ -448,7 +448,8 @@ export class ChannelList {
             </div>
           </div>
         </div>
-        <div class="channel-main" data-nav-container data-nav-enter="last-focused">
+        <div class="channel-main" data-nav-container data-nav-enter="last-focused"
+             data-nav-leave-right="">
           <div class="channel-list-scroll ${showingRecent ? 'recent-list' : ''}">
             ${showingRecent
               ? (this.recentItems.length
@@ -837,7 +838,13 @@ export class ChannelList {
     }
 
     if (action === 'right' && focused.dataset.group !== undefined) {
-      return this.nav.focusContainerEntry('.channel-main');
+      if (!this.nav.focusContainerEntry('.channel-main')) return false;
+      // The remembered row may sit under the footer that covers the list.
+      const position = this.nav.focused?.dataset.listPosition;
+      if (position !== undefined && this.currentGroup !== 'builtin:recently-watched') {
+        this.focusRow('channel', parseInt(position, 10));
+      }
+      return true;
     }
 
     if (action !== 'up' || !this.hasPlaylistTabs()) return false;
@@ -1019,7 +1026,9 @@ export class ChannelList {
     if (scroller) this.scrollGuard.flush(scroller);
     let row = this.container.querySelector<HTMLElement>(selector);
     if (!row || this.rowVisibility(row, list) !== 'full') {
-      virtualizer.ensureVisible(position, scroller?.clientHeight || CHANNEL_VIEWPORT_FALLBACK);
+      virtualizer.ensureVisible(position, list === 'group'
+        ? scroller?.clientHeight || CHANNEL_VIEWPORT_FALLBACK
+        : this.channelViewportHeight(scroller));
       // render() reads the group offset back from the DOM.
       if (scroller) this.scrollGuard.syncOffset(scroller, 'vertical', virtualizer.scrollOffset);
       this.render(false);
@@ -1349,6 +1358,18 @@ export class ChannelList {
     return { top: rect.top, bottom };
   }
 
+  // The channel list's height the footer leaves uncovered, in the
+  // virtualizer's terms (the list's top padding sits above its rows).
+  private channelViewportHeight(main: HTMLElement | null): number {
+    const height = main?.clientHeight;
+    if (!main || !height) return CHANNEL_VIEWPORT_FALLBACK;
+    const view = this.listViewport(main, 'channel');
+    const covered = Math.max(0, main.getBoundingClientRect().bottom - view.bottom);
+    if (!covered) return height;
+    const paddingTop = parseFloat(getComputedStyle(main).paddingTop) || 0;
+    return Math.max(CHANNEL_ROW_STRIDE, height - covered - paddingTop);
+  }
+
   // A channel row that couldn't step further sits at a list end; the
   // geometric fallback would leave the list for the group sidebar.
   // Up from the footer returns to the row Down left, else the lowest row it
@@ -1451,12 +1472,13 @@ export class ChannelList {
     if (next < 0 || next >= count) return false;
     const selector = `[data-list-position="${String(next)}"]`;
     const renderedTarget = this.container.querySelector<HTMLElement>(selector);
-    if (renderedTarget && this.scrollFrame === null) {
+    if (renderedTarget && this.scrollFrame === null
+        && this.rowVisibility(renderedTarget, 'channel') === 'full') {
       this.nav.focus(renderedTarget);
       return true;
     }
     const main = this.container.querySelector<HTMLElement>('.channel-main');
-    this.channelVirtualizer.ensureVisible(next, main?.clientHeight || CHANNEL_VIEWPORT_FALLBACK);
+    this.channelVirtualizer.ensureVisible(next, this.channelViewportHeight(main));
     this.render(false);
     const target = this.container.querySelector<HTMLElement>(selector);
     if (target) this.nav.focus(target);

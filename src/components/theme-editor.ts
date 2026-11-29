@@ -226,11 +226,20 @@ export class ThemeEditor {
         if (open) closeDropdown(this.nav, open);
         else this.leave();
         return;
+      case 'left':
+        if (open) {
+          closeDropdown(this.nav, open);
+          return;
+        }
+        this.nav.move(action);
+        return;
       case 'up':
       case 'down':
-      case 'left':
       case 'right':
+        // An open menu keeps the keys: Up/Down stop at its ends, Right stays.
+        this.nav.setRestrict(open?.querySelector<HTMLElement>('.dropdown-menu') ?? null);
         this.nav.move(action);
+        this.nav.setRestrict(null);
         return;
       case 'select':
         if (this.nav.focused) this.activate(this.nav.focused);

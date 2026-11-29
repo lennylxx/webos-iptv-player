@@ -108,9 +108,9 @@ and `tsc` strictness are real gates.
 
 `.github/workflows/build.yml` runs a `check` job (`typecheck:all` —
 app, `tests`, `service`, **and** `benchmarks`; `npm run lint` and the
-compat gate; `vitest run`) in parallel with Playwright E2E split across
-five `e2e` jobs, three shards plus two for the slow `@sweep` navigation
-sweeps; once both pass, `package` runs the esbuild bundle,
+compat gate; `vitest run`) in parallel with sharded Playwright `e2e`
+jobs (main shards plus separate shards for the slow `@sweep` navigation
+sweeps); once both pass, `package` runs the esbuild bundle,
 `service:smoke:matrix`, and packages the IPK. Pushes/PRs to `main`
 build; tagged `v*` pushes publish a GitHub release with the `.ipk`.
 

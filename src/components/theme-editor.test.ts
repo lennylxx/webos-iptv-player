@@ -77,4 +77,42 @@ describe('ThemeEditor focus scope', () => {
     expect(Focus.owner()?.surface).toBe('prompt.theme_editor_view:menu');
     editor.hide();
   });
+
+  it('keeps Up/Right in an open menu and closes it on Left', () => {
+    const editor = new ThemeEditor();
+    editor.open({ theme: null, base: 'midnight', defaultName: 'Theme 1', onSave: () => true, onClose: () => {} });
+    const options = Array.from(document.querySelectorAll<HTMLElement>('#te-font .dropdown-option'));
+    const trigger = document.querySelector<HTMLElement>('#te-font [data-dropdown-trigger]')!;
+    type Box = [number, number, number, number];
+    const boxes = new Map<Element, Box>([
+      [document.querySelector('#te-base [data-dropdown-trigger]')!, [100, 0, 100, 30]],
+      [trigger, [100, 50, 100, 30]],
+      [document.querySelector('#te-mode [data-value="dark"]')!, [0, 100, 90, 30]],
+      [document.querySelector('#te-mode [data-value="light"]')!, [210, 100, 90, 30]],
+      ...options.map((o, i): [Element, Box] => [o, [100, 100 + i * 40, 100, 30]]),
+    ]);
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const [x, y, w, h] = boxes.get(this) ?? [0, 0, 0, 0];
+      return new DOMRect(x, y, w, h);
+    });
+    const focused = () => {
+      Focus.flush();
+      return document.querySelector<HTMLElement>('.theme-editor-host .focused');
+    };
+    try {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const menu = document.querySelector<HTMLElement>('#te-font')!;
+      for (let i = 0; i < options.length; i++) editor.handleAction('up');
+      expect(focused()).toBe(options[0]);
+      editor.handleAction('right');
+      expect(focused()).toBe(options[0]);
+      expect(menu.classList.contains('open')).toBe(true);
+      editor.handleAction('left');
+      expect(menu.classList.contains('open')).toBe(false);
+      expect(focused()).toBe(trigger);
+    } finally {
+      rects.mockRestore();
+      editor.hide();
+    }
+  });
 });
