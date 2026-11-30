@@ -1622,13 +1622,19 @@ export class Player {
   // CH+/CH- (and the OSD skip buttons) step through a series as they step
   // through channels. The episode left keeps its point; the series' place
   // follows to the one started, which resumes from its own point.
-  skipEpisode(step: 1 | -1): void {
+  skipEpisode(step: 1 | -1): boolean {
     const v = this.vod;
-    if (!v || v.kind !== 'episode' || this.upNextTimer) return;
+    if (!v || v.kind !== 'episode') return false;
+    // Counting down to the next episode: forward starts it now.
+    if (this.upNextTimer) {
+      if (step < 0) return false;
+      this.playNextItem();
+      return true;
+    }
     const after = v.episodeQueue ?? [];
     const before = v.previousEpisodes ?? [];
     const target = step > 0 ? after[0] : before[before.length - 1];
-    if (!target) return;
+    if (!target) return false;
     const current = queueItem(v);
     const saved = StorageService.getResume(target.accountId, 'episode', target.itemId);
     const next: VodPlayback = {
@@ -1655,6 +1661,7 @@ export class Player {
     this.vod = next;
     this.showOSD();
     this.skipTimer = setTimeout(() => this.startSkippedEpisode(), CONFIG.PLAYER.EPISODE_SKIP_SETTLE_MS);
+    return true;
   }
 
   private startSkippedEpisode(): void {

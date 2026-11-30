@@ -366,72 +366,134 @@ videooutput route, success or failure, carries `backend: "videooutput"`.
 
 The phone page (`bundled-service/src/phone-page/`, which
 `scripts/build-phone-page.mjs` builds into one HTML file for the service)
-has three tabs: **Remote**, **Search**, and **Setup**. It opens
-on the tab used last (a cookie), and on Setup the first time, since the TV's
-QR code sits in its setup settings. A sideways swipe moves to the next
-or previous tab, unless it starts within 24px of the screen's side,
-where Safari's back and forward swipes begin, on a key that presses on
-touch-down, on a form field, or in a sideways scroller. Search keeps each AI
-request and what came of it as a conversation for the page's life, the
-last 20 of them; a request sent while one is answered waits its turn,
-since the TV cancels an earlier request for a newer one. A question about
-what plays now, how long it runs, or what comes next is answered by the TV
-from its own guide; the AI only recognizes the question, and nothing about
-what plays goes to it. A request can also step to the next or the earlier
-channel, go back to the channel on before the latest switch, or change the
-volume; one the AI recognizes but no action does, such as turning the TV
-off, gets a plain "can't be done from the phone yet". A channel tunes when
-the request names it, give or take spacing, a country tag, or a picture
-quality, or when it is the one channel found; channels found only loosely
-are listed to pick from.
+turns a phone into a remote for the TV.
+
+### Tabs
+
+- **Remote**, **Search**, and **Setup**.
+- The page opens on the tab used last (a cookie), and on Setup the first
+  time, since the TV's QR code sits in its setup settings.
+- A sideways swipe moves to the next or previous tab, except when it
+  starts:
+  - within 24px of the screen's side, where Safari's back and forward
+    swipes begin;
+  - on a key that presses on touch-down;
+  - on a form field;
+  - in a sideways scroller.
+
+### Search and AI requests
+
+- **Without AI**, the empty Search tab says what AI requests need, above
+  its channels:
+  - with no AI server in the setup state, a link that opens the Setup
+    tab's AI group;
+  - with one, a note to turn on "Use AI features" on the TV.
+- **With AI**, it offers a few example requests (one tap asks) above the
+  channels, and the conversation adds on below them.
+- **Conversation.** Each request and what came of it stays for the page's
+  life, the last 20 of them. A request sent while one is answered waits
+  its turn, since the TV cancels an earlier request for a newer one.
+
+What a request can do:
+
+| Request | What the TV does |
+| --- | --- |
+| Play a channel, program, movie, or series | Tunes or opens it (see "Channel matching" below). |
+| Switch by number ("channel 5") | Tunes the channel at that place in the list. |
+| What's on now, how long is left, what's next | Answers from its own guide; the AI only recognizes the question, and nothing about what plays goes to it. |
+| Remind me of a program | Sets a reminder for the next airing found, with Undo. |
+| Search | Lists channels, programs, movies, and series. |
+| Next or previous channel | Steps as the remote's channel keys do. |
+| Go back | Tunes the channel on before the latest switch. |
+| Volume up or down, mute, unmute | Changes the TV's sound. |
+| Audio track, subtitles | Switches them on what plays, with Undo. |
+| Pause, resume | Controls what plays. |
+| Open the guide or Settings | Opens that section. |
+| Next or previous episode | Steps through the series playing; during the next episode's countdown, starts it at once. |
+| Add a channel to favorites, or remove it | The one it names or numbers, else the channel playing (live or catch-up), with Undo. Channels found only loosely are listed to tune, with the "can't be done" note. |
+| Record | Says the TV can't record, and lists programs to set a reminder for (see below). |
+| Anything else, such as turning the TV off | Says plainly that it can't be done from the phone yet. |
+
+Channel matching:
+
+- A channel tunes when the request names it, give or take spacing, a
+  country tag, or a picture quality, or when it is the one channel found.
+- Channels found only loosely are listed to pick from.
+
+A recording request lists, each a reminder away:
+
+- the programs it names;
+- else the ones next, or at the time it names, on the channel it names or
+  numbers;
+- else those on the channel playing.
+
+### Relay
 
 ```
 phone ──POST /companion/command──▶ service ──serviceEvents: companion-request──▶ app
 phone ◀──────── reply ──────────── service ◀──POST /companion/requests/:id───── app
 ```
 
-- **Commands.** The phone posts one command per press: a remote key
-  (`key`, the same `Action` the TV remote sends, through
-  `KeyHandler.press`), `play-pause`, `section`, `audio-track`,
-  `subtitle-track`, `play-channel` (by key; a row offered for a list place
-  carries its `index`, which wins while that stream is still there),
-  `program` (a future program toggles its
-  reminder, one on air tunes in), `unremind` (removes a reminder, never tunes
-  in), `open-title` (a movie plays, a series opens; only a title that phone
-  was shown, in the same account, and still unguarded), `search`, `ask` (the
-  AI), and `volume`. While a prompt, a dropdown, or list editing owns the
-  TV's keys, commands that would change the view are refused, and the phone
-  says so; remote keys still go through. The service checks only
-  the shape (`companion/bridge.ts`); the app decides everything. A command
-  waits 20 seconds for the TV's reply (60 for `ask`), and at most 16 wait
-  at once.
-- **State.** After any change the phone could show (a key, a view, playback,
-  tracks), the app publishes a snapshot to `PUT /companion/state`, and the
-  phone long-polls it. It holds what plays and its program, the audio and
-  subtitle tracks, recent and favorite channels, and whether Movies, Series,
-  and AI requests are available. While a phone is in use, the app also
-  refreshes it every minute so the program titles stay current, and sends
-  only a snapshot that changed. An open page says hello every few minutes
-  to stay in use. Where AI requests are not available, the empty Search
-  tab says what they need, above its channels: with no AI server in the
-  setup state, a link that opens the Setup tab's AI group; with one, a
-  note to turn on "Use AI features" on the TV. Where they are, it offers a few
-  example requests, one tap to ask, above the channels; the conversation
-  adds on below them.
-- **Volume.** The service changes the volume and mute itself through
-  `com.webos.audio` on its anonymous palmbus handle, without waking the app.
-  If the TV refuses that handle, the press goes to the app, which calls the
+- The phone posts one command per press:
+
+  | Command | What it does |
+  | --- | --- |
+  | `key` | A remote key: the same `Action` the TV remote sends, through `KeyHandler.press`. |
+  | `play-pause` | Pauses or resumes what plays. |
+  | `section` | Opens Live, Guide, Movies, or Series. |
+  | `audio-track`, `subtitle-track` | Switches a track. |
+  | `play-channel` | Tunes a channel by key; a row offered for a list place carries its `index`, which wins while that stream is still there. |
+  | `program` | A future program toggles its reminder; one on air tunes in. |
+  | `unremind` | Removes a reminder; never tunes in. |
+  | `favorite` | Adds a channel to favorites or removes it. |
+  | `open-title` | A movie plays, a series opens; only a title that phone was shown, in the same account, and still unguarded. |
+  | `search` | A plain search. |
+  | `ask` | An AI request. |
+  | `volume` | Volume and mute. |
+
+- While a prompt, a dropdown, or list editing owns the TV's keys, commands
+  that would change the view or a favorite are refused, and the phone says
+  so; remote keys still go through.
+- The service checks only the shape (`companion/bridge.ts`); the app
+  decides everything.
+- A command waits 20 seconds for the TV's reply (60 for `ask`), and at
+  most 16 wait at once.
+
+### State
+
+- After any change the phone could show (a key, a view, playback, tracks),
+  the app publishes a snapshot to `PUT /companion/state`, and the phone
+  long-polls it.
+- The snapshot holds what plays and its program, the audio and subtitle
+  tracks, recent and favorite channels, and whether Movies, Series, and AI
+  requests are available.
+- While a phone is in use, the app also refreshes it every minute so the
+  program titles stay current, and sends only a snapshot that changed.
+- An open page says hello every few minutes to stay in use.
+
+### Volume
+
+- The service changes the volume and mute itself through `com.webos.audio`
+  on its anonymous palmbus handle, without waking the app.
+- If the TV refuses that handle, the press goes to the app, which calls the
   same methods as itself.
-- **Privacy.** Nothing a phone sees includes a stream URL, a login, or a
-  channel, program, or title that parental controls guard; a guarded channel
-  that plays shows no name. Text from the TV reaches the page only through
-  `textContent`.
-- **Lifecycle.** The remote works while the app is in the foreground; a
-  stop also ends every open phone connection. When
-  the app returns from the background, the service binds its previous port
-  again with the same setup token, so an open phone page reconnects by
-  itself and says hello again. A new service process starts with a new
-  token, and the phone must scan the TV's QR code again.
+
+### Privacy
+
+- Nothing a phone sees includes a stream URL, a login, or a channel,
+  program, or title that parental controls guard.
+- A guarded channel that plays shows no name.
+- Text from the TV reaches the page only through `textContent`.
+
+### Lifecycle
+
+- The remote works while the app is in the foreground; a stop also ends
+  every open phone connection.
+- When the app returns from the background, the service binds its previous
+  port again with the same setup token, so an open phone page reconnects
+  by itself and says hello again.
+- A new service process starts with a new token, and the phone must scan
+  the TV's QR code again.
 
 ## Event-driven updates
 

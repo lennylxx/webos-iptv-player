@@ -943,8 +943,11 @@ function turnNote(key: MessageKey, isError = false): HTMLElement {
   return el('p', `search-note${isError ? ' err' : ''}`, tr(key));
 }
 
+// A reply that says what can't be done, as a note rather than a card.
+const DONE_NOTE: { [kind: string]: MessageKey } = { unsupported: 'aiUnsupported', record: 'recordUnavailable' };
+
 function doneHeading(done: NonNullable<CompanionReply['done']>): MessageKey {
-  if (done.kind === 'unsupported') return 'aiUnsupported';
+  if (DONE_NOTE[done.kind]) return DONE_NOTE[done.kind];
   return done.kind === 'reminder' ? 'reminderSet' : done.kind === 'info' ? 'nowPlaying' : 'aiDone';
 }
 
@@ -978,7 +981,11 @@ function doneCard(turn: Turn, done: NonNullable<CompanionReply['done']>): HTMLEl
   const parts = done.kind === 'audio' ? [tr('audioTrack'), done.title]
     : done.kind === 'subtitles' ? [tr('subtitles'), done.title]
       : done.kind === 'subtitles-off' ? [tr('subtitles'), tr('subtitlesOff')]
-        : [done.title, done.detail];
+        : done.kind === 'section' ? [tr(done.section === 'settings' ? 'navSettings' : 'navGuide')]
+          : done.kind === 'favorite' ? [tr(done.already ? (done.on ? 'favoriteAlreadyAdded' : 'favoriteNotAdded')
+            : done.on ? 'favoriteAdded' : 'favoriteRemoved', { name: done.title })]
+            : done.kind === 'episode' ? [tr(done.step === 'previous' ? 'previousEpisode' : 'nextEpisode'), done.title, done.detail]
+              : [done.title, done.detail];
   let detail = parts.filter(Boolean).join(' · ');
   if (done.kind === 'info') {
     const times: string[] = [];
@@ -1016,8 +1023,8 @@ function renderTurn(turn: Turn): void {
     if (turn.fallback && hasResults(turn.fallback)) appendResults(node, turn.fallback, null);
     return;
   }
-  // A request the AI read but no action does: said plainly, with no card.
-  if (turn.done && turn.done.kind === 'unsupported') node.appendChild(turnNote('aiUnsupported'));
+  // A request the AI read but no action does, or a recording: said plainly, with no card.
+  if (turn.done && DONE_NOTE[turn.done.kind]) node.appendChild(turnNote(DONE_NOTE[turn.done.kind]));
   else if (turn.done) node.appendChild(doneCard(turn, turn.done));
   if (turn.results && hasResults(turn.results)) appendResults(node, turn.results, turn.reasons || {});
   else if (!turn.done) node.appendChild(turnNote('noResults'));
@@ -1211,7 +1218,7 @@ function runAsk(query: string): void {
       turn.reasons = data.reasons ?? null;
       // Only the latest change can be undone: an older track number may
       // no longer mean the same track.
-      if (turn.done) dropStaleUndo(turn, turn.done.kind);
+      if (turn.done) dropStaleUndo(turn, turn.done);
     }
     settle();
     // A TV that refused was understood: a plain search would answer nothing asked.
@@ -1226,14 +1233,19 @@ function runAsk(query: string): void {
 }
 
 // A track number means a track of what's playing, so a change of channel,
-// title, or track leaves the older track undos meaning something else.
-// A reminder's undo names its program and stays good.
-function dropStaleUndo(turn: Turn, kind: string): void {
-  const playing = kind === 'tune' || kind === 'title';
-  const stale = (type: string): boolean => (type === 'audio-track' && (playing || kind === 'audio'))
-    || (type === 'subtitle-track' && (playing || kind === 'subtitles' || kind === 'subtitles-off'));
+// title, section, or track leaves the older track undos meaning something
+// else. A newer favorite change of a channel leaves its older undos
+// restoring the wrong state. A reminder's undo names its program and stays good.
+function dropStaleUndo(turn: Turn, done: NonNullable<CompanionReply['done']>): void {
+  const kind = done.kind;
+  const playing = kind === 'tune' || kind === 'title' || kind === 'episode' || kind === 'section';
+  const favorite = kind === 'favorite' && done.undo && done.undo.type === 'favorite' ? done.undo.key : null;
+  const stale = (undo: NonNullable<CompanionReply['done']>['undo'] & object): boolean =>
+    (undo.type === 'audio-track' && (playing || kind === 'audio'))
+    || (undo.type === 'subtitle-track' && (playing || kind === 'subtitles' || kind === 'subtitles-off'))
+    || (undo.type === 'favorite' && undo.key === favorite);
   turns.forEach((other) => {
-    if (other === turn || !other.done || !other.done.undo || !stale(other.done.undo.type)) return;
+    if (other === turn || !other.done || !other.done.undo || !stale(other.done.undo)) return;
     delete other.done.undo;
     if (other.node) renderTurn(other);
   });

@@ -11,7 +11,7 @@ import { askSchema, capVocabulary, filterFromReply, SEARCH_ASK_FEATURE, type Ask
 import { askCatalogCategories, askMovies, askSeries, type AskCatalogCategories } from '../ask-search/catalog-source';
 import { askChannels, interleave, namesByCount, rankNames, wantsType } from '../ask-search/execute';
 import { askWindows, type TimeWindow } from '../ask-search/time-window';
-import { foldSearchText, rankChannels, rankPreparedNamesTopK } from '../../utils/channel-search';
+import { foldSearchText, rankByName, rankChannels, rankPreparedNamesTopK } from '../../utils/channel-search';
 import { channelKey } from '../../utils/channel';
 import { runInFrameSlices } from '../../utils/frame-slices';
 import { createLogger } from '../../utils/logger';
@@ -39,7 +39,9 @@ const PROMPT_VERSION = 1;
 const PICK_PROMPT_VERSION = 1;
 export const ACTIONS = [
   'search', 'remind', 'play', 'recent', 'info', 'audio', 'subtitles', 'subtitles_off', 'pause', 'resume',
-  'channel_up', 'channel_down', 'volume_up', 'volume_down', 'mute', 'unmute', 'unsupported',
+  'channel_up', 'channel_down', 'volume_up', 'volume_down', 'mute', 'unmute',
+  'open_guide', 'open_settings', 'favorite_add', 'favorite_remove', 'next_episode', 'previous_episode', 'record',
+  'unsupported',
 ] as const;
 export type CompanionAction = typeof ACTIONS[number];
 const TRACK_LIMIT = 12;
@@ -63,9 +65,9 @@ const LANGUAGES: Record<string, string> = {
 const SYSTEM_PROMPT = [
   'You turn what a TV viewer types or says on their phone into one action on their IPTV TV app.',
   'The user message is JSON {"request":"...","playing":"live|catchup|vod|none","audio":[...],"subtitles":[...],"types":[...],"groups":[...],"categories":[...],"genres":[...],"names_language":"..."}: the request, what plays now, its numbered audio and subtitle tracks, the kinds of results that exist, the names in the viewer\'s lists, and the language most channel and program names are written in. groups are channel groups, categories are movie and series categories, genres are program guide categories. A list or names_language may be missing.',
-  'action: "audio" switches the audio track and "subtitles" turns subtitles on or switches them, with track the number of the matching entry; "subtitles_off" turns subtitles off; "pause" and "resume" control what plays; "recent" goes back to the channel watched before or one watched recently, described by keywords and groups ("previous channel", "go back"); "channel_up" and "channel_down" step to the next or the earlier channel in the list ("next channel", "channel up", "channel down"); "volume_up", "volume_down", "mute", and "unmute" change the TV\'s sound; "unsupported" is a request to the TV that none of these actions does, such as turning it off, opening settings or the guide, recording, seeking, adding a favorite, watching an earlier program again, or switching the input; "info" asks only what the TV itself plays now, how long it runs, or what comes next on it ("what\'s this", "how long is left", "what\'s next"), and a request that names a channel, program, genre, or time ("what\'s on Bravo 4", "what sports are on tonight") is "search" instead; "remind" finds a program and sets a reminder for it; "play" finds a channel, program, movie, or series and starts it now; "search" is any other request to find something.',
+  'action: "audio" switches the audio track and "subtitles" turns subtitles on or switches them, with track the number of the matching entry; "subtitles_off" turns subtitles off; "pause" and "resume" control what plays; "recent" goes back to the channel watched before or one watched recently, described by keywords and groups ("previous channel", "go back", "back to live"); "channel_up" and "channel_down" step to the next or the earlier channel in the list ("next channel", "channel up", "channel down"); "volume_up", "volume_down", "mute", and "unmute" change the TV\'s sound; "open_guide" and "open_settings" open the TV guide or the app\'s settings; "favorite_add" and "favorite_remove" add a channel to favorites or remove it, the channel named in keywords or by its number in channel, with keywords [] for the one playing ("this channel"); "next_episode" and "previous_episode" step through the series playing; "record" asks to record a program, named in keywords and time, or on a channel named or numbered, with keywords [] for the one playing ("record this"); "unsupported" is a request to the TV that none of these actions does, such as turning it off, seeking, adding to a watchlist, watching an earlier program again, or switching the input; "info" asks only what the TV itself plays now, how long it runs, or what comes next on it ("what\'s this", "how long is left", "what\'s next"), and a request that names a channel, program, genre, or time ("what\'s on Bravo 4", "what sports are on tonight") is "search" instead; "remind" finds a program and sets a reminder for it; "play" finds a channel, program, movie, or series and starts it now; "search" is any other request to find something.',
   'track: -1 unless action is audio or subtitles.',
-  'channel: the number when the request switches to a channel by its place in the list, as in "channel 5", "go to 5", "number 5", "5 台", or an ordinal such as "the first channel" (1); such a request is always action "play". -1 when the number is part of a channel\'s name ("Alpha-5", "Bravo 4"), when "play" or "watch" is followed by a number alone, which is a title ("play 4096"), and for an episode, a time, a count, or any other request.',
+  'channel: the number when the request switches to a channel by its place in the list, as in "channel 5", "go to 5", "number 5", "5 台", or an ordinal such as "the first channel" (1); a request that only switches to it is action "play", one that favorites or records it keeps that action. -1 when the number is part of a channel\'s name ("Alpha-5", "Bravo 4"), when "play" or "watch" is followed by a number alone, which is a title ("play 4096"), and for an episode, a time, a count, or any other request.',
   'types: the kinds the request asks for (program is a TV guide listing); [] when it does not say.',
   'keywords: words a matching title, channel, or description would contain, as the request writes them, plus their common spellings in other languages, and for a name with a number in it, that name with the number in digits ("Alpha five" gives "Alpha5"). When names_language is given and differs from the request\'s, also give the words in names_language, and a channel\'s name as it is usually listed in that language. A channel\'s own name always goes in keywords whole, as written, even where its words are also group names; a short or familiar name for a channel goes with the full name it is commonly listed under. A topic no listed group, category, or genre covers, such as sports, news, or cooking, goes in keywords as several words its program titles contain, from the general to the specific (for sports: the sports, leagues, and championships). [] when the request names only a kind, a listed group, category, or genre, a language, a country, or a time.',
   'groups, categories, genres: names copied exactly from the given lists that match the request\'s topic, language, or country; [] when none clearly matches.',
@@ -111,6 +113,9 @@ export interface CompanionAskHost {
   playChannelAt(index: number): CompanionReply;
   // Channel up or down, as the TV remote's keys.
   stepChannel(up: boolean): CompanionReply;
+  openSection(section: 'epg' | 'settings'): CompanionReply;
+  setFavorite(key: string, on: boolean): CompanionReply;
+  skipEpisode(next: boolean): CompanionReply;
   volume(action: VolumeAction | 'status'): Promise<VolumeStatus>;
   program(key: string, start: number): CompanionReply;
   openTitle(kind: 'movie' | 'series', id: string): CompanionReply;
@@ -243,7 +248,11 @@ export class CompanionAsk {
       log.info('Companion AI request', 'event=companion.ask.outcome', `action=${reply.action}`,
         `path=${numbered ? 'number' : 'action'}`, `cached=${outcome.cached ? 1 : 0}`);
       if (numbered) return numbered;
-      return await this.act(reply.action, reply.track, filter, { text, locale, account, catalog, names, current, wanted, signal });
+      const placed = reply.action === 'favorite_add' || reply.action === 'favorite_remove' || reply.action === 'record'
+        ? this.placed(reply.channel, filter, text) : undefined;
+      return await this.act(reply.action, reply.track, filter, {
+        text, locale, account, catalog, names, current, wanted, signal, placed,
+      });
     } catch (error) {
       if (!current()) return { ok: false, error: 'cancelled' };
       const reason = error instanceof LlmError ? error.reason : 'error';
@@ -323,6 +332,34 @@ export class CompanionAsk {
         if (!volume.available) return { ok: false, error: 'unavailable' };
         return { ok: true, done: { kind: 'volume', title: '', detail: '' }, volume };
       }
+      case 'open_guide':
+      case 'open_settings': {
+        const section = action === 'open_guide' ? 'epg' : 'settings';
+        const opened = this.host.openSection(section);
+        if (!opened.ok) return opened;
+        return { ok: true, done: { kind: 'section', title: '', detail: '', section } };
+      }
+      case 'favorite_add':
+      case 'favorite_remove':
+        return this.favorite(action === 'favorite_add', filter, context);
+      case 'next_episode':
+      case 'previous_episode': {
+        const next = action === 'next_episode';
+        const skipped = this.host.skipEpisode(next);
+        if (!skipped.ok && skipped.error === 'idle') {
+          return { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'none' } };
+        }
+        if (!skipped.ok && skipped.error === 'busy') return skipped;
+        // A movie or a channel has no episodes, and the last none after it.
+        if (!skipped.ok) return { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
+        const now = this.host.playing();
+        const named = now && !guardedPlaying(now);
+        return { ok: true, done: {
+          kind: 'episode', title: named ? now.title : '', detail: named ? now.detail : '', step: next ? 'next' : 'previous',
+        } };
+      }
+      case 'record':
+        return this.record(filter, context);
       case 'unsupported': {
         const done: CompanionReply['done'] = { kind: 'unsupported', title: '', detail: '' };
         // Words that name something ("yesterday's news") still find it below the note.
@@ -373,9 +410,97 @@ export class CompanionAsk {
     return { ok: true, done, results: { channels: [], programs: next, titles: [] } };
   }
 
+  // The channel the request names exactly or numbers, else the one playing.
+  // A favorite stays, so a name found only loosely ("sports" in "Alpha
+  // Sports") is listed, not taken, even where it finds one channel. Never a
+  // guarded channel, and never the one playing for a request that names something.
+  private favorite(on: boolean, filter: AskFilter, context: ActContext): CompanionReply {
+    let channel = this.namedChannel(filter, context);
+    if (!channel && filter.keywords.length) {
+      const ranked = interleave(filter.keywords.map(keyword => rankByName(context.names.channels, keyword)),
+        COMPANION_RESULT_LIMIT);
+      if (!ranked.length) return { ok: true, results: empty() };
+      // Listed to tune, with the note that no favorite was set.
+      return {
+        ok: true,
+        done: { kind: 'unsupported', title: '', detail: '' },
+        results: { channels: ranked.map(item => channelRow(item)), programs: [], titles: [] },
+      };
+    }
+    if (!channel && !filter.keywords.length && !filter.groups.length && !filter.categories.length
+      && !filter.genres.length && context.placed === undefined) {
+      const playing = this.host.playing();
+      if (!playing) return { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'none' } };
+      // A movie or an episode is no channel to add.
+      if (!playing.channel) return { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
+      if (!guardedChannel(playing.channel)) channel = playing.channel;
+    }
+    if (!channel) return { ok: true, results: empty() };
+    const row = channelRow(channel);
+    const was = StorageService.getFavorites().indexOf(row.key) >= 0;
+    const set = this.host.setFavorite(row.key, on);
+    if (!set.ok) return set;
+    return { ok: true, done: {
+      kind: 'favorite', title: row.name, detail: '', on,
+      // Already so: there is nothing to undo.
+      ...(was !== on ? { undo: { type: 'favorite', key: row.key, on: was } } : { already: true }),
+    } };
+  }
+
+  // The channel a request names exactly, else the one its number places.
+  private namedChannel(filter: AskFilter, context: ActContext): Channel | null {
+    const row = filter.keywords.length ? exactChannel(filter.keywords.map(compactName).filter(Boolean), []) : undefined;
+    if (row) return PlaylistService.getByIndex(PlaylistService.indexOfKey(row.key));
+    return context.placed ?? null;
+  }
+
+  // The channel at a number the request writes, as `numbered` checks it.
+  private placed(number: number, filter: AskFilter, text: string): Channel | null | undefined {
+    if (!listNumber(number, filter, text)) return undefined;
+    const channel = PlaylistService.getByIndex(number - 1);
+    return channel && !guardedChannel(channel) ? channel : null;
+  }
+
+  // The TV can't record: the programs asked for are listed, each a reminder
+  // away. A request naming only a channel, a number, a time, or nothing gets
+  // what comes next on that channel, or on the live one playing.
+  private async record(filter: AskFilter, context: ActContext): Promise<CompanionReply> {
+    const done: CompanionReply['done'] = { kind: 'record', title: '', detail: '' };
+    const now = Date.now();
+    const listed = (programs: CompanionProgramRow[]): CompanionReply => ({
+      ok: true, done, results: { channels: [], programs, titles: [] },
+    });
+    // "Now" asks for what plays, which can't be set a reminder for: what comes next.
+    const time = filter.time === 'now' ? 'any' : filter.time;
+    if (filter.keywords.length || filter.groups.length || filter.genres.length) {
+      const found = await this.find('record', { ...filter, types: ['program'], time }, context);
+      if (!found.ok) return found;
+      const programs = (found.results ?? empty()).programs;
+      if (programs.length || !filter.keywords.length) return listed(programs);
+    }
+    let channel = this.namedChannel(filter, context);
+    if (!channel && !filter.keywords.length && context.placed === undefined) {
+      const playing = this.host.playing();
+      channel = playing && playing.kind === 'live' && playing.channel && !guardedPlaying(playing) ? playing.channel : null;
+    }
+    const id = channel ? EpgService.findChannelId(channel) : null;
+    if (!channel || !id) return listed([]);
+    const on = channel;
+    const windows = askWindows(time, filter.fromHour, filter.toHour, now);
+    const programmes = windows
+      ? windows.reduce((all, [from, to]) => all.concat(EpgService.getProgrammesStartingInRange(id, Math.max(from, now), to)),
+        [] as ReturnType<typeof EpgService.getProgrammesStartingInRange>)
+      : EpgService.getProgrammesStartingInRange(id, now, Infinity);
+    return listed(programmes
+      .filter(programme => programme.start.getTime() > now)
+      .slice(0, windows ? COMPANION_RESULT_LIMIT : UP_NEXT)
+      .map(programme => programRow({ channel: on, channelIndex: PlaylistService.indexOf(on), programme }, now)));
+  }
+
   // A channel watched before, picked here from what the request describes.
   private recent(filter: AskFilter): CompanionReply {
-    const allowed = new Set(companionChannels().map(channel => channelKey(channel)));
+    const listed = companionChannels();
+    const allowed = new Set(listed.map(channel => channelKey(channel)));
     const current = this.host.playing()?.channel;
     const recent: Channel[] = [];
     // The channel on before the latest switch comes first, as the TV remote's
@@ -392,8 +517,12 @@ export class CompanionAsk {
     }
     let candidates = recent;
     if (filter.groups.length) candidates = candidates.filter(channel => filter.groups.indexOf(channel.group.trim()) >= 0);
-    if (filter.keywords.length) {
-      const ranked = interleave(filter.keywords.map(keyword => rankChannels(candidates, keyword)), recent.length);
+    // A word that names neither a recent channel nor any channel exactly
+    // ("live", which some other name may hold) names none to go back to.
+    const keywords = filter.keywords.filter(keyword => rankChannels(recent, keyword).length > 0
+      || !!exactChannel([compactName(keyword)].filter(Boolean), []));
+    if (keywords.length) {
+      const ranked = interleave(keywords.map(keyword => rankChannels(candidates, keyword)), recent.length);
       if (ranked.length) candidates = candidates.filter(channel => ranked.indexOf(channel) >= 0);
       else if (!filter.groups.length) candidates = [];
     }
@@ -411,22 +540,9 @@ export class CompanionAsk {
   // channel's name ("Alpha-5"), or no unguarded channel there, goes the
   // normal way (null), so a guarded place reads as an empty one.
   private numbered(number: number, filter: AskFilter, text: string): CompanionReply | null {
-    if (number <= 0) return null;
+    if (!listNumber(number, filter, text)) return null;
     const plain = halfWidth(text);
-    const digits = plain.match(/\d+/g);
-    // With no digits, as in "五台", the number is in words.
-    if (digits && digits.map(Number).indexOf(number) < 0) return null;
     const written = String(number);
-    // A keyword in digits that is the number alone is a title ("play 4096");
-    // the same number in words ("五") is how the request said the number.
-    if (filter.keywords.some(keyword => /\d/.test(halfWidth(keyword)) && compactName(keyword) === written)) return null;
-    const named = filter.keywords.map(compactName).filter(keyword => keyword !== written && keyword.indexOf(written) >= 0);
-    if (named.length && companionChannels().some((item) => {
-      const name = compactName(item.name);
-      // A short name ("E") inside "channel5" is no channel the number names.
-      return !!name && named.some(keyword => name.indexOf(keyword) >= 0
-        || (name.indexOf(written) >= 0 && keyword.indexOf(name) >= 0));
-    })) return null;
     // The request itself may name a channel with the number ("play Bravo 4")
     // where the AI read only a number. Where another channel sits at that
     // number, the viewer picks between the two. A guarded name reads as no
@@ -472,16 +588,20 @@ export class CompanionAsk {
     }
 
     if (wants('program') && (filter.keywords.length || filter.groups.length || filter.genres.length || timed)) {
-      const ahead = action === 'remind' ? REMIND_DAYS * 24 : DEFAULT_PROGRAM_HOURS;
+      // A recording lists only what a reminder can still be set for, so those
+      // on air, which rank first, are dropped before the limit.
+      const ahead = action === 'remind' || action === 'record' ? REMIND_DAYS * 24 : DEFAULT_PROGRAM_HOURS;
       const windows: TimeWindow[] = (asked ?? [[now, now + ahead * 60 * 60 * 1000]])
-        .map(([from, to]): TimeWindow => [action === 'remind' ? Math.max(from, now) : from, to])
+        .map(([from, to]): TimeWindow => [action === 'remind' || action === 'record' ? Math.max(from, now) : from, to])
         .filter(([from, to]) => to > from);
       const programs = windows.length ? await findPrograms(
-        channels, filter, windows, COMPANION_RESULT_LIMIT, context.current, programGenreName,
+        channels, filter, windows, COMPANION_RESULT_LIMIT * (action === 'record' ? 4 : 1), context.current, programGenreName,
       ) : [];
       if (!programs) return { ok: false, error: 'cancelled' };
       // One that already aired is nothing the phone can play or be reminded of.
-      results.programs = programs.map(result => programRow(result, now)).filter(row => row.stop > now);
+      results.programs = programs.map(result => programRow(result, now))
+        .filter(row => row.stop > now && (action !== 'record' || row.start > now))
+        .slice(0, COMPANION_RESULT_LIMIT);
     }
 
     let reasons: Record<string, string> | null = null;
@@ -727,6 +847,9 @@ export class CompanionAsk {
 
 interface ActContext {
   text: string;
+  // The channel a number in the request places, null where none may be
+  // named there, undefined where the request gave no number.
+  placed?: Channel | null;
   locale: string;
   account: PlaylistEntry | null;
   catalog: AskCatalogCategories | null;
@@ -735,6 +858,27 @@ interface ActContext {
   // Whether the phone that asked still waits.
   wanted: () => Promise<boolean>;
   signal: AbortSignal;
+}
+
+// Whether the AI's number is a place in the list the request writes: not
+// one the request doesn't write, a title ("play 4096"), or part of a
+// channel's name ("Alpha-5").
+function listNumber(number: number, filter: AskFilter, text: string): boolean {
+  if (number <= 0) return false;
+  const digits = halfWidth(text).match(/\d+/g);
+  // With no digits, as in "五台", the number is in words.
+  if (digits && digits.map(Number).indexOf(number) < 0) return false;
+  const written = String(number);
+  // A keyword in digits that is the number alone is a title ("play 4096");
+  // the same number in words ("五") is how the request said the number.
+  if (filter.keywords.some(keyword => /\d/.test(halfWidth(keyword)) && compactName(keyword) === written)) return false;
+  const named = filter.keywords.map(compactName).filter(keyword => keyword !== written && keyword.indexOf(written) >= 0);
+  return !(named.length && companionChannels().some((item) => {
+    const name = compactName(item.name);
+    // A short name ("E") inside "channel5" is no channel the number names.
+    return !!name && named.some(keyword => name.indexOf(keyword) >= 0
+      || (name.indexOf(written) >= 0 && keyword.indexOf(name) >= 0));
+  }));
 }
 
 function exactChannel(wanted: string[], searched: CompanionChannelRow[]): CompanionChannelRow | undefined {

@@ -2022,6 +2022,74 @@ describe('phone remote tabs', () => {
     dom.window.close();
   });
 
+  it('shows what a section, favorite, or episode request did, and answers a recording with reminders', async () => {
+    const program = { key: 'ch1', start: Date.now() + 3600000, stop: Date.now() + 7200000, title: 'Charlie', channel: 'Alpha', live: false, reminder: false };
+    const replies: Record<string, unknown> = {
+      guide: { ok: true, done: { kind: 'section', title: '', detail: '', section: 'epg' } },
+      settings: { ok: true, done: { kind: 'section', title: '', detail: '', section: 'settings' } },
+      favorite: { ok: true, done: { kind: 'favorite', title: 'Alpha', detail: '', on: true, undo: { type: 'favorite', key: 'ch1', on: false } } },
+      next: { ok: true, done: { kind: 'episode', title: 'Show One', detail: 'S1 E3', step: 'next' } },
+      again: { ok: true, done: { kind: 'favorite', title: 'Alpha', detail: '', on: true, already: true } },
+      gone: { ok: true, done: { kind: 'favorite', title: 'Bravo', detail: '', on: false, already: true } },
+      record: { ok: true, done: { kind: 'record', title: '', detail: '' }, results: { channels: [], programs: [program], titles: [] } },
+    };
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? replies[String(command.text)] : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of Object.keys(replies)) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+    }
+    const turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
+    const detail = (index: number) => turns[index].querySelector('.ai-reply-detail')!.textContent;
+    expect([detail(0), detail(1), detail(2), detail(3), detail(4), detail(5)]).toEqual([
+      'Guide', 'Settings', 'Added "Alpha" to favorites', 'Next episode · Show One · S1 E3',
+      '"Alpha" is already in favorites', '"Bravo" isn\'t in favorites',
+    ]);
+    // Already so: nothing to undo.
+    expect(turns[4].querySelector('.ai-reply .result-action')).toBeNull();
+    // A recording is a note, with the programs a reminder can be set for.
+    expect(turns[6].querySelector('.ai-reply')).toBeNull();
+    expect(turns[6].querySelector('.search-note')!.textContent).toBe("Recording isn't available. You can set a reminder instead.");
+    expect(turns[6].textContent).toContain('Charlie');
+    turns[2].querySelector<HTMLButtonElement>('.ai-reply .result-action')!.click();
+    await tick();
+    await tick();
+    expect(sent).toContainEqual({ type: 'favorite', key: 'ch1', on: false });
+    expect(turns[2].querySelector('.ai-reply')!.classList.contains('undone')).toBe(true);
+    dom.window.close();
+  });
+
+  it('drops an Undo a newer section or favorite change leaves meaning something else', async () => {
+    const replies: Record<string, unknown> = {
+      subs: { ok: true, done: { kind: 'subtitles', title: 'Track 1', detail: '', undo: { type: 'subtitle-track', index: -1 } } },
+      add: { ok: true, done: { kind: 'favorite', title: 'Alpha', detail: '', on: true, undo: { type: 'favorite', key: 'ch1', on: false } } },
+      other: { ok: true, done: { kind: 'favorite', title: 'Bravo', detail: '', on: true, undo: { type: 'favorite', key: 'ch2', on: false } } },
+      guide: { ok: true, done: { kind: 'section', title: '', detail: '', section: 'epg' } },
+      remove: { ok: true, done: { kind: 'favorite', title: 'Alpha', detail: '', on: false, undo: { type: 'favorite', key: 'ch1', on: true } } },
+    };
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? replies[String(command.text)] : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of Object.keys(replies)) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+    }
+    const undos = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'))
+      .map(turn => !!turn.querySelector('.ai-reply .result-action'));
+    // The guide stopped what played; the later removal of Alpha replaced its addition.
+    expect(undos).toEqual([false, false, true, false, true]);
+    dom.window.close();
+  });
+
   it('says the TV is busy, or did not answer, without searching the words', async () => {
     const replies: Record<string, unknown> = {
       busy: { ok: false, error: 'busy' },

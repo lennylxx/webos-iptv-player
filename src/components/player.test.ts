@@ -3684,6 +3684,25 @@ describe('Player VOD mode', () => {
       vi.mocked(StorageService.getResume).mockReturnValue(null);
     });
 
+    it('starts the next episode at once while its countdown runs, but never steps back from it', () => {
+      vi.useFakeTimers();
+      try {
+        player.playVod(req({ ...ep(1), resumeSecs: 0, episodeQueue: [ep(2)] }));
+        const video = document.querySelector<HTMLVideoElement>('video')!;
+        video.currentTime = 1800;
+        video.dispatchEvent(new Event('ended'));
+        const internals = player as unknown as { upNextTimer: unknown };
+        expect(internals.upNextTimer).not.toBeNull();
+        expect(player.skipEpisode(-1)).toBe(false);
+        expect(internals.upNextTimer).not.toBeNull();
+        expect(player.skipEpisode(1)).toBe(true);
+        expect(internals.upNextTimer).toBeNull();
+        expect(playing()?.itemId).toBe('e2');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('opens one stream for a run of presses, once they settle', async () => {
       vi.useFakeTimers();
       try {

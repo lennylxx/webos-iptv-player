@@ -123,6 +123,8 @@ function makeHost(patch: Partial<CompanionHost> = {}): Mocked<CompanionHost> {
     openSection: vi.fn(),
     playChannel: vi.fn(),
     stepChannel: vi.fn(),
+    setFavorite: vi.fn(),
+    skipEpisode: vi.fn(() => true),
     account: vi.fn(() => account),
     openMovie: vi.fn(),
     openSeries: vi.fn(),
@@ -243,6 +245,44 @@ describe('CompanionClient commands', () => {
     expect(client.stepChannel(true)).toEqual({ ok: false, error: 'busy' });
     host.busy.mockReturnValue(true);
     expect(client.stepChannel(true)).toEqual({ ok: false, error: 'busy' });
+  });
+
+  it('sets a favorite the phone asks for, never a guarded channel or under a busy TV', async () => {
+    state.guarded = ['ch3'];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'favorite', key: 'ch2', on: true })).toEqual({ ok: true });
+    expect(host.setFavorite).toHaveBeenLastCalledWith(state.channels[1], true);
+    expect(await client.execute({ type: 'favorite', key: 'ch3', on: true })).toEqual({ ok: false, error: 'missing' });
+    expect(await client.execute({ type: 'favorite', key: 'ch2', on: 'yes' })).toEqual({ ok: false, error: 'invalid' });
+    host.busy.mockReturnValue(true);
+    expect(await client.execute({ type: 'favorite', key: 'ch2', on: false })).toEqual({ ok: false, error: 'busy' });
+    expect(client.openSection('settings')).toEqual({ ok: false, error: 'busy' });
+    expect(host.setFavorite).toHaveBeenCalledTimes(1);
+    host.busy.mockReturnValue(false);
+    expect(client.openSection('settings')).toEqual({ ok: true });
+    expect(host.openSection).toHaveBeenCalledWith('settings');
+  });
+
+  it('steps episodes only while a series plays, or counts down to its next', () => {
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    // Counting down to the next episode, nothing plays, yet the player starts it.
+    expect(client.skipEpisode(true)).toEqual({ ok: true });
+    host.skipEpisode.mockReturnValue(false);
+    expect(client.skipEpisode(true)).toEqual({ ok: false, error: 'idle' });
+    host.playing.mockReturnValue({ kind: 'vod', title: '', detail: '', channel: null, catchupStart: null, paused: false,
+      vod: { kind: 'movie' } } as never);
+    expect(client.skipEpisode(true)).toEqual({ ok: false, error: 'unavailable' });
+    host.playing.mockReturnValue({ kind: 'vod', title: '', detail: '', channel: null, catchupStart: null, paused: false,
+      vod: { kind: 'episode' } } as never);
+    expect(client.skipEpisode(true)).toEqual({ ok: false, error: 'missing' });
+    host.skipEpisode.mockReturnValue(true);
+    expect(client.skipEpisode(false)).toEqual({ ok: true });
+    expect(host.skipEpisode).toHaveBeenLastCalledWith(false);
+    host.busy.mockReturnValue(true);
+    expect(client.skipEpisode(true)).toEqual({ ok: false, error: 'busy' });
+    expect(host.skipEpisode).toHaveBeenCalledTimes(5);
   });
 
   it('toggles a future program reminder and tunes one on air', async () => {

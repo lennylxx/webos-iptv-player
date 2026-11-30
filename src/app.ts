@@ -1653,6 +1653,10 @@ class App {
         if (up) this.player.channelUp();
         else this.player.channelDown();
       },
+      setFavorite: (channel, on) => {
+        if (StorageService.getFavorites().includes(channelKey(channel)) !== on) this.toggleChannelFavorite(channel);
+      },
+      skipEpisode: next => this.player.skipEpisode(next ? 1 : -1),
       account: () => this.activeXtreamAccount(),
       openMovie: (account, vod) => {
         this.showCatalogFromPhone('movies');
@@ -1691,7 +1695,7 @@ class App {
     return sectionForView(view);
   }
 
-  private openCompanionSection(section: NavSection): void {
+  private openCompanionSection(section: NavSection | 'settings'): void {
     this.tabBar.blur();
     this.enterSection(section, 'key');
   }

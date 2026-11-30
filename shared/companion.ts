@@ -27,6 +27,7 @@ export type CompanionCommand =
   // A future program toggles its reminder; one on air tunes in.
   | { type: 'program'; key: string; start: number }
   | { type: 'unremind'; key: string; start: number }
+  | { type: 'favorite'; key: string; on: boolean }
   | { type: 'open-title'; kind: 'movie' | 'series'; id: string }
   | { type: 'search'; query: string }
   | { type: 'ask'; text: string; locale: string }
@@ -100,7 +101,9 @@ export interface CompanionResults {
 export interface CompanionDone {
   // info: what plays now, told by the TV from its own lists.
   // unsupported: the AI read a request no action does.
-  kind: 'audio' | 'subtitles' | 'subtitles-off' | 'playback' | 'tune' | 'title' | 'reminder' | 'info' | 'volume' | 'unsupported';
+  // record: a recording was asked for, which the TV can't do; reminders are offered.
+  kind: 'audio' | 'subtitles' | 'subtitles-off' | 'playback' | 'tune' | 'title' | 'reminder' | 'info' | 'volume'
+    | 'section' | 'favorite' | 'episode' | 'record' | 'unsupported';
   title: string;
   detail: string;
   // A reminder's program start, or the airing program's for info.
@@ -109,6 +112,14 @@ export interface CompanionDone {
   stop?: number;
   // For info, what kind of thing plays, said even where its name is not.
   playing?: 'live' | 'catchup' | 'movie' | 'episode' | 'none';
+  // The section a section reply opened.
+  section?: 'epg' | 'settings';
+  // Whether a favorite reply added the channel or removed it, and whether
+  // it already was so.
+  on?: boolean;
+  already?: boolean;
+  // Which way an episode reply stepped.
+  step?: 'next' | 'previous';
   undo?: CompanionCommand;
 }
 

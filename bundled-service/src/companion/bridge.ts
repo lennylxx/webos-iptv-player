@@ -26,7 +26,8 @@ export interface CompanionRequest {
 // Every command type; the type check keeps it in step with the protocol.
 const TYPES: Record<CompanionCommand['type'], true> = {
   hello: true, key: true, 'play-pause': true, section: true, 'audio-track': true, 'subtitle-track': true,
-  'play-channel': true, program: true, unremind: true, 'open-title': true, search: true, ask: true, volume: true,
+  'play-channel': true, program: true, unremind: true, favorite: true, 'open-title': true, search: true, ask: true,
+  volume: true,
 };
 export const COMMAND_TYPES = Object.keys(TYPES) as Array<CompanionCommand['type']>;
 

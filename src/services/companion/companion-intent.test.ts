@@ -9,6 +9,7 @@ const { state, run } = vi.hoisted(() => ({
     guarded: [] as string[],
     reminders: [] as Array<{ channelKey: string; startMs: number }>,
     recent: [] as string[],
+    favorites: [] as string[],
     movies: [] as VodItem[],
   },
   run: vi.fn(),
@@ -70,6 +71,7 @@ vi.mock('../reminder-service', () => ({
 vi.mock('../storage-service', () => ({
   StorageService: {
     getRecentlyWatchedLive: () => state.recent.map(channelKey => ({ channelKey, updatedAt: 1 })),
+    getFavorites: () => state.favorites.slice(),
   },
 }));
 vi.mock('../xtream-catalog', () => ({
@@ -139,6 +141,12 @@ function makeHost(patch: Partial<CompanionAskHost> = {}) {
     playChannel: vi.fn(() => ({ ok: true })),
     playChannelAt: vi.fn(() => ({ ok: true })),
     stepChannel: vi.fn((): CompanionReply => ({ ok: true })),
+    openSection: vi.fn((): CompanionReply => ({ ok: true })),
+    setFavorite: vi.fn((key: string, on: boolean): CompanionReply => {
+      state.favorites = on ? state.favorites.concat(key) : state.favorites.filter(item => item !== key);
+      return { ok: true };
+    }),
+    skipEpisode: vi.fn((): CompanionReply => ({ ok: true })),
     volume: vi.fn(async (): Promise<VolumeStatus> => ({ available: true, volume: 12, muted: false })),
     program: vi.fn((key: string, start: number) => {
       state.reminders.push({ channelKey: key, startMs: start });
@@ -174,6 +182,7 @@ beforeEach(() => {
   state.guarded = [];
   state.reminders = [];
   state.recent = [];
+  state.favorites = [];
   state.movies = [];
 });
 
@@ -251,6 +260,22 @@ describe('CompanionAsk', () => {
     run.mockResolvedValueOnce(reply({ action: 'recent' }));
     await stopped.ask.ask('back to live', 'en', signal());
     expect(stopped.host.playChannel).toHaveBeenLastCalledWith('ch3');
+    // A word no channel is named ("live") names none to go back to.
+    run.mockResolvedValueOnce(reply({ action: 'recent', keywords: ['live'] }));
+    await stopped.ask.ask('back to live', 'en', signal());
+    expect(stopped.host.playChannel).toHaveBeenCalledTimes(2);
+    expect(stopped.host.playChannel).toHaveBeenLastCalledWith('ch3');
+    // Nor does one only a group's name, or some other channel's name, has.
+    state.channels.push(channel('ch5', 'Echo', 'Live TV'), channel('ch6', 'Olive', 'Food'));
+    run.mockResolvedValueOnce(reply({ action: 'recent', keywords: ['live'] }));
+    await stopped.ask.ask('back to live', 'en', signal());
+    expect(stopped.host.playChannel).toHaveBeenCalledTimes(3);
+    expect(stopped.host.playChannel).toHaveBeenLastCalledWith('ch3');
+    // A channel named but not watched lately is none to go back to.
+    run.mockResolvedValueOnce(reply({ action: 'recent', keywords: ['Bravo Four'] }));
+    state.channels.push(channel('ch4', 'Bravo Four', 'News'));
+    expect(await stopped.ask.ask('back to Bravo Four', 'en', signal()))
+      .toEqual({ ok: true, results: { channels: [], programs: [], titles: [] } });
     // A request naming what to go back to still picks it from the rest.
     run.mockResolvedValue(reply({ action: 'recent', groups: ['News'] }));
     await ask.ask('back to the news channel from before', 'en', signal());
@@ -664,6 +689,162 @@ describe('CompanionAsk', () => {
     expect(await ask.ask('anything', 'en', signal())).toEqual({ ok: false, error: 'limit' });
     run.mockRejectedValueOnce(new LlmError('network', 'Down'));
     expect(await ask.ask('anything', 'en', signal())).toEqual({ ok: false, error: 'failed' });
+  });
+});
+
+describe('CompanionAsk TV actions', () => {
+  const EMPTY = { ok: true, results: { channels: [], programs: [], titles: [] } };
+
+  it('opens the guide or settings, unless something on the TV owns the keys', async () => {
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'open_guide' }));
+    expect(await ask.ask('open the guide', 'en', signal()))
+      .toEqual({ ok: true, done: { kind: 'section', title: '', detail: '', section: 'epg' } });
+    run.mockResolvedValueOnce(reply({ action: 'open_settings' }));
+    expect((await ask.ask('settings', 'en', signal())).done).toMatchObject({ kind: 'section', section: 'settings' });
+    expect(calls(host.openSection)).toEqual([['epg'], ['settings']]);
+    run.mockResolvedValueOnce(reply({ action: 'open_guide' }));
+    vi.mocked(host.openSection).mockReturnValueOnce({ ok: false, error: 'busy' });
+    expect(await ask.ask('open the guide', 'en', signal())).toEqual({ ok: false, error: 'busy' });
+  });
+
+  it('adds the playing channel to favorites, with an undo, and none when already so', async () => {
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add' }));
+    expect((await ask.ask('add this to favorites', 'en', signal())).done).toEqual({
+      kind: 'favorite', title: 'Sports One', detail: '', on: true, undo: { type: 'favorite', key: 'ch1', on: false },
+    });
+    expect(state.favorites).toEqual(['ch1']);
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add' }));
+    expect((await ask.ask('add this to favorites', 'en', signal())).done)
+      .toEqual({ kind: 'favorite', title: 'Sports One', detail: '', on: true, already: true });
+    run.mockResolvedValueOnce(reply({ action: 'favorite_remove' }));
+    expect((await ask.ask('remove this favorite', 'en', signal())).done).toMatchObject({
+      on: false, undo: { type: 'favorite', key: 'ch1', on: true },
+    });
+    expect(calls(host.setFavorite)).toEqual([['ch1', true], ['ch1', true], ['ch1', false]]);
+  });
+
+  it('favorites the channel a request names, never a guarded or loosely named one', async () => {
+    state.channels.push(channel('ch4', 'News Three', 'News'), channel('ch5', 'Echo', 'Kids'));
+    state.guarded = ['ch3'];
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add', keywords: ['news two'] }));
+    expect((await ask.ask('favorite News Two', 'en', signal())).done).toMatchObject({ kind: 'favorite', title: 'News Two' });
+    // A loose name is listed, not taken, though it finds one channel, and says so.
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add', keywords: ['news'] }));
+    const loose = await ask.ask('favorite news', 'en', signal());
+    expect(loose.done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+    expect(loose.results!.channels.map(row => row.name)).toEqual(['News Two', 'News Three']);
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add', keywords: ['Sports'] }));
+    expect((await ask.ask('favorite the sports channel', 'en', signal())).results!.channels.map(row => row.name))
+      .toEqual(['Sports One']);
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add', keywords: ['Sports Locked'] }));
+    expect(await ask.ask('favorite Sports Locked', 'en', signal())).toEqual(EMPTY);
+    // A guarded channel playing is no channel to add.
+    state.guarded = ['ch1', 'ch3'];
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add' }));
+    expect(await ask.ask('add this to favorites', 'en', signal())).toEqual(EMPTY);
+    // A group, or a word only a group's name has, names no one channel; nor is it the one playing.
+    state.guarded = ['ch3'];
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add', groups: ['Sports'] }));
+    expect(await ask.ask('add the sports channels to favorites', 'en', signal())).toEqual(EMPTY);
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add', keywords: ['Kids'] }));
+    expect(await ask.ask('favorite kids', 'en', signal())).toEqual(EMPTY);
+    expect(calls(host.setFavorite)).toEqual([['ch2', true]]);
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add' }));
+    vi.mocked(host.playing).mockReturnValue(null as never);
+    expect((await ask.ask('add this to favorites', 'en', signal())).done).toMatchObject({ kind: 'info', playing: 'none' });
+    // A movie playing is no channel to add.
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add' }));
+    vi.mocked(host.playing).mockReturnValue({ kind: 'vod', title: 'Movie One', detail: '', channel: null, catchupStart: null, paused: false } as never);
+    expect((await ask.ask('add this to favorites', 'en', signal())).done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+  });
+
+  it('favorites or records the channel a request numbers, never a guarded one or the one playing instead', async () => {
+    state.guarded = ['ch3'];
+    state.channels.push(channel('ch4', 'Delta', 'News'), channel('ch5', 'Bravo 4 East', 'News'));
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add', channel: 2 }));
+    expect((await ask.ask('add channel 2 to favorites', 'en', signal())).done).toMatchObject({ kind: 'favorite', title: 'News Two' });
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add', channel: 3 }));
+    expect(await ask.ask('add channel 3 to favorites', 'en', signal())).toEqual(EMPTY);
+    // A number other than the request's is the AI's own: the one playing.
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add', channel: 2 }));
+    expect((await ask.ask('favorite this 4K channel', 'en', signal())).done).toMatchObject({ title: 'Sports One' });
+    expect(calls(host.setFavorite)).toEqual([['ch2', true], ['ch1', true]]);
+    run.mockResolvedValueOnce(reply({ action: 'record', channel: 2 }));
+    expect((await ask.ask('record channel 2', 'en', signal())).results!.programs.map(row => row.title)).toEqual(['Evening news']);
+    // A number inside a channel's name places nothing, though the AI read it as a place.
+    run.mockResolvedValueOnce(reply({ action: 'favorite_add', channel: 4, keywords: ['Bravo 4'] }));
+    const named = await ask.ask('add Bravo 4 to favorites', 'en', signal());
+    expect(named.results!.channels.map(row => row.name)).toEqual(['Bravo 4 East']);
+    expect(calls(host.setFavorite)).toEqual([['ch2', true], ['ch1', true]]);
+  });
+
+  it('steps through the series playing and names the episode it went to', async () => {
+    const episode: PlayingSummary = {
+      kind: 'vod', title: 'Show One', detail: 'S1 E2', channel: null, catchupStart: null, paused: false,
+      vod: { kind: 'episode' } as never,
+    };
+    const { host, ask } = makeHost({ playing: vi.fn(() => episode) });
+    run.mockResolvedValueOnce(reply({ action: 'next_episode' }));
+    expect((await ask.ask('next episode', 'en', signal())).done)
+      .toEqual({ kind: 'episode', title: 'Show One', detail: 'S1 E2', step: 'next' });
+    run.mockResolvedValueOnce(reply({ action: 'previous_episode' }));
+    expect((await ask.ask('previous episode', 'en', signal())).done).toMatchObject({ step: 'previous' });
+    expect(calls(host.skipEpisode)).toEqual([[true], [false]]);
+    // The last episode has none after it.
+    run.mockResolvedValueOnce(reply({ action: 'next_episode' }));
+    vi.mocked(host.skipEpisode).mockReturnValueOnce({ ok: false, error: 'missing' });
+    expect((await ask.ask('next episode', 'en', signal())).done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+    // A movie or a channel has no episodes to step through.
+    run.mockResolvedValueOnce(reply({ action: 'next_episode' }));
+    vi.mocked(host.skipEpisode).mockReturnValueOnce({ ok: false, error: 'unavailable' });
+    expect((await ask.ask('next episode', 'en', signal())).done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+    run.mockResolvedValueOnce(reply({ action: 'next_episode' }));
+    vi.mocked(host.skipEpisode).mockReturnValueOnce({ ok: false, error: 'busy' });
+    expect(await ask.ask('next episode', 'en', signal())).toEqual({ ok: false, error: 'busy' });
+    run.mockResolvedValueOnce(reply({ action: 'next_episode' }));
+    vi.mocked(host.skipEpisode).mockReturnValueOnce({ ok: false, error: 'idle' });
+    expect((await ask.ask('next episode', 'en', signal())).done).toMatchObject({ kind: 'info', playing: 'none' });
+  });
+
+  it('answers a recording with the programs a reminder can be set for', async () => {
+    const { host, ask } = makeHost();
+    // Nothing named: what comes next on the channel playing, not what airs now.
+    run.mockResolvedValueOnce(reply({ action: 'record' }));
+    const current = await ask.ask('record this', 'en', signal());
+    expect(current.done).toEqual({ kind: 'record', title: '', detail: '' });
+    expect(current.results!.programs.map(row => row.title)).toEqual(['Alpha vs Charlie']);
+    // A named program: only those still to start, never a guarded channel's.
+    state.guarded = ['ch3'];
+    run.mockResolvedValueOnce(reply({ action: 'record', keywords: ['Alpha'] }));
+    const named = await ask.ask('record the Alpha match', 'en', signal());
+    expect(named.done).toEqual({ kind: 'record', title: '', detail: '' });
+    expect(named.results).toEqual({ channels: [], titles: [], programs: [expect.objectContaining({ title: 'Alpha vs Charlie' })] });
+    expect(host.program).not.toHaveBeenCalled();
+    // A channel named as no title or listing writes it: what comes next there.
+    run.mockResolvedValueOnce(reply({ action: 'record', keywords: ['NewsTwo'] }));
+    expect((await ask.ask('record NewsTwo', 'en', signal())).results!.programs.map(row => row.title)).toEqual(['Evening news']);
+    run.mockResolvedValueOnce(reply({ action: 'record', keywords: ['Sports Locked'] }));
+    expect((await ask.ask('record Sports Locked', 'en', signal())).results!.programs).toEqual([]);
+    // "Now" is what plays: what comes next instead.
+    run.mockResolvedValueOnce(reply({ action: 'record', time: 'now' }));
+    expect((await ask.ask('record what is on now', 'en', signal())).results!.programs.map(row => row.title))
+      .toEqual(['Alpha vs Charlie']);
+    // A named program days ahead, as far as a reminder looks.
+    state.guide.ch2.push(programme('News final', NOW + 4 * 24 * HOUR, NOW + 4 * 24 * HOUR + HOUR, 'News'));
+    run.mockResolvedValueOnce(reply({ action: 'record', keywords: ['final'] }));
+    expect((await ask.ask('record the news final', 'en', signal())).results!.programs.map(row => row.title))
+      .toEqual(['News final']);
+    // A time alone: what airs then on the channel playing, not on every channel.
+    run.mockResolvedValueOnce(reply({ action: 'record', time: 'today' }));
+    expect((await ask.ask('record today', 'en', signal())).results!.programs.map(row => row.channel)).toEqual(['Sports One']);
+    // A guarded channel playing lists nothing.
+    state.guarded = ['ch1'];
+    run.mockResolvedValueOnce(reply({ action: 'record' }));
+    expect((await ask.ask('record this', 'en', signal())).results!.programs).toEqual([]);
   });
 });
 

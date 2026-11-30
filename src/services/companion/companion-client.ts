@@ -1,4 +1,4 @@
-import type { Action, AudioTrackOption, PlaylistEntry, SeriesItem, SubtitleTrackOption, VodItem } from '../../types';
+import type { Action, AudioTrackOption, Channel, PlaylistEntry, SeriesItem, SubtitleTrackOption, VodItem } from '../../types';
 import type { CompanionReply, CompanionSection, NavSection, RemoteAction, VolumeStatus } from '../../../shared/companion';
 import { FetchTextError, fetchWithTimeout } from '../../utils/fetch-helper';
 import { createLogger } from '../../utils/logger';
@@ -45,10 +45,14 @@ export interface CompanionHost {
   // a phone must not switch views under it.
   busy(): boolean;
   section(): CompanionSection | null;
-  openSection(section: NavSection): void;
+  openSection(section: NavSection | 'settings'): void;
   playChannel(index: number): void;
   // The player's own channel up or down, wherever the keys are.
   stepChannel(up: boolean): void;
+  // Adds the channel to favorites or removes it, as the TV's own key does.
+  setFavorite(channel: Channel, on: boolean): void;
+  // The player's next or previous episode; false when there is none to go to.
+  skipEpisode(next: boolean): boolean;
   account(): PlaylistEntry | null;
   openMovie(account: PlaylistEntry, item: VodItem): void;
   openSeries(account: PlaylistEntry, item: SeriesItem): void;
@@ -136,6 +140,9 @@ export class CompanionClient {
       playChannel: key => this.playChannel(key),
       playChannelAt: index => this.playChannelAt(index),
       stepChannel: up => this.stepChannel(up),
+      openSection: section => this.openSection(section),
+      setFavorite: (key, on) => this.setFavorite(key, on),
+      skipEpisode: next => this.skipEpisode(next),
       volume: action => appVolume(action),
       program: (key, start) => this.program(key, start),
       openTitle: (kind, id) => this.openTitle(kind, id),
@@ -329,6 +336,9 @@ export class CompanionClient {
         return this.program(text(command.key), integer(command.start));
       case 'unremind':
         return this.unremind(text(command.key), integer(command.start));
+      case 'favorite':
+        if (typeof command.on !== 'boolean') return { ok: false, error: 'invalid' };
+        return this.setFavorite(text(command.key), command.on);
       case 'open-title':
         return this.openTitle(command.kind === 'series' ? 'series' : 'movie', text(command.id));
       case 'search': {
@@ -399,6 +409,33 @@ export class CompanionClient {
     const after = this.host.playing();
     if (after && after.channel && channelKey(after.channel) !== before) return { ok: true };
     return { ok: false, error: this.host.busy() ? 'busy' : 'missing' };
+  }
+
+  openSection(section: 'epg' | 'settings'): CompanionReply {
+    if (this.host.busy()) return { ok: false, error: 'busy' };
+    this.host.openSection(section);
+    return { ok: true };
+  }
+
+  // A channel the phone may see, never a guarded one.
+  setFavorite(key: string, on: boolean): CompanionReply {
+    const channel = companionChannels().find(item => channelKey(item) === key);
+    if (!channel) return { ok: false, error: 'missing' };
+    // Editing a list on the TV may be editing favorites.
+    if (this.host.busy()) return { ok: false, error: 'busy' };
+    this.host.setFavorite(channel, on);
+    return { ok: true };
+  }
+
+  // The player decides first: counting down to the next episode, nothing
+  // plays, yet forward starts it.
+  skipEpisode(next: boolean): CompanionReply {
+    if (this.host.busy()) return { ok: false, error: 'busy' };
+    if (this.host.skipEpisode(next)) return { ok: true };
+    const playing = this.host.playing();
+    if (!playing) return { ok: false, error: 'idle' };
+    if (!playing.vod || playing.vod.kind !== 'episode') return { ok: false, error: 'unavailable' };
+    return { ok: false, error: 'missing' };
   }
 
   /** Removes a reminder; unlike `program`, never tunes in, even once the program started. */
