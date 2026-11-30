@@ -12,7 +12,9 @@
     "sourceMap": false,
     "declaration": false,
     "outDir": "../build/bundled-service",
-    "rootDir": "src"
+    "rootDir": "src",
+    // src/shared links to the top-level shared/; compile it as if it lived here.
+    "preserveSymlinks": true
   },
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts"]

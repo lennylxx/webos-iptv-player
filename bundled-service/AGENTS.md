@@ -42,6 +42,13 @@ that `tv.sh logs --service` and `tv.sh diag` read.
 - Changes are pushed through `serviceEvents`; nothing polls.
 - The lifecycle follows the app's `visibilitychange`.
 
+Each contract between the service and the app is defined once in the
+top-level `shared/`, which `src/shared` links to; the service compiles it
+there with `preserveSymlinks`. A file in `shared/` imports only its
+siblings (ESLint enforces it) and stays ES5, since it runs on Node.js
+0.12.2 and in the app on Chromium 53. Never redeclare a wire type, route,
+or method name on either side.
+
 Keep both sides aligned with `src/services/setup-client.ts`,
 `src/services/upload-client.ts`, `src/services/manifest-service.ts`, and
 `src/services/proxy-service.ts` in

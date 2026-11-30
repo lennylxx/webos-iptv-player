@@ -25,7 +25,7 @@
     "screenshots": "node scripts/generate-screenshots.mjs",
     "lint": "npm run lint:css && npm run lint:js",
     "lint:css": "stylelint \"css/**/*.css\"",
-    "lint:js": "eslint src",
+    "lint:js": "eslint src shared",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",

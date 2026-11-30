@@ -1,3 +1,4 @@
+import type { ManualEpgSource, OpenSubtitlesCredentials, SetupAction, SetupActionPayload } from '../shared/setup';
 import {
   booleanValue,
   completeHttpUrl,
@@ -7,40 +8,7 @@ import {
   subtitleLanguage,
 } from './validation';
 
-interface OpenSubtitlesCredentials {
-  apiKey?: string;
-  username?: string;
-  password?: string;
-}
-
-interface ManualEpgSourcePayload {
-  url: string;
-  playlistIds: string[];
-}
-
-export type SetupActionPayload =
-  | { type: 'playlist'; name: string; url: string }
-  | { type: 'xtream'; serverUrl: string; username: string; password: string }
-  | { type: 'manual-epg-sources'; sources: ManualEpgSourcePayload[] }
-  | { type: 'remove-source'; sourceId: string }
-  | { type: 'set-source-enabled'; sourceId: string; enabled: boolean }
-  | {
-      type: 'online-subtitles';
-      preferredLanguage: string;
-      subdlApiKey?: string;
-      assrtApiKey?: string;
-      opensubtitles?: OpenSubtitlesCredentials | null;
-    }
-  | {
-      type: 'ai';
-      baseUrl: string;
-      model: string;
-      // Omitted keeps the TV's value; an empty string clears it.
-      apiKey?: string;
-      extraHeaders?: string;
-    };
-
-export type SetupAction = SetupActionPayload & { id: number };
+export type { SetupAction, SetupActionPayload } from '../shared/setup';
 
 function passwordValue(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 256) {
@@ -61,7 +29,7 @@ function optionalSecret(value: unknown, field: string, maxLength: number): strin
   return value.trim();
 }
 
-function parseManualEpgSources(value: unknown): ManualEpgSourcePayload[] {
+function parseManualEpgSources(value: unknown): ManualEpgSource[] {
   if (!Array.isArray(value) || value.length > 100) {
     throw new Error('Invalid program guide sources');
   }

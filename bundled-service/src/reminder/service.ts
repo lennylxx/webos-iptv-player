@@ -6,6 +6,7 @@
 
 import { isDevMode, buildAlertPayload, fireAlert, type AlertCopy } from './alert';
 import { createLogger } from '../logger';
+import { REMINDER_ALERT_METHOD, REMINDER_COPY_VERSION } from '../shared/reminder';
 
 const log = createLogger('reminder');
 
@@ -33,7 +34,7 @@ type LunaMsg = {
 
 export function localizedAlertCopy(payload: ReminderAlertPayload): AlertCopy | null | undefined {
   if (payload.copyVersion === undefined) return undefined;
-  if (payload.copyVersion !== 1
+  if (payload.copyVersion !== REMINDER_COPY_VERSION
       || typeof payload.alertTitle !== 'string' || !payload.alertTitle
       || typeof payload.alertMessage !== 'string' || !payload.alertMessage
       || typeof payload.watchLabel !== 'string' || !payload.watchLabel
@@ -57,10 +58,10 @@ export function registerReminderService(service: LunaService): void {
   // Invoked by the Activity Manager callback at programme air time (dev mode
   // only). The scheduler passes appId (the app's own id) so the "Watch now"
   // button can relaunch it; the service stays app-id-agnostic.
-  service.register('fireReminderAlert', (msg) => {
+  service.register(REMINDER_ALERT_METHOD, (msg) => {
     const payload = msg.payload || {};
     const { title = '', channelName = '', channelKey = '', appId = '' } = payload;
-    log.info('fireReminderAlert');
+    log.info(REMINDER_ALERT_METHOD);
     const copy = localizedAlertCopy(payload);
     if (copy === null) {
       log.error('localized alert copy missing');

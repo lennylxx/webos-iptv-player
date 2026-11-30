@@ -1,4 +1,5 @@
 import { createLogger } from '../logger';
+import type { AiState, ManualEpgSource, SetupState } from '../shared/setup';
 import {
   booleanValue,
   httpUrl,
@@ -9,46 +10,7 @@ import {
 
 const log = createLogger('setup');
 
-export interface OnlineSubtitleState {
-  preferredLanguage: string;
-  subdlConfigured: boolean;
-  assrtConfigured: boolean;
-  opensubtitlesConfigured: boolean;
-  opensubtitlesApiKeyConfigured: boolean;
-  opensubtitlesPasswordConfigured: boolean;
-  opensubtitlesUsername: string;
-}
-
-export interface AiState {
-  baseUrl: string;
-  model: string;
-  apiKeyConfigured: boolean;
-  extraHeadersConfigured: boolean;
-}
-
-export interface ManualEpgSourceState {
-  url: string;
-  playlistIds: string[];
-}
-
-export interface SetupState {
-  playlists: Array<{ id: string; name: string; url: string; enabled?: boolean }>;
-  xtreamAccounts: Array<{
-    id: string;
-    name: string;
-    serverUrl: string;
-    username: string;
-    enabled?: boolean;
-  }>;
-  uploadedPlaylists: Array<{
-    id: string;
-    uploadId: string;
-    enabled?: boolean;
-  }>;
-  manualEpgSources: ManualEpgSourceState[];
-  onlineSubtitles: OnlineSubtitleState;
-  ai: AiState;
-}
+export type { AiState, ManualEpgSource, OnlineSubtitleState, SetupState } from '../shared/setup';
 
 function defaultAiState(): AiState {
   return { baseUrl: '', model: '', apiKeyConfigured: false, extraHeadersConfigured: false };
@@ -85,7 +47,7 @@ function enabledState(value: unknown): { enabled?: false } {
   return booleanValue(value, 'source enabled state') ? {} : { enabled: false };
 }
 
-function manualEpgSources(value: unknown): ManualEpgSourceState[] {
+function manualEpgSources(value: unknown): ManualEpgSource[] {
   if (!Array.isArray(value) || value.length > 100) {
     throw new Error('Invalid program guide sources');
   }

@@ -22,6 +22,9 @@ import {
 } from '../setup/actions';
 import { parseSetupState, SetupStateStore } from '../setup/state';
 import { isValidUploadId, UploadStore } from '../upload/store';
+import { uploadIdFromUrl, uploadPath, type UploadListItem } from '../shared/upload';
+import type { ServiceInfo } from '../shared/setup';
+import { ROUTES } from '../shared/routes';
 import { createLogger } from '../logger';
 
 const log = createLogger('lan');
@@ -124,24 +127,25 @@ export function startServer(
     const host = req.headers.host || ('localhost:' + boundPort);
 
     try {
-      if (pathname === '/info') {
+      if (pathname === ROUTES.info) {
         if (!isLoopback(req)) {
           sendJson(res, 403, { error: 'Local access only' });
           return;
         }
         const ip = getLanIp();
         const hostPort = host.indexOf(':') >= 0 ? host.split(':')[1] : String(boundPort);
-        sendJson(res, 200, {
+        const info: ServiceInfo = {
           ip,
           port: parseInt(hostPort, 10) || boundPort,
           setupUrl: 'http://' + ip + ':' + hostPort + '/setup?token=' + setupToken,
           manualUrl: 'http://' + ip + ':' + hostPort,
           pairingCode,
           dataDir,
-        });
+        };
+        sendJson(res, 200, info);
       } else if ((pathname === '/' || pathname === '/setup') && req.method === 'GET') {
         send(res, 200, 'text/html; charset=utf-8', setupPageHtml());
-      } else if (pathname === '/pair' && req.method === 'POST') {
+      } else if (pathname === ROUTES.pair && req.method === 'POST') {
         const client = req.socket.remoteAddress || 'unknown';
         const now = Date.now();
         let current = pairingAttempts[client];
@@ -176,7 +180,7 @@ export function startServer(
         }
         delete pairingAttempts[client];
         sendJson(res, 200, { token: setupToken });
-      } else if (pathname === '/setup-state' && req.method === 'PUT') {
+      } else if (pathname === ROUTES.setupState && req.method === 'PUT') {
         if (!isLoopback(req)) {
           sendJson(res, 403, { error: 'Local access only' });
           return;
@@ -187,13 +191,13 @@ export function startServer(
         } catch (e) {
           sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
         }
-      } else if (pathname === '/setup-state' && req.method === 'GET') {
+      } else if (pathname === ROUTES.setupState && req.method === 'GET') {
         if (query('token') !== setupToken) {
           sendJson(res, 403, { error: 'Invalid setup token' });
           return;
         }
         sendJson(res, 200, setupState.get());
-      } else if (pathname === '/setup-actions' && req.method === 'POST') {
+      } else if (pathname === ROUTES.setupActions && req.method === 'POST') {
         if (query('token') !== setupToken) {
           sendJson(res, 403, { error: 'Invalid setup token' });
           return;
@@ -207,30 +211,30 @@ export function startServer(
         } catch (e) {
           sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
         }
-      } else if (pathname === '/setup-actions' && req.method === 'GET') {
+      } else if (pathname === ROUTES.setupActions && req.method === 'GET') {
         if (!isLoopback(req)) {
           sendJson(res, 403, { error: 'Local access only' });
           return;
         }
         sendJson(res, 200, setupActions.list());
-      } else if (pathname.indexOf('/setup-actions/') === 0 && req.method === 'GET') {
+      } else if (pathname.indexOf(ROUTES.setupActions + '/') === 0 && req.method === 'GET') {
         if (query('token') !== setupToken) {
           sendJson(res, 403, { error: 'Invalid setup token' });
           return;
         }
-        const id = Number(pathname.slice('/setup-actions/'.length));
+        const id = Number(pathname.slice((ROUTES.setupActions + '/').length));
         const pending = isSafeInteger(id) &&
           setupActions.list().some(action => action.id === id);
         sendJson(res, 200, { id, pending });
-      } else if (pathname.indexOf('/setup-actions/') === 0 && req.method === 'DELETE') {
+      } else if (pathname.indexOf(ROUTES.setupActions + '/') === 0 && req.method === 'DELETE') {
         if (!isLoopback(req)) {
           sendJson(res, 403, { error: 'Local access only' });
           return;
         }
-        const id = Number(pathname.slice('/setup-actions/'.length));
+        const id = Number(pathname.slice((ROUTES.setupActions + '/').length));
         const deleted = isSafeInteger(id) && setupActions.remove(id);
         sendJson(res, deleted ? 200 : 404, { deleted, id });
-      } else if (pathname === '/uploads' && req.method === 'POST') {
+      } else if (pathname === ROUTES.uploads && req.method === 'POST') {
         if (query('token') !== setupToken) {
           sendJson(res, 403, { error: 'Invalid setup token' });
           return;
@@ -244,17 +248,17 @@ export function startServer(
         } catch (e) {
           sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
         }
-      } else if (pathname === '/uploads') {
+      } else if (pathname === ROUTES.uploads) {
         const base = 'http://' + host;
-        const items = uploads.list().map((m) => ({
+        const items: UploadListItem[] = uploads.list().map((m) => ({
           ...m,
-          url: base + '/uploads/' + encodeURIComponent(m.id) + '.m3u',
+          url: base + uploadPath(m.id),
         }));
         sendJson(res, 200, items);
-      } else if (pathname.indexOf('/uploads/') === 0) {
+      } else if (pathname.indexOf(ROUTES.uploads + '/') === 0) {
         let id: string;
         try {
-          id = decodeURIComponent(pathname.slice('/uploads/'.length)).replace(/\.m3u$/i, '');
+          id = uploadIdFromUrl(pathname);
         } catch {
           sendJson(res, 400, { error: 'Invalid upload id' });
           return;

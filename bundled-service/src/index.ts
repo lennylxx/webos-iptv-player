@@ -21,7 +21,8 @@ import { resolveDataDir } from './upload/store';
 import { registerReminderService } from './reminder/service';
 import { registerManifestFetchService } from './fetch/service';
 import { registerProxyService, startProxyStandalone } from './proxy/service';
-import { anonymousLunaCall, registerAspectService } from './aspect/service';
+import { registerAspectService } from './aspect/service';
+import { anonymousLunaCall } from './palmbus';
 import { installServiceLog, serviceLogDir } from './service-log';
 import { createLogger } from './logger';
 

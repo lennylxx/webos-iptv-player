@@ -2,6 +2,12 @@ import { CONFIG } from '../config';
 import { createLogger } from '../utils/logger';
 import type { LunaDisplay } from './luna-media';
 import {
+  ASPECT_METHOD,
+  VIDEO_BACKEND,
+  type AspectFailure,
+  type TvAspectValue,
+} from '../../shared/aspect';
+import {
   lunaRequest,
   type LunaRequestHandle,
   type LunaRequestOptions,
@@ -15,7 +21,7 @@ export type AspectRatio = typeof ASPECT_RATIOS[number];
 
 // The TV's per-app arcPerApp values: Auto follows the stream, Zoom is the
 // TV's 4-way (all-direction) zoom, which scales uniformly and crops.
-const TV_VALUES: Record<AspectRatio, string> = {
+const TV_VALUES: Record<AspectRatio, TvAspectValue> = {
   auto: 'original',
   '16x9': '16x9',
   '4x3': '4x3',
@@ -25,7 +31,7 @@ const TV_VALUES: Record<AspectRatio, string> = {
 const REASON = /^[a-z0-9_]{1,32}$/;
 // Failures a retry cannot fix this session; any other reason (timeout,
 // superseded, bus_error, video_failed, unavailable) may clear on the next try.
-const PERMANENT_REASONS = ['no_bus', 'bad_value', 'settings_failed', 'denied'];
+const PERMANENT_REASONS: string[] = ['no_bus', 'bad_value', 'settings_failed', 'denied'] satisfies AspectFailure[];
 
 type RequestLuna = (uri: string, options?: LunaRequestOptions) => LunaRequestHandle;
 
@@ -45,7 +51,7 @@ export function isAspectRatio(value: unknown): value is AspectRatio {
   return typeof value === 'string' && (ASPECT_RATIOS as readonly string[]).indexOf(value) !== -1;
 }
 
-export function tvAspectValue(mode: AspectRatio): string {
+export function tvAspectValue(mode: AspectRatio): TvAspectValue {
   return TV_VALUES[mode];
 }
 
@@ -226,7 +232,7 @@ export class TvAspectRatio {
       let learned = false;
       // videooutput answered, so the TV setting was never written.
       const viaVideoOutput = (response: AspectReply): boolean => {
-        if (response.backend !== 'videooutput') return false;
+        if (response.backend !== VIDEO_BACKEND) return false;
         learned = !this.videoOutput;
         this.videoOutput = true;
         if (marked && this.changed) {
@@ -260,7 +266,7 @@ export class TvAspectRatio {
       }
       try {
         request = this.requestLuna(`luna://${CONFIG.SERVICE_ID}`, {
-          method: 'setAspectRatio',
+          method: ASPECT_METHOD,
           parameters,
           onSuccess: (response: AspectReply) => {
             if (!settle()) return;
@@ -286,7 +292,7 @@ export class TvAspectRatio {
           },
           onFailure: (response: AspectReply) => {
             const reason = failureReason(response);
-            if (reason !== 'video_pending') {
+            if (reason !== ('video_pending' satisfies AspectFailure)) {
               if (!settled) viaVideoOutput(response);
               fail(reason);
               return;

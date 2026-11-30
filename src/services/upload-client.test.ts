@@ -11,6 +11,7 @@ vi.mock('./storage-service', () => ({ StorageService: storage }));
 
 import { UploadClient } from './upload-client';
 import { serviceBase, setServicePort } from './service-http';
+import { uploadPath } from '../../shared/upload';
 
 const uploaded: PlaylistEntry = {
   id: 'p1', name: 'Upload', url: 'http://host/uploads/u1.m3u', source: 'upload', count: 2, revision: 1,
@@ -72,8 +73,16 @@ describe('UploadClient over an unreliable service', () => {
     expect(await settle(UploadClient.list(), 4000)).toBeNull();
   });
 
+  it('deletes an upload whose id itself ends in .m3u', async () => {
+    // The service strips one trailing .m3u, so the id needs its served path.
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await UploadClient.remove('a.m3u')).toBe(true);
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toBe(`${serviceBase()}/uploads/a.m3u.m3u`);
+  });
+
   it('reports a delete the service did not confirm', async () => {
-    vi.stubGlobal('fetch', faultFetch({ [`${serviceBase()}/uploads/u1`]: [{ status: 503 }, { hang: true }, { status: 204 }] }));
+    vi.stubGlobal('fetch', faultFetch({ [`${serviceBase()}${uploadPath('u1')}`]: [{ status: 503 }, { hang: true }, { status: 204 }] }));
 
     expect(await UploadClient.remove('u1')).toBe(false);
     expect(await settle(UploadClient.remove('u1'), 4000)).toBe(false);

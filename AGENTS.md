@@ -185,6 +185,11 @@ build constant; `scripts/sync-version.mjs` runs on `npm version`.
   proxy that plays header channels over loopback, and the TV's per-app
   aspect ratio, which settingsservice denies the app itself. See
   `bundled-service/AGENTS.md` and `docs/http-header-playback.md`.
+- **Shared** (`shared/`) — the contracts the app and the bundled service
+  both use: routes, setup, upload, reminder, and aspect ratio messages. A
+  file there imports only its siblings and stays ES5; the service compiles
+  it through the `bundled-service/src/shared` symlink. Import from it
+  rather than redeclaring a wire type, route, or method name.
 
 ## Conventions
 

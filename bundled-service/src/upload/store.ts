@@ -2,15 +2,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { mkdirRecursive, stringEndsWith } from '../compat';
 import { createLogger } from '../logger';
+import type { UploadMeta } from '../shared/upload';
 
 const log = createLogger('upload');
 
-export interface UploadMeta {
-  id: string;
-  name: string;
-  count: number;
-  createdAt: number;
-}
 
 /**
  * Probe a list of candidate dirs and return the first writable one. The

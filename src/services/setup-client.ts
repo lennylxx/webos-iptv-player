@@ -1,4 +1,5 @@
-import type { ManualEpgSource, PlaylistEntry } from '../types';
+import type { PlaylistEntry } from '../types';
+import type { ServiceInfo, SetupAction, SetupState } from '../../shared/setup';
 import { fetchWithTimeout } from '../utils/fetch-helper';
 import { createLogger } from '../utils/logger';
 import { genPlaylistId, isSourceEnabled } from '../utils/playlist';
@@ -13,74 +14,12 @@ import { ParentalControlService } from './parental-control';
 import type { OnlineSubtitleConfig } from './subtitle-search/types';
 import { capabilitySignature, completeServerUrl, keepContextFor, originOf } from './llm/config';
 import type { LlmConfig } from './llm/types';
+import { ROUTES, setupActionPath } from '../../shared/routes';
 
 const log = createLogger('Setup');
 const TIMEOUT = 4000;
 
-export interface ServiceInfo {
-  ip: string;
-  port: number;
-  setupUrl: string;
-  manualUrl: string;
-  pairingCode: string;
-  /** Absolute upload storage path on the device. Useful for debugging. */
-  dataDir?: string;
-}
-
-export type SetupAction =
-  | { id: number; type: 'playlist'; name: string; url: string }
-  | { id: number; type: 'xtream'; serverUrl: string; username: string; password: string }
-  | { id: number; type: 'manual-epg-sources'; sources: ManualEpgSource[] }
-  | { id: number; type: 'remove-source'; sourceId: string }
-  | { id: number; type: 'set-source-enabled'; sourceId: string; enabled: boolean }
-  | {
-      id: number;
-      type: 'online-subtitles';
-      preferredLanguage: string;
-      subdlApiKey?: string;
-      assrtApiKey?: string;
-      opensubtitles?: {
-        apiKey?: string;
-        username?: string;
-        password?: string;
-      } | null;
-    }
-  | {
-      id: number;
-      type: 'ai';
-      baseUrl: string;
-      model: string;
-      apiKey?: string;
-      extraHeaders?: string;
-    };
-
-export interface SetupState {
-  playlists: Array<{ id: string; name: string; url: string; enabled?: boolean }>;
-  xtreamAccounts: Array<{
-    id: string;
-    name: string;
-    serverUrl: string;
-    username: string;
-    enabled?: boolean;
-  }>;
-  uploadedPlaylists: Array<{ id: string; uploadId: string; enabled?: boolean }>;
-  manualEpgSources: ManualEpgSource[];
-  onlineSubtitles: {
-    preferredLanguage: string;
-    subdlConfigured: boolean;
-    assrtConfigured: boolean;
-    opensubtitlesConfigured: boolean;
-    opensubtitlesApiKeyConfigured: boolean;
-    opensubtitlesPasswordConfigured: boolean;
-    opensubtitlesUsername: string;
-  };
-  ai: {
-    baseUrl: string;
-    model: string;
-    apiKeyConfigured: boolean;
-    extraHeadersConfigured: boolean;
-  };
-}
+export type { ServiceInfo, SetupAction, SetupState };
 
 /** Which settings-only groups a phone action changed. */
 export interface SettingsChanges {
@@ -96,7 +35,7 @@ class SetupClientImpl {
       return null;
     }
     try {
-      const res = await fetchWithTimeout(`${base}/info`, {}, TIMEOUT);
+      const res = await fetchWithTimeout(`${base}${ROUTES.info}`, {}, TIMEOUT);
       if (!res.ok) {
         log.warn('getInfo: HTTP', res.status);
         return null;
@@ -113,7 +52,7 @@ class SetupClientImpl {
     if (!base) return;
     try {
       const res = await fetchWithTimeout(
-        `${base}/setup-actions/${encodeURIComponent(String(id))}`,
+        `${base}${setupActionPath(id)}`,
         { method: 'DELETE' },
         TIMEOUT,
       );
@@ -178,7 +117,7 @@ class SetupClientImpl {
     };
     try {
       const res = await fetchWithTimeout(
-        `${base}/setup-state`,
+        `${base}${ROUTES.setupState}`,
         {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -209,7 +148,7 @@ class SetupClientImpl {
 
     let actions: SetupAction[];
     try {
-      const res = await fetchWithTimeout(`${base}/setup-actions`, {}, TIMEOUT);
+      const res = await fetchWithTimeout(`${base}${ROUTES.setupActions}`, {}, TIMEOUT);
       if (!res.ok) {
         log.warn('Action sync: HTTP', res.status);
         return false;

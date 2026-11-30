@@ -7,115 +7,19 @@
  * places the app's own media through videooutput instead.
  */
 
-import { appMethod, lunaFailure, type AppMsg, type LunaRegistry, type Respond } from '../luna-reply';
+import { appMethod, lunaFailure, type AppMsg, type LunaFailure, type LunaRegistry, type Respond } from '../luna-reply';
 import { createLogger } from '../logger';
+import { BUS_ERROR, type LunaCall, type LunaReply } from '../palmbus';
+import { ASPECT_METHOD, isTvAspectValue, VIDEO_BACKEND, type AspectFailure } from '../shared/aspect';
 import { findAppVideo, videoDisplay, videoWindow, type VideoDisplay } from './videooutput';
 
 const log = createLogger('aspect');
 
 const SETTINGS_URI = 'luna://com.webos.settingsservice/setSystemSettings';
 const VIDEO_URI = 'luna://com.webos.service.videooutput/';
-// The arcPerApp values the TV lists as visible that the app offers.
-const VALUES = ['original', '16x9', '4x3', 'allDirZoom'];
 const TIMEOUT_MS = 5000;
-// The bus itself failed, not settingsservice; a fresh handle may work.
-const BUS_ERROR = 'bus_error';
-
-export interface LunaReply {
-  returnValue?: boolean;
-  errorCode?: unknown;
-  errorText?: unknown;
-  video?: unknown;
-}
-
-// Sends one Luna request and answers once with its parsed payload; the
-// returned function cancels it.
-export type LunaCall = (
-  uri: string,
-  payload: Record<string, unknown>,
-  done: (reply: LunaReply) => void,
-) => () => void;
 
 export type AspectLunaMsg = AppMsg<{ value?: unknown; mediaId?: unknown; display?: unknown }>;
-
-interface PalmbusRequest {
-  addListener(event: 'response', listener: (message: { payload(): string }) => void): void;
-  cancel(): void;
-}
-
-interface PalmbusHandle {
-  call(uri: string, payload: string): PalmbusRequest;
-}
-
-type PalmbusModule = { Handle: new (name: string, publicBus?: boolean) => PalmbusHandle };
-
-// settingsservice denies the service's own identity but answers an anonymous
-// palmbus handle.
-export function anonymousLunaCall(palmbus?: PalmbusModule): LunaCall | null {
-  let bus = palmbus;
-  if (!bus) {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      bus = require('palmbus') as PalmbusModule;
-    } catch {
-      return null;
-    }
-  }
-  const Handle = bus.Handle;
-  let handle: PalmbusHandle | null = null;
-  return (uri, payload, done) => {
-    let request: PalmbusRequest | null = null;
-    let used: PalmbusHandle | null = null;
-    const cancel = (): void => {
-      if (!request) return;
-      try {
-        request.cancel();
-      } catch {
-        // Already complete.
-      }
-      request = null;
-    };
-    // A handle that threw, garbled a reply, or never answered may be dead;
-    // the next write builds a new one.
-    const drop = (): void => {
-      cancel();
-      if (handle === used) handle = null;
-    };
-    try {
-      if (!handle) {
-        try {
-          handle = new Handle('');
-        } catch {
-          handle = new Handle('', true);
-        }
-      }
-      used = handle;
-      request = handle.call(uri, JSON.stringify(payload));
-      request.addListener('response', (message) => {
-        let reply: unknown;
-        try {
-          reply = JSON.parse(message.payload());
-        } catch {
-          reply = null;
-        }
-        if (reply === null || typeof reply !== 'object' || Array.isArray(reply)) {
-          drop();
-          done({ returnValue: false, errorCode: BUS_ERROR, errorText: 'Invalid Luna response' });
-          return;
-        }
-        cancel();
-        done(reply as LunaReply);
-      });
-    } catch (e) {
-      drop();
-      done({ returnValue: false, errorCode: BUS_ERROR, errorText: e instanceof Error ? e.message : String(e) });
-    }
-    // A caller cancels a request still open only when it gave up waiting.
-    return () => {
-      if (request) drop();
-    };
-  };
-}
 
 interface Job {
   value: string;
@@ -126,6 +30,10 @@ interface Job {
 
 // settingsservice refusing the key, as opposed to failing to answer.
 const SETTINGS_REFUSED = /denied|not permitted|not allowed|unknown method|not supported|unsupported/i;
+
+function failure(reason: AspectFailure, text: string, extra?: { backend: string }): LunaFailure {
+  return extra ? lunaFailure(reason, text, extra) : lunaFailure(reason, text);
+}
 
 function replyText(reply: LunaReply, fallback: string): string {
   return typeof reply.errorText === 'string' && reply.errorText ? reply.errorText : fallback;
@@ -159,9 +67,9 @@ export function registerAspectService(service: LunaRegistry<AspectLunaMsg>, appI
       job.respond(result);
       finish();
     };
-    const fail = (reason: string, text: string, video: boolean): void => {
-      log.warn('setAspectRatio outcome=failed reason=' + reason);
-      complete(video ? lunaFailure(reason, text, { backend: 'videooutput' }) : lunaFailure(reason, text));
+    const fail = (reason: AspectFailure, text: string, video: boolean): void => {
+      log.warn(ASPECT_METHOD + ' outcome=failed reason=' + reason);
+      complete(failure(reason, text, video ? { backend: VIDEO_BACKEND } : undefined));
     };
     const timer = setTimeout(() => {
       if (settled) return;
@@ -182,8 +90,8 @@ export function registerAspectService(service: LunaRegistry<AspectLunaMsg>, appI
       fail(reply.errorCode === BUS_ERROR ? BUS_ERROR : 'video_failed', replyText(reply, text), true);
     };
     // Expected until the app's media is connected; the app retries then.
-    const pending = (): void => complete(lunaFailure('video_pending', 'The video is not ready', {
-      backend: 'videooutput',
+    const pending = (): void => complete(failure('video_pending', 'The video is not ready', {
+      backend: VIDEO_BACKEND,
     }));
     const applyVideo = (): void => {
       if (!job.mediaId) {
@@ -201,7 +109,7 @@ export function registerAspectService(service: LunaRegistry<AspectLunaMsg>, appI
           return;
         }
         request(VIDEO_URI + 'display/setDisplayWindow', videoWindow(video, job.value, job.display), result => {
-          if (result.returnValue === true) complete({ returnValue: true, value: job.value, backend: 'videooutput' });
+          if (result.returnValue === true) complete({ returnValue: true, value: job.value, backend: VIDEO_BACKEND });
           else videoFailure(result, 'Video window request failed');
         });
       });
@@ -228,21 +136,21 @@ export function registerAspectService(service: LunaRegistry<AspectLunaMsg>, appI
       });
   };
 
-  appMethod(service, appId, 'setAspectRatio', log, (payload, respond) => {
+  appMethod(service, appId, ASPECT_METHOD, log, (payload, respond) => {
     const value = payload.value;
-    if (typeof value !== 'string' || VALUES.indexOf(value) === -1) {
-      respond(lunaFailure('bad_value', 'Unsupported aspect ratio'));
+    if (!isTvAspectValue(value)) {
+      respond(failure('bad_value', 'Unsupported aspect ratio'));
       return;
     }
     if (!call) {
-      log.warn('setAspectRatio outcome=failed reason=no_bus');
-      respond(lunaFailure('no_bus', 'Luna bus unavailable'));
+      log.warn(ASPECT_METHOD + ' outcome=failed reason=no_bus');
+      respond(failure('no_bus', 'Luna bus unavailable'));
       return;
     }
     const mediaId = payload.mediaId;
     const display = videoDisplay(payload.display);
     if ((mediaId !== undefined && (typeof mediaId !== 'string' || !mediaId || mediaId.length > 128)) || !display) {
-      respond(lunaFailure('bad_display', 'Invalid video or display'));
+      respond(failure('bad_display', 'Invalid video or display'));
       return;
     }
     const job: Job = { value: value, mediaId: typeof mediaId === 'string' ? mediaId : '', display: display, respond: respond };
@@ -250,7 +158,7 @@ export function registerAspectService(service: LunaRegistry<AspectLunaMsg>, appI
       run(job);
       return;
     }
-    if (waiting) waiting.respond(lunaFailure('superseded', 'A newer value was requested'));
+    if (waiting) waiting.respond(failure('superseded', 'A newer value was requested'));
     waiting = job;
   });
 }

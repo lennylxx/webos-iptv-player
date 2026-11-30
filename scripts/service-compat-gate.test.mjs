@@ -36,6 +36,28 @@ describe('service compatibility gate', () => {
     ]);
   });
 
+  it('rejects the APIs Node.js 0.12 lacks that came with Node.js 4', () => {
+    const violations = scanServiceSource(`
+      Object.assign({}, a);
+      Array.from(list);
+      Array.of(1);
+      name.repeat(2);
+      list.fill(0);
+      text.codePointAt(0);
+      new Proxy(target, {});
+    `);
+
+    expect(violations.map(item => item.name)).toEqual(expect.arrayContaining([
+      'unsupported API Object.assign',
+      'unsupported API Array.from',
+      'unsupported API Array.of',
+      'unsupported method repeat',
+      'unsupported method fill',
+      'unsupported method codePointAt',
+      'unsupported constructor Proxy',
+    ]));
+  });
+
   it('rejects regular expressions that Node.js 0.12 cannot compile', () => {
     const violations = scanServiceSource(`
       var a = /x/u, b = /x/y, c = /x/s, d = /x/d, e = /[a]/v;

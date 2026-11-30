@@ -31,12 +31,15 @@ function stringConstant(node) {
 }
 
 const FORBIDDEN_MEMBER_APIS = new Set([
+  'Array.from',
+  'Array.of',
   'Buffer.alloc',
   'Buffer.allocUnsafe',
   'Buffer.from',
   'Number.isFinite',
   'Number.isInteger',
   'Number.isSafeInteger',
+  'Object.assign',
   'Object.entries',
   'Object.values',
   'Promise.allSettled',
@@ -49,9 +52,11 @@ const FORBIDDEN_MEMBER_APIS = new Set([
 ]);
 
 const FORBIDDEN_METHODS = new Set([
+  'codePointAt',
   'endsWith',
   'finally',
   'find',
+  'fill',
   'findIndex',
   'flat',
   'flatMap',
@@ -60,6 +65,7 @@ const FORBIDDEN_METHODS = new Set([
   'padEnd',
   'randomInt',
   'randomUUID',
+  'repeat',
   'replaceAll',
   'startsWith',
   'trimEnd',
@@ -68,6 +74,7 @@ const FORBIDDEN_METHODS = new Set([
 
 const FORBIDDEN_CONSTRUCTORS = new Set([
   'Map',
+  'Proxy',
   'Set',
   'URL',
   'URLSearchParams',

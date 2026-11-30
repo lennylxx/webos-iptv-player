@@ -9,6 +9,7 @@
   },
   "include": [
     "src/**/*.test.ts",
+    "shared/**/*.test.ts",
     "src/globals.d.ts",
     "e2e/**/*.ts",
     "bundled-service/src/**/*.test.ts",

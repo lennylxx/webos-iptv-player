@@ -9,23 +9,17 @@ import { createLogger } from '../utils/logger';
 import { isSourceEnabled } from '../utils/playlist';
 import { isLunaAvailable, lunaRequest } from './luna';
 import { ParentalControlService, liveParentalRequest } from './parental-control';
+import {
+  parseReminderChannelKey,
+  REMINDER_ALERT_METHOD,
+  REMINDER_COPY_VERSION,
+  type ReminderAlertRequest,
+} from '../../shared/reminder';
 
 const log = createLogger('Reminder');
 
 function activityName(chKey: string, startMs: number): string {
   return `iptvReminder-${chKey}-${startMs}`;
-}
-
-function parseReminderChannelKey(raw: unknown): string | null {
-  let obj: unknown = raw;
-  if (typeof raw === 'string') {
-    try { obj = JSON.parse(raw); } catch { return null; }
-  }
-  if (obj && typeof obj === 'object' && 'reminderChannelKey' in obj) {
-    const k = (obj as { reminderChannelKey?: unknown }).reminderChannelKey;
-    return typeof k === 'string' && k ? k : null;
-  }
-  return null;
 }
 
 // PlaylistService replaces its channel arrays on every change, so an index
@@ -326,23 +320,21 @@ class ReminderServiceImpl {
     const channel = concealed ? '' : truncate(reminder.channelName, CONFIG.REMINDER.CHANNEL_MAX);
     // Dev mode: fire an interactive system alert (app open or closed) via the
     // bundled service. Retail: a passive toast (the actionable prompt is in-app).
+    const alert: ReminderAlertRequest = {
+      copyVersion: REMINDER_COPY_VERSION,
+      title,
+      channelName: channel,
+      channelKey: reminder.channelKey,
+      appId: CONFIG.APP_ID,
+      alertTitle: t('reminder.title'),
+      alertMessage: concealed
+        ? t('reminder.lockedMessage')
+        : t('reminder.message', { channel, title }),
+      watchLabel: t('reminder.watchNow'),
+      cancelLabel: t('common.cancel'),
+    };
     const callback = this._devMode
-      ? {
-          method: `luna://${CONFIG.SERVICE_ID}/fireReminderAlert`,
-          params: {
-            copyVersion: 1,
-            title,
-            channelName: channel,
-            channelKey: reminder.channelKey,
-            appId: CONFIG.APP_ID,
-            alertTitle: t('reminder.title'),
-            alertMessage: concealed
-              ? t('reminder.lockedMessage')
-              : t('reminder.message', { channel, title }),
-            watchLabel: t('reminder.watchNow'),
-            cancelLabel: t('common.cancel'),
-          },
-        }
+      ? { method: `luna://${CONFIG.SERVICE_ID}/${REMINDER_ALERT_METHOD}`, params: alert }
       : {
           method: 'luna://com.webos.notification/createToast',
           params: {

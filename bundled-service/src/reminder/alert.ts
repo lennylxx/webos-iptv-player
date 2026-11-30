@@ -7,6 +7,7 @@
 
 import { execFile } from 'child_process';
 import { existsSync } from 'fs';
+import { reminderLaunchParams } from '../shared/reminder';
 
 const DEVMODE_FLAG = '/var/luna/preferences/devmode_enabled';
 
@@ -54,7 +55,7 @@ export function buildAlertPayload(
         label: copy ? copy.watchLabel : 'Watch now',
         focus: true,
         onclick: 'luna://com.webos.applicationManager/launch',
-        params: { id: appId, params: { reminderChannelKey: channelKey } },
+        params: { id: appId, params: reminderLaunchParams(channelKey) },
       },
       { label: copy ? copy.cancelLabel : 'Cancel' },
     ],

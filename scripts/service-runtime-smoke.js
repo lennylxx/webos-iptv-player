@@ -222,6 +222,7 @@ startServer(0, dataDir).then(function (bound) {
 // handle stand-in: one request per call on one reused handle.
 function aspectSmoke() {
   var aspect = require(path.join(buildDir, 'aspect', 'service'));
+  var palmbus = require(path.join(buildDir, 'palmbus'));
   var sent = [];
   var handles = 0;
   function Handle() { handles++; }
@@ -237,7 +238,7 @@ function aspectSmoke() {
   var handler = null;
   aspect.registerAspectService({
     register: function (name, h) { if (name === 'setAspectRatio') handler = h; },
-  }, 'com.example.app', aspect.anonymousLunaCall({ Handle: Handle }));
+  }, 'com.example.app', palmbus.anonymousLunaCall({ Handle: Handle }));
   if (!handler) throw new Error('setAspectRatio was not registered');
   var replies = [];
   ['allDirZoom', 'original', 'stretch'].forEach(function (value) {
@@ -250,11 +251,11 @@ function aspectSmoke() {
       !replies[0].returnValue || !replies[1].returnValue || replies[2].errorCode !== 'bad_value') {
     throw new Error('setAspectRatio: ' + JSON.stringify({ handles: handles, sent: sent, replies: replies }));
   }
-  aspectFallbackSmoke(aspect);
+  aspectFallbackSmoke(aspect, palmbus);
 }
 
 // A settingsservice refusal moves to videooutput for the app's own media.
-function aspectFallbackSmoke(aspect) {
+function aspectFallbackSmoke(aspect, palmbus) {
   var sent = [];
   var bodies = {
     'luna://com.webos.settingsservice/setSystemSettings': '{"returnValue":false,"errorText":"Access denied"}',
@@ -275,7 +276,7 @@ function aspectFallbackSmoke(aspect) {
   var handler = null;
   aspect.registerAspectService({
     register: function (name, h) { if (name === 'setAspectRatio') handler = h; },
-  }, 'com.example.app', aspect.anonymousLunaCall({ Handle: Handle }));
+  }, 'com.example.app', palmbus.anonymousLunaCall({ Handle: Handle }));
   var replies = [];
   handler({ sender: 'com.example.app', payload: { value: 'allDirZoom', mediaId: 'm1' },
     respond: function (r) { replies.push(r); } });

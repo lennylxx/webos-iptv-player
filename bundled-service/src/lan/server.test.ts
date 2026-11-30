@@ -8,6 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type * as http from 'http';
 import { startServer } from './server';
+import { uploadPath } from '../shared/upload';
 
 let server: http.Server;
 let baseUrl: string;
@@ -538,6 +539,22 @@ describe('DELETE /uploads/:id', () => {
     expect(await res.json()).toEqual({ deleted: true, id: 'gone' });
     expect(fs.existsSync(path.join(dataDir, 'gone.m3u'))).toBe(false);
     expect(fs.existsSync(path.join(dataDir, 'gone.json'))).toBe(false);
+  });
+
+  it('removes an upload addressed by its served .m3u path', async () => {
+    await postUpload('served.m3u', VALID_M3U);
+    const res = await fetch(`${baseUrl}${uploadPath('served')}`, { method: 'DELETE' });
+    expect(await res.json()).toEqual({ deleted: true, id: 'served' });
+    expect(fs.existsSync(path.join(dataDir, 'served.m3u'))).toBe(false);
+  });
+
+  it('rejects a deeper path that only ends in an upload id', async () => {
+    await postUpload('kept.m3u', VALID_M3U);
+    for (const deeper of ['/uploads/junk/kept.m3u', '/uploads/junk/uploads/kept.m3u']) {
+      const res = await fetch(`${baseUrl}${deeper}`, { method: 'DELETE' });
+      expect(res.status, deeper).toBe(400);
+    }
+    expect(fs.existsSync(path.join(dataDir, 'kept.m3u'))).toBe(true);
   });
 
   it('returns 404 for an id that has no upload', async () => {
