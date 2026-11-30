@@ -29,6 +29,7 @@ import {
   type CompanionSearch,
 } from './companion-search';
 import type { CompanionChannelRow, CompanionProgramRow, CompanionReply, CompanionResults, CompanionTitleRow } from '../../../shared/companion';
+import type { VolumeAction, VolumeStatus } from '../../../shared/volume';
 import { guardedPlaying, type PlayingSummary } from './companion-state';
 
 const log = createLogger('CompanionAsk');
@@ -36,7 +37,10 @@ const log = createLogger('CompanionAsk');
 export const COMPANION_ASK_FEATURE = SEARCH_ASK_FEATURE;
 const PROMPT_VERSION = 1;
 const PICK_PROMPT_VERSION = 1;
-export const ACTIONS = ['search', 'remind', 'play', 'recent', 'info', 'audio', 'subtitles', 'subtitles_off', 'pause', 'resume'] as const;
+export const ACTIONS = [
+  'search', 'remind', 'play', 'recent', 'info', 'audio', 'subtitles', 'subtitles_off', 'pause', 'resume',
+  'channel_up', 'channel_down', 'volume_up', 'volume_down', 'mute', 'unmute', 'unsupported',
+] as const;
 export type CompanionAction = typeof ACTIONS[number];
 const TRACK_LIMIT = 12;
 const CHANNEL_NUMBER_LIMIT = 99999;
@@ -47,6 +51,9 @@ const DEFAULT_PROGRAM_HOURS = 48;
 const REMIND_DAYS = 7;
 const RECENT_LIMIT = 20;
 const UP_NEXT = 2;
+const VOLUME_STEP: Record<'volume_up' | 'volume_down' | 'mute' | 'unmute', VolumeAction> = {
+  volume_up: 'up', volume_down: 'down', mute: 'mute', unmute: 'unmute',
+};
 
 const LANGUAGES: Record<string, string> = {
   en: 'English', de: 'German', es: 'Spanish', fr: 'French', it: 'Italian', pl: 'Polish',
@@ -55,12 +62,12 @@ const LANGUAGES: Record<string, string> = {
 
 const SYSTEM_PROMPT = [
   'You turn what a TV viewer types or says on their phone into one action on their IPTV TV app.',
-  'The user message is JSON {"request":"...","playing":"live|catchup|vod|none","audio":[...],"subtitles":[...],"types":[...],"groups":[...],"categories":[...],"genres":[...]}: the request, what plays now, its numbered audio and subtitle tracks, the kinds of results that exist, and the names in the viewer\'s lists. groups are channel groups, categories are movie and series categories, genres are program guide categories. A list may be missing.',
-  'action: "audio" switches the audio track and "subtitles" turns subtitles on or switches them, with track the number of the matching entry; "subtitles_off" turns subtitles off; "pause" and "resume" control what plays; "recent" goes back to a channel watched recently, described by keywords and groups; "info" asks only what the TV itself plays now, how long it runs, or what comes next on it ("what\'s this", "how long is left", "what\'s next"), and a request that names a channel, program, genre, or time ("what\'s on Bravo 4", "what sports are on tonight") is "search" instead; "remind" finds a program and sets a reminder for it; "play" finds a channel, program, movie, or series and starts it now; "search" is any other request to find something.',
+  'The user message is JSON {"request":"...","playing":"live|catchup|vod|none","audio":[...],"subtitles":[...],"types":[...],"groups":[...],"categories":[...],"genres":[...],"names_language":"..."}: the request, what plays now, its numbered audio and subtitle tracks, the kinds of results that exist, the names in the viewer\'s lists, and the language most channel and program names are written in. groups are channel groups, categories are movie and series categories, genres are program guide categories. A list or names_language may be missing.',
+  'action: "audio" switches the audio track and "subtitles" turns subtitles on or switches them, with track the number of the matching entry; "subtitles_off" turns subtitles off; "pause" and "resume" control what plays; "recent" goes back to the channel watched before or one watched recently, described by keywords and groups ("previous channel", "go back"); "channel_up" and "channel_down" step to the next or the earlier channel in the list ("next channel", "channel up", "channel down"); "volume_up", "volume_down", "mute", and "unmute" change the TV\'s sound; "unsupported" is a request to the TV that none of these actions does, such as turning it off, opening settings or the guide, recording, seeking, adding a favorite, watching an earlier program again, or switching the input; "info" asks only what the TV itself plays now, how long it runs, or what comes next on it ("what\'s this", "how long is left", "what\'s next"), and a request that names a channel, program, genre, or time ("what\'s on Bravo 4", "what sports are on tonight") is "search" instead; "remind" finds a program and sets a reminder for it; "play" finds a channel, program, movie, or series and starts it now; "search" is any other request to find something.',
   'track: -1 unless action is audio or subtitles.',
-  'channel: the number when the request switches to a channel by its place in the list, as in "channel 5", "go to 5", "number 5", or "5 台"; such a request is always action "play". -1 when the number is part of a channel\'s name ("Alpha-5", "Bravo 4"), when "play" or "watch" is followed by a number alone, which is a title ("play 4096"), and for an episode, a time, a count, or any other request.',
+  'channel: the number when the request switches to a channel by its place in the list, as in "channel 5", "go to 5", "number 5", "5 台", or an ordinal such as "the first channel" (1); such a request is always action "play". -1 when the number is part of a channel\'s name ("Alpha-5", "Bravo 4"), when "play" or "watch" is followed by a number alone, which is a title ("play 4096"), and for an episode, a time, a count, or any other request.',
   'types: the kinds the request asks for (program is a TV guide listing); [] when it does not say.',
-  'keywords: words a matching title, channel, or description would contain, as the request writes them, plus their common spellings in other languages, and for a name with a number in it, that name with the number in digits ("Alpha five" gives "Alpha5"); [] when the request names only a kind, genre, language, country, or time.',
+  'keywords: words a matching title, channel, or description would contain, as the request writes them, plus their common spellings in other languages, and for a name with a number in it, that name with the number in digits ("Alpha five" gives "Alpha5"). When names_language is given and differs from the request\'s, also give the words in names_language, and a channel\'s name as it is usually listed in that language. A channel\'s own name always goes in keywords whole, as written, even where its words are also group names; a short or familiar name for a channel goes with the full name it is commonly listed under. A topic no listed group, category, or genre covers, such as sports, news, or cooking, goes in keywords as several words its program titles contain, from the general to the specific (for sports: the sports, leagues, and championships). [] when the request names only a kind, a listed group, category, or genre, a language, a country, or a time.',
   'groups, categories, genres: names copied exactly from the given lists that match the request\'s topic, language, or country; [] when none clearly matches.',
   'time: when a program airs; "any" when the request gives no time. from_hour, to_hour: the hours 0-24 the request names, else -1.',
   'Never invent names or titles.',
@@ -94,6 +101,7 @@ interface PickReply {
 export interface CompanionAskHost {
   account(): PlaylistEntry | null;
   playing(): PlayingSummary | null;
+  previousChannel(): string | null;
   audioTracks(): AudioTrackOption[];
   selectAudioTrack(index: number): void;
   subtitleTracks(): SubtitleTrackOption[];
@@ -101,6 +109,9 @@ export interface CompanionAskHost {
   setPaused(paused: boolean): void;
   playChannel(key: string): CompanionReply;
   playChannelAt(index: number): CompanionReply;
+  // Channel up or down, as the TV remote's keys.
+  stepChannel(up: boolean): CompanionReply;
+  volume(action: VolumeAction | 'status'): Promise<VolumeStatus>;
   program(key: string, start: number): CompanionReply;
   openTitle(kind: 'movie' | 'series', id: string): CompanionReply;
 }
@@ -157,6 +168,8 @@ function trackList(tracks: Array<{ label: string }>): string[] {
 
 interface Vocabulary {
   key: string;
+  // The language most names are written in where their script tells it, else ''.
+  script: string;
   // The channel list the names came from: a new list is a new vocabulary.
   list: Channel[];
   channels: Channel[];
@@ -211,6 +224,7 @@ export class CompanionAsk {
       if (lists.groups.length) message.groups = lists.groups;
       if (lists.categories.length) message.categories = lists.categories;
       if (lists.genres.length) message.genres = lists.genres;
+      if (names.script) message.names_language = names.script;
       const outcome = await LlmService.run<Reply>({
         feature: COMPANION_ASK_FEATURE,
         priority: 'foreground',
@@ -282,6 +296,40 @@ export class CompanionAsk {
         } };
       case 'recent':
         return this.recent(filter);
+      case 'channel_up':
+      case 'channel_down': {
+        const stepped = this.host.stepChannel(action === 'channel_up');
+        if (!stepped.ok && stepped.error === 'idle') {
+          return { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'none' } };
+        }
+        if (!stepped.ok && stepped.error === 'unavailable') {
+          return { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
+        }
+        // The TV busy says so; a step that went nowhere found nothing to go to.
+        if (!stepped.ok) return stepped.error === 'busy' ? stepped : { ok: true, results: empty() };
+        const now = this.host.playing();
+        const named = now && now.channel && !guardedPlaying(now) ? channelRow(now.channel) : null;
+        return { ok: true, done: { kind: 'tune', title: named ? named.name : '', detail: named ? named.detail : '' } };
+      }
+      case 'volume_up':
+      case 'volume_down':
+      case 'mute':
+      case 'unmute': {
+        // A TV that keeps its sound to itself can't be asked; one that can and
+        // didn't answer this time can be asked again.
+        const status = await this.host.volume('status');
+        if (!status.available) return { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
+        const volume = await this.host.volume(VOLUME_STEP[action]);
+        if (!volume.available) return { ok: false, error: 'unavailable' };
+        return { ok: true, done: { kind: 'volume', title: '', detail: '' }, volume };
+      }
+      case 'unsupported': {
+        const done: CompanionReply['done'] = { kind: 'unsupported', title: '', detail: '' };
+        // Words that name something ("yesterday's news") still find it below the note.
+        if (!filter.keywords.length) return { ok: true, done };
+        const found = await this.find('search', filter, context);
+        return found.ok ? { ...found, done } : found;
+      }
       case 'info':
         // A request naming what to look for is a search, whatever the AI read;
         // "now" alone is what the TV plays.
@@ -330,11 +378,16 @@ export class CompanionAsk {
     const allowed = new Set(companionChannels().map(channel => channelKey(channel)));
     const current = this.host.playing()?.channel;
     const recent: Channel[] = [];
-    for (const entry of StorageService.getRecentlyWatchedLive()) {
+    // The channel on before the latest switch comes first, as the TV remote's
+    // previous channel, though it played too briefly to join the history.
+    // While live plays, the one before it; else the last live one.
+    const previous = this.host.previousChannel();
+    const keys = (previous ? [previous] : []).concat(StorageService.getRecentlyWatchedLive().map(entry => entry.channelKey));
+    for (const key of keys) {
       if (recent.length >= RECENT_LIMIT) break;
-      const channel = PlaylistService.getByIndex(PlaylistService.indexOfKey(entry.channelKey));
-      if (!channel || !allowed.has(entry.channelKey)) continue;
-      if (current && channelKey(current) === entry.channelKey) continue;
+      const channel = PlaylistService.getByIndex(PlaylistService.indexOfKey(key));
+      if (!channel || !allowed.has(key) || recent.indexOf(channel) >= 0) continue;
+      if (current && channelKey(current) === key) continue;
       recent.push(channel);
     }
     let candidates = recent;
@@ -427,15 +480,16 @@ export class CompanionAsk {
         channels, filter, windows, COMPANION_RESULT_LIMIT, context.current, programGenreName,
       ) : [];
       if (!programs) return { ok: false, error: 'cancelled' };
-      results.programs = programs.map(result => programRow(result, now));
+      // One that already aired is nothing the phone can play or be reminded of.
+      results.programs = programs.map(result => programRow(result, now)).filter(row => row.stop > now);
     }
 
     let reasons: Record<string, string> | null = null;
     const account = context.account;
     if (account && (wants('movie') || wants('series'))) {
-      const titles = await this.titles(account, filter, context, wants('movie'), wants('series'));
+      const { rows: titles, named } = await this.titles(account, filter, context, wants('movie'), wants('series'));
       if (!context.current()) return { ok: false, error: 'cancelled' };
-      if (titles.length > 1 && !filter.categories.length && filter.keywords.length) {
+      if (titles.length > 1 && named) {
         // Named titles: the keyword rank is the answer.
         results.titles = titles.slice(0, COMPANION_RESULT_LIMIT);
       } else if (titles.length > 1) {
@@ -489,9 +543,12 @@ export class CompanionAsk {
       const exact = exactChannel(wanted, results.channels);
       const onAir = (program: CompanionProgramRow): CompanionChannelRow => ({ key: program.key, name: program.channel, detail: program.title });
       const namedLive = results.programs.find(program => program.live && (!filter.keywords.length || named(program.title)));
-      const looseLive = title ? undefined : results.programs.find(program => program.live);
-      const channel = exact ?? (namedLive ? onAir(namedLive) : undefined)
-        ?? (title ? undefined : looseLive ? onAir(looseLive) : results.channels[0]);
+      // A loose match is listed, not tuned: it may be a neighbor of what was
+      // asked for ("Alpha East" for "Alpha West").
+      // A loose search that finds one channel and no title found what was asked for.
+      const only = !exact && !namedLive && !title && filter.keywords.length && results.channels.length === 1
+        ? results.channels[0] : undefined;
+      const channel = exact ?? (namedLive ? onAir(namedLive) : undefined) ?? only;
       if (channel) {
         const tuned = this.host.playChannel(channel.key);
         if (tuned.ok) return { ok: true, done: { kind: 'tune', title: channel.name, detail: channel.detail } };
@@ -518,7 +575,8 @@ export class CompanionAsk {
     context: ActContext,
     movies: boolean,
     series: boolean,
-  ): Promise<CompanionTitleRow[]> {
+  ): Promise<{ rows: CompanionTitleRow[]; named: boolean }> {
+    // named: the keywords named the titles, so their rank is the answer.
     const limit = PICK_CANDIDATES;
     const catalog = context.catalog;
     if (catalog && filter.categories.length) {
@@ -530,11 +588,36 @@ export class CompanionAsk {
         rankNames(visibleVod(vod), filter.keywords, true, limit).map(item => this.titleRow('movie', item)),
         rankNames(visibleSeries(shows), filter.keywords, true, limit).map(item => this.titleRow('series', item)),
       ];
-      return interleave(rows, limit);
+      return { rows: interleave(rows, limit), named: false };
     }
-    if (!filter.keywords.length) return [];
+    // Asked for movies or series and nothing narrower: the best rated, newest
+    // first, for the AI to pick from with the request in mind.
+    const asked = filter.types.indexOf('movie') >= 0 || filter.types.indexOf('series') >= 0;
+    if (!filter.keywords.length && !asked) return { rows: [], named: false };
     const loaded = await this.search.loadCatalog(account);
-    if (!loaded) return [];
+    if (!loaded) return { rows: [], named: false };
+    const best = (): CompanionTitleRow[] => {
+      // One pass keeping the best `limit`, ratings read once: a catalog can be large.
+      const top = <T extends VodItem | SeriesItem>(items: T[]): T[] => {
+        const kept: Array<{ item: T; rating: number; year: number }> = [];
+        for (const item of items) {
+          const entry = { item, rating: parseFloat(item.rating) || 0, year: item.year ?? 0 };
+          let at = kept.length;
+          while (at > 0 && (kept[at - 1].rating < entry.rating
+            || (kept[at - 1].rating === entry.rating && kept[at - 1].year < entry.year))) at -= 1;
+          if (at < limit) {
+            kept.splice(at, 0, entry);
+            if (kept.length > limit) kept.pop();
+          }
+        }
+        return kept.map(entry => entry.item);
+      };
+      return interleave([
+        movies ? top(loaded.movies.items).map(item => this.titleRow('movie', item)) : [],
+        series ? top(loaded.series.items).map(item => this.titleRow('series', item)) : [],
+      ], limit);
+    };
+    if (!filter.keywords.length) return { rows: best(), named: false };
     const lists: CompanionTitleRow[][] = [];
     for (const keyword of filter.keywords) {
       if (movies) {
@@ -544,7 +627,10 @@ export class CompanionAsk {
         lists.push(rankPreparedNamesTopK(loaded.series, keyword, limit, true).items.map(item => this.titleRow('series', item)));
       }
     }
-    return interleave(lists, limit, row => `${row.kind}:${row.id}`);
+    const found = interleave(lists, limit, row => `${row.kind}:${row.id}`);
+    // Words that name no title ("2020", "top rated") leave the pick to the AI,
+    // which sees each title's year and rating.
+    return found.length || !asked ? { rows: found, named: true } : { rows: best(), named: false };
   }
 
   // A title the phone may be shown, and so asked to open.
@@ -629,6 +715,7 @@ export class CompanionAsk {
     if (!done) return null;
     this.vocabulary = {
       key,
+      script: namesLanguage(channels.map(channel => channel.name)),
       list,
       channels,
       groups: namesByCount(channels.map(channel => channel.group)),
@@ -672,12 +759,54 @@ function exactChannel(wanted: string[], searched: CompanionChannelRow[]): Compan
     // Made a row only once chosen: a row looks up what airs.
     if (has(listed, name)) return channelRow(listed[name]);
   }
+  // The one channel whose name is the one asked for with a country tag or a
+  // picture quality around it ("XX: Sports 1 HD", "|XX| Sports 1").
+  const bases: Record<string, Array<CompanionChannelRow | Channel>> = {};
+  const addBase = (raw: string, entry: CompanionChannelRow | Channel): void => {
+    const name = baseName(raw);
+    if (!name) return;
+    const list = bases[name] || (bases[name] = []);
+    if (list.every(other => compactName(other.name) !== compactName(raw))) list.push(entry);
+  };
+  for (const name of Object.keys(rows)) addBase(rows[name].name, rows[name]);
+  for (const name of Object.keys(listed)) addBase(listed[name].name, listed[name]);
+  for (const name of wanted) {
+    const found = bases[baseName(name)] || [];
+    if (found.length === 1) return 'url' in found[0] ? channelRow(found[0] as Channel) : found[0] as CompanionChannelRow;
+  }
   return undefined;
+}
+
+const QUALITY_TAIL = /(hd|fhd|uhd|sd|4k|8k|hdr|高清|超清|标清|超高清)$/;
+// A short country or source tag at the front: "XX:", "XX |", "|XX|", "[XX]", "XX -".
+// Bare, it is a few capitals, so a name like "Alpha: The Show" keeps its front.
+const LEADING_TAG = /^\s*(\|[^|]{1,8}\||\[[^\]]{1,8}\]|\([^)]{1,8}\)|[A-Z]{2,4}\d?\s*[:|]|[A-Z]{2,3}\s+-\s)\s*/;
+
+// A channel's name without a front tag or a trailing picture quality, compacted.
+function baseName(raw: string): string {
+  const name = compactName(halfWidth(raw).replace(LEADING_TAG, '')).replace(/[()[\]（）【】]/g, '');
+  const bare = name.replace(QUALITY_TAIL, '');
+  return bare || name;
 }
 
 // Full-width letters, digits, and marks as their ASCII forms ("Ａｌｐｈａ５").
 function halfWidth(text: string): string {
   return text.replace(/[\uff01-\uff5e]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0)).replace(/\u3000/g, ' ');
+}
+
+// The language a list's names are written in, where most of them use one
+// script that tells it; a Latin list tells nothing.
+function namesLanguage(names: string[]): string {
+  const scripts: Array<[string, RegExp]> = [
+    ['Japanese', /[\u3040-\u30ff]/], ['Korean', /[\uac00-\ud7af]/], ['Chinese', /[\u4e00-\u9fff]/],
+    ['Russian or Ukrainian', /[\u0400-\u04ff]/], ['Arabic', /[\u0600-\u06ff]/], ['Greek', /[\u0370-\u03ff]/],
+    ['Hebrew', /[\u0590-\u05ff]/], ['Thai', /[\u0e00-\u0e7f]/],
+  ];
+  if (!names.length) return '';
+  for (const [language, script] of scripts) {
+    if (names.filter(name => script.test(name)).length * 2 > names.length) return language;
+  }
+  return '';
 }
 
 // A name folded, without the spaces and marks it is written with, with

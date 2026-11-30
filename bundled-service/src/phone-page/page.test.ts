@@ -1973,13 +1973,74 @@ describe('phone remote tabs', () => {
     const turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
     const detail = (n: number) => turns[n].querySelector('.ai-reply-detail')!.textContent;
     expect(turns[0].querySelector('.ai-reply-title')!.textContent).toBe('✦ Now playing');
+    // The day is said where it isn't today, once, at the start; past
+    // midnight the end says its own.
     const clock = (ms: number) => new Date(ms).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' });
-    expect(detail(0)).toBe(`${clock(now - 30 * minute)} – ${clock(now + 42.5 * minute)} · 43 min left · Alpha · Match`);
+    const day = (ms: number) => new Date(ms).toLocaleDateString('en', { weekday: 'short' });
+    const at = (ms: number) => (new Date(ms).toDateString() === new Date().toDateString() ? clock(ms) : `${day(ms)} ${clock(ms)}`);
+    const start = now - 30 * minute;
+    const stop = now + 42.5 * minute;
+    const end = new Date(start).toDateString() === new Date(stop).toDateString() ? clock(stop) : at(stop);
+    expect(detail(0)).toBe(`${at(start)} – ${end} · 43 min left · Alpha · Match`);
     expect(turns[0].querySelector('.ai-reply .result-action')).toBeNull();
     expect(turns[0].textContent).toContain('News');
     expect([detail(1), detail(2), detail(3)]).toEqual(['Live', 'Series', 'Nothing playing']);
     // Read out as what plays, not as something done.
     expect(status.textContent).toBe('Now playing');
+    dom.window.close();
+  });
+
+  it('says plainly what the phone cannot do yet, and shows the sound a change left', async () => {
+    const replies: Record<string, unknown> = {
+      off: { ok: true, done: { kind: 'unsupported', title: '', detail: '' } },
+      louder: { ok: true, done: { kind: 'volume', title: '', detail: '' }, volume: { available: true, volume: 14, muted: false } },
+      quiet: { ok: true, done: { kind: 'volume', title: '', detail: '' }, volume: { available: true, volume: 14, muted: true } },
+    };
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? replies[String(command.text)] : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    const status = doc.querySelector('#ai-status')!;
+    const statuses: string[] = [];
+    for (const text of Object.keys(replies)) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+      await new Promise(resolve => setTimeout(resolve, 150));
+      statuses.push(status.textContent!);
+    }
+    const turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
+    expect(turns[0].querySelector('.ai-reply')).toBeNull();
+    expect(turns[0].querySelector('.search-note')!.textContent).toBe("That can't be done from the phone yet.");
+    // Not a failure: no plain search stands in for it.
+    expect(sent.filter(c => c.type === 'search')).toEqual([]);
+    expect(turns[1].querySelector('.ai-reply-detail')!.textContent).toBe('Volume 14');
+    expect(turns[2].querySelector('.ai-reply-detail')!.textContent).toBe('Mute');
+    expect(statuses).toEqual(["That can't be done from the phone yet.", 'Done on TV', 'Done on TV']);
+    dom.window.close();
+  });
+
+  it('says the TV is busy, or did not answer, without searching the words', async () => {
+    const replies: Record<string, unknown> = {
+      busy: { ok: false, error: 'busy' },
+      louder: { ok: false, error: 'unavailable' },
+    };
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? replies[String(command.text)] : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of Object.keys(replies)) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+    }
+    const notes = Array.from(doc.querySelectorAll('#ai-thread .ai-turn .search-note')).map(note => note.textContent);
+    expect(notes).toEqual(["Close what's open on the TV first.", "The TV didn't respond. Try again."]);
+    expect(sent.filter(c => c.type === 'search')).toEqual([]);
     dom.window.close();
   });
 

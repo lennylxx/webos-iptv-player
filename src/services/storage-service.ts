@@ -84,6 +84,7 @@ let userDataInitPromise: Promise<void> | null = null;
 let writeFailing = false;
 let onWriteFailure: (() => void) | null = null;
 let onPlaylistsReplaced: ((previous: PlaylistEntry[], next: PlaylistEntry[]) => void) | null = null;
+let onChannelListsChanged: (() => void) | null = null;
 
 function cloneValue<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -685,6 +686,11 @@ export const StorageService = {
     onWriteFailure = handler;
   },
 
+  // Sees every change to the live history or the favorites, from any view.
+  setChannelListsChangedHandler(handler: () => void): void {
+    onChannelListsChanged = handler;
+  },
+
   // Sees every source change, from Settings, phone setup, or a LAN upload.
   setPlaylistsReplacedHandler(handler: (previous: PlaylistEntry[], next: PlaylistEntry[]) => void): void {
     onPlaylistsReplaced = handler;
@@ -1030,6 +1036,7 @@ export const StorageService = {
     const next = entries.slice(0, CONFIG.RECENTLY_WATCHED.MAX_LIVE_ENTRIES);
     if (!userData) {
       set('recently_watched_live', next);
+      onChannelListsChanged?.();
       return;
     }
     const previousKeys = new Set(userData.recentlyWatchedLive.map(entry => `live:${entry.channelKey}`));
@@ -1042,19 +1049,25 @@ export const StorageService = {
       puts,
       [...previousKeys].filter(key => !nextKeys.has(key)),
     );
+    onChannelListsChanged?.();
   },
 
   getFavorites(): string[] {
     return userData ? userData.favorites.slice() : get<string[]>('favorites', []);
   },
   setFavorites(favs: string[]): boolean {
-    if (!userData) return set('favorites', favs);
+    if (!userData) {
+      const saved = set('favorites', favs);
+      onChannelListsChanged?.();
+      return saved;
+    }
     const unique = [...new Set(favs)];
     const previousKeys = new Set(userData.favorites.map(item => `favorite:${item}`));
     userData.favorites = unique;
     const puts = unique.map(item => record(`favorite:${item}`, item));
     const nextKeys = new Set(puts.map(item => item.key));
     persistUserChanges('favorites', puts, [...previousKeys].filter(key => !nextKeys.has(key)));
+    onChannelListsChanged?.();
     return true;
   },
 
@@ -1889,6 +1902,7 @@ export const StorageService = {
       remove('recently_watched_live');
       remove('catchup_progress');
       remove('channel_resume');
+      onChannelListsChanged?.();
       return;
     }
     const recentKeys = userData.recentlyWatchedLive.map(entry => `live:${entry.channelKey}`);
@@ -1900,6 +1914,7 @@ export const StorageService = {
     userData.channelResume = {};
     persistUserChanges('recently-watched', [], recentKeys);
     persistUserChanges('playback-progress', [], [...catchupKeys, ...channelResumeKeys]);
+    onChannelListsChanged?.();
   },
 
 };

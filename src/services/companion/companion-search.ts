@@ -60,7 +60,8 @@ export function programRow(result: AskProgram, now = Date.now()): CompanionProgr
     stop: programme.stop.getTime(),
     title: programme.title,
     channel: channel.name,
-    live: start <= now,
+    // On air now: one that already ended is no longer live.
+    live: start <= now && programme.stop.getTime() > now,
     reminder: ReminderService.has(key, start),
   };
 }

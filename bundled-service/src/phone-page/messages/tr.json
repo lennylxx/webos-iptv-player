@@ -14,6 +14,7 @@
   "aiServerHint": "Çevrim içi bir yapay zeka hizmeti veya ev ağınızdaki yerel bir model gibi OpenAI uyumlu her sunucuyla çalışır.",
   "aiSetupHint": "Yapay zeka aramasını kullanmak için yapay zekayı kurun",
   "aiTurnOnHint": "Yapay zeka aramasını kullanmak için TV ayarlarında “Yapay zeka özelliklerini kullan” seçeneğini açın",
+  "aiUnsupported": "Bu henüz telefondan yapılamıyor.",
   "allPlaylists": "Tüm oynatma listeleri",
   "anyLanguage": "Tümü",
   "apiKey": "API anahtarı",

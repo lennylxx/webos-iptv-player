@@ -106,6 +106,10 @@ export class Player {
   private playbackRate: PlaybackRateController;
   private osd: PlayerOsd;
   private currentChannel: Channel | null = null;
+  // The live channel on before the latest switch to another, however briefly
+  // it played; catch-up and movies between them leave both in place.
+  private previousLiveKey: string | null = null;
+  private lastLiveKey: string | null = null;
   private currentIndex = -1;
   private currentIndexAnchor = -1;
   // The view (group/playlist) the current channel was launched from, if any —
@@ -1039,6 +1043,11 @@ export class Player {
     }
 
     log.info('play index', channelIndex, '|', channel.name, catchup ? '(catchup)' : '');
+    if (!catchup) {
+      const key = channelKey(channel);
+      if (this.lastLiveKey && this.lastLiveKey !== key) this.previousLiveKey = this.lastLiveKey;
+      this.lastLiveKey = key;
+    }
     this.currentChannel = channel;
     this.currentIndex = channelIndex;
     if (channelIndex >= 0) this.currentIndexAnchor = channelIndex;
@@ -1102,6 +1111,13 @@ export class Player {
   isVod(): boolean { return this.vod !== null; }
 
   // What plays, for the phone remote; null when nothing does.
+  // The live channel to go back to: the one before the latest switch while
+  // live plays, else the last live one (a movie, catch-up, or a stop since).
+  previousLiveChannelKey(): string | null {
+    const live = !!this.currentChannel && !this.catchupInfo && !this.vod;
+    return live ? this.previousLiveKey : this.lastLiveKey;
+  }
+
   playingSummary(): PlayingSummary | null {
     if (!this.playbackActive) return null;
     const paused = !!this.videoEl?.paused;

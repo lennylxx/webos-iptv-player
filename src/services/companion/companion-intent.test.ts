@@ -90,6 +90,8 @@ vi.mock('../../utils/frame-slices', () => ({
 
 import { CompanionAsk, cleanReason, type CompanionAskHost } from './companion-intent';
 import type { PlayingSummary } from './companion-state';
+import type { CompanionReply } from '../../../shared/companion';
+import type { VolumeStatus } from '../../../shared/volume';
 import { CompanionSearch } from './companion-search';
 import { LlmError } from '../llm/client';
 
@@ -129,12 +131,15 @@ function makeHost(patch: Partial<CompanionAskHost> = {}) {
       { index: 0, label: 'Track 1', active: true },
       { index: 1, label: 'Track 2', active: false },
     ]),
+    previousChannel: vi.fn((): string | null => null),
     selectAudioTrack: vi.fn(),
     subtitleTracks: vi.fn(() => [{ index: 0, label: 'Track 3', active: true }]),
     selectSubtitleTrack: vi.fn(),
     setPaused: vi.fn(),
     playChannel: vi.fn(() => ({ ok: true })),
     playChannelAt: vi.fn(() => ({ ok: true })),
+    stepChannel: vi.fn((): CompanionReply => ({ ok: true })),
+    volume: vi.fn(async (): Promise<VolumeStatus> => ({ available: true, volume: 12, muted: false })),
     program: vi.fn((key: string, start: number) => {
       state.reminders.push({ channelKey: key, startMs: start });
       return { ok: true, reminder: true };
@@ -231,6 +236,25 @@ describe('CompanionAsk', () => {
     });
     const message = run.mock.calls[0][0].user as string;
     expect(message).not.toContain('Locked group');
+  });
+
+  it('goes back to the channel on before the latest switch, though too brief for the history', async () => {
+    state.recent = ['ch2'];
+    run.mockResolvedValue(reply({ action: 'recent' }));
+    const { host, ask } = makeHost({ previousChannel: () => 'ch3' });
+    expect((await ask.ask('back to the last channel', 'en', signal())).done).toEqual({ kind: 'tune', title: 'Sports Locked', detail: '' });
+    expect(host.playChannel).toHaveBeenLastCalledWith('ch3');
+    // Away from live (a movie, a stop), the player's last live channel goes
+    // first, ahead of a history that may not have it yet.
+    const stopped = makeHost({ previousChannel: () => 'ch3', playing: () => null });
+    state.recent = ['ch2', 'ch1'];
+    run.mockResolvedValueOnce(reply({ action: 'recent' }));
+    await stopped.ask.ask('back to live', 'en', signal());
+    expect(stopped.host.playChannel).toHaveBeenLastCalledWith('ch3');
+    // A request naming what to go back to still picks it from the rest.
+    run.mockResolvedValue(reply({ action: 'recent', groups: ['News'] }));
+    await ask.ask('back to the news channel from before', 'en', signal());
+    expect(host.playChannel).toHaveBeenLastCalledWith('ch2');
   });
 
   it('goes back to a recent channel without telling the AI what was watched', async () => {
@@ -364,6 +388,20 @@ describe('CompanionAsk', () => {
     expect((await ask.ask('pause', 'en', signal())).done).toEqual({ kind: 'playback', title: '', detail: '' });
   });
 
+  it('lets the AI pick from the whole library when asked for movies with nothing that names a title', async () => {
+    state.movies = [movie('m1', 'Delta Movie'), { ...movie('m2', 'Echo Movie'), rating: '9', year: 2024 }, movie('m3', 'Foxtrot Movie')];
+    for (const keywords of [[], ['2020', 'top rated']]) {
+      run.mockReset();
+      run.mockResolvedValueOnce(reply({ action: 'search', types: ['movie'], keywords }));
+      run.mockResolvedValueOnce({ value: { picks: [{ index: 0, reason: 'Rated highest.' }] }, dropped: 0, cached: false });
+      const { ask } = makeHost();
+      const result = await ask.ask('recommend a recent top-rated movie', 'en', signal());
+      // The best rated and newest go first to the AI, which picks.
+      expect(run.mock.calls[1][0].user as string, keywords.join()).toContain('Echo Movie');
+      expect(result.results!.titles.map(row => row.name), keywords.join()).toEqual(['Echo Movie']);
+    }
+  });
+
   it('lets the phone open the titles the AI picked, without a search first', async () => {
     state.movies = [movie('m1', 'Alpha Movie'), movie('m2', 'Bravo Movie')];
     run
@@ -430,7 +468,7 @@ describe('CompanionAsk', () => {
       return { places, named, result };
     };
     const guarded = await asked(3);
-    // Neither tunes the place; both go on to the channel the words name.
+    // Neither tunes the place; both go on to the one channel the words find.
     expect(guarded).toMatchObject({ places: [], named: ['ch1'] });
     expect(guarded).toEqual(await asked(9));
   });
@@ -502,6 +540,104 @@ describe('CompanionAsk', () => {
     const result = await ask.ask('play Delta 7', 'en', signal());
     expect(calls(host.playChannel).map(call => call[0])).toEqual(['ch6']);
     expect(result.done).toMatchObject({ kind: 'tune', title: 'Delta-7' });
+  });
+
+  it('lists a channel the request only loosely names, and tunes one with a picture quality added', async () => {
+    state.channels.push(channel('ch6', 'Delta East', 'News'), channel('ch8', 'Delta North', 'News'), channel('ch7', 'Golf 2 HD', 'Sports'),
+      channel('ch9', 'XX: Hotel HD', 'Misc'), channel('ch10', '|XX| India 4K', 'Misc'),
+      // Look-alikes the loose search also finds, so only the tag-and-quality rule picks.
+      channel('ch11', 'Hotel Plaza', 'Misc'), channel('ch12', 'India Gate', 'Misc'));
+    // "Delta" names neither exactly: the search finds both, and the phone picks.
+    run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Delta'] }));
+    const { host, ask } = makeHost({ account: vi.fn(() => null) });
+    const loose = await ask.ask('play Delta', 'en', signal());
+    expect(host.playChannel).not.toHaveBeenCalled();
+    expect(loose.results!.channels.map(row => row.key)).toEqual(expect.arrayContaining(['ch6', 'ch8']));
+    run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Golf 2'] }));
+    await ask.ask('play Golf 2', 'en', signal());
+    expect(host.playChannel).toHaveBeenCalledWith('ch7');
+    // A name with a word and a colon at the front keeps it: "Echo" is the movie.
+    state.channels.push(channel('ch13', 'Kilo: Echo', 'Misc'));
+    state.movies = [movie('m5', 'Echo')];
+    run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Echo'] }));
+    const withAccount = makeHost();
+    await withAccount.ask.ask('play Echo', 'en', signal());
+    expect(withAccount.host.playChannel).not.toHaveBeenCalled();
+    expect(withAccount.host.openTitle).toHaveBeenCalledWith('movie', 'm5');
+    // A country tag at the front and a quality at the end, as many lists write them.
+    for (const [keyword, key] of [['Hotel', 'ch9'], ['India', 'ch10']]) {
+      run.mockResolvedValueOnce(reply({ action: 'play', keywords: [keyword] }));
+      await ask.ask(`play ${keyword}`, 'en', signal());
+      expect(host.playChannel, keyword).toHaveBeenLastCalledWith(key);
+    }
+  });
+
+  it('steps channels, changes the sound, and says plainly what it cannot do', async () => {
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'channel_up' }));
+    expect((await ask.ask('next channel', 'en', signal())).done).toMatchObject({ kind: 'tune', title: 'Sports One' });
+    expect(host.stepChannel).toHaveBeenCalledWith(true);
+    // A movie on has no channel to step from.
+    run.mockResolvedValueOnce(reply({ action: 'channel_up' }));
+    vi.mocked(host.stepChannel).mockReturnValueOnce({ ok: false, error: 'unavailable' });
+    expect((await ask.ask('next channel', 'en', signal())).done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+    // Nothing on: says so. A step that went nowhere finds nothing; a busy TV says it is.
+    run.mockResolvedValueOnce(reply({ action: 'channel_down' }));
+    vi.mocked(host.stepChannel).mockReturnValueOnce({ ok: false, error: 'idle' });
+    expect((await ask.ask('channel down', 'en', signal())).done).toEqual({ kind: 'info', title: '', detail: '', playing: 'none' });
+    run.mockResolvedValueOnce(reply({ action: 'channel_down' }));
+    vi.mocked(host.stepChannel).mockReturnValueOnce({ ok: false, error: 'missing' });
+    expect(await ask.ask('channel down', 'en', signal())).toEqual({ ok: true, results: { channels: [], programs: [], titles: [] } });
+    run.mockResolvedValueOnce(reply({ action: 'channel_down' }));
+    vi.mocked(host.stepChannel).mockReturnValueOnce({ ok: false, error: 'busy' });
+    expect(await ask.ask('channel down', 'en', signal())).toEqual({ ok: false, error: 'busy' });
+
+    for (const [action, step] of [['volume_up', 'up'], ['volume_down', 'down'], ['mute', 'mute'], ['unmute', 'unmute']] as const) {
+      run.mockResolvedValueOnce(reply({ action }));
+      const result = await ask.ask(action, 'en', signal());
+      expect(host.volume).toHaveBeenCalledWith('status');
+      expect(host.volume).toHaveBeenLastCalledWith(step);
+      expect(result).toEqual({ ok: true, done: { kind: 'volume', title: '', detail: '' }, volume: { available: true, volume: 12, muted: false } });
+    }
+    // Where the TV keeps its sound to itself, the phone can't do it; where it
+    // can and didn't answer this time, it may next time.
+    vi.mocked(host.volume).mockResolvedValueOnce({ available: false, volume: null, muted: null });
+    run.mockResolvedValueOnce(reply({ action: 'mute' }));
+    expect((await ask.ask('mute', 'en', signal())).done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+    vi.mocked(host.volume).mockResolvedValueOnce({ available: true, volume: 12, muted: false })
+      .mockResolvedValueOnce({ available: false, volume: null, muted: null });
+    run.mockResolvedValueOnce(reply({ action: 'mute' }));
+    expect(await ask.ask('mute', 'en', signal())).toEqual({ ok: false, error: 'unavailable' });
+
+    run.mockResolvedValueOnce(reply({ action: 'unsupported' }));
+    expect(await ask.ask('turn off the TV', 'en', signal())).toEqual({ ok: true, done: { kind: 'unsupported', title: '', detail: '' } });
+    // Words that name something still find it below the note.
+    run.mockResolvedValueOnce(reply({ action: 'unsupported', keywords: ['News'] }));
+    const named = await ask.ask('watch yesterday\'s news again', 'en', signal());
+    expect(named.done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+    expect(named.results!.channels.map(row => row.key)).toContain('ch2');
+    expect(host.setPaused).not.toHaveBeenCalled();
+  });
+
+  it('tells the AI the language the list is written in, where its script tells it', async () => {
+    run.mockResolvedValue(reply({ action: 'search' }));
+    const { ask } = makeHost();
+    await ask.ask('news', 'en', signal());
+    expect(JSON.parse(run.mock.calls[0][0].user as string).names_language).toBeUndefined();
+    state.channels = ['频道一', '频道二', 'Alpha'].map((name, n) => channel(`z${String(n)}`, name, 'Misc'));
+    const fresh = makeHost();
+    await fresh.ask.ask('news', 'en', signal());
+    expect(JSON.parse(run.mock.calls[1][0].user as string).names_language).toBe('Chinese');
+  });
+
+  it('never takes a program that already aired for one on air', async () => {
+    state.guide.ch2 = [programme('Delta Report', NOW - 26 * HOUR, NOW - 25 * HOUR)];
+    run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Delta Report'], time: 'yesterday' }));
+    const { host, ask } = makeHost({ account: vi.fn(() => null) });
+    const result = await ask.ask('play yesterday\'s Delta Report', 'en', signal());
+    expect(host.playChannel).not.toHaveBeenCalled();
+    // Aired, it is nothing the phone can play or be reminded of: left out.
+    expect(result.results!.programs).toEqual([]);
   });
 
   it('still tunes a channel the request names exactly', async () => {

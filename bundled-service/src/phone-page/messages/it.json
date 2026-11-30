@@ -14,6 +14,7 @@
   "aiServerHint": "Funziona con qualsiasi server compatibile con OpenAI, come un servizio di IA online o un modello locale sulla tua rete domestica.",
   "aiSetupHint": "Configura l’IA per usare la ricerca IA",
   "aiTurnOnHint": "Attiva «Usa le funzionalità IA» nelle impostazioni della TV per usare la ricerca IA",
+  "aiUnsupported": "Non è ancora possibile farlo dal telefono.",
   "allPlaylists": "Tutte le playlist",
   "anyLanguage": "Qualsiasi",
   "apiKey": "Chiave API",

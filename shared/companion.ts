@@ -99,7 +99,8 @@ export interface CompanionResults {
 // What an AI request did on the TV.
 export interface CompanionDone {
   // info: what plays now, told by the TV from its own lists.
-  kind: 'audio' | 'subtitles' | 'subtitles-off' | 'playback' | 'tune' | 'title' | 'reminder' | 'info';
+  // unsupported: the AI read a request no action does.
+  kind: 'audio' | 'subtitles' | 'subtitles-off' | 'playback' | 'tune' | 'title' | 'reminder' | 'info' | 'volume' | 'unsupported';
   title: string;
   detail: string;
   // A reminder's program start, or the airing program's for info.

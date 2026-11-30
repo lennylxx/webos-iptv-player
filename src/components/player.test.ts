@@ -2564,6 +2564,26 @@ describe('Player Recently Watched recording', () => {
     expect(touchLive()).toHaveBeenCalledWith(channelKey(CHANNEL));
   });
 
+  it('remembers the live channel on before a switch, however briefly it played', () => {
+    playlistMock.getByIndex.mockImplementation((index: number) => (index === 1 ? CHANNEL_NO_CATCHUP : CHANNEL));
+    player.play(0);
+    expect(player.previousLiveChannelKey()).toBeNull();
+    player.play(1);
+    expect(touchLive()).not.toHaveBeenCalled();
+    expect(player.previousLiveChannelKey()).toBe(channelKey(CHANNEL));
+    // Catch-up between two live channels leaves the first as the one to go back to.
+    player.play(0);
+    player.play(0, CATCHUP);
+    player.play(1);
+    expect(player.previousLiveChannelKey()).toBe(channelKey(CHANNEL));
+    // The same channel again is no switch.
+    player.play(1);
+    expect(player.previousLiveChannelKey()).toBe(channelKey(CHANNEL));
+    // Away from live, going back means the last live channel.
+    player.play(0, CATCHUP);
+    expect(player.previousLiveChannelKey()).toBe(channelKey(CHANNEL_NO_CATCHUP as never));
+  });
+
   it('cancels the abandoned playback generation', () => {
     player.play(0);
     video.dispatchEvent(new Event('playing'));

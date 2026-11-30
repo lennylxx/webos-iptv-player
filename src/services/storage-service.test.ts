@@ -222,6 +222,17 @@ describe('StorageService', () => {
     expect(StorageService.getAnimationMode()).toBe('reduced');
   });
 
+  it('reports every change to the live history or the favorites', () => {
+    const changed = vi.fn<() => void>();
+    StorageService.setChannelListsChangedHandler(changed);
+    StorageService.touchRecentlyWatchedLive('ch1');
+    StorageService.toggleFavorite('ch1');
+    StorageService.setFavorites([]);
+    StorageService.clearRecentlyWatched();
+    expect(changed).toHaveBeenCalledTimes(4);
+    StorageService.setChannelListsChangedHandler(() => {});
+  });
+
   it('reports each source change with the list it replaced', () => {
     StorageService.setPlaylists([{ id: 'p1', name: 'P1', url: 'http://host/a' }]);
     const handler = vi.fn();

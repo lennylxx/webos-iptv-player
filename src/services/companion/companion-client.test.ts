@@ -122,10 +122,12 @@ function makeHost(patch: Partial<CompanionHost> = {}): Mocked<CompanionHost> {
     section: vi.fn(() => 'live' as const),
     openSection: vi.fn(),
     playChannel: vi.fn(),
+    stepChannel: vi.fn(),
     account: vi.fn(() => account),
     openMovie: vi.fn(),
     openSeries: vi.fn(),
     playing: vi.fn(() => null),
+    previousChannel: vi.fn(() => null),
     audioTracks: vi.fn(() => []),
     selectAudioTrack: vi.fn(),
     subtitleTracks: vi.fn(() => []),
@@ -219,6 +221,28 @@ describe('CompanionClient commands', () => {
     // A place that now holds another stream: the key decides.
     expect(await client.execute({ type: 'play-channel', key: 'ch1', index: 1 })).toEqual({ ok: true });
     expect(host.playChannel).toHaveBeenLastCalledWith(0);
+  });
+
+  it('steps channels as the TV remote\'s keys, only with a channel on and the TV free', () => {
+    let at = 0;
+    let moves = true;
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(client.stepChannel(true)).toEqual({ ok: false, error: 'idle' });
+    host.playing.mockReturnValueOnce({ kind: 'vod', title: 'Movie One', detail: '', channel: null, catchupStart: null, paused: false } as never);
+    expect(client.stepChannel(true)).toEqual({ ok: false, error: 'unavailable' });
+    host.playing.mockImplementation(() => ({ kind: 'live', title: '', detail: '', channel: state.channels[at], catchupStart: null, paused: false }) as never);
+    host.stepChannel.mockImplementation((up: boolean) => { if (moves) at += up ? 1 : -1; });
+    expect(client.stepChannel(true)).toEqual({ ok: true });
+    expect(client.stepChannel(false)).toEqual({ ok: true });
+    expect(host.stepChannel.mock.calls.map(call => call[0])).toEqual([true, false]);
+    // A step that left the channel as it was (a PIN asked, nowhere to go) did nothing.
+    moves = false;
+    expect(client.stepChannel(true)).toEqual({ ok: false, error: 'missing' });
+    host.busy.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    expect(client.stepChannel(true)).toEqual({ ok: false, error: 'busy' });
+    host.busy.mockReturnValue(true);
+    expect(client.stepChannel(true)).toEqual({ ok: false, error: 'busy' });
   });
 
   it('toggles a future program reminder and tunes one on air', async () => {

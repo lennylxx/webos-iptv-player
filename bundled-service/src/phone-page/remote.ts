@@ -28,6 +28,10 @@ type SearchState = { phase: 'idle' | 'loading' | 'shown'; results: CompanionResu
 // One AI request and what came of it, kept for the page's life.
 interface Turn {
   query: string;
+  // Why the TV said no, where that is the TV's state and not the AI's reading.
+  refused?: MessageKey | null;
+  // The sound a volume change left.
+  volume?: VolumeStatus | null;
   phase: 'loading' | 'failed' | 'shown';
   limit: boolean;
   done: CompanionReply['done'] | null;
@@ -940,6 +944,7 @@ function turnNote(key: MessageKey, isError = false): HTMLElement {
 }
 
 function doneHeading(done: NonNullable<CompanionReply['done']>): MessageKey {
+  if (done.kind === 'unsupported') return 'aiUnsupported';
   return done.kind === 'reminder' ? 'reminderSet' : done.kind === 'info' ? 'nowPlaying' : 'aiDone';
 }
 
@@ -985,6 +990,10 @@ function doneCard(turn: Turn, done: NonNullable<CompanionReply['done']>): HTMLEl
     // Nothing named: nothing plays, or a guarded channel or title does.
     if (!detail) detail = tr(PLAYING_LABEL[done.playing || 'none']);
     detail = times.concat(detail).join(' · ');
+  } else if (done.kind === 'volume') {
+    const volume = turn.volume;
+    detail = volume && volume.muted ? tr('mute')
+      : volume && typeof volume.volume === 'number' ? tr('volumeLevel', { level: volume.volume }) : '';
   } else if (done.start) detail = `${timeLabel(done.start)} · ${detail}`;
   if (detail) card.appendChild(el('div', 'ai-reply-detail', detail));
   return card;
@@ -1003,17 +1012,19 @@ function renderTurn(turn: Turn): void {
     return;
   }
   if (turn.phase === 'failed') {
-    node.appendChild(turnNote(turn.unreached ? 'tvNoReply' : turn.limit ? 'aiLimit' : 'aiFailed', true));
+    node.appendChild(turnNote(turn.unreached ? 'tvNoReply' : turn.refused ? turn.refused : turn.limit ? 'aiLimit' : 'aiFailed', true));
     if (turn.fallback && hasResults(turn.fallback)) appendResults(node, turn.fallback, null);
     return;
   }
-  if (turn.done) node.appendChild(doneCard(turn, turn.done));
+  // A request the AI read but no action does: said plainly, with no card.
+  if (turn.done && turn.done.kind === 'unsupported') node.appendChild(turnNote('aiUnsupported'));
+  else if (turn.done) node.appendChild(doneCard(turn, turn.done));
   if (turn.results && hasResults(turn.results)) appendResults(node, turn.results, turn.reasons || {});
   else if (!turn.done) node.appendChild(turnNote('noResults'));
 }
 
 function turnSummary(turn: Turn): string {
-  if (turn.phase === 'failed') return tr(turn.unreached ? 'tvNoReply' : turn.limit ? 'aiLimit' : 'aiFailed');
+  if (turn.phase === 'failed') return tr(turn.unreached ? 'tvNoReply' : turn.refused ? turn.refused : turn.limit ? 'aiLimit' : 'aiFailed');
   if (turn.done) return tr(doneHeading(turn.done));
   const results = turn.results;
   if (!results || !hasResults(results)) return tr('noResults');
@@ -1191,9 +1202,11 @@ function runAsk(query: string): void {
     if (!data || !data.ok) {
       turn.phase = 'failed';
       turn.limit = !!data && data.error === 'limit';
+      turn.refused = data && data.error === 'busy' ? 'tvBusy' : data && data.error === 'unavailable' ? 'tvNoReply' : null;
     } else {
       turn.phase = 'shown';
       turn.done = data.done ?? null;
+      turn.volume = data.volume ?? null;
       turn.results = data.results ?? null;
       turn.reasons = data.reasons ?? null;
       // Only the latest change can be undone: an older track number may
@@ -1201,7 +1214,8 @@ function runAsk(query: string): void {
       if (turn.done) dropStaleUndo(turn, turn.done.kind);
     }
     settle();
-    if (turn.phase === 'failed') runKeywordFallback(turn);
+    // A TV that refused was understood: a plain search would answer nothing asked.
+    if (turn.phase === 'failed' && !turn.refused) runKeywordFallback(turn);
   }).catch(() => {
     if (turn.phase !== 'loading') return;
     turn.phase = 'failed';

@@ -377,7 +377,13 @@ last 20 of them; a request sent while one is answered waits its turn,
 since the TV cancels an earlier request for a newer one. A question about
 what plays now, how long it runs, or what comes next is answered by the TV
 from its own guide; the AI only recognizes the question, and nothing about
-what plays goes to it.
+what plays goes to it. A request can also step to the next or the earlier
+channel, go back to the channel on before the latest switch, or change the
+volume; one the AI recognizes but no action does, such as turning the TV
+off, gets a plain "can't be done from the phone yet". A channel tunes when
+the request names it, give or take spacing, a country tag, or a picture
+quality, or when it is the one channel found; channels found only loosely
+are listed to pick from.
 
 ```
 phone ──POST /companion/command──▶ service ──serviceEvents: companion-request──▶ app

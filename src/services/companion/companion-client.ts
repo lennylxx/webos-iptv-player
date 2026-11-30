@@ -47,10 +47,14 @@ export interface CompanionHost {
   section(): CompanionSection | null;
   openSection(section: NavSection): void;
   playChannel(index: number): void;
+  // The player's own channel up or down, wherever the keys are.
+  stepChannel(up: boolean): void;
   account(): PlaylistEntry | null;
   openMovie(account: PlaylistEntry, item: VodItem): void;
   openSeries(account: PlaylistEntry, item: SeriesItem): void;
   playing(): PlayingSummary | null;
+  // The live channel on before the latest switch.
+  previousChannel(): string | null;
   audioTracks(): AudioTrackOption[];
   selectAudioTrack(index: number): void;
   subtitleTracks(): SubtitleTrackOption[];
@@ -123,6 +127,7 @@ export class CompanionClient {
     this.ai = new CompanionAsk({
       account: () => host.account(),
       playing: () => host.playing(),
+      previousChannel: () => host.previousChannel(),
       audioTracks: () => host.audioTracks(),
       selectAudioTrack: index => host.selectAudioTrack(index),
       subtitleTracks: () => host.subtitleTracks(),
@@ -130,6 +135,8 @@ export class CompanionClient {
       setPaused: paused => host.setPaused(paused),
       playChannel: key => this.playChannel(key),
       playChannelAt: index => this.playChannelAt(index),
+      stepChannel: up => this.stepChannel(up),
+      volume: action => appVolume(action),
       program: (key, start) => this.program(key, start),
       openTitle: (kind, id) => this.openTitle(kind, id),
     }, this.search);
@@ -377,6 +384,21 @@ export class CompanionClient {
     if (this.host.busy()) return { ok: false, error: 'busy' };
     this.host.playChannel(index);
     return { ok: true };
+  }
+
+  // The player steps as its channel keys do, in the list it keeps, whatever
+  // view has the TV's keys. A locked channel next asks for the PIN first.
+  stepChannel(up: boolean): CompanionReply {
+    if (this.host.busy()) return { ok: false, error: 'busy' };
+    const playing = this.host.playing();
+    if (!playing) return { ok: false, error: 'idle' };
+    // A movie or an episode has no channel to step from.
+    if (!playing.channel) return { ok: false, error: 'unavailable' };
+    const before = channelKey(playing.channel);
+    this.host.stepChannel(up);
+    const after = this.host.playing();
+    if (after && after.channel && channelKey(after.channel) !== before) return { ok: true };
+    return { ok: false, error: this.host.busy() ? 'busy' : 'missing' };
   }
 
   /** Removes a reminder; unlike `program`, never tunes in, even once the program started. */

@@ -125,6 +125,8 @@ class App {
     log.info('Initializing app');
     await StorageService.init();
     ParentalControlService.reload();
+    // The phone shows the recent and favorite channels as soon as they change.
+    StorageService.setChannelListsChangedHandler(() => this.companion?.notify());
     StorageService.setPlaylistsReplacedHandler((previous, next) =>
       ParentalControlService.reviewChangedSources(previous, next));
     ParentalControlService.setChallengeHandler(request =>
@@ -1646,6 +1648,11 @@ class App {
         this.tabBar.blur();
         this.playChannel(index);
       },
+      stepChannel: (up) => {
+        this.tabBar.blur();
+        if (up) this.player.channelUp();
+        else this.player.channelDown();
+      },
       account: () => this.activeXtreamAccount(),
       openMovie: (account, vod) => {
         this.showCatalogFromPhone('movies');
@@ -1668,6 +1675,7 @@ class App {
           ));
       },
       playing: () => this.player.playingSummary(),
+      previousChannel: () => this.player.previousLiveChannelKey(),
       audioTracks: () => this.player.getAudioTracks(),
       selectAudioTrack: index => this.player.selectAudioTrack(index),
       subtitleTracks: () => this.player.getSubtitleTracks(),

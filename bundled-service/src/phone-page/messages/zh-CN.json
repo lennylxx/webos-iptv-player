@@ -14,6 +14,7 @@
   "aiServerHint": "支持任何兼容 OpenAI 的服务器，例如在线 AI 服务，或家庭网络中的本地模型。",
   "aiSetupHint": "配置 AI 即可使用 AI 搜索",
   "aiTurnOnHint": "在电视设置中打开“开启 AI 功能”开关，即可使用 AI 搜索",
+  "aiUnsupported": "手机上暂时还不能这样操作。",
   "allPlaylists": "所有播放列表",
   "anyLanguage": "不限",
   "apiKey": "API 密钥",

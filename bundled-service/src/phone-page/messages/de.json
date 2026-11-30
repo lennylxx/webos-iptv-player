@@ -14,6 +14,7 @@
   "aiServerHint": "Funktioniert mit jedem OpenAI-kompatiblen Server, etwa einem Online-KI-Dienst oder einem lokalen Modell in Ihrem Heimnetz.",
   "aiSetupHint": "Richten Sie KI ein, um die KI-Suche zu nutzen",
   "aiTurnOnHint": "Schalten Sie in den Einstellungen des Fernsehers „KI-Funktionen verwenden“ ein, um die KI-Suche zu nutzen",
+  "aiUnsupported": "Das ist über das Smartphone noch nicht möglich.",
   "allPlaylists": "Alle Wiedergabelisten",
   "anyLanguage": "Beliebig",
   "apiKey": "API-Schlüssel",

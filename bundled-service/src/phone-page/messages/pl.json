@@ -14,6 +14,7 @@
   "aiServerHint": "Działa z każdym serwerem zgodnym z OpenAI, np. z internetową usługą AI lub lokalnym modelem w Twojej sieci domowej.",
   "aiSetupHint": "Skonfiguruj AI, aby korzystać z wyszukiwania AI",
   "aiTurnOnHint": "Włącz „Używaj funkcji AI” w ustawieniach telewizora, aby korzystać z wyszukiwania AI",
+  "aiUnsupported": "Tego nie można jeszcze zrobić z telefonu.",
   "allPlaylists": "Wszystkie playlisty",
   "anyLanguage": "Dowolny",
   "apiKey": "Klucz API",

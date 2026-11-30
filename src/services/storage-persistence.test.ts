@@ -215,6 +215,17 @@ describe('StorageService IndexedDB migration', () => {
     ]);
   });
 
+  it('reports every change to the live history or the favorites it keeps', async () => {
+    await StorageService.init();
+    const changed = vi.fn<() => void>();
+    StorageService.setChannelListsChangedHandler(changed);
+    StorageService.touchRecentlyWatchedLive('ch9');
+    StorageService.toggleFavorite('ch9');
+    StorageService.clearRecentlyWatched();
+    expect(changed).toHaveBeenCalledTimes(3);
+    StorageService.setChannelListsChangedHandler(() => {});
+  });
+
   it('keeps a parental config saved while IndexedDB was unavailable', async () => {
     const config = (enabled: boolean): ParentalControlConfig => ({
       version: 1,
