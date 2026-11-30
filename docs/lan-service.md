@@ -406,7 +406,8 @@ phone ◀──────── reply ──────────── ser
   to stay in use. Where AI requests are not available, the empty Search
   tab says what they need, above its channels: with no AI server in the
   setup state, a link that opens the Setup tab's AI group; with one, a
-  note to turn on "Use AI features" on the TV.
+  note to turn on "Use AI features" on the TV. Where they are, it offers a few
+  example requests, one tap to ask, until the conversation starts.
 - **Volume.** The service changes the volume and mute itself through
   `com.webos.audio` on its anonymous palmbus handle, without waking the app.
   If the TV refuses that handle, the press goes to the app, which calls the

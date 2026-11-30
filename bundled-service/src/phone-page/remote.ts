@@ -835,6 +835,28 @@ function resultRow(
   return row;
 }
 
+// What the AI can do, one tap to ask: find, remind, pick a title, tune by
+// number, go back.
+function askExamples(catalog: boolean): HTMLElement {
+  const keys: MessageKey[] = ['askExampleSports', 'askExampleRemind'];
+  if (catalog) keys.push('askExampleMovie');
+  keys.push('askExampleChannel', 'askExampleBack');
+  const wrap = el('section', 'result-section');
+  wrap.appendChild(el('h2', 'result-heading', tr('askExamples')));
+  const list = el('div', 'ask-examples');
+  for (const key of keys) {
+    const chip = el('button', 'ask-example', tr(key));
+    chip.type = 'button';
+    chip.addEventListener('click', () => {
+      tap();
+      runAsk(tr(key));
+    });
+    list.appendChild(chip);
+  }
+  wrap.appendChild(list);
+  return wrap;
+}
+
 function resultSection(heading: string, rows: HTMLElement[]): HTMLElement {
   const wrap = el('section', 'result-section');
   wrap.appendChild(el('h2', 'result-heading', heading));
@@ -1014,6 +1036,7 @@ function renderSearch(): void {
   }
   // Before a conversation, the tab lists the TV's recent and favorite channels.
   if (!query && tvState && !turns.length) {
+    if (tvState.ai) searchResults.appendChild(askExamples(tvState.catalog));
     if ((tvState.recent || []).length) {
       searchResults.appendChild(resultSection(tr('recentChannels'), channelRows(tvState.recent)));
     }

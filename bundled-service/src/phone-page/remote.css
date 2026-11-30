@@ -250,12 +250,12 @@
 .pressed { transform: scale(0.95); filter: brightness(0.94); }
 .dpad-key.pressed { background: rgba(76, 126, 255, 0.16); transform: none; filter: none; }
 .rocker button.pressed { color: #315fc9; background: #e3ecff; transform: none; filter: none; }
-.app-tab, .track-pill, .track-option, .quick-nav-item, .result-action, .search-submit {
+.app-tab, .track-pill, .track-option, .quick-nav-item, .result-action, .search-submit, .ask-example {
   transition: transform 0.08s, filter 0.08s, background-color 0.08s;
   -webkit-tap-highlight-color: transparent;
 }
 .app-tab:active, .track-pill:active:not(:disabled), .track-option:active:not(:disabled),
-.quick-nav-item:active:not(:disabled), .result-action:active, .search-submit:active {
+.quick-nav-item:active:not(:disabled), .result-action:active, .search-submit:active, .ask-example:active {
   transform: scale(0.96);
   filter: brightness(0.92);
 }
@@ -487,6 +487,23 @@
   font: inherit;
   font-size: 13px;
   font-weight: 600;
+  cursor: pointer;
+}
+/* Wraps by line, so each example reads whole in every language. */
+.ask-examples { display: flex; flex-wrap: wrap; margin-bottom: -8px; }
+.ask-example {
+  min-height: 44px;
+  margin: 0 8px 8px 0;
+  padding: 8px 14px;
+  color: #315fc9;
+  background: #eef4ff;
+  border: 1px solid #d2e0fb;
+  /* A pill on one line, and still round when a long example wraps. */
+  border-radius: 22px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
   cursor: pointer;
 }
 .result-action.done { color: #1f8a5b; background: #eaf7f1; border-color: #c6ead9; }

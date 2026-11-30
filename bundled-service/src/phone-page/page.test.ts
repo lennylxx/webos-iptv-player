@@ -1880,6 +1880,42 @@ describe('phone remote tabs', () => {
     dom.window.close();
   });
 
+  it('offers example requests before a conversation, one tap to ask', async () => {
+    const examples = (doc: Document) => Array.from(doc.querySelectorAll('.ask-example')).map(chip => chip.textContent);
+    for (const [state, shown] of [
+      [{ ...STATE, ai: false }, []],
+      [{ ...STATE, ai: true, catalog: false }, ['What sports are on tonight?', 'Remind me about the next match', 'Switch to channel 12', 'Go back to the last channel']],
+      [{ ...STATE, ai: true, catalog: true }, ['What sports are on tonight?', 'Remind me about the next match', 'Suggest a light-hearted movie', 'Switch to channel 12', 'Go back to the last channel']],
+    ] as const) {
+      const { dom, doc, sent } = remotePage(state, () => ({ ok: true, done: { kind: 'tune', title: 'Charlie', detail: '' } }));
+      doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+      await tick();
+      await tick();
+      expect(examples(doc)).toEqual(shown);
+      if (shown.length) {
+        doc.querySelector<HTMLButtonElement>('.ask-example')!.click();
+        for (let i = 0; i < 4; i += 1) await tick();
+        expect(sent).toContainEqual({ type: 'ask', text: 'What sports are on tonight?', locale: 'en' });
+        expect(examples(doc)).toEqual([]);
+      }
+      dom.window.close();
+    }
+
+    // A chip asks in the page's language, as it reads.
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, () => ({ ok: true, done: { kind: 'tune', title: 'Charlie', detail: '' } }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+    doc.querySelector<HTMLButtonElement>('[data-locale="zh-CN"]')!.click();
+    const zh = (loadMessages() as Record<string, Record<string, string>>)['zh-CN'];
+    expect(examples(doc)[0]).toBe(zh.askExampleSports);
+    doc.querySelector<HTMLButtonElement>('.ask-example')!.click();
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(sent).toContainEqual({ type: 'ask', text: zh.askExampleSports, locale: 'zh-CN' });
+    dom.window.close();
+  });
+
   it('tunes the list place a channel row was offered for', async () => {
     const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? {
       ok: true,
