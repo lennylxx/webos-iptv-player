@@ -59,8 +59,11 @@ export function stableStreamUrl(url: string): string {
 /** The location line as the playlist wrote it, header suffix included, so
  *  splitting headers off `url` never changes a channel's identity. */
 export function channelIdentityUrl(ch: Channel): string {
-  const url = ch.url || '';
-  return ch.urlSuffix ? `${url}|${ch.urlSuffix}` : url;
+  return withUrlSuffix(ch, ch.url || '');
+}
+
+function withUrlSuffix(ch: Channel, url: string): string {
+  return ch.urlSuffix ? `${url}${ch.urlSuffixSeparator ?? '|'}${ch.urlSuffix}` : url;
 }
 
 interface KeyMemo {
@@ -125,8 +128,7 @@ function streamIdentity(ch: Channel, url: string): string {
  *  the pipe suffix is kept whole, so its headers still tell entries apart. */
 export function channelStreamIdentity(ch: Channel): string {
   // Built from the parsed fields: the location's own query may hold a '|'.
-  const url = stableStreamUrl(ch.url || '');
-  return streamIdentity(ch, ch.urlSuffix ? `${url}|${ch.urlSuffix}` : url);
+  return streamIdentity(ch, withUrlSuffix(ch, stableStreamUrl(ch.url || '')));
 }
 
 /** channelStreamIdentity with the location exactly as written, tokens

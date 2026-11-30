@@ -76,7 +76,9 @@ export async function installShakaStub(
     let releaseDestroy: (() => void) | null = null;
     class Player {
       private video: HTMLVideoElement | null = null;
-      private requestFilters: Array<(type: number, request: { headers: Record<string, string> }) => void> = [];
+      private requestFilters: Array<
+        (type: number, request: { headers: Record<string, string>; uris?: string[] }) => void
+      > = [];
       private listeners = new Map<string, (event: Event) => void>();
 
       constructor() {
@@ -103,7 +105,7 @@ export async function installShakaStub(
       async load(url: string): Promise<void> {
         state.loadedUrl = url;
         const request = { headers: {} as Record<string, string> };
-        const manifest = { headers: {} as Record<string, string> };
+        const manifest = { headers: {} as Record<string, string>, uris: [url] };
         for (const filter of this.requestFilters) {
           filter(2, request);
           filter(0, manifest);
@@ -190,7 +192,7 @@ export async function installShakaStub(
       writable: false,
       value: {
         Player,
-        net: { NetworkingEngine: { RequestType: { LICENSE: 2 } } },
+        net: { NetworkingEngine: { RequestType: { MANIFEST: 0, SEGMENT: 1, LICENSE: 2 } } },
         util: {
           Error: {
             Severity: { CRITICAL: 2, RECOVERABLE: 1 },

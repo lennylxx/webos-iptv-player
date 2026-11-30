@@ -613,6 +613,77 @@ describe('parseM3U', () => {
     expect(channels[2].httpHeaders).toEqual({ 'User-Agent': 'Agent|1' });
   });
 
+  describe('a pipe suffix with custom headers', () => {
+    const parse = (...lines: string[]) => parseM3U(['#EXTM3U', '#EXTINF:-1,A', ...lines].join('\n')).channels[0];
+
+    it('keeps a URL without a suffix as it is', () => {
+      const ch = parse('http://host/a.mpd');
+      expect(ch.url).toBe('http://host/a.mpd');
+      expect(ch.httpHeaders).toBeUndefined();
+      expect(ch.urlSuffix).toBeUndefined();
+    });
+
+    it('splits off one custom header and keeps the channel identity', () => {
+      const line = 'http://host/a.mpd|X-Some-Token=abc123';
+      const ch = parse(line);
+      expect(ch.url).toBe('http://host/a.mpd');
+      expect(ch.httpHeaders).toEqual({ 'X-Some-Token': 'abc123' });
+      expect(channelKey(ch)).toBe(channelKey({ url: line } as Channel));
+    });
+
+    it('splits off several headers, custom and known', () => {
+      const ch = parse('http://host/a.mpd?x=1|X-Some-Token=abc123&X-Other-Id=v2&User-Agent=Agent%201');
+      expect(ch.url).toBe('http://host/a.mpd?x=1');
+      expect(ch.httpHeaders).toEqual({ 'X-Some-Token': 'abc123', 'X-Other-Id': 'v2', 'User-Agent': 'Agent 1' });
+    });
+
+    it('URL-decodes the values', () => {
+      const ch = parse('http://host/a.mpd|X-Some-Token=a%20b%26c%3Dd+e&X-Other-Id=v%7C2');
+      expect(ch.url).toBe('http://host/a.mpd');
+      expect(ch.httpHeaders).toEqual({ 'X-Some-Token': 'a b&c=d e', 'X-Other-Id': 'v|2' });
+    });
+
+    it('splits a suffix whose pipe the playlist encoded as %7C', () => {
+      for (const line of ['http://host/a.mpd%7CX-Some-Token=abc123', 'http://host/a.mpd%7cX-Some-Token=abc123']) {
+        const ch = parse(line);
+        expect(ch.url).toBe('http://host/a.mpd');
+        expect(ch.httpHeaders).toEqual({ 'X-Some-Token': 'abc123' });
+        expect(channelKey(ch)).toBe(channelKey({ url: line } as Channel));
+      }
+    });
+
+    it('keeps an encoded pipe that starts no header suffix in the URL', () => {
+      expect(parse('http://host/a.mpd?ids=1%7C2').url).toBe('http://host/a.mpd?ids=1%7C2');
+      expect(parse('http://host/a.mpd?a=1%7Cb=2').url).toBe('http://host/a.mpd?a=1%7Cb=2');
+    });
+
+    it('keeps a query pipe before a plain name in the URL', () => {
+      for (const url of ['http://host/a.mpd?a=1|b=2&c=3', 'http://host/a.mpd?a=1|b=2&c-d=3']) {
+        const ch = parse(url);
+        expect(ch.url).toBe(url);
+        expect(ch.httpHeaders).toBeUndefined();
+      }
+    });
+
+    it('merges a custom suffix with EXTVLCOPT and KODIPROP headers, the suffix winning', () => {
+      const ch = parse(
+        '#EXTVLCOPT:http-user-agent=Agent 1',
+        '#EXTVLCOPT:http-referrer=http://host/',
+        '#KODIPROP:inputstream.adaptive.stream_headers=X-Some-Token=old&X-Other-Id=v2',
+        '#KODIPROP:inputstream.adaptive.manifest_headers=Authorization=Bearer%20t1',
+        'http://host/a.mpd|X-Some-Token=abc123',
+      );
+      expect(ch.url).toBe('http://host/a.mpd');
+      expect(ch.httpHeaders).toEqual({
+        'User-Agent': 'Agent 1',
+        Referer: 'http://host/',
+        'X-Some-Token': 'abc123',
+        'X-Other-Id': 'v2',
+        Authorization: 'Bearer t1',
+      });
+    });
+  });
+
   it('finds the outermost pipe whose pairs are all Name=value and one names a known header', () => {
     expect(headerSuffixStart('http://host/a|x=1&!Referer=r')).toBe(13);
     expect(headerSuffixStart('http://host/a|Cookie=c|x=1&b c=2')).toBe(-1);
@@ -620,6 +691,14 @@ describe('parseM3U', () => {
     expect(headerSuffixStart('http://host/a|origin=o|x=1')).toBe(13);
     expect(headerSuffixStart('http://host/a|x=1|!=2')).toBe(-1);
     expect(headerSuffixStart('|Referer=r')).toBe(-1);
+    expect(headerSuffixStart('http://host/a|X-Some-Token=t')).toBe(13);
+    expect(headerSuffixStart('http://host/a|X-Some-Token=t&x=1')).toBe(13);
+    expect(headerSuffixStart('http://host/a|X-Some-Token=t|x=1')).toBe(13);
+    expect(headerSuffixStart('http://host/a?a=1|b=2')).toBe(-1);
+    expect(headerSuffixStart('http://host/a|-x=1')).toBe(-1);
+    // Only a known name vouches for a plain one before it.
+    expect(headerSuffixStart('http://host/a?ch=1|mode=x&client-id=c')).toBe(-1);
+    expect(headerSuffixStart('http://host/a|x=1&Referer=r')).toBe(13);
   });
 
   it('finds a header suffix among many pipes in linear time', () => {

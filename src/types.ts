@@ -24,6 +24,8 @@ export interface Channel {
   httpHeaders?: Record<string, string>;
   /** The raw `|Name=value` header suffix split off `url`; part of the identity. */
   urlSuffix?: string;
+  /** The suffix's separator when the playlist percent-encoded it (`%7C`). */
+  urlSuffixSeparator?: '%7C' | '%7c';
   /** Optional logical channel number declared by the source. */
   channelNumber?: number;
   /** EPG shift in hours declared by tvg-shift/timeshift. */

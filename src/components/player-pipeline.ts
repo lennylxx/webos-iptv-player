@@ -5,10 +5,12 @@ import { parseMpd, type MpdManifest } from '../parsers/mpd-manifest';
 import {
   parseDrmConfig,
   isShakaDrmConfig,
+  type ClearKeyConfig,
   type DrmConfig,
   type PlayReadyConfig,
   type ShakaDrmConfig,
 } from '../services/drm-config';
+import { fetchClearKeys } from '../services/clearkey-license';
 import { PlayReadyDrm } from '../services/playready-drm';
 import { loadShaka, type ShakaNamespaceLike } from '../services/shaka-loader';
 import { fetchManifestViaService } from '../services/manifest-service';
@@ -141,6 +143,7 @@ interface ShakaError {
 
 interface ShakaRequest {
   headers: Record<string, string>;
+  uris?: string[];
 }
 
 interface ShakaPlayerRuntime extends ShakaPlayerLike {
@@ -154,11 +157,26 @@ interface ShakaPlayerRuntime extends ShakaPlayerLike {
   getDrmInfo?(): { keySystem: string } | null;
 }
 
+// Shaka's BAD_HTTP_STATUS, LICENSE_REQUEST_FAILED and DRM category, and the
+// request types its BAD_HTTP_STATUS data names.
+const SHAKA_BAD_HTTP_STATUS = 1001;
+const SHAKA_LICENSE_REQUEST_FAILED = 6007;
+const SHAKA_DRM_CATEGORY = 6;
+const SHAKA_REQUEST_TYPES = ['manifest', 'segment', 'license'];
+
 function shakaErrorDetail(error: unknown): string {
   if (!error || typeof error !== 'object') return 'code=unknown';
   const detail = error as ShakaError;
-  return `category=${typeof detail.category === 'number' ? detail.category : 'unknown'}`
+  const text = `category=${typeof detail.category === 'number' ? detail.category : 'unknown'}`
     + ` code=${typeof detail.code === 'number' ? detail.code : 'unknown'}`;
+  // The status and request type of a refused request; its URL stays out.
+  const nested = detail.code === SHAKA_LICENSE_REQUEST_FAILED ? detail.data?.[0] : detail;
+  const network = nested && typeof nested === 'object' ? nested as ShakaError : null;
+  if (network?.code !== SHAKA_BAD_HTTP_STATUS) return text;
+  const status = network.data?.[1];
+  const type = network.data?.[4];
+  return `${text} status=${typeof status === 'number' ? status : 'unknown'}`
+    + (typeof type === 'number' ? ` request=${SHAKA_REQUEST_TYPES[type] ?? type}` : '');
 }
 
 interface ShakaNamespace extends ShakaNamespaceLike {
@@ -169,6 +187,8 @@ interface ShakaNamespace extends ShakaNamespaceLike {
   net?: {
     NetworkingEngine?: {
       RequestType?: {
+        MANIFEST?: number;
+        SEGMENT?: number;
         LICENSE?: number;
       };
     };
@@ -258,6 +278,30 @@ function withDefaultUserAgent(headers: Record<string, string>): Record<string, s
   return out;
 }
 
+// Fetch's forbidden request headers, plus the User-Agent Chromium still
+// refuses: a script cannot send these, so only Media service or the Local
+// proxy can. The webOS WebView skips CORS, so the page sends any other.
+const PAGE_FORBIDDEN_HEADERS = [
+  'accept-charset', 'accept-encoding', 'access-control-request-headers',
+  'access-control-request-method', 'connection', 'content-length', 'cookie', 'cookie2',
+  'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te',
+  'trailer', 'transfer-encoding', 'upgrade', 'user-agent', 'via',
+];
+
+function isPageHeader(name: string): boolean {
+  const key = name.toLowerCase();
+  return PAGE_FORBIDDEN_HEADERS.indexOf(key) < 0 && key.indexOf('proxy-') !== 0
+    && key.indexOf('sec-') !== 0;
+}
+
+function urlOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
+}
+
 class UrlCredentialsError extends Error {}
 
 function hasUrlCredentials(url: string): boolean {
@@ -289,6 +333,7 @@ export class PlayerPipeline {
   private hlsRecoveries = 0;
   private manifestSeq = 0;
   private manifestController: AbortController | null = null;
+  private clearKeyController: AbortController | null = null;
   private videoLoadLabels = new WeakMap<HTMLVideoElement, string>();
   private playReadyDrm = new PlayReadyDrm();
   private activeDrm = '';
@@ -1753,6 +1798,11 @@ export class PlayerPipeline {
         : detected?.type === 'clearkey'
           ? { ...defaults, type: 'clearkey', clearKeys: {} }
           : { ...defaults, type: 'widevine' };
+      if (config.type === 'clearkey' && config.licenseUrl && !Object.keys(config.clearKeys).length
+          && parsed && !parsed.clearKeyDeclared && parsed.keyIds.length) {
+        this.loadWithServerClearKeys(url, loadToken, config, parsed.keyIds);
+        return;
+      }
       this.loadWithShaka(url, loadToken, config);
       return;
     }
@@ -1765,6 +1815,40 @@ export class PlayerPipeline {
       .then(clientId => {
         if (clientId) this.playNativeDash(url, clientId, tiers);
       });
+  }
+
+  /**
+   * A ClearKey license server for an MPD that names only other DRMs: Shaka
+   * uses only the MPD's key systems, so it would pick one of those. Ask the
+   * server for the MPD's default KIDs as a CDM would, then hand Shaka the
+   * keys; a failed request leaves Shaka the server as configured.
+   */
+  private loadWithServerClearKeys(
+    url: string, loadToken: number, config: ClearKeyConfig, keyIds: string[],
+  ): void {
+    this.msePending = true;
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    this.clearKeyController?.abort();
+    this.clearKeyController = controller;
+    void fetchClearKeys(config.licenseUrl, keyIds, config.headers, CONFIG.PLAYER.MANIFEST_TIMEOUT,
+      controller.signal).then(result => {
+      if (this.clearKeyController === controller) this.clearKeyController = null;
+      if (controller.signal.aborted || loadToken !== this.loadToken || !this.videoEl) return;
+      const label = this.callbacks.playbackLabel(loadToken);
+      const elapsed = `elapsedMs=${String(Date.now() - startedAt)}`;
+      if (!result.ok) {
+        // The MPD names no ClearKey, so Shaka will likely fail on its own DRM.
+        log.warn('ClearKey license request failed', 'event=playback.dash.clearkey.keys', label,
+          'outcome=failed', `reason=${result.reason}`, `kids=${String(keyIds.length)}`, elapsed,
+          'fallback=shaka_server');
+        this.loadWithShaka(url, loadToken, config);
+        return;
+      }
+      log.info('ClearKey keys fetched', 'event=playback.dash.clearkey.keys', label, 'outcome=ok',
+        `kids=${String(keyIds.length)}`, `keys=${String(Object.keys(result.keys).length)}`, elapsed);
+      this.loadWithShaka(url, loadToken, { ...config, licenseUrl: '', clearKeys: result.keys });
+    });
   }
 
   /** Loads a PlayReady client for this load; '' when it failed (reported unless quiet) or went stale. */
@@ -1911,6 +1995,56 @@ export class PlayerPipeline {
     }
   }
 
+  /**
+   * The channel headers the page's own MPD read and Shaka's manifest and
+   * segment requests send on webOS, and those only Media service or the
+   * proxy can send. Null on the proxy, which sends them all, with HTTP
+   * headers Off, or without headers.
+   */
+  private pageStreamHeaders(
+    token: number,
+  ): { sent: Record<string, string>; withheld: Record<string, string> } | null {
+    const chain = this.chainFor(token);
+    const headers = chain?.opts?.headers ?? {};
+    if (!isWebOS() || !chain || chain.step === 'proxy' || !Object.keys(headers).length
+        || this.callbacks.headerPlayback() === 'off') return null;
+    const sent: Record<string, string> = {};
+    const withheld: Record<string, string> = {};
+    for (const name of Object.keys(headers)) {
+      if (headers[name]) (isPageHeader(name) ? sent : withheld)[name] = headers[name];
+    }
+    return { sent, withheld };
+  }
+
+  // Sends the channel's page headers on Shaka's manifest and segment
+  // requests, never its license ones; returns their names for the error log.
+  private applyStreamHeaders(
+    player: ShakaPlayerRuntime, shaka: ShakaNamespace, url: string, token: number,
+  ): string {
+    const stream = this.pageStreamHeaders(token);
+    if (!stream) return '';
+    const types = shaka.net?.NetworkingEngine?.RequestType;
+    const networking = player.getNetworkingEngine();
+    const names = Object.keys(stream.sent);
+    let sent = '';
+    if (names.length && networking && types?.MANIFEST !== undefined && types.SEGMENT !== undefined) {
+      const { MANIFEST: manifest, SEGMENT: segment } = types;
+      const origin = urlOrigin(url);
+      networking.registerRequestFilter((type, request) => {
+        if (type !== manifest && type !== segment) return;
+        // A credential stays with the stream's own server, as on the proxy.
+        const sameOrigin = urlOrigin(request.uris?.[0] ?? '') === origin;
+        for (const name of names) {
+          if (sameOrigin || name.toLowerCase() !== 'authorization') request.headers[name] = stream.sent[name];
+        }
+      });
+      sent = lunaHeaderNames(stream.sent);
+    }
+    log.info('Shaka stream headers', 'event=playback.dash.headers', this.callbacks.playbackLabel(token),
+      `sent=${sent || 'none'}`, `withheld=${lunaHeaderNames(stream.withheld) || 'none'}`);
+    return sent;
+  }
+
   private loadWithShaka(
     url: string,
     loadToken: number,
@@ -1936,6 +2070,12 @@ export class PlayerPipeline {
         // Highest starts at the top variant; the estimate only seeds ABR.
         ...(rule.kind === 'highest' ? { abr: { defaultBandwidthEstimate: 1000000000 } } : {}),
       };
+      const sentNames = this.applyStreamHeaders(player, shaka, url, loadToken);
+      const errorDetail = (error: unknown) => {
+        // A DRM error, the license request's included, never carried them.
+        const drmError = (error as ShakaError | null)?.category === SHAKA_DRM_CATEGORY;
+        return shakaErrorDetail(error) + (sentNames && !drmError ? ` headers=${sentNames}` : '');
+      };
       if (drm) {
         const keySystem = drm.type === 'clearkey' ? 'org.w3.clearkey' : 'com.widevine.alpha';
         config.drm = {
@@ -1946,8 +2086,7 @@ export class PlayerPipeline {
           ...(drm.type === 'clearkey' && Object.keys(drm.clearKeys).length
             ? { clearKeys: drm.clearKeys } : {}),
         };
-        const licenseType =
-          shaka.net?.NetworkingEngine?.RequestType?.LICENSE;
+        const licenseType = shaka.net?.NetworkingEngine?.RequestType?.LICENSE;
         const networking = player.getNetworkingEngine();
         if (Object.keys(drm.headers).length && (licenseType === undefined || !networking)) {
           throw new Error('Shaka license request filters are unavailable');
@@ -2003,7 +2142,7 @@ export class PlayerPipeline {
         if (reportedCriticalError || loadToken !== this.loadToken) return;
         reportedCriticalError = true;
         log.warn('Shaka critical error', 'event=playback.dash.error',
-          this.callbacks.playbackLabel(loadToken), shakaErrorDetail(error));
+          this.callbacks.playbackLabel(loadToken), errorDetail(error));
         if (isPermanentShakaLicenseError(error, shaka)) {
           this.callbacks.onError('unsupported');
         } else {
@@ -2013,7 +2152,7 @@ export class PlayerPipeline {
       player.addEventListener('error', event => {
         const error = (event as CustomEvent<ShakaError>).detail;
         log.warn('Shaka error', 'event=playback.dash.error',
-          this.callbacks.playbackLabel(loadToken), shakaErrorDetail(error));
+          this.callbacks.playbackLabel(loadToken), errorDetail(error));
         if (error?.severity === shaka.util.Error.Severity.CRITICAL) {
           reportCriticalError(error);
         }
@@ -2122,6 +2261,7 @@ export class PlayerPipeline {
     const chain = this.chainFor(loadToken);
     const step: ChainStep | null = !chain ? null
       : lunaHeaders ? 'luna' : chain.step === 'luna' ? 'video' : chain.step;
+    const pageHeaders = dash && !lunaHeaders ? this.pageStreamHeaders(loadToken)?.sent : undefined;
     this.manifestController?.abort();
     this.manifestController = controller;
     try {
@@ -2137,6 +2277,7 @@ export class PlayerPipeline {
           CONFIG.PLAYER.MANIFEST_TIMEOUT,
           controller.signal,
           dash ? mpdOpeningVerdict : '#EXTM3U',
+          pageHeaders && Object.keys(pageHeaders).length ? pageHeaders : undefined,
         );
       } catch (e) {
         const credentials = e instanceof UrlCredentialsError;
@@ -2284,5 +2425,7 @@ export class PlayerPipeline {
     this.sourcePreparing = -1;
     this.manifestController?.abort();
     this.manifestController = null;
+    this.clearKeyController?.abort();
+    this.clearKeyController = null;
   }
 }

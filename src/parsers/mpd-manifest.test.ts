@@ -453,9 +453,35 @@ describe('parseMpd', () => {
     expect(r.audio).toEqual([{ name: 'Track 1', lang: 'l1', isDefault: false }]);
   });
 
+  it('collects the default KIDs and whether ClearKey is named', () => {
+    const mpd = (protection: string) => `<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013" xmlns:k="urn:mpeg:cenc:2013">
+  <Period>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      ${protection}
+      <Representation id="v1" width="1280" height="720" codecs="avc1.4d401f"/>
+    </AdaptationSet>
+    <AdaptationSet contentType="audio" mimeType="audio/mp4">
+      <ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"
+        k:default_KID="00112233-4455-6677-8899-AABBCCDDEEFF"/>
+      <Representation id="a1" codecs="mp4a.40.2"/>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+    const other = parseMpd(mpd(
+      '<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"'
+        + ' cenc:default_KID="ffeeddcc-bbaa-9988-7766-554433221100"/>'
+        + '<ContentProtection schemeIdUri="urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95"/>'));
+    expect(other.keyIds).toEqual(['ffeeddccbbaa99887766554433221100', '00112233445566778899aabbccddeeff']);
+    expect(other.clearKeyDeclared).toBe(false);
+    for (const scheme of ['e2719d58-a985-b3c9-781a-b030af78d30e', '1077efec-c0b2-4d02-ace3-3c1e52e2fb4b']) {
+      expect(parseMpd(mpd(`<ContentProtection schemeIdUri="urn:uuid:${scheme}"/>`)).clearKeyDeclared).toBe(true);
+    }
+  });
+
   it('returns an empty result for malformed, truncated and non-MPD XML', () => {
     const empty = { audio: [], subtitles: [], closedCaptions: [], variants: [],
-      isLive: false, hasContentProtection: false, drm: null };
+      isLive: false, hasContentProtection: false, drm: null, keyIds: [], clearKeyDeclared: false };
     expect(parseMpd('<MPD><Period><AdaptationSet')).toEqual(empty);
     expect(parseMpd('')).toEqual(empty);
     expect(parseMpd('<html><body>error</body></html>')).toEqual(empty);

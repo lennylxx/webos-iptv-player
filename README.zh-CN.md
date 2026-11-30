@@ -82,8 +82,8 @@
 - **原生 HDR 与 Dolby 直通** — 视频流直接交由电视的原生解码器处理，完整保留 HDR10、HLG、Dolby Vision® 和 Dolby Atmos® — **[为何选择原生播放而非 hls.js？查看真机对比](docs/native-vs-hls.js.md)**
 - **MPEG-DASH 播放** — 明文和 PlayReady `.mpd` 频道使用 webOS 原生媒体管线，Widevine/ClearKey 频道按需启用 Shaka MSE/EME；支持 MPD 轨道元数据、直播时移和字幕（[详情](docs/mpeg-dash.md)）
 - **原生 PlayReady DRM** — 在兼容的 webOS 电视上，通过 LG DRM 服务和原生硬件媒体管线播放受保护的 MPEG-DASH 频道，并从 Kodi 风格的 M3U 属性读取授权设置（[详情](docs/mpeg-dash.md)）
-- **Widevine / ClearKey DRM** — 按需加载 Shaka DASH-only 引擎，支持 Kodi 风格的授权地址、请求头和经过校验的 ClearKey 内联密钥（[详情](docs/mpeg-dash.md)）
-- **频道 HTTP 请求头** — M3U 中设置了 Referer、User-Agent、Cookie 或 Authorization 的频道，会携带这些请求头通过电视的媒体服务播放，也可选择通过本地代理播放（[详情](docs/http-header-playback.md)）
+- **Widevine / ClearKey DRM** — 按需加载 Shaka DASH-only 引擎，支持 Kodi 风格的授权地址、请求头和经过校验的 ClearKey 内联密钥；Shaka 会在 MPD 及其分片请求中携带频道的自定义请求头（如令牌）（[详情](docs/mpeg-dash.md#channel-http-headers-on-shaka)）
+- **频道 HTTP 请求头** — M3U 中设置了 Referer、User-Agent、Cookie、Authorization 或自定义请求头（`#EXTVLCOPT`、`#KODIPROP` 的 `stream_headers`/`manifest_headers`、`#EXTHTTP`，或 Kodi 风格的 `URL|Name=value&Name2=value2` 后缀）的频道，会携带这些请求头通过电视的媒体服务播放，也可选择通过本地代理播放（[详情](docs/http-header-playback.md)）
 - **音轨与字幕轨道** — 可从播放器菜单中选择，并按频道或点播项目分别记忆。直播字幕支持 HLS 清单内的 WebVTT 和 CEA-608/708；点播字幕支持内封字幕及外挂 SRT、WebVTT、ASS。还可通过 SubDL、OpenSubtitles 和 Assrt 在线搜索，或手动输入片名；即使媒体自带字幕，在线搜索仍然可用，并支持播放期间实时调整字幕同步
 - **播放速度** — 电影和剧集可选择 0.5×–2×，适用于 MP4、MKV 等文件格式；直播、回看及 HLS/DASH 流始终以正常速度播放，因为 webOS 原生播放管线会忽略这些内容的变速请求
 - **画面比例** — 可在播放器菜单中选择自动、16:9、4:3 或缩放，并按频道、电影或剧集分别记忆；在电视上会直接设置电视为本应用保存的画面比例，更细致的调整仍可在电视自带的画面比例菜单中完成

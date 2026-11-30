@@ -11,6 +11,7 @@ ClearKey and the desktop preview use Shaka through MSE.
 | webOS, clear or PlayReady | Native `MPEG-DASH` transport | HTML5 audio tracks, self-rendered raw WebVTT, and the native subtitle compositor |
 | webOS, clear or PlayReady, with channel HTTP headers | Luna `com.webos.media/load` with `MPEG-DASH` transport | UMS `sourceInfo` audio tracks and self-rendered raw WebVTT on the Luna clock |
 | webOS, Widevine or ClearKey | Shaka DASH-only through MSE/EME | The `MseEngine` adapter |
+| webOS, Widevine or ClearKey, with channel HTTP headers, Media service | Shaka DASH-only, sending the headers a script may set ([below](#channel-http-headers-on-shaka)) | The `MseEngine` adapter |
 | webOS, Widevine or ClearKey, with channel HTTP headers, Local proxy | Shaka DASH-only through the loopback proxy | The `MseEngine` adapter |
 | Desktop preview | Shaka DASH-only | The `MseEngine` adapter |
 
@@ -172,7 +173,8 @@ The pads are configured by `DVR_GO_LIVE_PAD` and `DVR_OLDEST_PAD`.
 A clear or PlayReady DASH channel with HTTP headers loads through
 `luna://com.webos.media/load` with the `MPEG-DASH` transport, as header
 HLS does; Widevine and ClearKey stay on Shaka, through the local proxy
-when that is enabled. See
+when that is enabled, or else with the headers a script may set
+([below](#channel-http-headers-on-shaka)). See
 [HTTP header playback](http-header-playback.md#media-service-luna) for
 the escalation, the header-less MPD read, the PlayReady retry,
 subtitles, and audio.
@@ -268,9 +270,63 @@ headers, comma-separated `KID:KEY` pairs, and Kodi JSON `license.keyids` maps:
 #KODIPROP:inputstream.adaptive.drm_legacy=org.w3.clearkey|00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100
 ```
 
+Shaka uses only the key systems an MPD names, plus inline keys. When a
+ClearKey license URL comes with an MPD that names only other DRMs (say
+PlayReady and Widevine) and gives a `cenc:default_KID`, Shaka would pick
+one of those instead. The app then sends the license server a W3C
+ClearKey request for the MPD's default KIDs itself
+(`{"kids":[…],"type":"temporary"}`, with the license headers) and plays
+with the keys it returns as inline keys. It accepts a W3C JWK set, a JWK
+set with hex IDs and keys, or a plain `{"KID":"KEY"}` map, and needs a
+key for every default KID (`reason=partial` otherwise), since Shaka then
+plays with those keys alone. Loading another channel cancels a pending
+request. A failed request leaves Shaka the server as configured, which
+most likely fails on the MPD's own DRM. Each request logs
+`event=playback.dash.clearkey.keys outcome=ok|failed reason=… kids=N keys=N`
+(plus `fallback=shaka_server` on failure), never a key. Keys are fetched
+once per load: key rotation that adds KIDs mid-stream is not supported.
+
 IDs and keys must represent 16 bytes; hex and base64/base64url are accepted.
 Inline keys use `drm.clearKeys`. Invalid key maps are rejected without logging
 key material. Once playback loads, the OSD shows a `ClearKey` pill.
+
+## Channel HTTP headers on Shaka
+
+A Widevine or ClearKey channel may need its own headers on the MPD and
+segments, such as a token, declared in any
+[header form](http-header-playback.md#where-headers-come-from). The
+Kodi-style URL suffix is the common one:
+
+```m3u
+#EXTM3U
+#EXTINF:-1 tvg-id="ch1",Channel 1
+#KODIPROP:inputstream.adaptive.drm_legacy=org.w3.clearkey|00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100
+http://host/a.mpd|X-Some-Token=abc123
+```
+
+Media service cannot decrypt either DRM, so in Media service mode Shaka
+sends the channel's headers itself, with a networking request filter on
+manifest and segment requests and on the app's own MPD read. The webOS
+WebView applies no CORS to the app, so a custom header needs no
+preflight, but no script may set Fetch's forbidden headers: Referer,
+User-Agent, Cookie, Origin, and the like. Those reach the server only in
+Local proxy mode, which sends every header and adds none on the page.
+Shaka adds Authorization only to requests for the stream's own origin;
+a redirect is the browser's to follow. License requests
+take only the license's own headers (`license_key`, `drm_legacy`, or
+`license.req_headers`), never the channel's. With HTTP headers Off,
+Shaka sends none.
+
+Each such load logs the header names it sends and the ones it withholds,
+custom names as `other`, never a value:
+
+```text
+event=playback.dash.headers sent=authorization,other withheld=referer
+```
+
+A Shaka error then adds, for a refused request, `status=` and
+`request=manifest|segment|license`, and, unless it is a DRM error,
+`headers=` with the names sent.
 
 ## Validation
 
@@ -282,7 +338,7 @@ Automated coverage includes:
 - raw WebVTT rendering and native subtitle routing;
 - DVR sliding-window boundaries;
 - the Shaka adapter and Widevine/ClearKey configuration in Chromium and Chromium-53
-  simulation;
+  simulation, including channel headers on the MPD but not the license;
 - production webOS routing between native PlayReady and Shaka Widevine/ClearKey; and
 - real Shaka ClearKey license networking and browser EME session lifecycle in both
   browser projects, not desktop media decoding. Widevine tests use a stub.
