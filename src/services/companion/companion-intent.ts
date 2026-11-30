@@ -28,7 +28,7 @@ import {
   visibleVod,
   type CompanionSearch,
 } from './companion-search';
-import type { CompanionReply, CompanionResults, CompanionTitleRow } from '../../../shared/companion';
+import type { CompanionChannelRow, CompanionProgramRow, CompanionReply, CompanionResults, CompanionTitleRow } from '../../../shared/companion';
 import { guardedPlaying, type PlayingSummary } from './companion-state';
 
 const log = createLogger('CompanionAsk');
@@ -60,7 +60,7 @@ const SYSTEM_PROMPT = [
   'track: -1 unless action is audio or subtitles.',
   'channel: the number when the request switches to a channel by its place in the list, as in "channel 5", "go to 5", "number 5", or "5 台"; such a request is always action "play". -1 when the number is part of a channel\'s name ("Alpha-5", "Bravo 4"), when "play" or "watch" is followed by a number alone, which is a title ("play 4096"), and for an episode, a time, a count, or any other request.',
   'types: the kinds the request asks for (program is a TV guide listing); [] when it does not say.',
-  'keywords: words a matching title, channel, or description would contain, as the request writes them, plus their common spellings in other languages; [] when the request names only a kind, genre, language, country, or time.',
+  'keywords: words a matching title, channel, or description would contain, as the request writes them, plus their common spellings in other languages, and for a name with a number in it, that name with the number in digits ("Alpha five" gives "Alpha5"); [] when the request names only a kind, genre, language, country, or time.',
   'groups, categories, genres: names copied exactly from the given lists that match the request\'s topic, language, or country; [] when none clearly matches.',
   'time: when a program airs; "any" when the request gives no time. from_hour, to_hour: the hours 0-24 the request names, else -1.',
   'Never invent names or titles.',
@@ -359,13 +359,15 @@ export class CompanionAsk {
   // normal way (null), so a guarded place reads as an empty one.
   private numbered(number: number, filter: AskFilter, text: string): CompanionReply | null {
     if (number <= 0) return null;
-    const plain = text.replace(/[\uff10-\uff19]/g, digit => String(digit.charCodeAt(0) - 0xff10));
+    const plain = halfWidth(text);
     const digits = plain.match(/\d+/g);
     // With no digits, as in "五台", the number is in words.
     if (digits && digits.map(Number).indexOf(number) < 0) return null;
     const written = String(number);
-    const named = filter.keywords.map(compactName).filter(keyword => keyword.indexOf(written) >= 0);
-    if (named.indexOf(written) >= 0) return null;
+    // A keyword in digits that is the number alone is a title ("play 4096");
+    // the same number in words ("五") is how the request said the number.
+    if (filter.keywords.some(keyword => /\d/.test(halfWidth(keyword)) && compactName(keyword) === written)) return null;
+    const named = filter.keywords.map(compactName).filter(keyword => keyword !== written && keyword.indexOf(written) >= 0);
     if (named.length && companionChannels().some((item) => {
       const name = compactName(item.name);
       // A short name ("E") inside "channel5" is no channel the number names.
@@ -475,16 +477,21 @@ export class CompanionAsk {
         const folded = foldSearchText(text);
         return filter.keywords.some(keyword => folded.indexOf(foldSearchText(keyword)) >= 0);
       };
-      const same = (text: string): boolean =>
-        filter.keywords.some(keyword => foldSearchText(keyword) === foldSearchText(text));
+      // However the name is spaced, marked, or numbered ("Alpha 5", "Alpha-5",
+      // "Alpha五"), the AI's first keyword naming a channel wins.
+      const wanted = filter.keywords.map(compactName).filter(Boolean);
       const title = results.titles[0];
-      // A program on air the request names, or a channel it names exactly, beats a title;
-      // a channel or program found only by a loose match does not.
-      const live = results.programs.find(program => program.live && (!filter.keywords.length || named(program.title)))
-        ?? (title ? undefined : results.programs.find(program => program.live));
-      const exact = results.channels.find(row => same(row.name));
-      const channel = live ? { key: live.key, name: live.channel, detail: live.title }
-        : exact ?? (title ? undefined : results.channels[0]);
+      // A channel the request names exactly comes first, then a program on air
+      // it names; both beat a title. A channel or program found only by a loose
+      // match comes last, and only with no title.
+      // A loose search may miss a name written another way ("Alpha五"), so the
+      // whole list is checked for one the request names exactly.
+      const exact = exactChannel(wanted, results.channels);
+      const onAir = (program: CompanionProgramRow): CompanionChannelRow => ({ key: program.key, name: program.channel, detail: program.title });
+      const namedLive = results.programs.find(program => program.live && (!filter.keywords.length || named(program.title)));
+      const looseLive = title ? undefined : results.programs.find(program => program.live);
+      const channel = exact ?? (namedLive ? onAir(namedLive) : undefined)
+        ?? (title ? undefined : looseLive ? onAir(looseLive) : results.channels[0]);
       if (channel) {
         const tuned = this.host.playChannel(channel.key);
         if (tuned.ok) return { ok: true, done: { kind: 'tune', title: channel.name, detail: channel.detail } };
@@ -643,10 +650,56 @@ interface ActContext {
   signal: AbortSignal;
 }
 
-// A name folded, without the spaces and marks it is written with, so
-// "Alpha5" meets "Alpha-5" and "Sports 1" meets "Sports 1 HD".
+function exactChannel(wanted: string[], searched: CompanionChannelRow[]): CompanionChannelRow | undefined {
+  if (!wanted.length) return undefined;
+  const first = searched.find(row => compactName(row.name) === wanted[0]);
+  if (first) return first;
+  // Each name compacted once, the searched rows ahead of the rest of the
+  // list, so the AI's first keyword with a channel wins.
+  const has = (map: object, name: string): boolean => Object.prototype.hasOwnProperty.call(map, name);
+  const rows: Record<string, CompanionChannelRow> = {};
+  for (const row of searched) {
+    const name = compactName(row.name);
+    if (name && !has(rows, name)) rows[name] = row;
+  }
+  const listed: Record<string, Channel> = {};
+  for (const item of companionChannels()) {
+    const name = compactName(item.name);
+    if (name && !has(rows, name) && !has(listed, name)) listed[name] = item;
+  }
+  for (const name of wanted) {
+    if (has(rows, name)) return rows[name];
+    // Made a row only once chosen: a row looks up what airs.
+    if (has(listed, name)) return channelRow(listed[name]);
+  }
+  return undefined;
+}
+
+// Full-width letters, digits, and marks as their ASCII forms ("Ａｌｐｈａ５").
+function halfWidth(text: string): string {
+  return text.replace(/[\uff01-\uff5e]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0)).replace(/\u3000/g, ' ');
+}
+
+// A name folded, without the spaces and marks it is written with, with
+// full-width forms as ASCII and Chinese numerals as digits, so "Alpha5",
+// "Alpha-5", "Ａｌｐｈａ５", and "Alpha五" meet.
 function compactName(name: string): string {
-  return foldSearchText(name).replace(/[\s\-_.·・:|/]+/g, '');
+  return foldSearchText(halfWidth(name)).replace(/[\s\-_.·・:|/]+/g, '').replace(/[零〇一二两三四五六七八九十]+/g, chineseNumber);
+}
+
+const CHINESE_DIGITS: Record<string, number> = {
+  零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+};
+
+// "五" 5, "十五" 15, "二十" 20, "二十五" 25; digits alone read in turn ("二〇").
+function chineseNumber(text: string): string {
+  const ten = text.indexOf('十');
+  if (ten < 0 || text.indexOf('十', ten + 1) >= 0) {
+    return text.split('').map(digit => (digit in CHINESE_DIGITS ? String(CHINESE_DIGITS[digit]) : digit)).join('');
+  }
+  const tens = ten === 0 ? 1 : CHINESE_DIGITS[text.slice(0, ten)];
+  const ones = ten === text.length - 1 ? 0 : CHINESE_DIGITS[text.slice(ten + 1)];
+  return tens === undefined || ones === undefined ? text : String(tens * 10 + ones);
 }
 
 function empty(): CompanionResults {

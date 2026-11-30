@@ -412,6 +412,10 @@ describe('CompanionAsk', () => {
     // words as keywords), and a search the AI mislabeled.
     expect((await tuneWith('切到２台', { action: 'play', channel: 2 })).places).toEqual([1]);
     expect((await tuneWith('切到二台', { action: 'play', channel: 2, keywords: ['二台'] })).places).toEqual([1]);
+    // The number alone in words is how the request said it, not a title,
+    // nor a name of the channels with that digit in theirs.
+    state.channels.push(channel('ch12', 'Golf 2', 'Misc'));
+    expect((await tuneWith('切到二台', { action: 'play', channel: 2, keywords: ['二'] })).places).toEqual([1]);
     expect((await tuneWith('switch to 2', { action: 'search', channel: 2 })).places).toEqual([1]);
     // A model that echoes the request as a keyword, beside a short channel name.
     state.channels.push(channel('ch9', 'E', 'Kids'));
@@ -456,6 +460,9 @@ describe('CompanionAsk', () => {
     // With nothing else at that number, or the same channel there, it tunes.
     expect(await tuneWith('play Delta 99', { action: 'play', channel: 99 })).toMatchObject({ places: [], named: ['ch10'] });
     expect(await tuneWith('play Alpha-5', { action: 'play', channel: 5 })).toMatchObject({ places: [], named: ['ch5'] });
+    // A number in words reads as digits, so a channel the request then names is offered too.
+    state.channels.push(channel('ch11', '5台', 'Misc'));
+    expect(offered(await tuneWith('切到五台', { action: 'play', channel: 5 }))).toEqual(['ch11', 'ch5']);
     expect((await tuneWith('切到2台', { action: 'play', channel: 2 })).places).toEqual([1]);
     // A numbered name the request doesn't say stays out of the way.
     expect((await tuneWith('channel 4', { action: 'play', channel: 4 })).places).toEqual([3]);
@@ -468,6 +475,33 @@ describe('CompanionAsk', () => {
     state.movies = [movie('m9', '4096')];
     expect(await tuneWith('play 4096', { action: 'play', channel: 4096, keywords: ['4096'] }, true))
       .toMatchObject({ places: [], opened: ['m9'] });
+  });
+
+  it('tunes a channel the request names however it spaces, marks, or numbers it', async () => {
+    state.channels.push(channel('ch6', 'Delta-7', 'Sports'), channel('ch7', 'Echo-15', 'Sports'));
+    // A movie the loose match also finds, which a channel named exactly beats.
+    state.movies = [movie('m7', 'Delta Seven')];
+    // Echo十五 is one the loose search can't find, so the whole list is read.
+    for (const [keywords, key] of [[['Delta7'], 'ch6'], [['delta 7'], 'ch6'], [['Delta七'], 'ch6'], [['Ｄｅｌｔａ７'], 'ch6'],
+      [['Echo十五'], 'ch7'], [['Echo十五', 'Delta7'], 'ch7']] as const) {
+      run.mockReset();
+      run.mockResolvedValueOnce(reply({ action: 'play', keywords }));
+      const { host, ask } = makeHost();
+      await ask.ask(`play ${keywords[0]}`, 'en', signal());
+      expect(calls(host.playChannel).map(call => call[0]), keywords.join()).toEqual([key]);
+      expect(host.openTitle, keywords.join()).not.toHaveBeenCalled();
+    }
+  });
+
+  it('tunes the channel a request names before anything on air the loose search finds', async () => {
+    state.channels.push(channel('ch6', 'Delta-7', 'Sports'), channel('ch7', 'Foxtrot', 'Sports'));
+    // On air elsewhere and found by the loose search, but not what was named.
+    state.guide.ch7 = [programme('Delta 7 Preview', NOW - HOUR, NOW + HOUR, 'Sports')];
+    run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Delta7', 'Delta 7'] }));
+    const { host, ask } = makeHost({ account: vi.fn(() => null) });
+    const result = await ask.ask('play Delta 7', 'en', signal());
+    expect(calls(host.playChannel).map(call => call[0])).toEqual(['ch6']);
+    expect(result.done).toMatchObject({ kind: 'tune', title: 'Delta-7' });
   });
 
   it('still tunes a channel the request names exactly', async () => {
