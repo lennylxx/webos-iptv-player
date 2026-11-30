@@ -1,0 +1,126 @@
+// The phone remote's wire format between the TV app, the bundled service,
+// and the phone page. Types only.
+import type { VolumeAction, VolumeStatus } from './volume';
+
+export type { VolumeAction, VolumeStatus };
+
+// The TV remote's keys a phone may press.
+export type RemoteAction =
+  | 'up' | 'down' | 'left' | 'right' | 'select' | 'back'
+  | 'red' | 'green' | 'yellow' | 'blue'
+  | 'channel_up' | 'channel_down' | 'play' | 'pause' | 'rewind' | 'fast_forward';
+
+export type NavSection = 'live' | 'epg' | 'movies' | 'series';
+
+export type CompanionSection = NavSection | 'settings' | 'search';
+
+export type CompanionCommand =
+  | { type: 'hello' }
+  | { type: 'key'; action: RemoteAction }
+  | { type: 'play-pause' }
+  | { type: 'section'; section: NavSection }
+  | { type: 'audio-track'; index: number }
+  // -1 turns subtitles off.
+  | { type: 'subtitle-track'; index: number }
+  | { type: 'play-channel'; key: string }
+  // A future program toggles its reminder; one on air tunes in.
+  | { type: 'program'; key: string; start: number }
+  | { type: 'unremind'; key: string; start: number }
+  | { type: 'open-title'; kind: 'movie' | 'series'; id: string }
+  | { type: 'search'; query: string }
+  | { type: 'ask'; text: string; locale: string }
+  | { type: 'volume'; action: VolumeAction | 'status' };
+
+export interface CompanionTrack {
+  index: number;
+  label: string;
+  active: boolean;
+  available: boolean;
+}
+
+export interface CompanionPlaying {
+  kind: 'live' | 'catchup' | 'vod';
+  // Empty for a channel parental controls guard.
+  title: string;
+  detail: string;
+  paused: boolean;
+}
+
+export interface CompanionChannelRow {
+  key: string;
+  name: string;
+  // What airs now, or ''.
+  detail: string;
+}
+
+export interface CompanionState {
+  section: CompanionSection | null;
+  playing: CompanionPlaying | null;
+  audio: CompanionTrack[];
+  subtitles: CompanionTrack[];
+  recent: CompanionChannelRow[];
+  favorites: CompanionChannelRow[];
+  // Movies and Series exist: an Xtream account is active.
+  catalog: boolean;
+  // The phone may send AI requests.
+  ai: boolean;
+}
+
+export interface CompanionProgramRow {
+  key: string;
+  start: number;
+  stop: number;
+  title: string;
+  channel: string;
+  live: boolean;
+  reminder: boolean;
+}
+
+export interface CompanionTitleRow {
+  kind: 'movie' | 'series';
+  id: string;
+  name: string;
+  year: number;
+  genre: string;
+  rating: string;
+  poster: string;
+}
+
+export interface CompanionResults {
+  channels: CompanionChannelRow[];
+  programs: CompanionProgramRow[];
+  titles: CompanionTitleRow[];
+}
+
+
+// What an AI request did on the TV.
+export interface CompanionDone {
+  kind: 'audio' | 'subtitles' | 'subtitles-off' | 'playback' | 'tune' | 'title' | 'reminder';
+  title: string;
+  detail: string;
+  // A reminder's program start.
+  start?: number;
+  undo?: CompanionCommand;
+}
+
+export type CompanionError =
+  | 'invalid' | 'idle' | 'unavailable' | 'busy' | 'missing' | 'ended' | 'superseded'
+  | 'ai-off' | 'cancelled' | 'limit' | 'failed'
+  // From the service, not the TV.
+  | 'timeout' | 'stopped';
+
+export interface CompanionReply {
+  ok: boolean;
+  error?: CompanionError;
+  results?: CompanionResults;
+  // An AI pick's reason, by `${kind}:${id}`.
+  reasons?: Record<string, string>;
+  done?: CompanionDone;
+  reminder?: boolean;
+  volume?: VolumeStatus;
+}
+
+export interface StateSnapshot {
+  version: number;
+  state: CompanionState | null;
+}

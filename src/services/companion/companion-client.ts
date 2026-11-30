@@ -1,0 +1,412 @@
+import type { Action, AudioTrackOption, PlaylistEntry, SeriesItem, SubtitleTrackOption, VodItem } from '../../types';
+import type { CompanionReply, CompanionSection, NavSection, RemoteAction, VolumeStatus } from '../../../shared/companion';
+import { FetchTextError, fetchWithTimeout } from '../../utils/fetch-helper';
+import { createLogger } from '../../utils/logger';
+import { serviceBase } from '../service-http';
+import { PlaylistService } from '../playlist-service';
+import { EpgService } from '../epg-service';
+import { ReminderService } from '../reminder-service';
+import { isLunaAvailable, lunaRequest } from '../luna';
+import {
+  afterChange,
+  isVolumeAction,
+  parseVolume,
+  VOLUME_UNAVAILABLE,
+  volumeRequest,
+} from '../../../shared/volume';
+import { channelKey } from '../../utils/channel';
+import { buildCompanionState, type PlayingSummary } from './companion-state';
+import { CompanionSearch, companionChannels } from './companion-search';
+import { CompanionAsk } from './companion-intent';
+import { companionRequestPath, ROUTES } from '../../../shared/routes';
+
+const log = createLogger('Companion');
+const TIMEOUT = 4000;
+const PUBLISH_DELAY_MS = 250;
+// While a phone is in use, the "now airing" titles it shows are refreshed this often.
+const REFRESH_MS = 60 * 1000;
+const PHONE_ACTIVE_MS = 10 * 60 * 1000;
+
+// The remote keys a phone may press, as the TV's own remote sends them.
+// Each is also an Action the TV's own remote sends.
+export const REMOTE_ACTIONS: Array<RemoteAction & Action> = [
+  'up', 'down', 'left', 'right', 'select', 'back',
+  'red', 'green', 'yellow', 'blue',
+  'channel_up', 'channel_down', 'play', 'pause', 'rewind', 'fast_forward',
+];
+
+const NAV_SECTIONS: NavSection[] = ['live', 'epg', 'movies', 'series'];
+
+export interface CompanionHost {
+  press(action: Action): void;
+  // Pauses or resumes what plays, fullscreen or in the live preview.
+  setPaused(paused: boolean): void;
+  // Something on the TV owns the keys (a prompt, a dropdown, list editing):
+  // a phone must not switch views under it.
+  busy(): boolean;
+  section(): CompanionSection | null;
+  openSection(section: NavSection): void;
+  playChannel(index: number): void;
+  account(): PlaylistEntry | null;
+  openMovie(account: PlaylistEntry, item: VodItem): void;
+  openSeries(account: PlaylistEntry, item: SeriesItem): void;
+  playing(): PlayingSummary | null;
+  audioTracks(): AudioTrackOption[];
+  selectAudioTrack(index: number): void;
+  subtitleTracks(): SubtitleTrackOption[];
+  selectSubtitleTrack(index: number): void;
+  aiReady(): boolean;
+  reminderToast(set: boolean): void;
+}
+
+// A command as it arrives: the service checked only its shape.
+export interface IncomingCommand {
+  type: string;
+  [field: string]: unknown;
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function integer(value: unknown): number | null {
+  return typeof value === 'number' && Math.floor(value) === value ? value : null;
+}
+
+function audioCall(method: string, parameters: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
+    if (!isLunaAvailable()) {
+      resolve(null);
+      return;
+    }
+    lunaRequest('luna://com.webos.audio', {
+      method,
+      parameters,
+      onSuccess: response => resolve(response as unknown as Record<string, unknown>),
+      onFailure: () => resolve(null),
+    });
+  });
+}
+
+/** Volume and mute through the app's own identity, when the service's was refused. */
+export async function appVolume(action: string): Promise<VolumeStatus> {
+  const read = async (): Promise<VolumeStatus> => {
+    const status = await audioCall('getVolume', {});
+    return status ? parseVolume(status) : VOLUME_UNAVAILABLE;
+  };
+  if (action === 'status') return read();
+  if (!isVolumeAction(action)) return VOLUME_UNAVAILABLE;
+  const press = volumeRequest(action);
+  if (!await audioCall(press.method, press.payload)) return VOLUME_UNAVAILABLE;
+  return afterChange(action, await read());
+}
+
+/**
+ * The TV's side of the phone remote. The service pushes `companion-request`;
+ * this takes the queued commands over loopback, acts on each through the
+ * host, and posts the reply the phone waits for. It also publishes the
+ * state snapshot the phone shows, after every change that could alter it.
+ */
+export class CompanionClient {
+  readonly search = new CompanionSearch();
+  private publishTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  // The snapshot the service holds, so an unchanged one is not sent again.
+  private published = '';
+  private phoneActiveUntil = 0;
+  private fetching = false;
+  private fetchAgain = false;
+  private readonly ai: CompanionAsk;
+  private askController: AbortController | null = null;
+
+  constructor(private readonly host: CompanionHost) {
+    this.ai = new CompanionAsk({
+      account: () => host.account(),
+      playing: () => host.playing(),
+      audioTracks: () => host.audioTracks(),
+      selectAudioTrack: index => host.selectAudioTrack(index),
+      subtitleTracks: () => host.subtitleTracks(),
+      selectSubtitleTrack: index => host.selectSubtitleTrack(index),
+      setPaused: paused => host.setPaused(paused),
+      playChannel: key => this.playChannel(key),
+      program: (key, start) => this.program(key, start),
+      openTitle: (kind, id) => this.openTitle(kind, id),
+    }, this.search);
+  }
+
+  /** Something the phone shows may have changed; publish soon. */
+  notify(): void {
+    if (this.publishTimer || !this.phoneActive()) return;
+    this.publishTimer = setTimeout(() => {
+      this.publishTimer = null;
+      void this.publish();
+    }, PUBLISH_DELAY_MS);
+  }
+
+  async publish(force = false): Promise<boolean> {
+    const base = serviceBase();
+    if (!base) return false;
+    const state = buildCompanionState({
+      section: () => this.host.section(),
+      playing: () => this.host.playing(),
+      audioTracks: () => this.host.audioTracks(),
+      subtitleTracks: () => this.host.subtitleTracks(),
+      hasCatalog: () => !!this.host.account(),
+      aiReady: () => this.host.aiReady(),
+    });
+    const body = JSON.stringify(state);
+    // Each publish wakes every phone, and would redraw an open track list under a finger.
+    if (!force && body === this.published) return true;
+    try {
+      const res = await fetchWithTimeout(`${base}${ROUTES.companionState}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      }, TIMEOUT);
+      if (!res.ok) log.warn('Companion state publish failed', 'event=companion.state.failed', `status=${res.status}`);
+      else this.published = body;
+      return res.ok;
+    } catch (e) {
+      log.debug('Companion state publish failed:', e);
+      return false;
+    }
+  }
+
+  /** The service pushed `companion-request`: take the queue and act on each command. */
+  async processRequests(): Promise<void> {
+    if (this.fetching) {
+      this.fetchAgain = true;
+      return;
+    }
+    this.fetching = true;
+    try {
+      do {
+        this.fetchAgain = false;
+        const requests = await this.takeRequests();
+        for (const request of requests) void this.handle(request.id, request.command);
+      } while (this.fetchAgain);
+    } finally {
+      this.fetching = false;
+    }
+  }
+
+  /** The service stopped: nothing is held for a phone any more. */
+  stop(): void {
+    if (this.publishTimer) clearTimeout(this.publishTimer);
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.publishTimer = null;
+    this.refreshTimer = null;
+    this.phoneActiveUntil = 0;
+    this.published = '';
+    this.askController?.abort();
+    this.askController = null;
+    this.search.release();
+  }
+
+  private phoneActive(): boolean {
+    return Date.now() < this.phoneActiveUntil;
+  }
+
+  private markPhoneActive(): void {
+    this.phoneActiveUntil = Date.now() + PHONE_ACTIVE_MS;
+    if (this.refreshTimer) return;
+    const tick = (): void => {
+      this.refreshTimer = null;
+      if (!this.phoneActive()) return;
+      void this.publish();
+      this.refreshTimer = setTimeout(tick, REFRESH_MS);
+    };
+    this.refreshTimer = setTimeout(tick, REFRESH_MS);
+  }
+
+  private async takeRequests(): Promise<Array<{ id: number; command: IncomingCommand }>> {
+    const base = serviceBase();
+    if (!base) return [];
+    try {
+      const res = await fetchWithTimeout(`${base}${ROUTES.companionRequests}`, {}, TIMEOUT);
+      if (!res.ok) {
+        log.warn('Companion requests fetch failed', 'event=companion.requests.failed', `status=${res.status}`);
+        return [];
+      }
+      const list = await res.json() as unknown;
+      return Array.isArray(list) ? list.filter((item): item is { id: number; command: IncomingCommand } =>
+        !!item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'number'
+        && !!(item as { command?: unknown }).command) : [];
+    } catch (e) {
+      log.warn('Companion requests fetch failed', 'event=companion.requests.failed', 'status=network', e);
+      return [];
+    }
+  }
+
+  private async handle(id: number, command: IncomingCommand): Promise<void> {
+    this.markPhoneActive();
+    let reply: CompanionReply;
+    try {
+      reply = await this.execute(command, id);
+    } catch (e) {
+      log.warn('Companion command failed', 'event=companion.command.failed', `type=${text(command.type)}`,
+        'reason=error', e);
+      reply = { ok: false, error: 'failed' };
+    }
+    if (!reply.ok && reply.error !== 'failed') {
+      log.info('Companion command refused', 'event=companion.command.failed', `type=${text(command.type)}`,
+        `reason=${reply.error ?? 'unknown'}`);
+    }
+    await this.reply(id, reply);
+    this.notify();
+  }
+
+  private async reply(id: number, body: CompanionReply): Promise<void> {
+    const base = serviceBase();
+    if (!base) return;
+    try {
+      await fetchWithTimeout(`${base}${companionRequestPath(id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }, TIMEOUT);
+    } catch (e) {
+      log.debug('Companion reply failed:', e);
+    }
+  }
+
+  async execute(command: IncomingCommand, id?: number): Promise<CompanionReply> {
+    switch (command.type) {
+      case 'hello':
+        await this.publish(true);
+        return { ok: true };
+      case 'key': {
+        const action = command.action as RemoteAction & Action;
+        if (REMOTE_ACTIONS.indexOf(action) < 0) return { ok: false, error: 'invalid' };
+        this.host.press(action);
+        return { ok: true };
+      }
+      case 'play-pause': {
+        const playing = this.host.playing();
+        if (!playing) return { ok: false, error: 'idle' };
+        this.host.setPaused(!playing.paused);
+        return { ok: true };
+      }
+      case 'section': {
+        const section = command.section as NavSection;
+        if (NAV_SECTIONS.indexOf(section) < 0) return { ok: false, error: 'invalid' };
+        if ((section === 'movies' || section === 'series') && !this.host.account()) {
+          return { ok: false, error: 'unavailable' };
+        }
+        if (this.host.busy()) return { ok: false, error: 'busy' };
+        this.host.openSection(section);
+        return { ok: true };
+      }
+      case 'audio-track': {
+        const index = integer(command.index);
+        if (index === null || !this.host.playing()) return { ok: false, error: 'invalid' };
+        this.host.selectAudioTrack(index);
+        return { ok: true };
+      }
+      case 'subtitle-track': {
+        const index = integer(command.index);
+        if (index === null || !this.host.playing()) return { ok: false, error: 'invalid' };
+        this.host.selectSubtitleTrack(index);
+        return { ok: true };
+      }
+      case 'play-channel':
+        return this.playChannel(text(command.key));
+      case 'program':
+        return this.program(text(command.key), integer(command.start));
+      case 'unremind':
+        return this.unremind(text(command.key), integer(command.start));
+      case 'open-title':
+        return this.openTitle(command.kind === 'series' ? 'series' : 'movie', text(command.id));
+      case 'search': {
+        const results = await this.search.search(text(command.query), this.host.account());
+        return results ? { ok: true, results } : { ok: false, error: 'superseded' };
+      }
+      case 'volume':
+        return { ok: true, volume: await appVolume(text(command.action)) };
+      case 'ask': {
+        if (!this.host.aiReady()) return { ok: false, error: 'ai-off' };
+        this.askController?.abort();
+        const controller = new AbortController();
+        this.askController = controller;
+        try {
+          return await this.ai.ask(text(command.text), text(command.locale), controller.signal,
+            () => (id === undefined ? Promise.resolve(true) : this.stillWaiting(id)));
+        } finally {
+          if (this.askController === controller) this.askController = null;
+        }
+      }
+      default:
+        return { ok: false, error: 'invalid' };
+    }
+  }
+
+  // Whether the phone behind command `id` still waits; when the service can't
+  // say, the command goes ahead.
+  private async stillWaiting(id: number): Promise<boolean> {
+    const base = serviceBase();
+    if (!base) return true;
+    try {
+      await fetchWithTimeout(`${base}${companionRequestPath(id)}`, {}, TIMEOUT);
+      return true;
+    } catch (e) {
+      return !(e instanceof FetchTextError && e.status === 404);
+    }
+  }
+
+  playChannel(key: string): CompanionReply {
+    const channel = companionChannels().find(item => channelKey(item) === key);
+    const index = channel ? PlaylistService.indexOf(channel) : -1;
+    if (!channel || index < 0) return { ok: false, error: 'missing' };
+    if (this.host.busy()) return { ok: false, error: 'busy' };
+    this.host.playChannel(index);
+    return { ok: true };
+  }
+
+  /** Removes a reminder; unlike `program`, never tunes in, even once the program started. */
+  unremind(key: string, start: number | null): CompanionReply {
+    if (start === null) return { ok: false, error: 'invalid' };
+    if (ReminderService.has(key, start)) {
+      ReminderService.remove(key, start);
+      this.host.reminderToast(false);
+    }
+    return { ok: true, reminder: false };
+  }
+
+  /** A program row: a future one toggles its reminder, one on air tunes in. */
+  program(key: string, start: number | null): CompanionReply {
+    const channel = companionChannels().find(item => channelKey(item) === key);
+    if (!channel || start === null) return { ok: false, error: 'missing' };
+    const id = EpgService.findChannelId(channel);
+    const programme = id ? EpgService.getProgrammeAtStart(id, start) : null;
+    if (!programme) return { ok: false, error: 'missing' };
+    const now = Date.now();
+    if (programme.stop.getTime() <= now) return { ok: false, error: 'ended' };
+    if (programme.start.getTime() <= now) return this.playChannel(key);
+    if (ReminderService.has(key, start)) {
+      ReminderService.remove(key, start);
+      this.host.reminderToast(false);
+      return { ok: true, reminder: false };
+    }
+    ReminderService.add({
+      channelKey: key,
+      channelName: channel.name,
+      playlistIds: channel.playlistIds.slice(),
+      epgSourceUrl: EpgService.getSourceUrl(channel) ?? undefined,
+      title: programme.title,
+      startMs: start,
+      stopMs: programme.stop.getTime(),
+    });
+    this.host.reminderToast(true);
+    return { ok: true, reminder: true };
+  }
+
+  openTitle(kind: 'movie' | 'series', id: string): CompanionReply {
+    const account = this.host.account();
+    const item = account ? this.search.findTitle(kind, id, account.id) : null;
+    if (!account || !item) return { ok: false, error: 'missing' };
+    if (this.host.busy()) return { ok: false, error: 'busy' };
+    if (kind === 'movie') this.host.openMovie(account, item as VodItem);
+    else this.host.openSeries(account, item as SeriesItem);
+    return { ok: true };
+  }
+}

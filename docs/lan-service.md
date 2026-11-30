@@ -38,7 +38,7 @@ Luna (called by the app's LAN/reminder/manifest clients and by Activity Manager)
 | `start` | no | Bind the HTTP server; returns the bound port. Idempotent. |
 | `stop` | no | Close the HTTP server and release the keepAlive activity. |
 | `heartbeat` | no | Liveness probe; returns `{running, port}`. |
-| `serviceEvents` | **yes** | Push channel for `uploads-changed` and `setup-changed` events. |
+| `serviceEvents` | **yes** | Push channel for `uploads-changed`, `setup-changed`, and `companion-request` events. |
 | `getDevMode` | no | Report whether Developer Mode is available for interactive reminder alerts. |
 | `fireReminderAlert` | no | Raise the Developer Mode reminder alert requested by Activity Manager. |
 | `fetchManifest` | no | GET a stream's master playlist or MPD with the channel's HTTP headers; app-only. |
@@ -65,6 +65,12 @@ HTTP (called by phones, and by the app for reconcile):
 | `/uploads?name=foo.m3u&token=…` | POST | Save a playlist; fires `serviceEvents`. |
 | `/uploads/:id[.m3u]` | GET | Serve a stored playlist. |
 | `/uploads/:id?token=…` | DELETE | Remove an upload; loopback callers do not need the token. |
+| `/companion/command?token=…` | POST | A phone remote command; held until the TV app replies (see [Phone remote](#phone-remote)). |
+| `/companion/state?token=…[&since=N]` | GET | The TV's remote state; with `since`, held until it changes. |
+| `/companion/state` | PUT | Loopback-only remote state published by the TV app. |
+| `/companion/requests` | GET | Loopback-only queued phone commands, handed to the TV app once. |
+| `/companion/requests/:id` | GET | Loopback-only check that a phone still waits on a command, so the app drops one it gave up on. |
+| `/companion/requests/:id` | POST | Loopback-only reply that answers the waiting phone. |
 
 ## Manifest fetch
 
@@ -356,6 +362,51 @@ clipped to the 1920x1080 canvas); reply: `{ "returnValue": true,
 `settings_failed`, `video_pending`, or `video_failed`. A reply from the
 videooutput route, success or failure, carries `backend: "videooutput"`.
 
+## Phone remote
+
+The service relays a phone remote between a phone and the TV app: the phone's
+commands to the app, and the app's state back to the phone.
+
+```
+phone ──POST /companion/command──▶ service ──serviceEvents: companion-request──▶ app
+phone ◀──────── reply ──────────── service ◀──POST /companion/requests/:id───── app
+```
+
+- **Commands.** The phone posts one command per press: a remote key
+  (`key`, the same `Action` the TV remote sends, through
+  `KeyHandler.press`), `play-pause`, `section`, `audio-track`,
+  `subtitle-track`, `play-channel`, `program` (a future program toggles its
+  reminder, one on air tunes in), `unremind` (removes a reminder, never tunes
+  in), `open-title` (a movie plays, a series opens; only a title that phone
+  was shown, in the same account, and still unguarded), `search`, `ask` (the
+  AI), and `volume`. While a prompt, a dropdown, or list editing owns the
+  TV's keys, commands that would change the view are refused, and the phone
+  says so; remote keys still go through. The service checks only
+  the shape (`companion/bridge.ts`); the app decides everything. A command
+  waits 20 seconds for the TV's reply (60 for `ask`), and at most 16 wait
+  at once.
+- **State.** After any change the phone could show (a key, a view, playback,
+  tracks), the app publishes a snapshot to `PUT /companion/state`, and the
+  phone long-polls it. It holds what plays and its program, the audio and
+  subtitle tracks, recent and favorite channels, and whether Movies, Series,
+  and AI requests are available. While a phone is in use, the app also
+  refreshes it every minute so the program titles stay current, and sends
+  only a snapshot that changed. A phone says hello every few minutes to
+  stay in use.
+- **Volume.** The service changes the volume and mute itself through
+  `com.webos.audio` on its anonymous palmbus handle, without waking the app.
+  If the TV refuses that handle, the press goes to the app, which calls the
+  same methods as itself.
+- **Privacy.** Nothing a phone sees includes a stream URL, a login, or a
+  channel, program, or title that parental controls guard; a guarded channel
+  that plays shows no name.
+- **Lifecycle.** The remote works while the app is in the foreground; a
+  stop also ends every open phone connection. When
+  the app returns from the background, the service binds its previous port
+  again with the same setup token, so an open phone reconnects by
+  itself and says hello again. A new service process starts with a new
+  token, and the phone must scan the TV's QR code again.
+
 ## Event-driven updates
 
 When a phone uploads, deletes, or submits a source change, the TV updates
@@ -400,7 +451,8 @@ bundled-service initialization consumes the queue after reconnecting.
 
 ## Setup authorization
 
-Every HTTP bind generates a random 12-character token. `/info` is available
+Each service process generates a random 12-character token and pairing
+code, kept across stop and start. `/info` is available
 only over loopback, so only the TV app can obtain the tokenized setup URL for
 the QR code. It also returns a random four-digit code for computers that open
 the short root URL manually. The public page exchanges that code for the full
@@ -411,8 +463,9 @@ files, read the sanitized setup state, or remotely delete uploads. Publishing
 state and reading or acknowledging queued actions is loopback-only, which
 prevents another LAN client from injecting state or reading Xtream
 credentials. Upload identifiers are validated before file access so requests
-cannot escape the upload directory. A new foreground bind creates a new token,
-pairing code, and URL, invalidating the old values.
+cannot escape the upload directory. A new service process creates a new
+token, pairing code, and URL, invalidating the old values; the process exits
+once it idles after the app leaves the foreground.
 
 ## Foreground / background lifecycle
 
@@ -422,8 +475,9 @@ HTTP listener and releases the `keepAlive` activity — neither the LAN
 port nor the service process lingers while other webOS apps are in use.
 
 When the app is foregrounded (`visibilitychange → visible`) it calls
-Luna `start` again, which re-binds the HTTP server on a new ephemeral
-port and resubscribes to `serviceEvents`. `Settings.refreshSetupInfo()` and
+Luna `start` again, which re-binds the HTTP server, on its previous port
+when that is free and else on a new ephemeral one, and resubscribes to
+`serviceEvents`. `Settings.refreshSetupInfo()` and
 `Settings.refreshUploads()` run so the QR code and upload list reflect the
 new port and current state.
 

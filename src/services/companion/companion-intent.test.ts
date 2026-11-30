@@ -1,0 +1,351 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Channel, Programme, VodItem } from '../../types';
+
+const { state, run } = vi.hoisted(() => ({
+  state: {
+    channels: [] as Channel[],
+    guide: {} as Record<string, Programme[]>,
+    guarded: [] as string[],
+    reminders: [] as Array<{ channelKey: string; startMs: number }>,
+    recent: [] as string[],
+    movies: [] as VodItem[],
+  },
+  run: vi.fn(),
+}));
+
+vi.mock('../llm/llm-service', () => ({
+  LlmService: { run, contextTokens: () => 16000, isReady: () => true },
+}));
+vi.mock('../playlist-service', () => ({
+  PlaylistService: {
+    get channels() { return state.channels; },
+    indexOf: (channel: Channel) => state.channels.indexOf(channel),
+    getByIndex: (index: number) => state.channels[index] ?? null,
+    indexOfKey: (key: string) => state.channels.findIndex(channel => channel.id === key),
+  },
+}));
+vi.mock('../../utils/channel', () => ({ channelKey: (channel: Channel) => channel.id }));
+vi.mock('../epg-service', () => ({
+  EpgService: {
+    guideRevision: 1,
+    mappingRevision: 1,
+    findChannelId: (channel: Channel) => channel.id,
+    getProgrammes: (id: string) => state.guide[id] ?? null,
+    getNowPlaying: (id: string) => (state.guide[id] ?? [])
+      .find(p => p.start.getTime() <= Date.now() && p.stop.getTime() > Date.now()) ?? null,
+    getProgrammeAtStart: (id: string, start: number) => (state.guide[id] ?? [])
+      .find(p => p.start.getTime() === start) ?? null,
+    getSourceUrl: () => null,
+  },
+}));
+vi.mock('../program-genres', () => ({
+  ProgramGenres: { revision: 1 },
+  programGenreName: (programme: Programme) => programme.category,
+}));
+vi.mock('../parental-control', () => ({
+  ParentalControlService: {
+    get enabled() { return state.guarded.length > 0; },
+    concealing: false,
+    rulesRevision: 0,
+    protects: (request: { target: { channelKey?: string; itemId?: string } }) =>
+      state.guarded.includes(request.target.channelKey ?? request.target.itemId ?? ''),
+  },
+  liveParentalRequest: (channel: Channel) => ({ target: { kind: 'live-channel', channelKey: channel.id }, parents: [] }),
+  catalogParentalRequest: (_kind: string, item: { id: string }) => ({ target: { kind: 'vod-item', itemId: item.id }, parents: [] }),
+  vodParentalRequest: (item: { itemId: string; parentalItemId?: string }) =>
+    ({ target: { kind: 'vod-item', itemId: item.parentalItemId ?? item.itemId }, parents: [] }),
+  isVodConcealed: () => false,
+  isSeriesConcealed: () => false,
+}));
+vi.mock('../reminder-service', () => ({
+  ReminderService: {
+    has: (key: string, start: number) => state.reminders.some(r => r.channelKey === key && r.startMs === start),
+  },
+}));
+vi.mock('../storage-service', () => ({
+  StorageService: {
+    getRecentlyWatchedLive: () => state.recent.map(channelKey => ({ channelKey, updatedAt: 1 })),
+  },
+}));
+vi.mock('../xtream-catalog', () => ({
+  loadAllVodStreams: async () => state.movies,
+  loadAllSeries: async () => [],
+}));
+vi.mock('../ask-search/catalog-source', () => ({
+  askCatalogCategories: async () => ({ names: ['Comedy'], movies: new Map([['Comedy', ['c1']]]), series: new Map() }),
+  askMovies: async () => state.movies,
+  askSeries: async () => [],
+}));
+vi.mock('../../utils/frame-slices', () => ({
+  runInFrameSlices: async (step: () => boolean) => {
+    while (!step()) { /* run every slice now */ }
+    return true;
+  },
+}));
+
+import { CompanionAsk, cleanReason, type CompanionAskHost } from './companion-intent';
+import { CompanionSearch } from './companion-search';
+import { LlmError } from '../llm/client';
+
+const HOUR = 60 * 60 * 1000;
+const NOW = Date.UTC(2026, 0, 1, 12);
+
+const channel = (id: string, name: string, group: string): Channel => ({
+  id, name, logo: '', group, url: `http://host/${id}`, extras: null, playlistIds: ['l1'],
+} as Channel);
+
+const programme = (title: string, start: number, stop: number, category = ''): Programme => ({
+  title, category, description: '', icon: '', start: new Date(start), stop: new Date(stop),
+});
+
+const movie = (id: string, name: string): VodItem => ({
+  accountId: 'a1', streamId: id, name, poster: '', rating: '7', categoryId: 'c1', containerExtension: 'mp4', year: 2020,
+});
+
+function reply(patch: Record<string, unknown>) {
+  return {
+    value: {
+      action: 'search', track: -1, types: [], keywords: [], groups: [], categories: [], genres: [],
+      time: 'any', from_hour: -1, to_hour: -1, ...patch,
+    },
+    dropped: 0,
+    cached: false,
+  };
+}
+
+function makeHost(patch: Partial<CompanionAskHost> = {}) {
+  const host = {
+    account: vi.fn(() => ({ id: 'a1' }) as never),
+    playing: vi.fn(() => ({
+      kind: 'live' as const, title: 'Sports One', detail: '', channel: state.channels[0], catchupStart: null, paused: false,
+    })),
+    audioTracks: vi.fn(() => [
+      { index: 0, label: 'Track 1', active: true },
+      { index: 1, label: 'Track 2', active: false },
+    ]),
+    selectAudioTrack: vi.fn(),
+    subtitleTracks: vi.fn(() => [{ index: 0, label: 'Track 3', active: true }]),
+    selectSubtitleTrack: vi.fn(),
+    setPaused: vi.fn(),
+    playChannel: vi.fn(() => ({ ok: true })),
+    program: vi.fn((key: string, start: number) => {
+      state.reminders.push({ channelKey: key, startMs: start });
+      return { ok: true, reminder: true };
+    }),
+    openTitle: vi.fn(() => ({ ok: true })),
+    ...patch,
+  };
+  const search = new CompanionSearch();
+  return { host, search, ask: new CompanionAsk(host, search) };
+}
+
+const signal = () => new AbortController().signal;
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+  run.mockReset();
+  state.channels = [
+    channel('ch1', 'Sports One', 'Sports'),
+    channel('ch2', 'News Two', 'News'),
+    channel('ch3', 'Sports Locked', 'Locked group'),
+  ];
+  state.guide = {
+    ch1: [
+      programme('Alpha vs Bravo', NOW - HOUR, NOW + HOUR, 'Sports'),
+      programme('Alpha vs Charlie', NOW + 6 * HOUR, NOW + 8 * HOUR, 'Sports'),
+    ],
+    ch2: [programme('Evening news', NOW + 5 * HOUR, NOW + 6 * HOUR, 'News')],
+    ch3: [programme('Alpha locked', NOW + 7 * HOUR, NOW + 8 * HOUR, 'Sports')],
+  };
+  state.guarded = [];
+  state.reminders = [];
+  state.recent = [];
+  state.movies = [];
+});
+
+describe('CompanionAsk', () => {
+  it('switches to the audio track the request names, with an undo back', async () => {
+    run.mockResolvedValueOnce(reply({ action: 'audio', track: 1 }));
+    const { host, ask } = makeHost();
+    const result = await ask.ask('english audio', 'en', signal());
+    expect(host.selectAudioTrack).toHaveBeenCalledWith(1);
+    expect(result).toEqual({
+      ok: true,
+      done: { kind: 'audio', title: 'Track 2', detail: '', undo: { type: 'audio-track', index: 0 } },
+    });
+    const sent = JSON.parse(run.mock.calls[0][0].user) as { audio: string[] };
+    expect(sent.audio).toEqual(['0: Track 1', '1: Track 2']);
+  });
+
+  it('turns subtitles off and offers the previous track back', async () => {
+    run.mockResolvedValueOnce(reply({ action: 'subtitles_off' }));
+    const { host, ask } = makeHost();
+    const result = await ask.ask('no subtitles', 'en', signal());
+    expect(host.selectSubtitleTrack).toHaveBeenCalledWith(-1);
+    expect(result.done).toEqual({ kind: 'subtitles-off', title: '', detail: '', undo: { type: 'subtitle-track', index: 0 } });
+  });
+
+  it('ignores a track number past the list', async () => {
+    run.mockResolvedValueOnce(reply({ action: 'audio', track: 7 }));
+    const { host, ask } = makeHost();
+    expect((await ask.ask('track seven', 'en', signal())).done).toBeUndefined();
+    expect(host.selectAudioTrack).not.toHaveBeenCalled();
+  });
+
+  it('does nothing once the phone that asked has gone', async () => {
+    run.mockResolvedValueOnce(reply({ action: 'remind', keywords: ['Alpha'], types: ['program'] }));
+    const { host, ask } = makeHost();
+    const result = await ask.ask('remind me of the Alpha match', 'en', signal(), async () => false);
+    expect(result).toEqual({ ok: false, error: 'cancelled' });
+    expect(host.program).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when the phone leaves while the request is still being worked out', async () => {
+    run.mockResolvedValueOnce(reply({ action: 'remind', keywords: ['Alpha'], types: ['program'] }));
+    const { host, ask } = makeHost();
+    // Still there when the model answers; gone by the time it would act.
+    const wanted = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValue(false);
+    const result = await ask.ask('remind me of the Alpha match', 'en', signal(), wanted);
+    expect(result).toEqual({ ok: false, error: 'cancelled' });
+    expect(host.program).not.toHaveBeenCalled();
+  });
+
+  it('sets a reminder for the next matching program, never on a guarded channel', async () => {
+    state.guarded = ['ch3'];
+    run.mockResolvedValueOnce(reply({ action: 'remind', keywords: ['Alpha'], types: ['program'] }));
+    const { host, ask } = makeHost();
+    const result = await ask.ask('remind me of the Alpha match', 'en', signal());
+    expect(host.program).toHaveBeenCalledWith('ch1', NOW + 6 * HOUR);
+    expect(result.done).toEqual({
+      kind: 'reminder', title: 'Alpha vs Charlie', detail: 'Sports One', start: NOW + 6 * HOUR,
+      undo: { type: 'unremind', key: 'ch1', start: NOW + 6 * HOUR },
+    });
+    const message = run.mock.calls[0][0].user as string;
+    expect(message).not.toContain('Locked group');
+  });
+
+  it('goes back to a recent channel without telling the AI what was watched', async () => {
+    state.recent = ['ch1', 'ch2'];
+    run.mockResolvedValueOnce(reply({ action: 'recent', groups: ['News'] }));
+    const { host, ask } = makeHost();
+    const result = await ask.ask('back to the news channel from before', 'en', signal());
+    expect(host.playChannel).toHaveBeenCalledWith('ch2');
+    expect(result.done).toEqual({ kind: 'tune', title: 'News Two', detail: '' });
+    expect(run.mock.calls[0][0].user).not.toContain('News Two');
+  });
+
+  it('picks movies from the library with the AI\'s reasons, keeping only listed titles', async () => {
+    state.movies = [movie('m1', 'Alpha Movie'), movie('m2', 'Bravo Movie'), movie('m3', 'Charlie Movie')];
+    run
+      .mockResolvedValueOnce(reply({ action: 'search', types: ['movie'], categories: ['Comedy'] }))
+      .mockResolvedValueOnce({
+        value: { picks: [{ index: 1, reason: 'Light\nand quick.' }, { index: 9, reason: 'Invented' }] },
+        dropped: 0,
+        cached: false,
+      });
+    const { ask } = makeHost();
+    const result = await ask.ask('something funny', 'zh-CN', signal()) as unknown as {
+      results: { titles: Array<{ id: string }> };
+      reasons: Record<string, string>;
+    };
+    expect(result.results.titles.map(title => title.id)).toEqual(['m2']);
+    expect(result.reasons).toEqual({ 'movie:m2': 'Light and quick.' });
+    const pick = JSON.parse(run.mock.calls[1][0].user) as { language: string; titles: string[] };
+    expect(pick.language).toBe('Simplified Chinese');
+    expect(pick.titles[0]).toBe('0: Alpha Movie · 2020 · 7');
+  });
+
+  it('plays the best pick when asked to start something', async () => {
+    state.movies = [movie('m1', 'Alpha Movie'), movie('m2', 'Bravo Movie')];
+    run
+      .mockResolvedValueOnce(reply({ action: 'play', types: ['movie'], categories: ['Comedy'] }))
+      .mockResolvedValueOnce({ value: { picks: [{ index: 0, reason: 'Fun.' }] }, dropped: 0, cached: false });
+    const { host, ask } = makeHost();
+    const result = await ask.ask('play a comedy', 'en', signal());
+    expect(host.openTitle).toHaveBeenCalledWith('movie', 'm1');
+    expect(result.done).toEqual({ kind: 'title', title: 'Alpha Movie', detail: '' });
+  });
+
+  it('leaves a guarded channel unnamed when it pauses what plays', async () => {
+    state.guarded = ['ch3'];
+    run.mockResolvedValueOnce(reply({ action: 'pause' }));
+    const { host, ask } = makeHost({
+      playing: vi.fn(() => ({
+        kind: 'live' as const, title: 'Sports Locked', detail: '', channel: state.channels[2], catchupStart: null, paused: false,
+      })),
+    });
+    const result = await ask.ask('pause', 'en', signal());
+    expect(host.setPaused).toHaveBeenCalledWith(true);
+    expect(result.done).toEqual({ kind: 'playback', title: '', detail: '' });
+  });
+
+  it('leaves a guarded movie or episode unnamed when it pauses what plays', async () => {
+    state.guarded = ['s9'];
+    run.mockResolvedValueOnce(reply({ action: 'pause' }));
+    const vod = {
+      url: 'http://host/a', title: 'Series Nine', poster: '', accountId: 'x1', itemId: 'e1',
+      kind: 'episode' as const, categoryId: '2', parentalItemId: 's9', subtitles: [],
+    };
+    const { ask } = makeHost({
+      playing: vi.fn(() => ({
+        kind: 'vod' as const, title: 'Series Nine', detail: '', channel: null, vod, catchupStart: null, paused: false,
+      })),
+    });
+    expect((await ask.ask('pause', 'en', signal())).done).toEqual({ kind: 'playback', title: '', detail: '' });
+  });
+
+  it('lets the phone open the titles the AI picked, without a search first', async () => {
+    state.movies = [movie('m1', 'Alpha Movie'), movie('m2', 'Bravo Movie')];
+    run
+      .mockResolvedValueOnce(reply({ action: 'search', types: ['movie'], categories: ['Comedy'] }))
+      .mockResolvedValueOnce({ value: { picks: [{ index: 1, reason: 'Fun.' }] }, dropped: 0, cached: false });
+    const { ask, search } = makeHost();
+    await ask.ask('something funny', 'en', signal());
+    expect(search.findTitle('movie', 'm2', 'a1')).toEqual(state.movies[1]);
+  });
+
+  it('opens the title a request names rather than a channel it only loosely matches', async () => {
+    state.channels.push(channel('ch4', 'Delta TV', 'Movies'));
+    state.movies = [movie('m4', 'Delta')];
+    run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Delta'] }));
+    const { host, ask } = makeHost();
+    const result = await ask.ask('play Delta', 'en', signal());
+    expect(host.playChannel).not.toHaveBeenCalled();
+    expect(host.openTitle).toHaveBeenCalledWith('movie', 'm4');
+    expect(result.done).toEqual({ kind: 'title', title: 'Delta', detail: '' });
+  });
+
+  it('still tunes a channel the request names exactly', async () => {
+    state.channels.push(channel('ch4', 'Delta', 'Movies'));
+    state.movies = [movie('m4', 'Delta Movie')];
+    run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Delta'] }));
+    const { host, ask } = makeHost();
+    await ask.ask('play Delta', 'en', signal());
+    expect(host.playChannel).toHaveBeenCalledWith('ch4');
+  });
+
+  it('names a new playlist\'s groups even when it has as many channels as the old one', async () => {
+    run.mockResolvedValue(reply({ action: 'search' }));
+    const { ask } = makeHost();
+    await ask.ask('anything', 'en', signal());
+    state.channels = [channel('ch7', 'Echo', 'Echo group'), channel('ch8', 'Foxtrot', 'Foxtrot group'), channel('ch9', 'Golf', 'Golf group')];
+    await ask.ask('anything else', 'en', signal());
+    expect(run.mock.calls[1][0].user).toContain('Echo group');
+  });
+
+  it('reports a spent AI limit apart from other failures', async () => {
+    run.mockRejectedValueOnce(new LlmError('cap', 'Daily cap'));
+    const { ask } = makeHost();
+    expect(await ask.ask('anything', 'en', signal())).toEqual({ ok: false, error: 'limit' });
+    run.mockRejectedValueOnce(new LlmError('network', 'Down'));
+    expect(await ask.ask('anything', 'en', signal())).toEqual({ ok: false, error: 'failed' });
+  });
+});
+
+describe('cleanReason', () => {
+  it('keeps one short plain line', () => {
+    expect(cleanReason('  Fun\u0007 and\n\nlight  ')).toBe('Fun and light');
+    expect(cleanReason('x'.repeat(200))).toHaveLength(140);
+  });
+});

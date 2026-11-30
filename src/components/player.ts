@@ -1,3 +1,4 @@
+import type { PlayingSummary } from '../services/companion/companion-state';
 import type {
   Action,
   AudioTrackOption,
@@ -1099,6 +1100,28 @@ export class Player {
   }
 
   isVod(): boolean { return this.vod !== null; }
+
+  // What plays, for the phone remote; null when nothing does.
+  playingSummary(): PlayingSummary | null {
+    if (!this.playbackActive) return null;
+    const paused = !!this.videoEl?.paused;
+    if (this.vod) {
+      return {
+        kind: 'vod', title: this.vod.title, detail: this.vod.episodeTitle ?? '',
+        channel: null, vod: this.vod, catchupStart: null, paused,
+      };
+    }
+    const channel = this.currentChannel;
+    if (!channel) return null;
+    return {
+      kind: this.catchupInfo ? 'catchup' : 'live',
+      title: channel.name,
+      detail: '',
+      channel,
+      catchupStart: this.getCurrentCatchupStart(),
+      paused,
+    };
+  }
 
   // Right opens the VOD menu unless it can seek (OSD up with a usable
   // duration), or the subtitle search overlay or up-next countdown owns the key.

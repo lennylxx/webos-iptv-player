@@ -209,6 +209,8 @@ startServer(0, dataDir).then(function (bound) {
     });
   });
 }).then(function () {
+  return companionSmoke();
+}).then(function () {
   return manifestFetchSmoke();
 }).then(function () {
   return proxySmoke();
@@ -217,6 +219,57 @@ startServer(0, dataDir).then(function (bound) {
   serviceLogSmoke();
   finish();
 }, finish);
+
+// The phone remote relay: a held phone command, taken and answered by the
+// TV over loopback, and the state long-poll, on a server of its own.
+function companionSmoke() {
+  var events = [];
+  return startServer(0, dataDir, function (event) { events.push(event); }).then(function (bound) {
+    var port = bound.port;
+    var close = function (error) {
+      return new Promise(function (resolve, reject) {
+        bound.server.close(function () {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
+    };
+    return request(port, 'GET', '/info').then(function (response) {
+      var token = /token=([a-f0-9]+)/.exec(expectStatus(response, 200, '/info').setupUrl)[1];
+      var phone = request(
+        port,
+        'POST',
+        '/companion/command?token=' + token,
+        JSON.stringify({ type: 'key', action: 'up' })
+      );
+      return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(function () {
+        if (events.indexOf('companion-request') < 0) throw new Error('Companion request was not pushed');
+        return request(port, 'GET', '/companion/requests');
+      }).then(function (queueResponse) {
+        var queued = expectStatus(queueResponse, 200, 'GET /companion/requests');
+        if (queued.length !== 1 || queued[0].command.action !== 'up') {
+          throw new Error('Companion queue validation failed');
+        }
+        return request(port, 'POST', '/companion/requests/' + queued[0].id, JSON.stringify({ ok: true }));
+      }).then(function (replyResponse) {
+        expectStatus(replyResponse, 200, 'POST /companion/requests/:id');
+        return phone;
+      }).then(function (phoneResponse) {
+        if (expectStatus(phoneResponse, 200, 'POST /companion/command').ok !== true) {
+          throw new Error('Companion reply was not relayed');
+        }
+        return request(port, 'PUT', '/companion/state', JSON.stringify({ section: 'live' }));
+      }).then(function (putResponse) {
+        expectStatus(putResponse, 200, 'PUT /companion/state');
+        return request(port, 'GET', '/companion/state?token=' + token);
+      }).then(function (stateResponse) {
+        if (expectStatus(stateResponse, 200, 'GET /companion/state').state.section !== 'live') {
+          throw new Error('Companion state readback failed');
+        }
+      });
+    }).then(function () { return close(); }, close);
+  });
+}
 
 // setAspectRatio through its Luna registration, with an anonymous palmbus
 // handle stand-in: one request per call on one reused handle.

@@ -95,6 +95,17 @@ describe('KeyHandler', () => {
       expect(root.classList.contains('keyboard-nav')).toBe(false);
     });
 
+    it('takes the keys back from the pointer on a phone remote press, as a TV key does', () => {
+      move(108, 100);
+      expect(InputMode.current).toBe('pointer');
+      KeyHandler.press('right');
+      expect(InputMode.current).toBe('keys');
+      expect(root.classList.contains('keyboard-nav')).toBe(true);
+      expect(handler).toHaveBeenCalledWith('right');
+      // Leave the pointer in use, as the tests below expect.
+      move(112, 100);
+    });
+
     // A Back right after the pointer doesn't hide the player OSD, which the
     // cursor would re-reveal; once webOS hid the cursor, nothing re-reveals it.
     it('counts a key as after the pointer only while the cursor shows', () => {
@@ -1210,5 +1221,28 @@ describe('KeyHandler', () => {
       expect(row('a').classList.contains('focused')).toBe(true);
       expect(row('b').classList.contains('focused')).toBe(false);
     });
+  });
+
+  it('sends a phone key to a focused text field as the same TV remote key', () => {
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+    const seen: number[] = [];
+    // A field that leaves itself on Down, as the catalog filter does.
+    input.addEventListener('keydown', (e) => {
+      seen.push(e.keyCode);
+      if (e.keyCode === K.DOWN) e.stopPropagation();
+    });
+    KeyHandler.press('down');
+    expect(seen).toEqual([K.DOWN]);
+    expect(handler).not.toHaveBeenCalled();
+    // Enter is the field's own; Back still reaches the app, as from the remote.
+    KeyHandler.press('select');
+    expect(handler).not.toHaveBeenCalled();
+    KeyHandler.press('back');
+    expect(seen).toEqual([K.DOWN, K.ENTER, K.BACK]);
+    expect(handler).toHaveBeenCalledWith('back');
+    expect(document.activeElement).toBe(input);
+    input.remove();
   });
 });

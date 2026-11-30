@@ -208,6 +208,22 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
     if (this.mode === 'detail' && this.currentVod === vod) this.renderDetail();
   }
 
+  // The phone remote's "play on TV": the detail, as Search opens it, then
+  // playback from where it was left, once the detail's info has loaded.
+  // `stillOpen` says whether the TV still shows Movies: any way it moved on
+  // while the detail loaded, or a play already started, cancels this play.
+  async openAndPlay(
+    account: PlaylistEntry,
+    vod: VodItem,
+    onDetailBack: () => void,
+    stillOpen: () => boolean = () => true,
+  ): Promise<void> {
+    await this.openItem(account, vod, onDetailBack);
+    // Leaving Movies while the detail loaded drops its request: nothing to play.
+    const current = !!this.detailController && !this.detailController.signal.aborted && stillOpen();
+    if (current && this.mode === 'detail' && this.currentVod === vod && this.account?.id === account.id) this.play(true);
+  }
+
   private play(resume: boolean): void {
     const vod = this.currentVod;
     const a = this.account;

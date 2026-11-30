@@ -1,0 +1,446 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi, type Mocked } from 'vitest';
+import type { Channel, Programme, SeriesItem, VodItem } from '../../types';
+
+const { luna } = vi.hoisted(() => ({
+  luna: { replies: {} as Record<string, Record<string, unknown> | null> },
+}));
+
+const { state } = vi.hoisted(() => ({
+  state: {
+    channels: [] as Channel[],
+    guide: {} as Record<string, Programme[]>,
+    guarded: [] as string[],
+    reminders: [] as Array<{ channelKey: string; startMs: number; title: string }>,
+    movies: [] as VodItem[],
+    series: [] as SeriesItem[],
+    recent: [] as string[],
+    favorites: [] as string[],
+  },
+}));
+
+vi.mock('../playlist-service', () => ({
+  PlaylistService: {
+    get channels() { return state.channels; },
+    indexOf: (channel: Channel) => state.channels.indexOf(channel),
+    getByIndex: (index: number) => state.channels[index] ?? null,
+    indexOfKey: (key: string) => state.channels.findIndex(channel => channel.url === `http://host/${key}`),
+  },
+}));
+vi.mock('../../utils/channel', () => ({ channelKey: (channel: Channel) => channel.id }));
+vi.mock('../epg-service', () => ({
+  EpgService: {
+    findChannelId: (channel: Channel) => channel.id,
+    getProgrammes: (id: string) => state.guide[id] ?? null,
+    getNowPlaying: (id: string) => (state.guide[id] ?? [])
+      .find(p => p.start.getTime() <= Date.now() && p.stop.getTime() > Date.now()) ?? null,
+    getProgrammeAtStart: (id: string, start: number) => (state.guide[id] ?? [])
+      .find(p => p.start.getTime() === start) ?? null,
+    getSourceUrl: () => null,
+  },
+}));
+vi.mock('../parental-control', () => ({
+  ParentalControlService: {
+    get enabled() { return state.guarded.length > 0; },
+    concealing: false,
+    rulesRevision: 0,
+    protects: (request: { target: { kind: string; channelKey?: string; itemId?: string } }) =>
+      state.guarded.includes(request.target.channelKey ?? request.target.itemId ?? ''),
+  },
+  liveParentalRequest: (channel: Channel) => ({ target: { kind: 'live-channel', channelKey: channel.id }, parents: [] }),
+  catalogParentalRequest: (_kind: string, item: { id: string }) => ({ target: { kind: 'vod-item', itemId: item.id }, parents: [] }),
+  vodParentalRequest: (item: { itemId: string; parentalItemId?: string }) =>
+    ({ target: { kind: 'vod-item', itemId: item.parentalItemId ?? item.itemId }, parents: [] }),
+  isVodConcealed: () => false,
+  isSeriesConcealed: () => false,
+}));
+vi.mock('../reminder-service', () => ({
+  ReminderService: {
+    has: (key: string, start: number) => state.reminders.some(r => r.channelKey === key && r.startMs === start),
+    add: (reminder: { channelKey: string; startMs: number; title: string }) => { state.reminders.push(reminder); },
+    remove: (key: string, start: number) => {
+      state.reminders = state.reminders.filter(r => !(r.channelKey === key && r.startMs === start));
+    },
+  },
+}));
+vi.mock('../xtream-catalog', () => ({
+  loadAllVodStreams: async () => state.movies,
+  loadAllSeries: async () => state.series,
+}));
+vi.mock('../storage-service', () => ({
+  StorageService: {
+    getRecentlyWatchedLive: () => state.recent.map(channelKey => ({ channelKey, updatedAt: 1 })),
+    getFavorites: () => state.favorites,
+  },
+}));
+vi.mock('../../utils/frame-slices', () => ({
+  runInFrameSlices: async (step: () => boolean, options: { shouldContinue?: () => boolean } = {}) => {
+    for (;;) {
+      if (options.shouldContinue && !options.shouldContinue()) return false;
+      if (step()) return true;
+    }
+  },
+}));
+
+vi.mock('../luna', () => ({
+  isLunaAvailable: () => true,
+  lunaRequest: (_uri: string, options: {
+    method: string;
+    onSuccess: (reply: Record<string, unknown>) => void;
+    onFailure: (reply: Record<string, unknown>) => void;
+  }) => {
+    const reply = luna.replies[options.method];
+    if (reply) options.onSuccess(reply);
+    else options.onFailure({ returnValue: false });
+    return { cancel: () => {} };
+  },
+}));
+
+import { appVolume, CompanionClient, type CompanionHost } from './companion-client';
+import { buildCompanionState } from './companion-state';
+import { CompanionAsk } from './companion-intent';
+import { setServicePort } from '../service-http';
+
+const NOW = Date.UTC(2026, 0, 1, 20);
+const HOUR = 60 * 60 * 1000;
+
+const channel = (id: string, name = id): Channel => ({
+  id, name, logo: '', group: 'Group A', url: `http://host/${id}`, extras: null, playlistIds: ['l1'],
+} as Channel);
+
+const programme = (title: string, start: number, stop: number): Programme => ({
+  title, category: '', description: '', icon: '', start: new Date(start), stop: new Date(stop),
+});
+
+const account = { id: 'a1', name: 'Alpha', url: 'http://host', source: 'xtream' } as never;
+
+function makeHost(patch: Partial<CompanionHost> = {}): Mocked<CompanionHost> {
+  return {
+    press: vi.fn(),
+    setPaused: vi.fn(),
+    busy: vi.fn(() => false),
+    section: vi.fn(() => 'live' as const),
+    openSection: vi.fn(),
+    playChannel: vi.fn(),
+    account: vi.fn(() => account),
+    openMovie: vi.fn(),
+    openSeries: vi.fn(),
+    playing: vi.fn(() => null),
+    audioTracks: vi.fn(() => []),
+    selectAudioTrack: vi.fn(),
+    subtitleTracks: vi.fn(() => []),
+    selectSubtitleTrack: vi.fn(),
+    aiReady: vi.fn(() => false),
+    reminderToast: vi.fn(),
+    ...patch,
+  } as Mocked<CompanionHost>;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+  state.channels = [channel('ch1', 'Alpha Sports'), channel('ch2', 'Bravo News'), channel('ch3', 'Alpha Locked')];
+  state.guide = {
+    ch1: [programme('Match live', NOW - HOUR, NOW + HOUR), programme('Match later', NOW + 2 * HOUR, NOW + 3 * HOUR)],
+    ch2: [programme('Evening news', NOW - HOUR, NOW + HOUR)],
+    ch3: [programme('Match locked', NOW + 2 * HOUR, NOW + 3 * HOUR)],
+  };
+  state.guarded = [];
+  state.reminders = [];
+  state.movies = [];
+  state.series = [];
+  state.recent = [];
+  state.favorites = [];
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  setServicePort(null);
+});
+
+describe('CompanionClient commands', () => {
+  it('presses only the remote keys the TV remote has', async () => {
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'key', action: 'up' })).toEqual({ ok: true });
+    expect(host.press).toHaveBeenCalledWith('up');
+    expect(await client.execute({ type: 'key', action: 'number' })).toEqual({ ok: false, error: 'invalid' });
+    expect(host.press).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses and resumes the player itself, which the live preview\'s view would not', async () => {
+    const summary = { kind: 'live' as const, title: 'ch1', detail: '', channel: null, catchupStart: null, paused: false };
+    const host = makeHost({ playing: vi.fn(() => summary) });
+    const client = new CompanionClient(host);
+    await client.execute({ type: 'play-pause' });
+    expect(host.setPaused).toHaveBeenLastCalledWith(true);
+    summary.paused = true;
+    await client.execute({ type: 'play-pause' });
+    expect(host.setPaused).toHaveBeenLastCalledWith(false);
+    expect(host.press).not.toHaveBeenCalled();
+    host.playing.mockReturnValue(null);
+    expect(await client.execute({ type: 'play-pause' })).toEqual({ ok: false, error: 'idle' });
+  });
+
+  it('opens Movies and Series only with an Xtream account', async () => {
+    const host = makeHost({ account: vi.fn(() => null) });
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'section', section: 'movies' })).toEqual({ ok: false, error: 'unavailable' });
+    expect(await client.execute({ type: 'section', section: 'epg' })).toEqual({ ok: true });
+    expect(host.openSection).toHaveBeenCalledWith('epg');
+  });
+
+  it('never tunes a channel parental controls guard', async () => {
+    state.guarded = ['ch3'];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'play-channel', key: 'ch3' })).toEqual({ ok: false, error: 'missing' });
+    expect(await client.execute({ type: 'play-channel', key: 'ch2' })).toEqual({ ok: true });
+    expect(host.playChannel).toHaveBeenCalledWith(1);
+  });
+
+  it('toggles a future program reminder and tunes one on air', async () => {
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    const later = NOW + 2 * HOUR;
+    expect(await client.execute({ type: 'program', key: 'ch1', start: later })).toEqual({ ok: true, reminder: true });
+    expect(state.reminders).toEqual([expect.objectContaining({ channelKey: 'ch1', startMs: later, title: 'Match later' })]);
+    expect(host.reminderToast).toHaveBeenLastCalledWith(true);
+    expect(await client.execute({ type: 'program', key: 'ch1', start: later })).toEqual({ ok: true, reminder: false });
+    expect(state.reminders).toEqual([]);
+    expect(await client.execute({ type: 'program', key: 'ch1', start: NOW - HOUR })).toEqual({ ok: true });
+    expect(host.playChannel).toHaveBeenCalledWith(0);
+  });
+
+  it('searches channels, the coming programs, and the catalog, leaving out guarded ones', async () => {
+    state.guarded = ['ch3', 'm2'];
+    state.movies = [
+      { accountId: 'a1', streamId: 'm1', name: 'Alpha Movie', poster: 'javascript:alert(1)', rating: '7', categoryId: 'c1', containerExtension: 'mp4' },
+      { accountId: 'a1', streamId: 'm2', name: 'Alpha Hidden', poster: '', rating: '', categoryId: 'c1', containerExtension: 'mp4' },
+    ];
+    const client = new CompanionClient(makeHost());
+    const reply = await client.execute({ type: 'search', query: 'alpha' }) as {
+      ok: boolean;
+      results: { channels: Array<{ key: string }>; programs: Array<{ title: string }>; titles: Array<{ id: string; poster: string }> };
+    };
+    expect(reply.ok).toBe(true);
+    expect(reply.results.channels.map(row => row.key)).toEqual(['ch1']);
+    expect(reply.results.titles).toEqual([expect.objectContaining({ id: 'm1', poster: '' })]);
+
+    const matches = await client.execute({ type: 'search', query: 'match' }) as typeof reply;
+    expect(matches.results.programs.map(row => row.title)).toEqual(['Match live', 'Match later']);
+  });
+
+  it('opens a searched title on the TV', async () => {
+    state.movies = [
+      { accountId: 'a1', streamId: 'm1', name: 'Alpha Movie', poster: '', rating: '', categoryId: 'c1', containerExtension: 'mp4' },
+    ];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'open-title', kind: 'movie', id: 'm1' })).toEqual({ ok: false, error: 'missing' });
+    await client.execute({ type: 'search', query: 'alpha' });
+    expect(await client.execute({ type: 'open-title', kind: 'movie', id: 'm1' })).toEqual({ ok: true });
+    expect(host.openMovie).toHaveBeenCalledWith(account, state.movies[0]);
+  });
+
+  it('never switches views under a prompt or list editing, but still passes keys to it', async () => {
+    state.movies = [
+      { accountId: 'a1', streamId: 'm1', name: 'Alpha Movie', poster: '', rating: '', categoryId: 'c1', containerExtension: 'mp4' },
+    ];
+    const host = makeHost({ busy: vi.fn(() => true) });
+    const client = new CompanionClient(host);
+    await client.execute({ type: 'search', query: 'alpha' });
+    expect(await client.execute({ type: 'section', section: 'epg' })).toEqual({ ok: false, error: 'busy' });
+    expect(await client.execute({ type: 'play-channel', key: 'ch1' })).toEqual({ ok: false, error: 'busy' });
+    expect(await client.execute({ type: 'program', key: 'ch1', start: NOW - HOUR })).toEqual({ ok: false, error: 'busy' });
+    expect(await client.execute({ type: 'open-title', kind: 'movie', id: 'm1' })).toEqual({ ok: false, error: 'busy' });
+    expect(host.openSection).not.toHaveBeenCalled();
+    expect(host.playChannel).not.toHaveBeenCalled();
+    expect(host.openMovie).not.toHaveBeenCalled();
+    expect(await client.execute({ type: 'key', action: 'back' })).toEqual({ ok: true });
+  });
+
+  it('removes a reminder without tuning in, even once its program has started', async () => {
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    const start = NOW - HOUR;
+    state.reminders = [{ channelKey: 'ch1', startMs: start, title: 'Match live' }];
+    expect(await client.execute({ type: 'unremind', key: 'ch1', start })).toEqual({ ok: true, reminder: false });
+    expect(state.reminders).toEqual([]);
+    expect(host.playChannel).not.toHaveBeenCalled();
+  });
+
+  it('opens a title only in the account and under the rules it was found with', async () => {
+    state.movies = [
+      { accountId: 'a1', streamId: 'm1', name: 'Alpha Movie', poster: '', rating: '', categoryId: 'c1', containerExtension: 'mp4' },
+    ];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    await client.execute({ type: 'search', query: 'alpha' });
+    host.account.mockReturnValue({ id: 'a2', name: 'Bravo', url: 'http://host', source: 'xtream' } as never);
+    expect(await client.execute({ type: 'open-title', kind: 'movie', id: 'm1' })).toEqual({ ok: false, error: 'missing' });
+    host.account.mockReturnValue(account);
+    state.guarded = ['m1'];
+    expect(await client.execute({ type: 'open-title', kind: 'movie', id: 'm1' })).toEqual({ ok: false, error: 'missing' });
+    expect(host.openMovie).not.toHaveBeenCalled();
+  });
+
+  it('loads the catalog again after a failed load, not an empty one for minutes', async () => {
+    const catalog = await import('../xtream-catalog');
+    const movies = vi.spyOn(catalog, 'loadAllVodStreams').mockRejectedValueOnce(new Error('network'));
+    state.movies = [
+      { accountId: 'a1', streamId: 'm1', name: 'Alpha Movie', poster: '', rating: '', categoryId: 'c1', containerExtension: 'mp4' },
+    ];
+    const client = new CompanionClient(makeHost());
+    const first = await client.execute({ type: 'search', query: 'alpha' }) as unknown as { results: { titles: unknown[] } };
+    expect(first.results.titles).toEqual([]);
+    const second = await client.execute({ type: 'search', query: 'alpha' }) as unknown as { results: { titles: unknown[] } };
+    expect(second.results.titles).toHaveLength(1);
+    movies.mockRestore();
+  });
+
+  it('refuses an AI request until the AI is ready', async () => {
+    const client = new CompanionClient(makeHost());
+    expect(await client.execute({ type: 'ask', text: 'tonight' })).toEqual({ ok: false, error: 'ai-off' });
+  });
+});
+
+describe('appVolume', () => {
+  it('keeps the control after a press the TV took, even when the level reads back empty', async () => {
+    luna.replies = { volumeUp: { returnValue: true }, getVolume: null };
+    expect(await appVolume('up')).toEqual({ available: true, volume: null, muted: null });
+    // A mute the TV took is known even unread, so the next press unmutes.
+    luna.replies = { setMuted: { returnValue: true }, getVolume: null };
+    expect(await appVolume('mute')).toEqual({ available: true, volume: null, muted: true });
+    expect(await appVolume('unmute')).toEqual({ available: true, volume: null, muted: false });
+    luna.replies = { setMuted: { returnValue: true }, getVolume: { returnValue: true, volumeStatus: { volume: 7, muteStatus: true } } };
+    expect(await appVolume('mute')).toEqual({ available: true, volume: 7, muted: true });
+  });
+
+  it('reports a refused press or an unknown action as unavailable', async () => {
+    luna.replies = { getVolume: { returnValue: true, volume: 3 } };
+    expect((await appVolume('down')).available).toBe(false);
+    expect((await appVolume('louder')).available).toBe(false);
+  });
+});
+
+describe('CompanionClient transport', () => {
+  it('sends the state only when it changed, unless a phone says hello', async () => {
+    setServicePort(4321);
+    const puts: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit = {}) => {
+      if (init.method === 'PUT') puts.push(String(init.body));
+      return new Response('{}');
+    }));
+    try {
+      const client = new CompanionClient(makeHost());
+      await client.publish();
+      await client.publish();
+      expect(puts).toHaveLength(1);
+      await client.execute({ type: 'hello' });
+      expect(puts).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('asks the service whether the phone still waits before an AI request acts', async () => {
+    setServicePort(4321);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+      urls.push(`${init.method ?? 'GET'} ${url}`);
+      if (url.endsWith('/companion/requests')) {
+        return new Response(JSON.stringify([{ id: 9, command: { type: 'ask', text: 'news', locale: 'en' } }]));
+      }
+      if (url.endsWith('/companion/requests/9') && !init.method) return new Response('{}', { status: 404 });
+      return new Response('{}');
+    }));
+    let wanted: boolean | null = null;
+    const ask = vi.spyOn(CompanionAsk.prototype, 'ask').mockImplementation(async (...args: unknown[]) => {
+      wanted = await (args[3] as () => Promise<boolean>)();
+      return { ok: false, error: 'cancelled' };
+    });
+    try {
+      await new CompanionClient(makeHost({ aiReady: vi.fn(() => true) })).processRequests();
+      await vi.waitFor(() => expect(wanted).toBe(false));
+      expect(urls).toContain('GET http://127.0.0.1:4321/companion/requests/9');
+    } finally {
+      ask.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('takes the queued commands and posts each reply back', async () => {
+    setServicePort(4321);
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, method: init.method ?? 'GET', body: init.body as string | undefined });
+      if (url.endsWith('/companion/requests')) {
+        return new Response(JSON.stringify([{ id: 7, command: { type: 'key', action: 'down' } }]));
+      }
+      return new Response('{}');
+    }));
+    try {
+      const host = makeHost();
+      await new CompanionClient(host).processRequests();
+      await vi.waitFor(() => expect(calls.some(call => call.url.endsWith('/companion/requests/7'))).toBe(true));
+      expect(host.press).toHaveBeenCalledWith('down');
+      const reply = calls.find(call => call.url.endsWith('/companion/requests/7'))!;
+      expect(reply.method).toBe('POST');
+      expect(JSON.parse(reply.body!)).toEqual({ ok: true });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('buildCompanionState', () => {
+  const source = (patch = {}) => ({
+    section: () => 'live' as const,
+    playing: () => null,
+    audioTracks: () => [],
+    subtitleTracks: () => [],
+    hasCatalog: () => true,
+    aiReady: () => false,
+    ...patch,
+  });
+
+  it('lists recent and favorite channels with what airs now, never guarded ones', () => {
+    state.guarded = ['ch3'];
+    state.recent = ['ch3', 'ch2'];
+    state.favorites = ['ch1', 'missing'];
+    const snapshot = buildCompanionState(source());
+    expect(snapshot.recent).toEqual([{ key: 'ch2', name: 'Bravo News', detail: 'Evening news' }]);
+    expect(snapshot.favorites).toEqual([{ key: 'ch1', name: 'Alpha Sports', detail: 'Match live' }]);
+    expect(JSON.stringify(snapshot)).not.toContain('http://');
+  });
+
+  it('describes what plays with its program, and marks an AI subtitle as in the player menu', () => {
+    const playing = { kind: 'live' as const, title: 'Alpha Sports', detail: '', channel: state.channels[0], catchupStart: null, paused: true };
+    const snapshot = buildCompanionState(source({
+      playing: () => playing,
+      audioTracks: () => [{ index: 0, label: 'Track 1', active: true }],
+      subtitleTracks: () => [{ index: 2, label: 'Track 2', active: false, aiSource: 'Track 1', aiCode: 'EN' }],
+    }));
+    expect(snapshot.playing).toEqual({ kind: 'live', title: 'Alpha Sports', detail: 'Match live', paused: true });
+    expect(snapshot.audio).toEqual([{ index: 0, label: 'Track 1', active: true, available: true }]);
+    expect(snapshot.subtitles[0].label).toBe('Track 2 · ✦ AI · EN');
+  });
+
+  it('keeps a guarded channel that plays unnamed', () => {
+    state.guarded = ['ch3'];
+    const playing = { kind: 'live' as const, title: 'Alpha Locked', detail: '', channel: state.channels[2], catchupStart: null, paused: false };
+    expect(buildCompanionState(source({ playing: () => playing })).playing)
+      .toEqual({ kind: 'live', title: '', detail: '', paused: false });
+  });
+
+  it('keeps a guarded movie or episode that plays unnamed', () => {
+    state.guarded = ['s9'];
+    const vod = {
+      url: 'http://host/a', title: 'Series Nine', poster: '', accountId: 'x1', itemId: 'e1',
+      kind: 'episode' as const, categoryId: '2', parentalItemId: 's9', subtitles: [], episodeTitle: 'Pilot',
+    };
+    const playing = { kind: 'vod' as const, title: 'Series Nine', detail: 'Pilot', channel: null, catchupStart: null, paused: false, vod };
+    expect(buildCompanionState(source({ playing: () => playing })).playing)
+      .toEqual({ kind: 'vod', title: '', detail: '', paused: false });
+  });
+});

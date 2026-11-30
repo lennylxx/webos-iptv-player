@@ -14,6 +14,10 @@ import {
   flushCacheWrites,
 } from './services/idb-cache';
 import { SetupClient } from './services/setup-client';
+import { CompanionClient } from './services/companion/companion-client';
+import { COMPANION_ASK_FEATURE } from './services/companion/companion-intent';
+import { LlmService } from './services/llm/llm-service';
+import type { CompanionSection, NavSection } from '../shared/companion';
 import { SearchIndexPrewarmer } from './services/search-index-store';
 import { CATALOG_STORE, EPG_STORE } from './services/idb-schema';
 import type { SearchPrewarmSource } from './workers/tasks';
@@ -94,6 +98,7 @@ class App {
   private historyDropdown!: SearchHistoryDropdown;
   private movies!: Movies;
   private series!: Series;
+  private companion: CompanionClient | null = null;
   private lastSearchQuery = '';
   private enterChannelsAfterUploadSync = false;
   private remindersInitialized = false;
@@ -176,6 +181,7 @@ class App {
     }, () => {
       this.livePreview?.refresh();
       this.menu.refresh();
+      this.companion?.notify();
     },
     () => this.livePreview?.canResumePlayback() ?? true,
     (channel, action, preview, ask = true) => {
@@ -404,7 +410,9 @@ class App {
       FocusRing.reveal('key', action);
       FocusRing.sync();
       Focus.input();
+      this.companion?.notify();
     });
+    this.companion = this.createCompanion();
     this.initFocusScopes();
     FocusRing.install(() => {
       const owner = Focus.owner();
@@ -516,6 +524,7 @@ class App {
    */
   private stopBundledService(): void {
     this.cancelServiceEventsSubscription();
+    this.companion?.stop();
     if (!isLunaAvailable()) {
       setServicePort(null);
       return;
@@ -722,6 +731,11 @@ class App {
           if (resp && typeof resp === 'object' &&
               (resp as { event?: unknown }).event === 'setup-changed') {
             void this.queueDeviceSetupSync();
+            return;
+          }
+          if (resp && typeof resp === 'object' &&
+              (resp as { event?: unknown }).event === 'companion-request') {
+            void this.companion?.processRequests();
             return;
           }
           void this.settings.refreshUploads()
@@ -1253,6 +1267,7 @@ class App {
     if (section && !this.tabBar.searchOpen) this.tabBar.setActive(section);
     this.livePreview?.refresh();
     if (name === 'channels') this.showLiveCategoryNotices();
+    this.companion?.notify();
   }
 
   // Map a tab-bar section to its view and show it (Live = the channels view).
@@ -1615,6 +1630,74 @@ class App {
     // The Lock button came or went, shifting the search box under the panel.
     if (this.historyDropdown?.isOpen) this.openHistoryDropdown();
     if (concealmentChanged) this.livePreview?.refresh();
+  }
+
+  // The phone remote acts through the same paths as the TV's own remote.
+  private createCompanion(): CompanionClient {
+    return new CompanionClient({
+      press: action => KeyHandler.press(action),
+      // The player itself: in the live preview the view, not the player, gets the keys.
+      setPaused: paused => this.player.handleAction(paused ? 'pause' : 'play'),
+      busy: () => !!Focus.owner()?.modal || this.channelList.isEditing
+        || this.isCurrentView('parental-controls'),
+      section: () => this.companionSection(),
+      openSection: section => this.openCompanionSection(section),
+      playChannel: (index) => {
+        this.tabBar.blur();
+        this.playChannel(index);
+      },
+      account: () => this.activeXtreamAccount(),
+      openMovie: (account, vod) => {
+        this.showCatalogFromPhone('movies');
+        this.movies.openAndPlay(account, vod, () => this.switchSection('movies'), () => this.isCurrentView('movies'))
+          .catch((err) => log.error(
+            'Open movie failed',
+            'event=xtream.view.open.failed',
+            'operation=movie_phone',
+            err,
+          ));
+      },
+      openSeries: (account, item) => {
+        this.showCatalogFromPhone('series');
+        this.series.openItem(account, item, () => this.switchSection('series'))
+          .catch((err) => log.error(
+            'Open series failed',
+            'event=xtream.view.open.failed',
+            'operation=series_phone',
+            err,
+          ));
+      },
+      playing: () => this.player.playingSummary(),
+      audioTracks: () => this.player.getAudioTracks(),
+      selectAudioTrack: index => this.player.selectAudioTrack(index),
+      subtitleTracks: () => this.player.getSubtitleTracks(),
+      selectSubtitleTrack: index => this.player.selectSubtitleTrack(index),
+      aiReady: () => LlmService.isReady(COMPANION_ASK_FEATURE),
+      reminderToast: set => showToast(t(set ? 'epg.reminderSet' : 'epg.reminderRemoved')),
+    });
+  }
+
+  private companionSection(): CompanionSection | null {
+    const view = this.viewStack[this.viewStack.length - 1];
+    if (view === 'player') return null;
+    return sectionForView(view);
+  }
+
+  private openCompanionSection(section: NavSection): void {
+    this.tabBar.blur();
+    this.enterSection(section, 'key');
+  }
+
+  // A title the phone opens leaves whatever showed, as a section switch does.
+  private showCatalogFromPhone(section: 'movies' | 'series'): void {
+    this.tabBar.blur();
+    if (this.channelList.isEditing) this.channelList.exitEditMode();
+    if (section !== 'movies') this.movies.deactivate();
+    if (section !== 'series') this.series.deactivate();
+    this.search.deactivate();
+    this.player.stop();
+    this.tabBar.setActive(section);
+    this.showView(section);
   }
 
   private playChannel(index: number, catchup?: CatchupInfo, scope: ChannelScope | null = null): void {

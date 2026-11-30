@@ -180,15 +180,17 @@ build constant; `scripts/sync-version.mjs` runs on `npm version`.
 - **Config** (`src/config.ts`) — `CONFIG` holds key codes, refresh
   intervals, and player/EPG/storage constants. Prefer it over magic numbers.
 - **Bundled service** (`bundled-service/`) — Node.js 0.12.2 CommonJS service
-  `com.lennylxx.iptv.service` for LAN setup/uploads, dev-mode reminder
+  `com.lennylxx.iptv.service` for LAN setup/uploads, the phone remote
+  relay (`src/services/companion/` in the app), dev-mode reminder
   alerts, the Luna path's header-carrying manifest fetch, the Local
   proxy that plays header channels over loopback, and the TV's per-app
   aspect ratio, which settingsservice denies the app itself. See
   `bundled-service/AGENTS.md` and `docs/http-header-playback.md`.
 - **Shared** (`shared/`) — the contracts the app and the bundled service
-  both use: routes, setup, upload, reminder, and aspect ratio messages. A
-  file there imports only its siblings and stays ES5; the service compiles
-  it through the `bundled-service/src/shared` symlink. Import from it
+  both use: routes, setup, upload, reminder, aspect ratio, phone remote,
+  and volume messages. A file there imports only its siblings and stays
+  ES5; the service compiles it through the `bundled-service/src/shared`
+  symlink. Import from it
   rather than redeclaring a wire type, route, or method name.
 
 ## Conventions

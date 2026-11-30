@@ -9,7 +9,9 @@
 import * as http from 'http';
 import { SetupActionStore } from '../setup/actions';
 import { SetupStateStore } from '../setup/state';
-import { startServer, type ServiceChangeEvent } from './server';
+import { CompanionBridge } from '../companion/bridge';
+import { createVolumeControl, type VolumeControl } from '../companion/audio';
+import { newSetupCredentials, startServer, type ServiceChangeEvent } from './server';
 import { createKeepAlive, type ActivityManagerLike } from '../keep-alive';
 import { createLogger } from '../logger';
 
@@ -39,7 +41,11 @@ export function startLanStandalone(dataDir: string): void {
 }
 
 // Wire the shared LAN feature onto the Luna service.
-export function registerLanService(service: LunaService, dataDir: string): void {
+export function registerLanService(
+  service: LunaService,
+  dataDir: string,
+  volume: VolumeControl = createVolumeControl(null),
+): void {
   let server: http.Server | null = null;
   let actualPort: number | null = null;
   // `start` messages that arrive while the HTTP server is binding; each is
@@ -50,6 +56,11 @@ export function registerLanService(service: LunaService, dataDir: string): void 
   const subscribers: LunaMsg[] = [];
   const setupActions = new SetupActionStore();
   const setupState = new SetupStateStore();
+  const companion = new CompanionBridge();
+  // Kept across stop and start, with the last port, so a phone page open on
+  // the setup URL reconnects when the app returns to the foreground.
+  const credentials = newSetupCredentials();
+  let lastPort = 0;
   // The HTTP server binds only on `start`, never at wire-up: other methods
   // (e.g. a dev-mode reminder at air time) spawn this process with the app
   // closed, and must not open a LAN port.
@@ -75,10 +86,17 @@ export function registerLanService(service: LunaService, dataDir: string): void 
     if (server || bindInProgress) return;
     bindInProgress = true;
     log.info('(re)binding HTTP server');
-    startServer(0, dataDir, broadcastChange, setupActions, setupState).then((r) => {
+    const bind = (port: number): Promise<{ server: http.Server; port: number }> =>
+      startServer(port, dataDir, broadcastChange, setupActions, setupState, companion, volume, credentials);
+    bind(lastPort).catch((err: NodeJS.ErrnoException) => {
+      if (!lastPort || err.code !== 'EADDRINUSE') throw err;
+      log.info('previous port ' + lastPort + ' is taken; binding a new one');
+      return bind(0);
+    }).then((r) => {
       bindInProgress = false;
       server = r.server;
       actualPort = r.port;
+      lastPort = r.port;
       log.info('HTTP server ready on port ' + actualPort);
       keepAlive.hold();
       // Drain any `start` calls that arrived before this bind finished.
@@ -122,6 +140,8 @@ export function registerLanService(service: LunaService, dataDir: string): void 
     const droppedSubs = subscribers.length;
     subscribers.length = 0;
     keepAlive.release();
+    // Held phone requests would keep the closing server's sockets open.
+    companion.reset();
     const wasRunning = !!server;
     if (server) {
       const s = server;

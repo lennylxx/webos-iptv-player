@@ -1,0 +1,550 @@
+import type { AudioTrackOption, Channel, PlaylistEntry, SeriesItem, SubtitleTrackOption, VodItem } from '../../types';
+import { LlmService } from '../llm/llm-service';
+import { LlmError } from '../llm/client';
+import type { JsonSchema, NamedSchema } from '../llm/types';
+import { EpgService } from '../epg-service';
+import { PlaylistService } from '../playlist-service';
+import { StorageService } from '../storage-service';
+import { ProgramGenres, programGenreName } from '../program-genres';
+import { ParentalControlService } from '../parental-control';
+import { askSchema, capVocabulary, filterFromReply, SEARCH_ASK_FEATURE, type AskFilter, type AskType } from '../ask-search/ask-query';
+import { askCatalogCategories, askMovies, askSeries, type AskCatalogCategories } from '../ask-search/catalog-source';
+import { askChannels, interleave, namesByCount, rankNames, wantsType } from '../ask-search/execute';
+import { askWindows, type TimeWindow } from '../ask-search/time-window';
+import { foldSearchText, rankChannels, rankPreparedNamesTopK } from '../../utils/channel-search';
+import { channelKey } from '../../utils/channel';
+import { runInFrameSlices } from '../../utils/frame-slices';
+import { createLogger } from '../../utils/logger';
+import {
+  channelRow,
+  companionChannels,
+  COMPANION_RESULT_LIMIT,
+  findPrograms,
+  programRow,
+  titleRow,
+  visibleSeries,
+  visibleVod,
+  type CompanionSearch,
+} from './companion-search';
+import type { CompanionReply, CompanionResults, CompanionTitleRow } from '../../../shared/companion';
+import { guardedPlaying, type PlayingSummary } from './companion-state';
+
+const log = createLogger('CompanionAsk');
+
+export const COMPANION_ASK_FEATURE = SEARCH_ASK_FEATURE;
+const PROMPT_VERSION = 1;
+const PICK_PROMPT_VERSION = 1;
+export const ACTIONS = ['search', 'remind', 'play', 'recent', 'audio', 'subtitles', 'subtitles_off', 'pause', 'resume'] as const;
+export type CompanionAction = typeof ACTIONS[number];
+const TRACK_LIMIT = 12;
+const PICK_CANDIDATES = 24;
+const REASON_LENGTH = 140;
+// Program searches without a time look this far ahead: the remote is about what's on soon.
+const DEFAULT_PROGRAM_HOURS = 48;
+const REMIND_DAYS = 7;
+const RECENT_LIMIT = 20;
+
+const LANGUAGES: Record<string, string> = {
+  en: 'English', de: 'German', es: 'Spanish', fr: 'French', it: 'Italian', pl: 'Polish',
+  'pt-BR': 'Brazilian Portuguese', ru: 'Russian', tr: 'Turkish', uk: 'Ukrainian', 'zh-CN': 'Simplified Chinese',
+};
+
+const SYSTEM_PROMPT = [
+  'You turn what a TV viewer types or says on their phone into one action on their IPTV TV app.',
+  'The user message is JSON {"request":"...","playing":"live|catchup|vod|none","audio":[...],"subtitles":[...],"types":[...],"groups":[...],"categories":[...],"genres":[...]}: the request, what plays now, its numbered audio and subtitle tracks, the kinds of results that exist, and the names in the viewer\'s lists. groups are channel groups, categories are movie and series categories, genres are program guide categories. A list may be missing.',
+  'action: "audio" switches the audio track and "subtitles" turns subtitles on or switches them, with track the number of the matching entry; "subtitles_off" turns subtitles off; "pause" and "resume" control what plays; "recent" goes back to a channel watched recently, described by keywords and groups; "remind" finds a program and sets a reminder for it; "play" finds a channel, program, movie, or series and starts it now; "search" is any other request to find something.',
+  'track: -1 unless action is audio or subtitles.',
+  'types: the kinds the request asks for (program is a TV guide listing); [] when it does not say.',
+  'keywords: words a matching title, channel, or description would contain, as the request writes them, plus their common spellings in other languages; [] when the request names only a kind, genre, language, country, or time.',
+  'groups, categories, genres: names copied exactly from the given lists that match the request\'s topic, language, or country; [] when none clearly matches.',
+  'time: when a program airs; "any" when the request gives no time. from_hour, to_hour: the hours 0-24 the request names, else -1.',
+  'Never invent names or titles.',
+].join('\n');
+
+const PICK_PROMPT = [
+  'You pick what a TV viewer should watch from their own movie and series library.',
+  'The user message is JSON {"request":"...","language":"...","count":N,"titles":[...]}: the request, the language to write in, how many to pick, and numbered titles with their year, genre, and rating.',
+  'picks: up to count titles that best fit the request, best first, each with index, the title\'s number, and reason, one short sentence in the language given on why it fits, without spoilers.',
+  'Pick only from the list. Never invent titles.',
+].join('\n');
+
+interface Reply {
+  action: CompanionAction;
+  track: number;
+  types: AskType[];
+  keywords: string[];
+  groups?: string[];
+  categories?: string[];
+  genres?: string[];
+  time: AskFilter['time'];
+  from_hour: number;
+  to_hour: number;
+}
+
+interface PickReply {
+  picks: Array<{ index: number; reason: string }>;
+}
+
+export interface CompanionAskHost {
+  account(): PlaylistEntry | null;
+  playing(): PlayingSummary | null;
+  audioTracks(): AudioTrackOption[];
+  selectAudioTrack(index: number): void;
+  subtitleTracks(): SubtitleTrackOption[];
+  selectSubtitleTrack(index: number): void;
+  setPaused(paused: boolean): void;
+  playChannel(key: string): CompanionReply;
+  program(key: string, start: number): CompanionReply;
+  openTitle(kind: 'movie' | 'series', id: string): CompanionReply;
+}
+
+export function intentSchema(types: AskType[], vocabulary: { groups: string[]; categories: string[]; genres: string[] }): NamedSchema {
+  const search = askSchema(types, vocabulary).schema as { properties: Record<string, JsonSchema> };
+  const properties: Record<string, JsonSchema> = {
+    action: { type: 'string', enum: ACTIONS.slice() },
+    track: { type: 'integer', minimum: -1, maximum: TRACK_LIMIT },
+    ...search.properties,
+  };
+  return {
+    name: 'remote_action',
+    schema: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false },
+  };
+}
+
+function pickSchema(count: number, candidates: number): NamedSchema {
+  return {
+    name: 'title_picks',
+    schema: {
+      type: 'object',
+      properties: {
+        picks: {
+          type: 'array',
+          maxItems: count,
+          items: {
+            type: 'object',
+            properties: {
+              index: { type: 'integer', minimum: 0, maximum: candidates - 1 },
+              reason: { type: 'string' },
+            },
+            required: ['index', 'reason'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['picks'],
+      additionalProperties: false,
+    },
+  };
+}
+
+// A reason is untrusted model text: one plain line, kept short.
+export function cleanReason(text: string): string {
+  const line = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return line.length > REASON_LENGTH ? `${line.slice(0, REASON_LENGTH - 1)}…` : line;
+}
+
+function trackList(tracks: Array<{ label: string }>): string[] {
+  return tracks.slice(0, TRACK_LIMIT).map((track, index) => `${String(index)}: ${track.label}`);
+}
+
+interface Vocabulary {
+  key: string;
+  // The channel list the names came from: a new list is a new vocabulary.
+  list: Channel[];
+  channels: Channel[];
+  groups: string[];
+  genres: string[];
+}
+
+/**
+ * The phone remote's AI: one request picks an action and, for a search, the
+ * same filter AI search uses; the TV then acts on its own lists. Nothing the
+ * viewer watched is sent, only the request, the track names, and the list
+ * names AI search sends.
+ */
+export class CompanionAsk {
+  private vocabulary: Vocabulary | null = null;
+
+  constructor(private readonly host: CompanionAskHost, private readonly search: CompanionSearch) {}
+
+  // `wanted` says whether the phone that asked still waits; nothing acts once it has gone.
+  async ask(
+    request: string,
+    locale: string,
+    signal: AbortSignal,
+    wanted: () => Promise<boolean> = async () => true,
+  ): Promise<CompanionReply> {
+    const text = request.trim();
+    if (!text) return { ok: false, error: 'invalid' };
+    const current = (): boolean => !signal.aborted;
+    try {
+      const account = this.host.account();
+      const playing = this.host.playing();
+      const audio = playing ? this.host.audioTracks() : [];
+      const subtitles = playing ? this.host.subtitleTracks() : [];
+      const [names, catalog] = await Promise.all([
+        this.names(current),
+        account ? askCatalogCategories(account, signal) : Promise.resolve(null),
+      ]);
+      if (!names || !current()) return { ok: false, error: 'cancelled' };
+      const types: AskType[] = account ? ['channel', 'program', 'movie', 'series'] : ['channel', 'program'];
+      const lists = capVocabulary({
+        groups: names.groups,
+        categories: catalog ? catalog.names : [],
+        genres: names.genres,
+      }, LlmService.contextTokens());
+      const message: Record<string, unknown> = {
+        request: text,
+        playing: playing ? playing.kind : 'none',
+        types,
+      };
+      if (audio.length > 1) message.audio = trackList(audio);
+      if (subtitles.length) message.subtitles = trackList(subtitles);
+      if (lists.groups.length) message.groups = lists.groups;
+      if (lists.categories.length) message.categories = lists.categories;
+      if (lists.genres.length) message.genres = lists.genres;
+      const outcome = await LlmService.run<Reply>({
+        feature: COMPANION_ASK_FEATURE,
+        priority: 'foreground',
+        system: SYSTEM_PROMPT,
+        user: JSON.stringify(message),
+        schema: intentSchema(types, lists),
+        promptVersion: PROMPT_VERSION,
+        maxTokens: 600,
+        signal,
+      });
+      if (!current() || !(await wanted()) || !current()) return { ok: false, error: 'cancelled' };
+      const reply = outcome.value;
+      const filter = filterFromReply(reply);
+      log.info('Companion AI request', 'event=companion.ask.outcome', `action=${reply.action}`,
+        `cached=${outcome.cached ? 1 : 0}`);
+      return await this.act(reply.action, reply.track, filter, { text, locale, account, catalog, names, current, wanted, signal });
+    } catch (error) {
+      if (!current()) return { ok: false, error: 'cancelled' };
+      const reason = error instanceof LlmError ? error.reason : 'error';
+      log.warn('Companion AI request failed', 'event=companion.ask.outcome', 'outcome=failed', `reason=${reason}`);
+      return { ok: false, error: reason === 'cap' || reason === 'quota' ? 'limit' : 'failed' };
+    }
+  }
+
+  private async act(
+    action: CompanionAction,
+    track: number,
+    filter: AskFilter,
+    context: ActContext,
+  ): Promise<CompanionReply> {
+    const playing = this.host.playing();
+    switch (action) {
+      case 'audio': {
+        const tracks = playing ? this.host.audioTracks() : [];
+        const chosen = tracks[track];
+        const before = tracks.find(item => item.active);
+        if (!chosen || chosen.available === false) return { ok: true, results: empty() };
+        this.host.selectAudioTrack(chosen.index);
+        return { ok: true, done: {
+          kind: 'audio', title: chosen.label, detail: '',
+          ...(before ? { undo: { type: 'audio-track', index: before.index } } : {}),
+        } };
+      }
+      case 'subtitles':
+      case 'subtitles_off': {
+        const tracks = playing ? this.host.subtitleTracks() : [];
+        const before = tracks.find(item => item.active);
+        const chosen = action === 'subtitles' ? tracks[track] : null;
+        if (action === 'subtitles' && (!chosen || chosen.available === false)) return { ok: true, results: empty() };
+        if (!playing) return { ok: true, results: empty() };
+        this.host.selectSubtitleTrack(chosen ? chosen.index : -1);
+        return { ok: true, done: {
+          kind: chosen ? 'subtitles' : 'subtitles-off', title: chosen ? chosen.label : '', detail: '',
+          undo: { type: 'subtitle-track', index: before ? before.index : -1 },
+        } };
+      }
+      case 'pause':
+      case 'resume':
+        if (!playing) return { ok: true, results: empty() };
+        this.host.setPaused(action === 'pause');
+        return { ok: true, done: {
+          kind: 'playback',
+          // A guarded channel, movie, or episode stays unnamed, as in the remote's state.
+          title: guardedPlaying(playing) ? '' : playing.title,
+          detail: '',
+        } };
+      case 'recent':
+        return this.recent(filter);
+      default:
+        return this.find(action, filter, context);
+    }
+  }
+
+  // A channel watched before, picked here from what the request describes.
+  private recent(filter: AskFilter): CompanionReply {
+    const allowed = new Set(companionChannels().map(channel => channelKey(channel)));
+    const current = this.host.playing()?.channel;
+    const recent: Channel[] = [];
+    for (const entry of StorageService.getRecentlyWatchedLive()) {
+      if (recent.length >= RECENT_LIMIT) break;
+      const channel = PlaylistService.getByIndex(PlaylistService.indexOfKey(entry.channelKey));
+      if (!channel || !allowed.has(entry.channelKey)) continue;
+      if (current && channelKey(current) === entry.channelKey) continue;
+      recent.push(channel);
+    }
+    let candidates = recent;
+    if (filter.groups.length) candidates = candidates.filter(channel => filter.groups.indexOf(channel.group.trim()) >= 0);
+    if (filter.keywords.length) {
+      const ranked = interleave(filter.keywords.map(keyword => rankChannels(candidates, keyword)), recent.length);
+      if (ranked.length) candidates = candidates.filter(channel => ranked.indexOf(channel) >= 0);
+      else if (!filter.groups.length) candidates = [];
+    }
+    const channel = candidates[0];
+    if (!channel) return { ok: true, results: empty() };
+    const row = channelRow(channel);
+    const tuned = this.host.playChannel(row.key);
+    if (!tuned.ok) return tuned;
+    return { ok: true, done: { kind: 'tune', title: row.name, detail: row.detail } };
+  }
+
+  private async find(action: CompanionAction, filter: AskFilter, context: ActContext): Promise<CompanionReply> {
+    const now = Date.now();
+    const asked = askWindows(filter.time, filter.fromHour, filter.toHour, now);
+    const timed = !!asked;
+    const wants = (type: AskType): boolean => wantsType(filter, type, timed);
+    const channels = context.names.channels;
+    const results = empty();
+
+    if (wants('channel')) {
+      const named = askChannels(channels, filter, COMPANION_RESULT_LIMIT);
+      const ranked = named ?? interleave(filter.keywords.map(keyword => rankChannels(channels, keyword)),
+        COMPANION_RESULT_LIMIT);
+      results.channels = ranked.map(channel => channelRow(channel));
+    }
+
+    if (wants('program') && (filter.keywords.length || filter.groups.length || filter.genres.length || timed)) {
+      const ahead = action === 'remind' ? REMIND_DAYS * 24 : DEFAULT_PROGRAM_HOURS;
+      const windows: TimeWindow[] = (asked ?? [[now, now + ahead * 60 * 60 * 1000]])
+        .map(([from, to]): TimeWindow => [action === 'remind' ? Math.max(from, now) : from, to])
+        .filter(([from, to]) => to > from);
+      const programs = windows.length ? await findPrograms(
+        channels, filter, windows, COMPANION_RESULT_LIMIT, context.current, programGenreName,
+      ) : [];
+      if (!programs) return { ok: false, error: 'cancelled' };
+      results.programs = programs.map(result => programRow(result, now));
+    }
+
+    let reasons: Record<string, string> | null = null;
+    const account = context.account;
+    if (account && (wants('movie') || wants('series'))) {
+      const titles = await this.titles(account, filter, context, wants('movie'), wants('series'));
+      if (!context.current()) return { ok: false, error: 'cancelled' };
+      if (titles.length > 1 && !filter.categories.length && filter.keywords.length) {
+        // Named titles: the keyword rank is the answer.
+        results.titles = titles.slice(0, COMPANION_RESULT_LIMIT);
+      } else if (titles.length > 1) {
+        const picked = await this.pick(context, titles, action === 'play' ? 1 : 3);
+        if (!context.current()) return { ok: false, error: 'cancelled' };
+        results.titles = picked ? picked.titles : titles.slice(0, COMPANION_RESULT_LIMIT);
+        reasons = picked ? picked.reasons : null;
+      } else {
+        results.titles = titles;
+      }
+    }
+
+    // Finding may have taken a while (a catalog, a second model call); act
+    // only for a phone that still waits.
+    if ((action === 'remind' || action === 'play') && !(await context.wanted())) {
+      return { ok: false, error: 'cancelled' };
+    }
+
+    if (action === 'remind') {
+      const next = results.programs.find(program => !program.live && program.start > now);
+      if (next) {
+        const set = next.reminder ? { ok: true, reminder: true } : this.host.program(next.key, next.start);
+        if (set.ok) {
+          next.reminder = true;
+          return {
+            ok: true,
+            done: {
+              kind: 'reminder', title: next.title, detail: next.channel, start: next.start,
+              undo: { type: 'unremind', key: next.key, start: next.start },
+            },
+            results: { ...results, programs: results.programs.filter(program => program !== next) },
+          };
+        }
+      }
+    }
+
+    if (action === 'play') {
+      const named = (text: string): boolean => {
+        const folded = foldSearchText(text);
+        return filter.keywords.some(keyword => folded.indexOf(foldSearchText(keyword)) >= 0);
+      };
+      const same = (text: string): boolean =>
+        filter.keywords.some(keyword => foldSearchText(keyword) === foldSearchText(text));
+      const title = results.titles[0];
+      // A program on air the request names, or a channel it names exactly, beats a title;
+      // a channel or program found only by a loose match does not.
+      const live = results.programs.find(program => program.live && (!filter.keywords.length || named(program.title)))
+        ?? (title ? undefined : results.programs.find(program => program.live));
+      const exact = results.channels.find(row => same(row.name));
+      const channel = live ? { key: live.key, name: live.channel, detail: live.title }
+        : exact ?? (title ? undefined : results.channels[0]);
+      if (channel) {
+        const tuned = this.host.playChannel(channel.key);
+        if (tuned.ok) return { ok: true, done: { kind: 'tune', title: channel.name, detail: channel.detail } };
+      } else if (title) {
+        const opened = this.host.openTitle(title.kind, title.id);
+        if (opened.ok) {
+          return {
+            ok: true,
+            done: { kind: 'title', title: title.name, detail: '' },
+            results: { ...results, titles: results.titles.slice(1) },
+            ...(reasons ? { reasons } : {}),
+          };
+        }
+      }
+    }
+
+    return { ok: true, results, ...(reasons ? { reasons } : {}) };
+  }
+
+  // The movies and series the filter names: its categories, else its keywords in the whole catalog.
+  private async titles(
+    account: PlaylistEntry,
+    filter: AskFilter,
+    context: ActContext,
+    movies: boolean,
+    series: boolean,
+  ): Promise<CompanionTitleRow[]> {
+    const limit = PICK_CANDIDATES;
+    const catalog = context.catalog;
+    if (catalog && filter.categories.length) {
+      const [vod, shows] = await Promise.all([
+        movies ? askMovies(account, catalog, filter.categories, null, context.signal) : Promise.resolve([] as VodItem[]),
+        series ? askSeries(account, catalog, filter.categories, null, context.signal) : Promise.resolve([] as SeriesItem[]),
+      ]);
+      const rows: CompanionTitleRow[][] = [
+        rankNames(visibleVod(vod), filter.keywords, true, limit).map(item => this.titleRow('movie', item)),
+        rankNames(visibleSeries(shows), filter.keywords, true, limit).map(item => this.titleRow('series', item)),
+      ];
+      return interleave(rows, limit);
+    }
+    if (!filter.keywords.length) return [];
+    const loaded = await this.search.loadCatalog(account);
+    if (!loaded) return [];
+    const lists: CompanionTitleRow[][] = [];
+    for (const keyword of filter.keywords) {
+      if (movies) {
+        lists.push(rankPreparedNamesTopK(loaded.movies, keyword, limit, true).items.map(item => this.titleRow('movie', item)));
+      }
+      if (series) {
+        lists.push(rankPreparedNamesTopK(loaded.series, keyword, limit, true).items.map(item => this.titleRow('series', item)));
+      }
+    }
+    return interleave(lists, limit, row => `${row.kind}:${row.id}`);
+  }
+
+  // A title the phone may be shown, and so asked to open.
+  private titleRow(kind: 'movie' | 'series', item: VodItem | SeriesItem): CompanionTitleRow {
+    this.search.remember(kind, item);
+    return titleRow(kind, item);
+  }
+
+  private async pick(
+    context: ActContext,
+    titles: CompanionTitleRow[],
+    count: number,
+  ): Promise<{ titles: CompanionTitleRow[]; reasons: Record<string, string> } | null> {
+    const candidates = titles.slice(0, PICK_CANDIDATES);
+    try {
+      const outcome = await LlmService.run<PickReply>({
+        feature: COMPANION_ASK_FEATURE,
+        priority: 'foreground',
+        system: PICK_PROMPT,
+        user: JSON.stringify({
+          request: context.text,
+          language: LANGUAGES[context.locale] ?? 'English',
+          count,
+          titles: candidates.map((title, index) => [
+            `${String(index)}: ${title.name}`,
+            title.year ? String(title.year) : '',
+            title.genre,
+            title.rating,
+          ].filter(Boolean).join(' · ')),
+        }),
+        schema: pickSchema(count, candidates.length),
+        promptVersion: PICK_PROMPT_VERSION,
+        maxTokens: 400,
+        signal: context.signal,
+      });
+      const picked: CompanionTitleRow[] = [];
+      const reasons: Record<string, string> = {};
+      for (const pick of outcome.value.picks) {
+        const title = candidates[pick.index];
+        if (!title || picked.indexOf(title) >= 0) continue;
+        picked.push(title);
+        const reason = cleanReason(pick.reason);
+        if (reason) reasons[`${title.kind}:${title.id}`] = reason;
+        if (picked.length >= count) break;
+      }
+      return picked.length ? { titles: picked, reasons } : null;
+    } catch (error) {
+      if (!context.current()) return null;
+      log.warn('Companion title pick failed', 'event=companion.ask.pick.failed',
+        `reason=${error instanceof LlmError ? error.reason : 'error'}`);
+      return null;
+    }
+  }
+
+  // Channel groups and guide genres a phone request may be matched to; never
+  // a guarded channel's. Kept while the channels, guide, and rules stay.
+  private async names(current: () => boolean): Promise<Vocabulary | null> {
+    const key = [
+      EpgService.guideRevision,
+      EpgService.mappingRevision,
+      ProgramGenres.revision,
+      ParentalControlService.rulesRevision,
+      ParentalControlService.enabled ? 1 : 0,
+    ].join('|');
+    const list = PlaylistService.channels;
+    if (this.vocabulary && this.vocabulary.key === key && this.vocabulary.list === list) return this.vocabulary;
+    const channels = companionChannels();
+    const genres: string[] = [];
+    const listed = new Set<string>();
+    let index = 0;
+    const done = await runInFrameSlices(() => {
+      if (index >= channels.length) return true;
+      const id = EpgService.findChannelId(channels[index++]);
+      if (!id || listed.has(id)) return false;
+      listed.add(id);
+      for (const programme of EpgService.getProgrammes(id) ?? []) {
+        const genre = programGenreName(programme);
+        if (genre) genres.push(genre);
+      }
+      return false;
+    }, { shouldContinue: current });
+    if (!done) return null;
+    this.vocabulary = {
+      key,
+      list,
+      channels,
+      groups: namesByCount(channels.map(channel => channel.group)),
+      genres: namesByCount(genres),
+    };
+    return this.vocabulary;
+  }
+}
+
+interface ActContext {
+  text: string;
+  locale: string;
+  account: PlaylistEntry | null;
+  catalog: AskCatalogCategories | null;
+  names: Vocabulary;
+  current: () => boolean;
+  // Whether the phone that asked still waits.
+  wanted: () => Promise<boolean>;
+  signal: AbortSignal;
+}
+
+function empty(): CompanionResults {
+  return { channels: [], programs: [], titles: [] };
+}

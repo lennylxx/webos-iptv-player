@@ -6,9 +6,11 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vites
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as net from 'net';
 import type * as http from 'http';
 import { startServer } from './server';
 import { uploadPath } from '../shared/upload';
+import { CompanionBridge } from '../companion/bridge';
 
 let server: http.Server;
 let baseUrl: string;
@@ -729,5 +731,170 @@ describe('startServer onChange callback (Luna push fan-out source)', () => {
       await new Promise<void>((resolve) => s.close(() => resolve()));
       fs.rmSync(localDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('phone remote (companion) routes', () => {
+  let localServer: http.Server;
+  let base: string;
+  let token: string;
+  let localDir: string;
+  const onChange = vi.fn();
+  const volumeStatus = { available: true, volume: 9, muted: false };
+  const volume = {
+    status: vi.fn((done: (s: typeof volumeStatus) => void) => done(volumeStatus)),
+    apply: vi.fn((_action: string, done: (s: typeof volumeStatus) => void) => done(volumeStatus)),
+  };
+
+  const bridge = new CompanionBridge();
+
+  beforeAll(async () => {
+    localDir = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-svc-'));
+    const started = await startServer(0, localDir, onChange, undefined, undefined, bridge, volume);
+    localServer = started.server;
+    base = `http://127.0.0.1:${started.port}`;
+    const info = (await (await fetch(`${base}/info`)).json()) as { setupUrl: string };
+    token = new URL(info.setupUrl).searchParams.get('token')!;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => localServer.close(() => resolve()));
+    fs.rmSync(localDir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    onChange.mockClear();
+    volume.status.mockClear();
+    volume.apply.mockClear();
+  });
+
+  function command(body: unknown, withToken = token, signal?: AbortSignal): Promise<Response> {
+    return fetch(`${base}/companion/command?token=${withToken}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+  }
+
+  it('relays a phone command to the TV and returns the TV reply', async () => {
+    const pending = command({ type: 'search', query: 'alpha' });
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith('companion-request'));
+    const requests = (await (await fetch(`${base}/companion/requests`)).json()) as Array<{
+      id: number;
+      command: unknown;
+    }>;
+    expect(requests).toHaveLength(1);
+    expect(requests[0].command).toEqual({ type: 'search', query: 'alpha' });
+    const replied = await fetch(`${base}/companion/requests/${requests[0].id}`, {
+      method: 'POST',
+      body: JSON.stringify({ ok: true, results: { channels: [] } }),
+    });
+    expect(await replied.json()).toEqual({ delivered: true, id: requests[0].id });
+    const res = await pending;
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, results: { channels: [] } });
+  });
+
+  it('drops a command the phone gave up on, so the TV never runs it', async () => {
+    const controller = new AbortController();
+    const pending = command({ type: 'key', action: 'up' }, token, controller.signal).catch(() => null);
+    await vi.waitFor(() => expect(bridge.pendingCount()).toBe(1));
+    controller.abort();
+    await pending;
+    await vi.waitFor(() => expect(bridge.pendingCount()).toBe(0));
+    expect(await (await fetch(`${base}/companion/requests`)).json()).toEqual([]);
+  });
+
+  it('rejects a command without the setup token or with an unknown type', async () => {
+    expect((await command({ type: 'key', action: 'up' }, 'wrong')).status).toBe(403);
+    expect((await command({ type: 'eval' })).status).toBe(400);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('long-polls the TV state until it changes', async () => {
+    const first = (await (await fetch(`${base}/companion/state?token=${token}`)).json()) as {
+      version: number;
+    };
+    const held = fetch(`${base}/companion/state?token=${token}&since=${first.version}`);
+    const published = await fetch(`${base}/companion/state`, {
+      method: 'PUT',
+      body: JSON.stringify({ section: 'live' }),
+    });
+    expect(published.status).toBe(200);
+    expect(await (await held).json()).toEqual({ version: first.version + 1, state: { section: 'live' } });
+    expect((await fetch(`${base}/companion/state?token=wrong`)).status).toBe(403);
+  });
+
+  it('changes the volume in the service without waking the TV app', async () => {
+    const res = await command({ type: 'volume', action: 'up' });
+    expect(await res.json()).toEqual({ ok: true, volume: volumeStatus });
+    expect(volume.apply).toHaveBeenCalledWith('up', expect.any(Function));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('hands a volume press to the TV app when the service cannot reach the audio service', async () => {
+    volume.apply.mockImplementationOnce((_action, done) => done({ available: false, volume: null, muted: null } as never));
+    const pending = command({ type: 'volume', action: 'mute' });
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith('companion-request'));
+    const [request] = (await (await fetch(`${base}/companion/requests`)).json()) as Array<{ id: number; command: unknown }>;
+    expect(request.command).toEqual({ type: 'volume', action: 'mute' });
+    await fetch(`${base}/companion/requests/${request.id}`, {
+      method: 'POST',
+      body: JSON.stringify({ ok: true, volume: { available: true, volume: 3, muted: true } }),
+    });
+    expect(await (await pending).json()).toEqual({ ok: true, volume: { available: true, volume: 3, muted: true } });
+  });
+
+  it('does not hand the TV a volume press the phone gave up on while the service tried it', async () => {
+    let finish: (s: typeof volumeStatus) => void = () => undefined;
+    volume.apply.mockImplementationOnce((_action, done) => { finish = done; });
+    const controller = new AbortController();
+    const pending = command({ type: 'volume', action: 'up' }, token, controller.signal).catch(() => null);
+    await vi.waitFor(() => expect(volume.apply).toHaveBeenCalled());
+    controller.abort();
+    await pending;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    finish({ available: false, volume: null, muted: null } as never);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(onChange).not.toHaveBeenCalledWith('companion-request');
+    expect(bridge.pendingCount()).toBe(0);
+  });
+
+  it('tells the TV whether a phone still waits on a command it took', async () => {
+    const pending = command({ type: 'search', query: 'news' });
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith('companion-request'));
+    const [request] = (await (await fetch(`${base}/companion/requests`)).json()) as Array<{ id: number }>;
+    expect((await fetch(`${base}/companion/requests/${request.id}`)).status).toBe(200);
+    await fetch(`${base}/companion/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ ok: true }) });
+    await pending;
+    expect((await fetch(`${base}/companion/requests/${request.id}`)).status).toBe(404);
+  });
+
+  it('rejects an unknown volume action', async () => {
+    expect((await command({ type: 'volume', action: 'max' })).status).toBe(400);
+  });
+});
+
+describe('closing the server', () => {
+  it('ends a phone connection that is still waiting, so nothing reaches it after stop', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-close-'));
+    const { server: closing, port } = await startServer(0, dir);
+    const info = await (await fetch(`http://127.0.0.1:${String(port)}/info`)).json() as { setupUrl: string };
+    const token = /token=([a-f0-9]+)/.exec(info.setupUrl)![1];
+    // A long-poll for the TV's state holds its request open, as an open
+    // phone page does; Node's own close() leaves such a socket alone.
+    const socket = net.connect(port, '127.0.0.1');
+    await new Promise<void>(resolve => socket.once('connect', () => resolve()));
+    socket.write(`GET /companion/state?token=${token}&since=0 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const ended = new Promise<boolean>((resolve) => {
+      socket.once('close', () => resolve(true));
+      setTimeout(() => resolve(false), 500);
+    });
+    closing.close();
+    expect(await ended).toBe(true);
+    socket.destroy();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

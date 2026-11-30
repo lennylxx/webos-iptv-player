@@ -754,6 +754,49 @@ describe('Movies browse + grid', () => {
     }));
   });
 
+  describe('playing from the phone', () => {
+    const info = {
+      plot: '', cast: '', director: '', genre: '', releaseDate: '', durationSecs: 0,
+      poster: '', backdrop: '', rating: '', subtitles: [],
+    };
+
+    it('plays once the detail has loaded', async () => {
+      catalogMock.loadVodInfo.mockResolvedValue(info);
+      const { view, handlers } = await openWith();
+      await view.openAndPlay(account, vod('10', 'Movie One'), vi.fn());
+      expect(handlers.onPlayVod).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not play once the viewer has left Movies while the detail loaded', async () => {
+      let resolveInfo: (value: unknown) => void = () => undefined;
+      catalogMock.loadVodInfo.mockReturnValue(new Promise((resolve) => { resolveInfo = resolve; }));
+      const { view, handlers } = await openWith();
+      const opening = view.openAndPlay(account, vod('10', 'Movie One'), vi.fn());
+      await microtasks();
+      view.deactivate();
+      resolveInfo(info);
+      await opening;
+      expect(handlers.onPlayVod).not.toHaveBeenCalled();
+    });
+
+    it('does not play once the TV has moved on, by any path, while the detail loaded', async () => {
+      let resolveInfo: (value: unknown) => void = () => undefined;
+      catalogMock.loadVodInfo.mockReturnValue(new Promise((resolve) => { resolveInfo = resolve; }));
+      const { view, handlers } = await openWith();
+      let open = true;
+      const opening = view.openAndPlay(account, vod('10', 'Movie One'), vi.fn(), () => open);
+      await microtasks();
+      // Blue to Settings, say: Movies never deactivates, but its view is gone.
+      open = false;
+      resolveInfo({
+        plot: '', cast: '', director: '', genre: '', releaseDate: '', durationSecs: 0,
+        poster: '', backdrop: '', rating: '', subtitles: [],
+      });
+      await opening;
+      expect(handlers.onPlayVod).not.toHaveBeenCalled();
+    });
+  });
+
   describe('detail info landing late', () => {
     async function openSlowDetail() {
       let resolveInfo: (info: unknown) => void = () => undefined;
