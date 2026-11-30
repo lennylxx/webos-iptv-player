@@ -107,11 +107,12 @@
       <form class="search-form" id="search-form" role="search">
         <input class="search-input" id="search-input" type="search" enterkeyhint="search"
           autocomplete="off" autocapitalize="off" spellcheck="false">
-        <button class="search-submit" type="submit" data-label-message="tabSearch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
+        <button class="search-submit" type="submit" data-label-message="tabSearch"><svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M5.5 11.5L12 5l6.5 6.5"/></svg></button>
       </form>
     </div>
+    <div class="ai-thread" id="ai-thread"></div>
+    <p class="visually-hidden" id="ai-status" role="status"></p>
     <p class="search-note" id="search-note" aria-live="polite" hidden></p>
-    <div id="ai-reply"></div>
     <button class="ai-hint ai-hint-link" id="ai-setup-hint" type="button" data-message="aiSetupHint" hidden>Set up AI to use AI search</button>
     <p class="ai-hint" id="ai-turn-on-hint" data-message="aiTurnOnHint" hidden>Turn on “Use AI features” in the TV’s settings to use AI search</p>
     <div id="search-results"></div>

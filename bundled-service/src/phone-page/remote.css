@@ -360,8 +360,10 @@
   font-weight: 600;
   white-space: nowrap;
 }
-/* Clears the floating dock, with the ask button showing, plus a gap. */
-.search-card { padding-bottom: calc(162px + env(safe-area-inset-bottom)); }
+/* Clears the floating dock plus a gap. */
+.search-card { padding-bottom: calc(106px + env(safe-area-inset-bottom)); }
+/* What scrolls into view stops above the dock, not under it. */
+.ai-turn, #search-note, #search-results { scroll-margin-bottom: calc(106px + env(safe-area-inset-bottom)); }
 /* The search box sits at the bottom, under the thumb, with "Search with AI" above it. */
 .search-dock {
   position: fixed;
@@ -394,6 +396,9 @@
   outline: none;
 }
 .search-input:focus { background: #ffffff; border-color: #4c7eff; box-shadow: 0 0 0 3px rgba(76, 126, 255, 0.12); }
+/* With AI on, the box sends a request: an arrow, as a chat's send. */
+.search-form .send-icon, .search-form.ask .search-icon { display: none; }
+.search-form.ask .send-icon { display: block; }
 .search-submit {
   display: flex;
   flex: 0 0 48px;
@@ -485,8 +490,24 @@
   cursor: pointer;
 }
 .result-action.done { color: #1f8a5b; background: #eaf7f1; border-color: #c6ead9; }
+/* The conversation with the TV's AI: each request on the right, as a
+   chat, and what came of it under it. */
+.ai-turn { margin-top: 18px; }
+.ai-turn:first-child { margin-top: 4px; }
+.ai-question { display: flex; justify-content: flex-end; }
+.ai-bubble {
+  max-width: 85%;
+  padding: 10px 14px;
+  color: #ffffff;
+  background: #4c7eff;
+  border-radius: 16px 16px 4px 16px;
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: break-word;
+}
+.ai-reply.undone { opacity: 0.55; }
 .ai-reply {
-  margin-top: 14px;
+  margin-top: 10px;
   padding: 12px 14px;
   background: #f7f9fd;
   border: 1px solid #c6ead9;
@@ -515,4 +536,14 @@
   .dpad { width: 212px; height: 212px; }
   .dpad-ok { top: 64px; left: 64px; width: 80px; height: 80px; }
   .app-tab { padding: 0 10px; }
+}
+
+/* Read out by screen readers in place of the whole conversation. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }

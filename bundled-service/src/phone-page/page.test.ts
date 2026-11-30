@@ -921,6 +921,9 @@ describe('phone page setup', () => {
   });
 });
 
+const OFFLINE = Symbol('offline');
+const BUSY = Symbol('busy');
+
 describe('phone remote tabs', () => {
   type Sent = { type: string; [field: string]: unknown };
 
@@ -933,6 +936,14 @@ describe('phone remote tabs', () => {
     const sent: Sent[] = [];
     const intervals: Array<{ run: () => void; ms: number }> = [];
     let served = false;
+    let waiting: ((reply: unknown) => void) | null = null;
+    let version = 1;
+    // Answers the open long-poll with a new state from the TV.
+    const pushState = (next: Record<string, unknown>) => {
+      const answer = waiting;
+      waiting = null;
+      if (answer) answer(response({ version: ++version, state: next }));
+    };
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
       if (url === '/uploads') return Promise.resolve(response([]));
       if (url.indexOf('/setup-state?token=abc123') === 0) {
@@ -940,14 +951,19 @@ describe('phone remote tabs', () => {
       }
       if (url.indexOf('/companion/state') === 0) {
         // The first read answers; the long-poll that follows stays open.
-        if (served) return new Promise(() => {});
+        if (served) return new Promise((resolve) => { waiting = resolve; });
         served = true;
         return Promise.resolve(response({ version: 1, state }));
       }
       if (url === '/companion/command?token=abc123' && options?.method === 'POST') {
         const command = JSON.parse(String(options.body)) as Sent;
         sent.push(command);
-        return Promise.resolve(response(replies(command)));
+        // A reply of OFFLINE stands for a TV the phone can't reach; a promise
+        // answers when the test says so.
+        const answer = (reply: unknown) => (reply === OFFLINE ? Promise.reject(new TypeError('Failed to fetch'))
+          : Promise.resolve(reply === BUSY ? response({ ok: false, error: 'busy' }, 429) : response(reply)));
+        const reply = replies(command);
+        return reply instanceof Promise ? reply.then(answer) : answer(reply);
       }
       return Promise.resolve(response({ error: 'unexpected request' }, 500));
     });
@@ -965,7 +981,7 @@ describe('phone remote tabs', () => {
         prepare(window);
       },
     });
-    return { dom, sent, intervals, fetchMock, doc: dom.window.document };
+    return { dom, sent, intervals, fetchMock, pushState, doc: dom.window.document };
   }
 
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -1440,6 +1456,10 @@ describe('phone remote tabs', () => {
     await tick();
     await tick();
     expect(doc.querySelector('#search-results')!.textContent).toContain('Recently Watched');
+    // Without AI the button searches, as a magnifier labeled Search.
+    expect(doc.querySelector('#search-form')!.classList.contains('ask')).toBe(false);
+    expect(doc.querySelector('.search-submit')!.getAttribute('aria-label')).toBe('Search');
+    expect(doc.querySelector('#search-input')!.getAttribute('enterkeyhint')).toBe('search');
 
     const input = doc.querySelector<HTMLInputElement>('#search-input')!;
     input.value = 'alpha';
@@ -1547,19 +1567,520 @@ describe('phone remote tabs', () => {
     await tick();
     await tick();
     const input = doc.querySelector<HTMLInputElement>('#search-input')!;
-    expect(input.placeholder).toBe("Search, or say what you'd like to watch");
+    expect(input.placeholder).toBe('Say something, or type a title or channel');
+    // With AI on, the button sends the request: an arrow, labeled Send.
+    expect(doc.querySelector('#search-form')!.classList.contains('ask')).toBe(true);
+    expect(doc.querySelector('.search-submit')!.getAttribute('aria-label')).toBe('Send');
+    expect(input.getAttribute('enterkeyhint')).toBe('send');
     input.value = 'remind me about the match tonight';
     doc.querySelector<HTMLFormElement>('#search-form')!
       .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
     await tick();
     await tick();
     expect(sent).toContainEqual({ type: 'ask', text: 'remind me about the match tonight', locale: 'en' });
-    expect(doc.querySelector('#ai-reply')!.textContent).toContain('Reminder set');
-    doc.querySelector<HTMLButtonElement>('#ai-reply .result-action')!.click();
+    const turn = doc.querySelector('#ai-thread .ai-turn')!;
+    expect(turn.querySelector('.ai-bubble')!.textContent).toBe('remind me about the match tonight');
+    expect(turn.querySelector('.ai-reply')!.textContent).toContain('Reminder set');
+    expect(input.value).toBe('');
+    turn.querySelector<HTMLButtonElement>('.ai-reply .result-action')!.click();
     await tick();
     await tick();
     expect(sent).toContainEqual({ type: 'unremind', key: 'ch1', start: 1 });
-    expect(doc.querySelector('#ai-reply')!.textContent).toBe('');
+    // Undone, the reply stays in the conversation, dimmed and without its button.
+    expect(turn.querySelector('.ai-reply')!.classList.contains('undone')).toBe(true);
+    expect(turn.querySelector('.ai-reply .result-action')).toBeNull();
+    dom.window.close();
+  });
+
+  it('relabels the conversation with the language, and keeps each Undo while it still means the same', async () => {
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type !== 'ask') return command.type === 'unremind' ? new Promise(resolve => setTimeout(() => resolve({ ok: true }), 20)) : { ok: true };
+      const text = String(command.text);
+      if (text === 'remind') {
+        return { ok: true, done: { kind: 'reminder', title: 'Match', detail: '', start: 1, undo: { type: 'unremind', key: 'ch1', start: 1 } } };
+      }
+      if (text === 'tune') return { ok: true, done: { kind: 'tune', title: 'Charlie', detail: '' } };
+      return { ok: true, done: { kind: 'audio', title: text, detail: '', undo: { type: 'audio-track', index: 0 } } };
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    const status = doc.querySelector('#ai-status')!;
+    const statuses: string[] = [];
+    for (const text of ['remind', 'Track 2', 'Track 3', 'tune']) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+      statuses.push(status.textContent!);
+      await new Promise(resolve => setTimeout(resolve, 150));
+      statuses.push(status.textContent!);
+    }
+    const turns = () => Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
+    // A track number stops meaning the same track after another track change
+    // or a new channel; a reminder's undo names its program and stays.
+    expect(turns().map(turn => !!turn.querySelector('.ai-reply .result-action'))).toEqual([true, false, false, false]);
+    // One quiet status line speaks for the thread, cleared first so a
+    // repeated outcome is read again.
+    expect(doc.querySelector('#ai-thread')!.hasAttribute('aria-live')).toBe(false);
+    expect(statuses).toEqual(['', 'Reminder set', '', 'Done on TV', '', 'Done on TV', '', 'Done on TV']);
+
+    // A second tap while the first undo is on its way sends nothing more.
+    const undo = turns()[0].querySelector<HTMLButtonElement>('.ai-reply .result-action')!;
+    undo.click();
+    undo.click();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(sent.filter(c => c.type === 'unremind')).toHaveLength(1);
+    expect(turns()[0].querySelector('.ai-reply')!.classList.contains('undone')).toBe(true);
+
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+    doc.querySelector<HTMLButtonElement>('[data-locale="zh-CN"]')!.click();
+    const zh = (loadMessages() as Record<string, Record<string, string>>)['zh-CN'];
+    expect(turns()[1].querySelector('.ai-reply-title')!.textContent).toContain(zh.aiDone);
+    dom.window.close();
+  });
+
+  // Shortens one of the page's waits, which a test can't sit out.
+  const shorten = (...waits: number[]) => (window: DOMWindow) => {
+    const setTimeout = window.setTimeout.bind(window);
+    window.setTimeout = ((run: () => void, wait?: number) => setTimeout(run, waits.indexOf(wait || 0) >= 0 ? 20 : wait)) as typeof window.setTimeout;
+  };
+
+  it('gives up on a request the TV never answers', async () => {
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, command => (
+      command.type === 'ask' ? new Promise(() => {}) : { ok: true }
+    ), shorten(65000));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'first';
+    doc.querySelector<HTMLFormElement>('#search-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 80));
+    await tick();
+    expect(doc.querySelector('#ai-thread .ai-turn .search-note')!.textContent).toBe("The TV didn't respond. Try again.");
+    dom.window.close();
+  });
+
+  it('fails the requests waiting their turn once the TV is gone, and says so', async () => {
+    // The state wait, the page's sign of a TV that left, times out at once.
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (
+      command.type === 'ask' ? new Promise(() => {}) : { ok: true }
+    ), shorten(30000));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of ['first', 'second']) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await tick();
+    expect(sent.filter(c => c.type === 'ask').map(c => c.text)).toEqual(['first']);
+    const notes = Array.from(doc.querySelectorAll('#ai-thread .ai-turn .search-note')).map(note => note.textContent);
+    expect(notes).toEqual(['Searching with AI…', "The TV didn't respond. Try again."]);
+    expect(doc.querySelector('#ai-status')!.textContent).toBe("The TV didn't respond. Try again.");
+    dom.window.close();
+  });
+
+  it('keeps the conversation through one lost command, a slow search, and a busy TV', async () => {
+    let answerFirst: (reply: unknown) => void = () => {};
+    let keyDown = true;
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type === 'ask' && command.text === 'first') return new Promise((resolve) => { answerFirst = resolve; });
+      if (command.type === 'ask') return { ok: true, done: { kind: 'tune', title: 'Charlie', detail: '' } };
+      if (command.type === 'key' && keyDown) return OFFLINE;
+      if (command.type === 'hello') return BUSY;
+      // A search on a big catalog can take longer than the old 15 s limit.
+      if (command.type === 'search') return new Promise(resolve => setTimeout(() => resolve({ ok: true, results: { channels: [], programs: [], titles: [] } }), 200));
+      return { ok: true };
+    }, (window) => {
+      const setTimeout = window.setTimeout.bind(window);
+      window.setTimeout = ((run: () => void, wait?: number) => setTimeout(run, wait && wait >= 15000 && wait <= 25000 ? wait / 100 : wait)) as typeof window.setTimeout;
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    const askedFor = () => sent.filter(c => c.type === 'ask').map(c => c.text);
+
+    input.value = 'slow';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 650));
+    await tick();
+    expect(doc.querySelector('#search-notice')!.hasAttribute('hidden')).toBe(true);
+
+    for (const text of ['first', 'second']) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    }
+    await tick();
+    // A key press lost on the way doesn't fail the request waiting its turn.
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    doc.querySelector<HTMLElement>('[data-key="up"]')!.dispatchEvent(new dom.window.PointerEvent('pointerdown', { bubbles: true }));
+    doc.querySelector<HTMLElement>('[data-key="up"]')!.dispatchEvent(new dom.window.PointerEvent('pointerup', { bubbles: true }));
+    for (let i = 0; i < 4; i += 1) await tick();
+    keyDown = false;
+    // The first request is lost too, so the next one checks the TV first.
+    answerFirst(OFFLINE);
+    // The check that the TV is back finds it busy, which still means it's there.
+    for (let i = 0; i < 8; i += 1) await tick();
+    expect(askedFor()).toEqual(['first', 'second']);
+    dom.window.close();
+  });
+
+  it('keeps the Undo of a change answered while the next request waits', async () => {
+    let answerFirst: (reply: unknown) => void = () => {};
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, command => (command.type !== 'ask' ? { ok: true }
+      : command.text === 'audio' ? new Promise((resolve) => { answerFirst = resolve; })
+        : new Promise(() => {})));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of ['audio', 'next']) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    }
+    await tick();
+    answerFirst({ ok: true, done: { kind: 'audio', title: 'Track 2', detail: '', undo: { type: 'audio-track', index: 0 } } });
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(doc.querySelector('#ai-thread .ai-turn .ai-reply .result-action')).not.toBeNull();
+    dom.window.close();
+  });
+
+  it('never sends a request given up on while the TV was being checked', async () => {
+    let answerHello: (reply: unknown) => void = () => {};
+    let asking = false;
+    // The state wait and its retries fail at once: the TV stays gone.
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type === 'hello' && asking) return new Promise((resolve) => { answerHello = resolve; });
+      return { ok: true };
+    }, shorten(30000, 3000));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(doc.querySelector('#search-notice')!.hasAttribute('hidden')).toBe(false);
+    asking = true;
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'first';
+    doc.querySelector<HTMLFormElement>('#search-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 80));
+    expect(doc.querySelector('#ai-thread .ai-turn .search-note')!.textContent).toBe("The TV didn't respond. Try again.");
+    answerHello({ ok: true });
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(sent.filter(c => c.type === 'ask')).toEqual([]);
+    dom.window.close();
+  });
+
+  it('turns the search box with the TV\'s AI setting, even with words typed', async () => {
+    const { dom, doc, pushState } = remotePage({ ...STATE, ai: true }, () => ({ ok: true, results: { channels: [], programs: [], titles: [] } }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'something';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await tick();
+    expect(doc.querySelector('#search-note')!.textContent).toBe('No matches. Send to ask AI.');
+    pushState({ ...STATE, ai: false });
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(doc.querySelector('#search-form')!.classList.contains('ask')).toBe(false);
+    expect(doc.querySelector('#search-note')!.textContent).toBe('No results found.');
+    dom.window.close();
+  });
+
+  it('reads out a request given up on while the TV was checked only once', async () => {
+    let answerHello: (reply: unknown) => void = () => {};
+    let asking = false;
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type === 'hello' && asking) return new Promise((resolve) => { answerHello = resolve; });
+      return { ok: true };
+    }, shorten(30000, 3000));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const status = doc.querySelector('#ai-status')!;
+    const read: string[] = [];
+    new dom.window.MutationObserver(() => { if (status.textContent) read.push(status.textContent); })
+      .observe(status, { childList: true, characterData: true, subtree: true });
+    asking = true;
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'first';
+    doc.querySelector<HTMLFormElement>('#search-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    // The check then fails too: the turn already said so.
+    answerHello(OFFLINE);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(read).toEqual(["The TV didn't respond. Try again."]);
+    dom.window.close();
+  });
+
+  it('keeps the live search and the fallback from cancelling each other', async () => {
+    // As the TV does: a new search drops the one still running.
+    let running: ((reply: unknown) => void) | null = null;
+    const found = (query: string) => ({ ok: true, results: { channels: [{ key: query, name: `Found ${query}`, detail: '' }], programs: [], titles: [] } });
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type === 'ask') return new Promise(resolve => setTimeout(() => resolve({ ok: false, error: 'failed' }), 380));
+      if (command.type !== 'search') return { ok: true };
+      if (running) running({ ok: false, error: 'superseded' });
+      return new Promise((resolve) => {
+        running = resolve;
+        setTimeout(() => { if (running === resolve) running = null; resolve(found(String(command.query))); }, 60);
+      });
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'asked';
+    doc.querySelector<HTMLFormElement>('#search-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    // The next words go in while the request is still out; it fails as they're looked up.
+    input.value = 'typed';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 700));
+    await tick();
+    expect(doc.querySelector('#search-note')!.textContent).not.toBe('Searching…');
+    expect(doc.querySelector('#search-results')!.textContent).toContain('Found typed');
+    expect(doc.querySelector('#ai-thread .ai-turn')!.textContent).toContain('Found asked');
+    dom.window.close();
+  });
+
+  it('looks up a request waiting its turn as plain words once the TV\'s AI is off', async () => {
+    let answerFirst: (reply: unknown) => void = () => {};
+    const { dom, doc, sent, pushState } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type === 'ask') return new Promise((resolve) => { answerFirst = resolve; });
+      if (command.type === 'search') return { ok: true, results: { channels: [{ key: 'ch2', name: 'Delta', detail: '' }], programs: [], titles: [] } };
+      return { ok: true };
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of ['first', 'delta']) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    }
+    await tick();
+    pushState({ ...STATE, ai: false });
+    for (let i = 0; i < 4; i += 1) await tick();
+    answerFirst({ ok: false, error: 'ai-off' });
+    for (let i = 0; i < 8; i += 1) await tick();
+    expect(sent.filter(c => c.type === 'ask').map(c => c.text)).toEqual(['first']);
+    expect(sent).toContainEqual({ type: 'search', query: 'delta' });
+    const turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
+    // Both read as plain results, not as a failed AI request.
+    expect(turns.map(turn => !!turn.querySelector('.search-note.err'))).toEqual([false, false]);
+    expect(turns[1].textContent).toContain('Delta');
+    dom.window.close();
+  });
+
+  it('reads out only the latest of outcomes that land together', async () => {
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, command => (command.type !== 'ask' ? { ok: true }
+      : command.text === 'remind' ? { ok: true, done: { kind: 'reminder', title: 'Match', detail: '', start: 1 } }
+        : { ok: true, done: { kind: 'tune', title: 'Charlie', detail: '' } }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const status = doc.querySelector('#ai-status')!;
+    const read: string[] = [];
+    new dom.window.MutationObserver(() => { if (status.textContent) read.push(status.textContent); })
+      .observe(status, { childList: true, characterData: true, subtree: true });
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of ['remind', 'tune']) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(read).toEqual(['Done on TV']);
+    dom.window.close();
+  });
+
+  it('leaves the page where the user is when a reply comes in', async () => {
+    let answer: (reply: unknown) => void = () => {};
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask'
+      ? new Promise((resolve) => { answer = resolve; }) : { ok: true, results: { channels: [], programs: [], titles: [] } }));
+    const scrolled = vi.fn();
+    dom.window.HTMLElement.prototype.scrollIntoView = scrolled;
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    const done = { ok: true, done: { kind: 'tune', title: 'Charlie', detail: '' } };
+    const ask = async (text: string) => {
+      input.focus();
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+    };
+    await ask('first');
+    // The keyboard stays up for the next request.
+    expect(doc.activeElement).toBe(input);
+    scrolled.mockClear();
+    answer(done);
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(scrolled).toHaveBeenCalledTimes(1);
+
+    await ask('second');
+    input.value = 'next';
+    scrolled.mockClear();
+    answer(done);
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(scrolled).not.toHaveBeenCalled();
+    dom.window.close();
+  });
+
+  it('fails a request at once while the TV is unreachable, and never sends one dropped from view', async () => {
+    // The TV drops off the network as the first request goes out.
+    let online = true;
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type === 'ask' && command.text === 'first') online = false;
+      return online ? { ok: true, done: { kind: 'tune', title: String(command.text), detail: '' } } : OFFLINE;
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    const send = (text: string) => {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    };
+    const asked = () => sent.filter(c => c.type === 'ask').map(c => c.text);
+    send('first');
+    for (let i = 0; i < 4; i += 1) await tick();
+    // The TV is gone: the next request fails at once rather than wait out a timeout.
+    send('second');
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(asked()).toEqual(['first']);
+    const last = Array.from(doc.querySelectorAll('#ai-thread .ai-turn')).pop()!;
+    expect(last.querySelector('.search-note.err')!.textContent).toBe("The TV didn't respond. Try again.");
+
+    // Past the last 20, a request that left the conversation is never sent.
+    // Back online, a request checks the TV is there and goes out.
+    online = true;
+    sent.length = 0;
+    for (let n = 0; n < 21; n += 1) send(`q${n}`);
+    for (let i = 0; i < 80; i += 1) await tick();
+    expect(doc.querySelectorAll('#ai-thread .ai-turn')).toHaveLength(20);
+    expect(asked()).toEqual(Array.from({ length: 20 }, (_, n) => `q${n + 1}`));
+    expect(sent[0]).toEqual({ type: 'hello' });
+    dom.window.close();
+  });
+
+  it('offers the AI when the words find nothing', async () => {
+    for (const ai of [true, false]) {
+      const { dom, doc } = remotePage({ ...STATE, ai }, () => ({ ok: true, results: { channels: [], programs: [], titles: [] } }));
+      doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+      await tick();
+      await tick();
+      const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+      input.value = 'something to watch tonight';
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 400));
+      await tick();
+      expect(doc.querySelector('#search-note')!.textContent).toBe(ai ? 'No matches. Send to ask AI.' : 'No results found.');
+      dom.window.close();
+    }
+  });
+
+  it('brings the plain results into view below a conversation', async () => {
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, command => (
+      command.type === 'ask' ? { ok: true, done: { kind: 'tune', title: 'Charlie', detail: '' } }
+        : { ok: true, results: { channels: [{ key: 'ch2', name: 'Delta', detail: '' }], programs: [], titles: [] } }
+    ));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'play charlie';
+    doc.querySelector<HTMLFormElement>('#search-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 4; i += 1) await tick();
+    const results = doc.querySelector<HTMLElement>('#search-results')!;
+    const shown = vi.fn();
+    results.scrollIntoView = shown;
+    input.value = 'del';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await tick();
+    expect(results.textContent).toContain('Delta');
+    expect(shown).toHaveBeenCalled();
+    dom.window.close();
+  });
+
+  it('takes a request sent while the last is still answered, in order', async () => {
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (
+      command.type === 'ask' ? { ok: true, done: { kind: 'tune', title: String(command.text), detail: '' } } : { ok: true }
+    ));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of ['first', 'second']) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    }
+    // Both show at once, the second still waiting its turn.
+    expect(Array.from(doc.querySelectorAll('#ai-thread .ai-bubble')).map(b => b.textContent)).toEqual(['first', 'second']);
+    expect(input.value).toBe('');
+    for (let i = 0; i < 6; i += 1) await tick();
+    expect(sent.filter(c => c.type === 'ask').map(c => c.text)).toEqual(['first', 'second']);
+    expect(doc.querySelectorAll('#ai-thread .ai-reply')).toHaveLength(2);
+    dom.window.close();
+  });
+
+  it('keeps the conversation as it goes, with the plain results under a failed request', async () => {
+    let asks = 0;
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type === 'ask') {
+        asks += 1;
+        return asks === 1
+          ? { ok: true, done: { kind: 'tune', title: 'Charlie', detail: '' } }
+          : { ok: false, error: 'failed' };
+      }
+      if (command.type === 'search') {
+        return { ok: true, results: { channels: [{ key: 'ch2', name: 'Delta', detail: '' }], programs: [], titles: [] } };
+      }
+      return { ok: true };
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    const results = doc.querySelector('#search-results')!;
+    expect(results.textContent).toContain('Charlie');
+    const send = async (text: string) => {
+      input.value = text;
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      // The keyboard's search key asks the AI when it is on.
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+    };
+    await send('play charlie');
+    await send('something odd');
+    const turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
+    expect(turns.map(turn => turn.querySelector('.ai-bubble')!.textContent)).toEqual(['play charlie', 'something odd']);
+    expect(turns[0].textContent).toContain('Done on TV');
+    expect(turns[1].querySelector('.search-note.err')!.textContent).toBe('AI search failed. Showing all results.');
+    expect(turns[1].textContent).toContain('Delta');
+    // Once there is a conversation, the recent channels give way to it.
+    expect(results.textContent).toBe('');
+    // Typing again searches below the conversation, which stays.
+    input.value = 'del';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await tick();
+    expect(results.textContent).toContain('Delta');
+    expect(doc.querySelectorAll('#ai-thread .ai-turn')).toHaveLength(2);
     dom.window.close();
   });
 });

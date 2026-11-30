@@ -18,27 +18,44 @@ import type {
 } from '../shared/companion';
 import { authenticatedUrl, setupToken } from './auth';
 import { byId, clear, el } from './dom';
+import { ASK_TIMEOUT_MS, COMMAND_TIMEOUT_MS, STATE_WAIT_MS } from '../shared/companion';
 import { ROUTES } from '../shared/routes';
 import { locale, tr, type MessageKey } from './i18n';
 
 type Tab = 'remote' | 'search' | 'setup';
 type Connection = 'connecting' | 'connected' | 'disconnected';
 type SearchState = { phase: 'idle' | 'loading' | 'shown'; results: CompanionResults | null };
-type AiState =
-  | { phase: 'loading'; query: string }
-  | { phase: 'failed'; query: string; limit: boolean }
-  | {
-      phase: 'shown';
-      query: string;
-      done: CompanionReply['done'] | null;
-      results: CompanionResults | null;
-      reasons: Record<string, string> | null;
-    };
+// One AI request and what came of it, kept for the page's life.
+interface Turn {
+  query: string;
+  phase: 'loading' | 'failed' | 'shown';
+  limit: boolean;
+  done: CompanionReply['done'] | null;
+  results: CompanionResults | null;
+  reasons: Record<string, string> | null;
+  // A failed request still shows the plain results, as on the TV.
+  fallback: CompanionResults | null;
+  undone: boolean;
+  // The TV couldn't be reached, so there are no plain results to fall back to.
+  unreached: boolean;
+  sent: boolean;
+  askedAt: number;
+  node: HTMLElement | null;
+}
 
 const REPEAT_DELAY_MS = 450;
 const REPEAT_EVERY_MS = 160;
 const RETRY_MS = 3000;
 const SEARCH_DELAY_MS = 350;
+const MAX_TURNS = 20;
+// Just past the service's own limits, so the phone hears the service's
+// answer, and a request to a TV gone without a word still ends.
+const WAIT_MARGIN_MS = 5000;
+const ASK_WAIT_MS = ASK_TIMEOUT_MS + WAIT_MARGIN_MS;
+const POLL_WAIT_MS = STATE_WAIT_MS + WAIT_MARGIN_MS;
+const COMMAND_WAIT_MS = COMMAND_TIMEOUT_MS + WAIT_MARGIN_MS;
+// How long to check the TV is back before sending it a request.
+const PROBE_WAIT_MS = 8000;
 const MAX_QUEUED_KEYS = 3;
 // The TV forgets a phone that sent nothing for ten minutes; say hello well before.
 const HELLO_EVERY_MS = 4 * 60 * 1000;
@@ -50,6 +67,7 @@ const appTabs = byId('app-tabs');
 const tabList = appTabs.querySelector<HTMLElement>('.app-tab-list')!;
 const tabIndicator = byId('app-tab-indicator');
 const remoteCard = byId('remote-card');
+const aiStatus = byId('ai-status');
 const searchCard = byId('search-card');
 const searchDock = byId('search-dock');
 const setupCard = byId('setup-card');
@@ -69,7 +87,7 @@ const volumeLevel = byId('volume-level');
 const searchForm = byId<HTMLFormElement>('search-form');
 const searchInput = byId<HTMLInputElement>('search-input');
 const searchNote = byId('search-note');
-const aiReplyEl = byId('ai-reply');
+const aiThread = byId('ai-thread');
 const searchResults = byId('search-results');
 const aiSetupHint = byId<HTMLButtonElement>('ai-setup-hint');
 const aiTurnOnHint = byId('ai-turn-on-hint');
@@ -92,17 +110,36 @@ let queuedKeys = 0;
 let searchSeq = 0;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let searchState: SearchState = { phase: 'idle', results: null };
-let aiState: AiState | null = null;
+let turns: Turn[] = [];
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 const ignore = (): void => { /* the notice or a toast says it */ };
 
-function companionCommand(command: CompanionCommand): Promise<CompanionReply> {
-  return fetch(authenticatedUrl(ROUTES.companionCommand), {
+// Gives up on a request after `ms`, as on a lost connection.
+function fetchWithin(url: string, init: RequestInit, ms: number): Promise<Response> {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  if (controller) init.signal = controller.signal;
+  return new Promise<Response>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (controller) controller.abort();
+      reject(new Error('timeout'));
+    }, ms);
+    fetch(url, init).then((response) => {
+      clearTimeout(timer);
+      resolve(response);
+    }, (error: unknown) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+function companionCommand(command: CompanionCommand, waitMs = COMMAND_WAIT_MS): Promise<CompanionReply> {
+  return fetchWithin(authenticatedUrl(ROUTES.companionCommand), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(command),
-  }).then((response) => {
+  }, waitMs).then((response) => {
     if (response.status === 403) {
       tokenRejected = true;
       setConnection('disconnected');
@@ -113,16 +150,33 @@ function companionCommand(command: CompanionCommand): Promise<CompanionReply> {
       setConnection('connected');
       return data;
     });
-  }, (error: unknown) => {
+  }, () => {
     setConnection('disconnected');
-    throw error;
+    throw new Error(UNREACHABLE);
   });
 }
+
+// The error of a request that never reached the TV or never came back.
+const UNREACHABLE = 'unreachable';
 
 function setConnection(state: Connection): void {
   if (connection === state) return;
   connection = state;
   renderConnection();
+}
+
+// Once the TV is gone for good, requests still waiting their turn fail
+// rather than wait on it; one lost command alone may be a blip.
+function failQueuedTurns(): void {
+  let failed: Turn | null = null;
+  turns.forEach((turn) => {
+    if (turn.phase !== 'loading' || turn.sent) return;
+    turn.phase = 'failed';
+    turn.unreached = true;
+    failed = turn;
+    if (turn.node) renderTurn(turn);
+  });
+  if (failed) announce(turnSummary(failed));
 }
 
 function renderConnection(): void {
@@ -189,7 +243,7 @@ function pollState(): void {
       return;
     }
     const path = ROUTES.companionState + (stateVersion >= 0 ? `?since=${stateVersion}` : '');
-    fetch(authenticatedUrl(path)).then((response) => {
+    fetchWithin(authenticatedUrl(path), {}, POLL_WAIT_MS).then((response) => {
       if (response.status === 403) {
         tokenRejected = true;
         throw new Error('forbidden');
@@ -205,16 +259,19 @@ function pollState(): void {
       }
       if (data && typeof data.version === 'number') stateVersion = data.version;
       if (data && data.state) {
+        // The search box sends to the AI or searches, as the TV's setting says.
+        const aiTurned = !!(tvState && tvState.ai) !== !!data.state.ai;
         tvState = data.state;
         setConnection('connected');
         renderRemote();
-        if (currentTab === 'search' && searchState.phase === 'idle') renderSearch();
+        if (currentTab === 'search' && (searchState.phase === 'idle' || aiTurned)) renderSearch();
       }
       next();
     }).catch(() => {
       if (generation !== pollGeneration) return;
       polling = false;
       setConnection('disconnected');
+      failQueuedTurns();
       if (!tokenRejected) setTimeout(pollState, RETRY_MS);
     });
   };
@@ -822,15 +879,15 @@ function titleRows(list: CompanionTitleRow[], reasons: Record<string, string> | 
   });
 }
 
-function renderResults(results: CompanionResults, reasons: Record<string, string> | null): void {
+function appendResults(target: HTMLElement, results: CompanionResults, reasons: Record<string, string> | null): void {
   if (results.channels && results.channels.length) {
-    searchResults.appendChild(resultSection(tr('resultsChannels'), channelRows(results.channels)));
+    target.appendChild(resultSection(tr('resultsChannels'), channelRows(results.channels)));
   }
   if (results.programs && results.programs.length) {
-    searchResults.appendChild(resultSection(tr('resultsPrograms'), programRows(results.programs)));
+    target.appendChild(resultSection(tr('resultsPrograms'), programRows(results.programs)));
   }
   if (results.titles && results.titles.length) {
-    searchResults.appendChild(resultSection(tr(reasons ? 'aiPicks' : 'resultsTitles'), titleRows(results.titles, reasons)));
+    target.appendChild(resultSection(tr(reasons ? 'aiPicks' : 'resultsTitles'), titleRows(results.titles, reasons)));
   }
 }
 
@@ -845,23 +902,28 @@ function setNote(key: MessageKey | '', isError = false): void {
   searchNote.classList.toggle('err', isError);
 }
 
-function renderAiReply(): void {
-  clear(aiReplyEl);
-  if (!aiState || aiState.phase !== 'shown' || !aiState.done) return;
-  const done = aiState.done;
-  const card = el('div', 'ai-reply');
+function turnNote(key: MessageKey, isError = false): HTMLElement {
+  return el('p', `search-note${isError ? ' err' : ''}`, tr(key));
+}
+
+function doneCard(turn: Turn, done: NonNullable<CompanionReply['done']>): HTMLElement {
+  const card = el('div', `ai-reply${turn.undone ? ' undone' : ''}`);
   const head = el('div', 'ai-reply-head');
   head.appendChild(el('span', 'ai-reply-title', `✦ ${tr(done.kind === 'reminder' ? 'reminderSet' : 'aiDone')}`));
   const undoCommand = done.undo;
-  if (undoCommand) {
+  if (undoCommand && !turn.undone) {
     const undo = el('button', 'result-action', tr('undo'));
     undo.type = 'button';
     undo.addEventListener('click', () => {
+      if (undo.disabled) return;
+      tap();
+      undo.disabled = true;
       act(undoCommand).then((data) => {
+        undo.disabled = false;
         if (!data || !data.ok) return;
-        aiState = null;
-        renderSearch();
-      }).catch(ignore);
+        turn.undone = true;
+        renderTurn(turn);
+      }).catch(() => { undo.disabled = false; });
     });
     head.appendChild(undo);
   }
@@ -873,38 +935,83 @@ function renderAiReply(): void {
   let detail = parts.filter(Boolean).join(' · ');
   if (done.start) detail = `${timeLabel(done.start)} · ${detail}`;
   if (detail) card.appendChild(el('div', 'ai-reply-detail', detail));
-  aiReplyEl.appendChild(card);
+  return card;
+}
+
+// Draws one turn into its own node, so the others keep their state.
+function renderTurn(turn: Turn): void {
+  const node = turn.node || el('div', 'ai-turn');
+  turn.node = node;
+  clear(node);
+  const question = el('div', 'ai-question');
+  question.appendChild(el('div', 'ai-bubble', turn.query));
+  node.appendChild(question);
+  if (turn.phase === 'loading') {
+    node.appendChild(turnNote('aiLoading'));
+    return;
+  }
+  if (turn.phase === 'failed') {
+    node.appendChild(turnNote(turn.unreached ? 'tvNoReply' : turn.limit ? 'aiLimit' : 'aiFailed', true));
+    if (turn.fallback && hasResults(turn.fallback)) appendResults(node, turn.fallback, null);
+    return;
+  }
+  if (turn.done) node.appendChild(doneCard(turn, turn.done));
+  if (turn.results && hasResults(turn.results)) appendResults(node, turn.results, turn.reasons || {});
+  else if (!turn.done) node.appendChild(turnNote('noResults'));
+}
+
+function turnSummary(turn: Turn): string {
+  if (turn.phase === 'failed') return tr(turn.unreached ? 'tvNoReply' : turn.limit ? 'aiLimit' : 'aiFailed');
+  if (turn.done) return tr(turn.done.kind === 'reminder' ? 'reminderSet' : 'aiDone');
+  const results = turn.results;
+  if (!results || !hasResults(results)) return tr('noResults');
+  const sections: MessageKey[] = [];
+  if ((results.channels || []).length) sections.push('resultsChannels');
+  if ((results.programs || []).length) sections.push('resultsPrograms');
+  if ((results.titles || []).length) sections.push('resultsTitles');
+  return sections.map(key => tr(key)).join(', ');
+}
+
+function renderThread(): void {
+  // Turns dropped past the limit leave; the rest keep their nodes.
+  const keep = turns.map(turn => turn.node);
+  Array.from(aiThread.children).forEach((child) => {
+    if (keep.indexOf(child as HTMLElement) < 0) aiThread.removeChild(child);
+  });
+  for (const turn of turns) {
+    if (!turn.node) renderTurn(turn);
+    if (turn.node!.parentNode !== aiThread) aiThread.appendChild(turn.node!);
+  }
 }
 
 function renderSearch(): void {
   const ai = !!(tvState && tvState.ai);
   searchInput.placeholder = tr(ai ? 'askPlaceholder' : 'searchPlaceholder');
   searchInput.setAttribute('aria-label', tr('tabSearch'));
+  searchForm.classList.toggle('ask', ai);
+  searchInput.setAttribute('enterkeyhint', ai ? 'send' : 'search');
+  const submit = searchForm.querySelector<HTMLButtonElement>('.search-submit')!;
+  submit.setAttribute('aria-label', tr(ai ? 'send' : 'tabSearch'));
+  submit.setAttribute('title', tr(ai ? 'send' : 'tabSearch'));
   const query = searchInput.value.trim();
   // Where AI search isn't on, the empty tab says what it takes.
   const configured = !tvState || ai || query ? null : aiConfigured();
   aiSetupHint.hidden = configured !== false;
   aiTurnOnHint.hidden = configured !== true;
+  renderThread();
   clear(searchResults);
-  renderAiReply();
-  if (aiState && aiState.phase === 'loading') {
-    setNote('aiLoading');
-    return;
+  if (searchState.phase === 'loading') setNote('searching');
+  else if (query && searchState.phase === 'shown' && !hasResults(searchState.results)) {
+    // The words found nothing, but the AI may still make sense of them.
+    setNote(ai ? 'noMatchesAsk' : 'noResults');
   }
-  if (aiState && aiState.phase === 'failed') setNote(aiState.limit ? 'aiLimit' : 'aiFailed', true);
-  else if (aiState && aiState.phase === 'shown' && !aiState.done && !hasResults(aiState.results)) setNote('noResults');
-  else if (searchState.phase === 'loading') setNote('searching');
-  else if (searchState.phase === 'shown' && !hasResults(searchState.results) && !aiState) setNote('noResults');
   else setNote('');
-  if (aiState && aiState.phase === 'shown' && aiState.results && hasResults(aiState.results)) {
-    renderResults(aiState.results, aiState.reasons || {});
-    return;
-  }
   if (query && searchState.phase === 'shown' && searchState.results) {
-    renderResults(searchState.results, null);
+    appendResults(searchResults, searchState.results, null);
     return;
   }
-  if (!query && tvState) {
+  // Before a conversation, the tab lists the TV's recent and favorite channels.
+  if (!query && tvState && !turns.length) {
     if ((tvState.recent || []).length) {
       searchResults.appendChild(resultSection(tr('recentChannels'), channelRows(tvState.recent)));
     }
@@ -914,9 +1021,17 @@ function renderSearch(): void {
   }
 }
 
+// The TV drops a search for a newer one, so the page's own searches, live
+// and fallback, take turns; one no longer wanted by its turn isn't sent.
+let searchQueue: Promise<unknown> = Promise.resolve();
+function keywordSearch(query: string, wanted: () => boolean): Promise<CompanionReply | null> {
+  const run = searchQueue.then(() => (wanted() ? companionCommand({ type: 'search', query }) : null));
+  searchQueue = run.catch(ignore);
+  return run;
+}
+
 function runSearch(query: string): void {
   const seq = ++searchSeq;
-  aiState = null;
   if (!query) {
     searchState = { phase: 'idle', results: null };
     renderSearch();
@@ -924,7 +1039,7 @@ function runSearch(query: string): void {
   }
   searchState = { phase: 'loading', results: searchState.results };
   renderSearch();
-  companionCommand({ type: 'search', query }).then((data) => {
+  keywordSearch(query, () => seq === searchSeq).then((data) => {
     if (seq !== searchSeq) return;
     if (!data || !data.ok) {
       if (data && data.error === 'superseded') return;
@@ -932,6 +1047,11 @@ function runSearch(query: string): void {
     }
     searchState = { phase: 'shown', results: data.results ?? null };
     renderSearch();
+    // Below a conversation, the results would land out of view.
+    if (turns.length) {
+      const shown = searchResults.firstChild ? searchResults : searchNote;
+      if (shown.scrollIntoView) shown.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
   }).catch(() => {
     if (seq !== searchSeq) return;
     searchState = { phase: 'shown', results: null };
@@ -940,33 +1060,123 @@ function runSearch(query: string): void {
   });
 }
 
+// A request joins the conversation at once and the box clears for the next
+// one; requests go to the TV one at a time, since a new one cancels the last.
 function runAsk(query: string): void {
-  const seq = ++searchSeq;
-  aiState = { phase: 'loading', query };
+  const turn: Turn = {
+    query, phase: 'loading', limit: false, done: null, results: null, reasons: null,
+    fallback: null, undone: false, unreached: false, sent: false, askedAt: Date.now(), node: null,
+  };
+  turns.push(turn);
+  if (turns.length > MAX_TURNS) turns = turns.slice(turns.length - MAX_TURNS);
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = null;
+  searchSeq++;
+  searchInput.value = '';
+  searchState = { phase: 'idle', results: null };
   renderSearch();
-  companionCommand({ type: 'ask', text: query, locale: locale() }).then((data) => {
-    if (seq !== searchSeq) return;
-    aiState = !data || !data.ok
-      ? { phase: 'failed', query, limit: !!data && data.error === 'limit' }
-      : { phase: 'shown', query, done: data.done ?? null, results: data.results ?? null, reasons: data.reasons ?? null };
+  if (turn.node && turn.node.scrollIntoView) turn.node.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  const settle = (): void => {
+    renderTurn(turn);
     renderSearch();
-    if (aiState.phase === 'failed') runKeywordFallback(query, seq);
+    announce(turnSummary(turn));
+    // Don't pull the page away from what the user turned to since asking.
+    const busy = !!searchInput.value.trim() || scrolledAt > turn.askedAt;
+    if (!busy && turn === turns[turns.length - 1] && turn.node && turn.node.scrollIntoView) {
+      turn.node.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  };
+  askQueue = askQueue.then<CompanionReply | null | typeof SKIPPED | typeof UNREACHED>(() => {
+    // A request that left the conversation, or already failed, is never sent.
+    if (turns.indexOf(turn) < 0 || turn.phase !== 'loading') return SKIPPED;
+    if (tokenRejected) return UNREACHED;
+    const ask = (): Promise<CompanionReply | null> | typeof SKIPPED => {
+      // The TV may have been given up on while it was being checked.
+      if (turn.phase !== 'loading') return SKIPPED;
+      turn.sent = true;
+      // With the TV's AI turned off since, a request is a plain search.
+      const plain = (): Promise<CompanionReply | null> => keywordSearch(query, () => true);
+      if (tvState && !tvState.ai) return plain();
+      return companionCommand({ type: 'ask', text: query, locale: locale() }, ASK_WAIT_MS)
+        .then(reply => (reply && reply.error === 'ai-off' ? plain() : reply));
+    };
+    if (connection !== 'disconnected') return ask();
+    // After a lost connection, check quickly that the TV is back first.
+    // Any answer from the service, even busy, means the request can go.
+    return companionCommand({ type: 'hello' }, PROBE_WAIT_MS).then<CompanionReply | null | typeof SKIPPED | typeof UNREACHED, CompanionReply | null | typeof SKIPPED | typeof UNREACHED>(ask, (error: Error) => (
+      turn.phase !== 'loading' ? SKIPPED : error.message === UNREACHABLE || tokenRejected ? UNREACHED : ask()));
+  }).then((data) => {
+    if (data === SKIPPED) return;
+    if (data === UNREACHED) {
+      turn.phase = 'failed';
+      turn.unreached = true;
+      settle();
+      return;
+    }
+    if (!data || !data.ok) {
+      turn.phase = 'failed';
+      turn.limit = !!data && data.error === 'limit';
+    } else {
+      turn.phase = 'shown';
+      turn.done = data.done ?? null;
+      turn.results = data.results ?? null;
+      turn.reasons = data.reasons ?? null;
+      // Only the latest change can be undone: an older track number may
+      // no longer mean the same track.
+      if (turn.done) dropStaleUndo(turn, turn.done.kind);
+    }
+    settle();
+    if (turn.phase === 'failed') runKeywordFallback(turn);
   }).catch(() => {
-    if (seq !== searchSeq) return;
-    aiState = { phase: 'failed', query, limit: false };
-    renderSearch();
-    runKeywordFallback(query, seq);
+    if (turn.phase !== 'loading') return;
+    turn.phase = 'failed';
+    turn.unreached = connection === 'disconnected';
+    settle();
+    if (!turn.unreached) runKeywordFallback(turn);
   });
 }
 
-// A failed AI search still shows the plain results, as on the TV.
-function runKeywordFallback(query: string, seq: number): void {
-  companionCommand({ type: 'search', query }).then((data) => {
-    if (seq !== searchSeq || !data || !data.ok) return;
-    searchState = { phase: 'shown', results: data.results ?? null };
-    if (aiState && aiState.phase === 'failed') aiState = { phase: 'failed', query, limit: aiState.limit };
-    renderSearch();
-  }).catch(() => { /* the note already says it failed */ });
+// A track number means a track of what's playing, so a change of channel,
+// title, or track leaves the older track undos meaning something else.
+// A reminder's undo names its program and stays good.
+function dropStaleUndo(turn: Turn, kind: string): void {
+  const playing = kind === 'tune' || kind === 'title';
+  const stale = (type: string): boolean => (type === 'audio-track' && (playing || kind === 'audio'))
+    || (type === 'subtitle-track' && (playing || kind === 'subtitles' || kind === 'subtitles-off'));
+  turns.forEach((other) => {
+    if (other === turn || !other.done || !other.done.undo || !stale(other.done.undo.type)) return;
+    delete other.done.undo;
+    if (other.node) renderTurn(other);
+  });
+}
+
+// Cleared first, so a screen reader also reads an outcome repeated word for word.
+function announce(text: string): void {
+  aiStatus.textContent = '';
+  // Outcomes that land together read as the latest one.
+  if (announceTimer) clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => {
+    announceTimer = null;
+    aiStatus.textContent = text;
+  }, 100);
+}
+
+let announceTimer: ReturnType<typeof setTimeout> | null = null;
+
+let scrolledAt = 0;
+window.addEventListener('touchmove', () => { scrolledAt = Date.now(); }, { passive: true });
+window.addEventListener('wheel', () => { scrolledAt = Date.now(); }, { passive: true });
+
+const SKIPPED = Symbol('skipped');
+const UNREACHED = Symbol('unreached');
+let askQueue: Promise<unknown> = Promise.resolve();
+
+function runKeywordFallback(turn: Turn): void {
+  keywordSearch(turn.query, () => turns.indexOf(turn) >= 0).then((data) => {
+    if (!data || !data.ok) return;
+    turn.fallback = data.results ?? null;
+    renderTurn(turn);
+  }).catch(() => { /* the turn already says it failed */ });
 }
 
 searchInput.addEventListener('input', () => {
@@ -979,14 +1189,19 @@ searchInput.addEventListener('input', () => {
   }, SEARCH_DELAY_MS);
 });
 
+// With AI on, the keyboard's search key asks it; else it searches at once.
 searchForm.addEventListener('submit', (event) => {
   event.preventDefault();
+  const query = searchInput.value.trim();
+  // The keyboard stays up for the next request in the conversation.
+  if (query && tvState && tvState.ai) {
+    runAsk(query);
+    return;
+  }
+  searchInput.blur();
   if (searchTimer) clearTimeout(searchTimer);
   searchTimer = null;
-  searchInput.blur();
-  const query = searchInput.value.trim();
-  if (tvState && tvState.ai && query) runAsk(query);
-  else runSearch(query);
+  runSearch(query);
 });
 
 aiSetupHint.addEventListener('click', () => {
@@ -1006,6 +1221,7 @@ function renderCompanion(): void {
   renderConnection();
   renderRemote();
   renderVolume();
+  turns.forEach((turn) => { if (turn.node) renderTurn(turn); });
   if (currentTab === 'search') renderSearch();
 }
 

@@ -8,6 +8,7 @@
  */
 
 import type { CompanionCommand } from '../shared/companion';
+import { ASK_TIMEOUT_MS, COMMAND_TIMEOUT_MS, STATE_WAIT_MS } from '../shared/companion';
 
 export type CompanionReply = (status: number, body: unknown) => void;
 
@@ -33,10 +34,7 @@ const MAX_FIELDS = 12;
 const MAX_TEXT = 500;
 // Commands queued or awaiting the TV's reply, across all phones.
 export const MAX_PENDING = 16;
-export const COMMAND_TIMEOUT_MS = 20000;
-// An AI request waits on the model as well as the TV.
-export const ASK_TIMEOUT_MS = 60000;
-export const STATE_WAIT_MS = 25000;
+export { ASK_TIMEOUT_MS, COMMAND_TIMEOUT_MS, STATE_WAIT_MS };
 export const MAX_STATE_BYTES = 64 * 1024;
 
 export function parseCompanionCommand(value: unknown): RelayedCommand {

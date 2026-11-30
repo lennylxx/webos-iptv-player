@@ -1,5 +1,5 @@
 // The phone remote's wire format between the TV app, the bundled service,
-// and the phone page. Types only.
+// and the phone page, and how long the service holds each request.
 import type { VolumeAction, VolumeStatus } from './volume';
 
 export type { VolumeAction, VolumeStatus };
@@ -124,3 +124,9 @@ export interface StateSnapshot {
   version: number;
   state: CompanionState | null;
 }
+
+// The service answers a relayed command, an AI request, or a state wait
+// within these; the phone allows a little longer before it gives up.
+export const COMMAND_TIMEOUT_MS = 20000;
+export const ASK_TIMEOUT_MS = 60000;
+export const STATE_WAIT_MS = 25000;

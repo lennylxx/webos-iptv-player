@@ -371,7 +371,10 @@ on the tab used last (a cookie), and on Setup the first time, since the TV's
 QR code sits in its setup settings. A sideways swipe moves to the next
 or previous tab, unless it starts within 24px of the screen's side,
 where Safari's back and forward swipes begin, on a key that presses on
-touch-down, on a form field, or in a sideways scroller.
+touch-down, on a form field, or in a sideways scroller. Search keeps each AI
+request and what came of it as a conversation for the page's life, the
+last 20 of them; a request sent while one is answered waits its turn,
+since the TV cancels an earlier request for a newer one.
 
 ```
 phone ──POST /companion/command──▶ service ──serviceEvents: companion-request──▶ app
