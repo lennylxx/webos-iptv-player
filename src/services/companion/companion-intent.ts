@@ -21,6 +21,7 @@ import {
   COMPANION_RESULT_LIMIT,
   findPrograms,
   guardedChannel,
+  nowAiring,
   programRow,
   titleRow,
   visibleSeries,
@@ -35,7 +36,7 @@ const log = createLogger('CompanionAsk');
 export const COMPANION_ASK_FEATURE = SEARCH_ASK_FEATURE;
 const PROMPT_VERSION = 1;
 const PICK_PROMPT_VERSION = 1;
-export const ACTIONS = ['search', 'remind', 'play', 'recent', 'audio', 'subtitles', 'subtitles_off', 'pause', 'resume'] as const;
+export const ACTIONS = ['search', 'remind', 'play', 'recent', 'info', 'audio', 'subtitles', 'subtitles_off', 'pause', 'resume'] as const;
 export type CompanionAction = typeof ACTIONS[number];
 const TRACK_LIMIT = 12;
 const CHANNEL_NUMBER_LIMIT = 99999;
@@ -45,6 +46,7 @@ const REASON_LENGTH = 140;
 const DEFAULT_PROGRAM_HOURS = 48;
 const REMIND_DAYS = 7;
 const RECENT_LIMIT = 20;
+const UP_NEXT = 2;
 
 const LANGUAGES: Record<string, string> = {
   en: 'English', de: 'German', es: 'Spanish', fr: 'French', it: 'Italian', pl: 'Polish',
@@ -54,7 +56,7 @@ const LANGUAGES: Record<string, string> = {
 const SYSTEM_PROMPT = [
   'You turn what a TV viewer types or says on their phone into one action on their IPTV TV app.',
   'The user message is JSON {"request":"...","playing":"live|catchup|vod|none","audio":[...],"subtitles":[...],"types":[...],"groups":[...],"categories":[...],"genres":[...]}: the request, what plays now, its numbered audio and subtitle tracks, the kinds of results that exist, and the names in the viewer\'s lists. groups are channel groups, categories are movie and series categories, genres are program guide categories. A list may be missing.',
-  'action: "audio" switches the audio track and "subtitles" turns subtitles on or switches them, with track the number of the matching entry; "subtitles_off" turns subtitles off; "pause" and "resume" control what plays; "recent" goes back to a channel watched recently, described by keywords and groups; "remind" finds a program and sets a reminder for it; "play" finds a channel, program, movie, or series and starts it now; "search" is any other request to find something.',
+  'action: "audio" switches the audio track and "subtitles" turns subtitles on or switches them, with track the number of the matching entry; "subtitles_off" turns subtitles off; "pause" and "resume" control what plays; "recent" goes back to a channel watched recently, described by keywords and groups; "info" asks only what the TV itself plays now, how long it runs, or what comes next on it ("what\'s this", "how long is left", "what\'s next"), and a request that names a channel, program, genre, or time ("what\'s on Bravo 4", "what sports are on tonight") is "search" instead; "remind" finds a program and sets a reminder for it; "play" finds a channel, program, movie, or series and starts it now; "search" is any other request to find something.',
   'track: -1 unless action is audio or subtitles.',
   'channel: the number when the request switches to a channel by its place in the list, as in "channel 5", "go to 5", "number 5", or "5 台"; such a request is always action "play". -1 when the number is part of a channel\'s name ("Alpha-5", "Bravo 4"), when "play" or "watch" is followed by a number alone, which is a title ("play 4096"), and for an episode, a time, a count, or any other request.',
   'types: the kinds the request asks for (program is a TV guide listing); [] when it does not say.',
@@ -280,9 +282,47 @@ export class CompanionAsk {
         } };
       case 'recent':
         return this.recent(filter);
+      case 'info':
+        // A request naming what to look for is a search, whatever the AI read;
+        // "now" alone is what the TV plays.
+        if (filter.keywords.length || filter.groups.length || filter.categories.length || filter.genres.length
+          || (filter.time !== 'any' && filter.time !== 'now') || filter.fromHour >= 0 || filter.toHour >= 0) {
+          return this.find('search', filter, context);
+        }
+        return this.info();
       default:
         return this.find(action, filter, context);
     }
+  }
+
+  // What plays now, and on a live channel what comes next, from the TV's own
+  // lists; the AI only recognized the question. A guarded channel, movie, or
+  // episode stays unnamed, as in the remote's state.
+  private info(): CompanionReply {
+    const playing = this.host.playing();
+    if (!playing) return { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'none' } };
+    const kind = playing.kind !== 'vod' ? playing.kind : playing.vod && playing.vod.kind === 'episode' ? 'episode' : 'movie';
+    if (guardedPlaying(playing)) return { ok: true, done: { kind: 'info', title: '', detail: '', playing: kind } };
+    const channel = playing.channel;
+    if (playing.kind === 'vod' || !channel) {
+      return { ok: true, done: { kind: 'info', title: playing.title, detail: playing.detail, playing: kind } };
+    }
+    const id = EpgService.findChannelId(channel);
+    const now = Date.now();
+    const airing = playing.kind === 'catchup' && playing.catchupStart !== null
+      ? (id ? EpgService.getProgrammeAtStart(id, playing.catchupStart) : null)
+      : nowAiring(channel, now);
+    const done: CompanionReply['done'] = { kind: 'info', title: channel.name, detail: airing ? airing.title : '', playing: kind };
+    if (airing) {
+      done.start = airing.start.getTime();
+      done.stop = airing.stop.getTime();
+    }
+    // The guide's own order may not be by time; its index is.
+    const next = playing.kind === 'live' && id ? EpgService
+      .getProgrammesStartingInRange(id, airing ? airing.stop.getTime() : now, Infinity)
+      .slice(0, UP_NEXT)
+      .map(programme => programRow({ channel, channelIndex: PlaylistService.indexOf(channel), programme }, now)) : [];
+    return { ok: true, done, results: { channels: [], programs: next, titles: [] } };
   }
 
   // A channel watched before, picked here from what the request describes.

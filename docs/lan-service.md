@@ -374,7 +374,10 @@ where Safari's back and forward swipes begin, on a key that presses on
 touch-down, on a form field, or in a sideways scroller. Search keeps each AI
 request and what came of it as a conversation for the page's life, the
 last 20 of them; a request sent while one is answered waits its turn,
-since the TV cancels an earlier request for a newer one.
+since the TV cancels an earlier request for a newer one. A question about
+what plays now, how long it runs, or what comes next is answered by the TV
+from its own guide; the AI only recognizes the question, and nothing about
+what plays goes to it.
 
 ```
 phone ──POST /companion/command──▶ service ──serviceEvents: companion-request──▶ app
@@ -407,7 +410,8 @@ phone ◀──────── reply ──────────── ser
   tab says what they need, above its channels: with no AI server in the
   setup state, a link that opens the Setup tab's AI group; with one, a
   note to turn on "Use AI features" on the TV. Where they are, it offers a few
-  example requests, one tap to ask, until the conversation starts.
+  example requests, one tap to ask, above the channels; the conversation
+  adds on below them.
 - **Volume.** The service changes the volume and mute itself through
   `com.webos.audio` on its anonymous palmbus handle, without waking the app.
   If the TV refuses that handle, the press goes to the app, which calls the

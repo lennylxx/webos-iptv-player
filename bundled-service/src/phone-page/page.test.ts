@@ -1455,7 +1455,7 @@ describe('phone remote tabs', () => {
     doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
     await tick();
     await tick();
-    expect(doc.querySelector('#search-results')!.textContent).toContain('Recently Watched');
+    expect(doc.querySelector('#search-start')!.textContent).toContain('Recently Watched');
     // Without AI the button searches, as a magnifier labeled Search.
     expect(doc.querySelector('#search-form')!.classList.contains('ask')).toBe(false);
     expect(doc.querySelector('.search-submit')!.getAttribute('aria-label')).toBe('Search');
@@ -1470,6 +1470,8 @@ describe('phone remote tabs', () => {
     expect(sent).toContainEqual({ type: 'search', query: 'alpha' });
     const rows = doc.querySelectorAll('#search-results .result-row');
     expect(rows).toHaveLength(2);
+    // Words typed before any request take the channels' place.
+    expect(doc.querySelector<HTMLElement>('#search-start')!.hidden).toBe(true);
 
     const reminder = rows[1].querySelector<HTMLButtonElement>('.result-action')!;
     expect(reminder.textContent).toBe('Set reminder');
@@ -1896,7 +1898,12 @@ describe('phone remote tabs', () => {
         doc.querySelector<HTMLButtonElement>('.ask-example')!.click();
         for (let i = 0; i < 4; i += 1) await tick();
         expect(sent).toContainEqual({ type: 'ask', text: 'What sports are on tonight?', locale: 'en' });
-        expect(examples(doc)).toEqual([]);
+        // The conversation adds on below the examples and channels, a scroll up.
+        expect(examples(doc)).toEqual(shown);
+        expect(doc.querySelector('#search-start')!.textContent).toContain('Recently Watched');
+        const start = doc.querySelector('#search-start')!;
+        const turn = doc.querySelector('#ai-thread .ai-turn')!;
+        expect(start.compareDocumentPosition(turn) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       }
       dom.window.close();
     }
@@ -1936,6 +1943,62 @@ describe('phone remote tabs', () => {
       { type: 'play-channel', key: 'ch2' },
       { type: 'play-channel', key: 'ch1', index: 3 },
     ]);
+    dom.window.close();
+  });
+
+  it('shows what plays now, its time, and what comes next', async () => {
+    const now = Date.now();
+    const minute = 60_000;
+    const replies: Record<string, unknown> = {
+      now: { ok: true, done: { kind: 'info', title: 'Alpha', detail: 'Match', start: now - 30 * minute, stop: now + 42.5 * minute, playing: 'live' },
+        results: { channels: [], programs: [{ key: 'ch1', start: now + 43 * minute, stop: now + 90 * minute, title: 'News', channel: 'Alpha', live: false, reminder: false }], titles: [] } },
+      // A guarded live channel: its kind, though the phone's state says nothing plays yet.
+      guarded: { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'live' } },
+      episode: { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'episode' } },
+      none: { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'none' } },
+    };
+    const { dom, doc } = remotePage({ ...STATE, ai: true, playing: null }, command => (command.type === 'ask' ? replies[String(command.text)] : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    const status = doc.querySelector('#ai-status')!;
+    for (const text of Object.keys(replies)) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+    }
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
+    const detail = (n: number) => turns[n].querySelector('.ai-reply-detail')!.textContent;
+    expect(turns[0].querySelector('.ai-reply-title')!.textContent).toBe('✦ Now playing');
+    const clock = (ms: number) => new Date(ms).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' });
+    expect(detail(0)).toBe(`${clock(now - 30 * minute)} – ${clock(now + 42.5 * minute)} · 43 min left · Alpha · Match`);
+    expect(turns[0].querySelector('.ai-reply .result-action')).toBeNull();
+    expect(turns[0].textContent).toContain('News');
+    expect([detail(1), detail(2), detail(3)]).toEqual(['Live', 'Series', 'Nothing playing']);
+    // Read out as what plays, not as something done.
+    expect(status.textContent).toBe('Now playing');
+    dom.window.close();
+  });
+
+  it('keeps the examples and channels above the conversation as they were', async () => {
+    const airing = (detail: string) => [{ key: 'ch1', name: 'Charlie', detail }];
+    const { dom, doc, pushState } = remotePage({ ...STATE, ai: true, recent: airing('First show') },
+      () => ({ ok: true, done: { kind: 'tune', title: 'Charlie', detail: '' } }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const chip = doc.querySelector('.ask-example');
+    const row = doc.querySelector('#search-start .result-row');
+    // A state change that leaves the section's rows alone keeps its nodes;
+    // what airs on a channel changes in place.
+    pushState({ ...STATE, ai: true, recent: airing('Next show'), playing: { kind: 'live', title: 'Delta', detail: '', paused: true } });
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(doc.querySelector('.ask-example')).toBe(chip);
+    expect(doc.querySelector('#search-start .result-row')).toBe(row);
+    expect(row!.querySelector('.result-detail')!.textContent).toBe('Next show');
     dom.window.close();
   });
 
@@ -2116,7 +2179,8 @@ describe('phone remote tabs', () => {
     const input = doc.querySelector<HTMLInputElement>('#search-input')!;
     const form = doc.querySelector<HTMLFormElement>('#search-form')!;
     const results = doc.querySelector('#search-results')!;
-    expect(results.textContent).toContain('Charlie');
+    const start = doc.querySelector('#search-start')!;
+    expect(start.textContent).toContain('Charlie');
     const send = async (text: string) => {
       input.value = text;
       input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
@@ -2131,7 +2195,8 @@ describe('phone remote tabs', () => {
     expect(turns[0].textContent).toContain('Done on TV');
     expect(turns[1].querySelector('.search-note.err')!.textContent).toBe('AI search failed. Showing all results.');
     expect(turns[1].textContent).toContain('Delta');
-    // Once there is a conversation, the recent channels give way to it.
+    // The recent channels stay above the conversation, a scroll up.
+    expect(start.textContent).toContain('Charlie');
     expect(results.textContent).toBe('');
     // Typing again searches below the conversation, which stays.
     input.value = 'del';
@@ -2140,6 +2205,7 @@ describe('phone remote tabs', () => {
     await tick();
     expect(results.textContent).toContain('Delta');
     expect(doc.querySelectorAll('#ai-thread .ai-turn')).toHaveLength(2);
+    expect(start.textContent).toContain('Charlie');
     dom.window.close();
   });
 });

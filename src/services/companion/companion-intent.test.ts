@@ -34,6 +34,10 @@ vi.mock('../epg-service', () => ({
     getProgrammes: (id: string) => state.guide[id] ?? null,
     getNowPlaying: (id: string) => (state.guide[id] ?? [])
       .find(p => p.start.getTime() <= Date.now() && p.stop.getTime() > Date.now()) ?? null,
+    // Sorted, as the guide's time index is, whatever the feed's order.
+    getProgrammesStartingInRange: (id: string, from: number, to: number) => (state.guide[id] ?? [])
+      .filter(p => p.start.getTime() >= from && p.start.getTime() < to)
+      .sort((a, b) => a.start.getTime() - b.start.getTime()),
     getProgrammeAtStart: (id: string, start: number) => (state.guide[id] ?? [])
       .find(p => p.start.getTime() === start) ?? null,
     getSourceUrl: () => null,
@@ -85,6 +89,7 @@ vi.mock('../../utils/frame-slices', () => ({
 }));
 
 import { CompanionAsk, cleanReason, type CompanionAskHost } from './companion-intent';
+import type { PlayingSummary } from './companion-state';
 import { CompanionSearch } from './companion-search';
 import { LlmError } from '../llm/client';
 
@@ -268,6 +273,67 @@ describe('CompanionAsk', () => {
     const result = await ask.ask('play a comedy', 'en', signal());
     expect(host.openTitle).toHaveBeenCalledWith('movie', 'm1');
     expect(result.done).toEqual({ kind: 'title', title: 'Alpha Movie', detail: '' });
+  });
+
+  it('tells what plays now and next from the TV\'s own lists, the AI writing none of it', async () => {
+    // The feed lists later programs first; next is still the two soonest.
+    state.guide.ch1.push(
+      programme('Late Show', NOW + 10 * HOUR, NOW + 11 * HOUR),
+      programme('Night Talk', NOW + 8 * HOUR, NOW + 9 * HOUR),
+    );
+    state.guide.ch1.unshift(programme('Overnight', NOW + 20 * HOUR, NOW + 21 * HOUR));
+    run.mockResolvedValue(reply({ action: 'info' }));
+    let playing: PlayingSummary | null = {
+      kind: 'live', title: 'Sports One', detail: '', channel: state.channels[0], catchupStart: null, paused: false,
+    };
+    const { host, ask } = makeHost({ playing: () => playing });
+    const live = await ask.ask('what is on now?', 'en', signal());
+    expect(live.done).toEqual({ kind: 'info', title: 'Sports One', detail: 'Alpha vs Bravo', start: NOW - HOUR, stop: NOW + HOUR, playing: 'live' });
+    expect(live.results!.programs.map(row => row.title)).toEqual(['Alpha vs Charlie', 'Night Talk']);
+    expect(host.playChannel).not.toHaveBeenCalled();
+    // Nothing went to the AI about what plays.
+    expect(run.mock.calls[0][0].user).not.toContain('Sports One');
+
+    // Catch-up: the program at its start, and nothing next to remind of.
+    playing = { kind: 'catchup', title: 'Sports One', detail: '', channel: state.channels[0], catchupStart: NOW + 6 * HOUR, paused: false };
+    expect(await ask.ask('what is this?', 'en', signal())).toEqual({ ok: true, done: {
+      kind: 'info', title: 'Sports One', detail: 'Alpha vs Charlie', start: NOW + 6 * HOUR, stop: NOW + 8 * HOUR, playing: 'catchup',
+    }, results: { channels: [], programs: [], titles: [] } });
+
+    playing = { kind: 'vod', title: 'Movie One', detail: '', channel: null, catchupStart: null, paused: false };
+    expect((await ask.ask('what am I watching?', 'en', signal())).done).toEqual({ kind: 'info', title: 'Movie One', detail: '', playing: 'movie' });
+
+    playing = null;
+    expect(await ask.ask('what is on?', 'en', signal())).toEqual({ ok: true, done: { kind: 'info', title: '', detail: '', playing: 'none' } });
+  });
+
+  it('searches a request that names what to look for, though the AI read it as what plays', async () => {
+    run.mockResolvedValue(reply({ action: 'info', keywords: ['Alpha'], types: ['program'] }));
+    const { ask } = makeHost();
+    const result = await ask.ask('what Alpha matches are on?', 'en', signal());
+    expect(result.done).toBeUndefined();
+    expect(result.results!.programs.map(row => row.title)).toContain('Alpha vs Charlie');
+
+    // "Now" alone still asks what the TV plays; an hour asks for a time.
+    run.mockResolvedValue(reply({ action: 'info', time: 'now' }));
+    expect((await ask.ask('what is on now?', 'en', signal())).done?.kind).toBe('info');
+    run.mockResolvedValue(reply({ action: 'info', time: 'today', from_hour: 18, to_hour: 20 }));
+    expect((await ask.ask('what is on at six?', 'en', signal())).done).toBeUndefined();
+  });
+
+  it('names nothing guarded when asked what plays, only its kind', async () => {
+    state.guarded = ['ch1', 'e1'];
+    run.mockResolvedValue(reply({ action: 'info' }));
+    let playing: PlayingSummary = {
+      kind: 'live', title: 'Sports One', detail: '', channel: state.channels[0], catchupStart: null, paused: false,
+    };
+    const { ask } = makeHost({ playing: () => playing });
+    expect(await ask.ask('what is on now?', 'en', signal())).toEqual({ ok: true, done: { kind: 'info', title: '', detail: '', playing: 'live' } });
+    playing = {
+      kind: 'vod', title: 'Series Nine', detail: 'Pilot', channel: null, catchupStart: null, paused: false,
+      vod: { kind: 'episode', itemId: 'e1' } as never,
+    };
+    expect(await ask.ask('what is on now?', 'en', signal())).toEqual({ ok: true, done: { kind: 'info', title: '', detail: '', playing: 'episode' } });
   });
 
   it('leaves a guarded channel unnamed when it pauses what plays', async () => {

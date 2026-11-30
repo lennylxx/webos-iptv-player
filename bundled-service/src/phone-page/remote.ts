@@ -87,6 +87,7 @@ const volumeLevel = byId('volume-level');
 const searchForm = byId<HTMLFormElement>('search-form');
 const searchInput = byId<HTMLInputElement>('search-input');
 const searchNote = byId('search-note');
+const searchStart = byId('search-start');
 const aiThread = byId('ai-thread');
 const searchResults = byId('search-results');
 const aiSetupHint = byId<HTMLButtonElement>('ai-setup-hint');
@@ -792,11 +793,19 @@ function renderRemote(): void {
 
 // ---- Search ----
 
+function clockLabel(ms: number): string {
+  return new Date(ms).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+}
+
 function timeLabel(ms: number): string {
   const date = new Date(ms);
-  const time = date.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
-  if (date.toDateString() === new Date().toDateString()) return time;
-  return `${date.toLocaleDateString(locale(), { weekday: 'short' })} ${time}`;
+  if (date.toDateString() === new Date().toDateString()) return clockLabel(ms);
+  return `${date.toLocaleDateString(locale(), { weekday: 'short' })} ${clockLabel(ms)}`;
+}
+
+// The day, where it isn't today, said once at the start.
+function rangeLabel(start: number, stop: number): string {
+  return `${timeLabel(start)} – ${new Date(start).toDateString() === new Date(stop).toDateString() ? clockLabel(stop) : timeLabel(stop)}`;
 }
 
 function resultRow(
@@ -930,10 +939,19 @@ function turnNote(key: MessageKey, isError = false): HTMLElement {
   return el('p', `search-note${isError ? ' err' : ''}`, tr(key));
 }
 
+function doneHeading(done: NonNullable<CompanionReply['done']>): MessageKey {
+  return done.kind === 'reminder' ? 'reminderSet' : done.kind === 'info' ? 'nowPlaying' : 'aiDone';
+}
+
+// What an info reply says of what plays where it names nothing, as the TV told it.
+const PLAYING_LABEL: Record<NonNullable<NonNullable<CompanionReply['done']>['playing']>, MessageKey> = {
+  none: 'nothingPlaying', live: 'kindLive', catchup: 'kindCatchup', movie: 'movieLabel', episode: 'seriesLabel',
+};
+
 function doneCard(turn: Turn, done: NonNullable<CompanionReply['done']>): HTMLElement {
   const card = el('div', `ai-reply${turn.undone ? ' undone' : ''}`);
   const head = el('div', 'ai-reply-head');
-  head.appendChild(el('span', 'ai-reply-title', `✦ ${tr(done.kind === 'reminder' ? 'reminderSet' : 'aiDone')}`));
+  head.appendChild(el('span', 'ai-reply-title', `✦ ${tr(doneHeading(done))}`));
   const undoCommand = done.undo;
   if (undoCommand && !turn.undone) {
     const undo = el('button', 'result-action', tr('undo'));
@@ -957,7 +975,17 @@ function doneCard(turn: Turn, done: NonNullable<CompanionReply['done']>): HTMLEl
       : done.kind === 'subtitles-off' ? [tr('subtitles'), tr('subtitlesOff')]
         : [done.title, done.detail];
   let detail = parts.filter(Boolean).join(' · ');
-  if (done.start) detail = `${timeLabel(done.start)} · ${detail}`;
+  if (done.kind === 'info') {
+    const times: string[] = [];
+    if (done.start && done.stop) {
+      times.push(rangeLabel(done.start, done.stop));
+      const left = Math.ceil((done.stop - Date.now()) / 60000);
+      if (done.playing === 'live' && done.start <= Date.now() && left > 0) times.push(tr('timeLeft', { minutes: left }));
+    }
+    // Nothing named: nothing plays, or a guarded channel or title does.
+    if (!detail) detail = tr(PLAYING_LABEL[done.playing || 'none']);
+    detail = times.concat(detail).join(' · ');
+  } else if (done.start) detail = `${timeLabel(done.start)} · ${detail}`;
   if (detail) card.appendChild(el('div', 'ai-reply-detail', detail));
   return card;
 }
@@ -986,7 +1014,7 @@ function renderTurn(turn: Turn): void {
 
 function turnSummary(turn: Turn): string {
   if (turn.phase === 'failed') return tr(turn.unreached ? 'tvNoReply' : turn.limit ? 'aiLimit' : 'aiFailed');
-  if (turn.done) return tr(turn.done.kind === 'reminder' ? 'reminderSet' : 'aiDone');
+  if (turn.done) return tr(doneHeading(turn.done));
   const results = turn.results;
   if (!results || !hasResults(results)) return tr('noResults');
   const sections: MessageKey[] = [];
@@ -1022,6 +1050,7 @@ function renderSearch(): void {
   const configured = !tvState || ai || query ? null : aiConfigured();
   aiSetupHint.hidden = configured !== false;
   aiTurnOnHint.hidden = configured !== true;
+  renderStart(query);
   renderThread();
   clear(searchResults);
   if (searchState.phase === 'loading') setNote('searching');
@@ -1032,17 +1061,38 @@ function renderSearch(): void {
   else setNote('');
   if (query && searchState.phase === 'shown' && searchState.results) {
     appendResults(searchResults, searchState.results, null);
+  }
+}
+
+let startKey = '';
+
+// The tab opens on example requests and the TV's recent and favorite
+// channels; the conversation adds on below them, so they stay a scroll up.
+// Words typed before any request take the place for their results.
+function renderStart(query: string): void {
+  searchStart.hidden = !tvState || (!!query && !turns.length);
+  // Rebuilt only when its rows change: above the conversation, a rebuild
+  // would shift the page and drop a tap or a screen reader's place. What
+  // airs on a channel changes in place.
+  const rows = tvState ? (tvState.recent || []).concat(tvState.favorites || []) : [];
+  const key = tvState ? JSON.stringify([locale(), tvState.ai, tvState.catalog, (tvState.recent || []).length,
+    rows.map(row => [row.key, row.name, !!row.detail])]) : '';
+  if (key === startKey) {
+    searchStart.querySelectorAll('.result-row').forEach((node, index) => {
+      const detail = node.querySelector('.result-detail');
+      if (detail && rows[index]) detail.textContent = rows[index].detail;
+    });
     return;
   }
-  // Before a conversation, the tab lists the TV's recent and favorite channels.
-  if (!query && tvState && !turns.length) {
-    if (tvState.ai) searchResults.appendChild(askExamples(tvState.catalog));
-    if ((tvState.recent || []).length) {
-      searchResults.appendChild(resultSection(tr('recentChannels'), channelRows(tvState.recent)));
-    }
-    if ((tvState.favorites || []).length) {
-      searchResults.appendChild(resultSection(tr('favoriteChannels'), channelRows(tvState.favorites)));
-    }
+  startKey = key;
+  clear(searchStart);
+  if (!tvState) return;
+  if (tvState.ai) searchStart.appendChild(askExamples(tvState.catalog));
+  if ((tvState.recent || []).length) {
+    searchStart.appendChild(resultSection(tr('recentChannels'), channelRows(tvState.recent)));
+  }
+  if ((tvState.favorites || []).length) {
+    searchStart.appendChild(resultSection(tr('favoriteChannels'), channelRows(tvState.favorites)));
   }
 }
 

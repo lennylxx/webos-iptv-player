@@ -98,11 +98,16 @@ export interface CompanionResults {
 
 // What an AI request did on the TV.
 export interface CompanionDone {
-  kind: 'audio' | 'subtitles' | 'subtitles-off' | 'playback' | 'tune' | 'title' | 'reminder';
+  // info: what plays now, told by the TV from its own lists.
+  kind: 'audio' | 'subtitles' | 'subtitles-off' | 'playback' | 'tune' | 'title' | 'reminder' | 'info';
   title: string;
   detail: string;
-  // A reminder's program start.
+  // A reminder's program start, or the airing program's for info.
   start?: number;
+  // The airing program's end, for info.
+  stop?: number;
+  // For info, what kind of thing plays, said even where its name is not.
+  playing?: 'live' | 'catchup' | 'movie' | 'episode' | 'none';
   undo?: CompanionCommand;
 }
 
