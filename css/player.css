@@ -238,6 +238,29 @@
   font-size: 22px;
 }
 
+/* The program's progress hangs under its times, out of the row's flow so
+   the remaining-time label keeps the times' midline. */
+.osd-programme-span {
+  position: relative;
+}
+
+.osd-programme-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-tertiary);
+  overflow: hidden;
+}
+
+.osd-programme-progress-bar {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-dim));
+}
+
 .osd-translate {
   flex: none;
   margin-left: auto;
@@ -461,10 +484,15 @@
   min-width: 72px;
 }
 
+/* Holds the play/pause button's place while the live row has no window. */
+.osd-dvr-btn-slot {
+  visibility: hidden;
+  cursor: default;
+}
+
 .osd-dvr-live {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   padding: 0;
   border: none;
   background: none;
@@ -473,10 +501,13 @@
   cursor: pointer;
 }
 
+/* A margin, not flex gap: webOS 4's gap fallback spaces child elements only,
+   and the dot is a pseudo-element beside a text node. */
 .osd-dvr-live::before {
   content: '';
   width: 12px;
   height: 12px;
+  margin-right: 8px;
   border-radius: 50%;
   background: currentColor;
 }
