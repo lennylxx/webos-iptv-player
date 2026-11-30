@@ -3223,7 +3223,7 @@ describe('Settings uploads section', () => {
     setupMock.getInfo.mockResolvedValueOnce({
       ip: '192.168.1.2',
       port: 8890,
-      setupUrl: 'http://192.168.1.2:8890/setup?token=abc123',
+      setupUrl: 'http://192.168.1.2:8890/?token=abc123',
       manualUrl: 'http://192.168.1.2:8890',
       pairingCode: '1234',
     });
@@ -3252,7 +3252,7 @@ describe('Settings uploads section', () => {
     setupMock.getInfo.mockResolvedValueOnce({
       ip: '192.168.1.2',
       port: 8890,
-      setupUrl: 'http://192.168.1.2:8890/setup?token=abc123',
+      setupUrl: 'http://192.168.1.2:8890/?token=abc123',
       manualUrl: 'http://192.168.1.2:8890',
       pairingCode: '1234',
     });
@@ -3460,7 +3460,7 @@ describe('Settings Xtream section', () => {
     const heads = Array.from(container.querySelectorAll('.settings-section-title'))
       .map((h) => h.textContent);
     expect(heads[0]).toBe('Language');
-    expect(heads[1]).toBe('Set up with your phone or computer');
+    expect(heads[1]).toBe('Remote and setup from your phone or computer');
     expect(container.querySelector('#app-language')?.closest('.settings-general-row'))
       .toBe(container.querySelector('#setup-info')?.closest('.settings-general-row'));
     expect(heads.indexOf('Language')).toBeLessThan(heads.indexOf('Xtream Accounts'));

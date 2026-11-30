@@ -131,7 +131,15 @@ var state = {
 
 startServer(0, dataDir).then(function (bound) {
   server = bound.server;
-  return request(bound.port, 'GET', '/info').then(function (response) {
+  // The phone page as built: one file, its styles and script inlined.
+  return request(bound.port, 'GET', '/').then(function (pageResponse) {
+    var page = pageResponse.body;
+    if (pageResponse.status !== 200 || page.indexOf('<style>') < 0 ||
+        page.indexOf('<script src=') >= 0 || page.indexOf('id="app-tabs"') < 0) {
+      throw new Error('GET / did not serve the built phone page: HTTP ' + pageResponse.status);
+    }
+    return request(bound.port, 'GET', '/info');
+  }).then(function (response) {
     var info = expectStatus(response, 200, '/info');
     return request(
       bound.port,

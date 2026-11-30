@@ -15,8 +15,8 @@ on newer TVs and supplies focused fallbacks for Node 0.12.
 ```
 ┌──────────────────┐  Luna  ┌─────────────────────────────┐  HTTP  ┌──────────────────┐
 │ App (browser)    │◀──────▶│  Bundled service            │◀──────▶│  Phone / laptop  │
-│  src/app.ts      │        │  com.lennylxx.iptv.service  │  LAN   │  setup page      │
-│  LAN clients     │        │  lan/ + setup/ + upload/    │        │  (/setup)        │
+│  src/app.ts      │        │  com.lennylxx.iptv.service  │  LAN   │  phone page      │
+│  LAN clients     │        │  lan/ + setup/ + upload/    │        │  (/)             │
 └──────────────────┘        └─────────────────────────────┘        └──────────────────┘
             ▲                             │
             └─────── serviceEvents ───────┘    push notification on every change
@@ -52,11 +52,11 @@ HTTP (called by phones, and by the app for reconcile):
 | Route | Method | Purpose |
 |---|---|---|
 | `/info` | GET | Loopback-only metadata, including setup URLs and the pairing code. |
-| `/` or `/setup` | GET | Public setup page; asks for the TV pairing code. |
-| `/setup?token=…` | GET | QR entry that opens the same page already authorized. |
+| `/` | GET | Public phone page (Remote, Search, and Setup tabs); asks for the TV pairing code. |
+| `/?token=…` | GET | QR entry that opens the same page already authorized. |
 | `/pair` | POST | Rate-limited exchange of the four-digit code for the setup token. |
 | `/setup-state` | PUT | Loopback-only sanitized source state, including enabled flags, published by the TV. |
-| `/setup-state?token=…` | GET | Sanitized source, online-subtitle, and AI state for the setup page. |
+| `/setup-state?token=…` | GET | Sanitized source, online-subtitle, and AI state for the phone page's Setup tab. |
 | `/setup-actions?token=…` | POST | Validate and queue a source, online-subtitle, or AI change. |
 | `/setup-actions` | GET | Loopback-only list consumed by the TV app. |
 | `/setup-actions/:id` | DELETE | Loopback-only acknowledgement from the TV app. |
@@ -364,8 +364,14 @@ videooutput route, success or failure, carries `backend: "videooutput"`.
 
 ## Phone remote
 
-The service relays a phone remote between a phone and the TV app: the phone's
-commands to the app, and the app's state back to the phone.
+The phone page (`bundled-service/src/phone-page/`, which
+`scripts/build-phone-page.mjs` builds into one HTML file for the service)
+has three tabs: **Remote**, **Search**, and **Setup**. It opens
+on the tab used last (a cookie), and on Setup the first time, since the TV's
+QR code sits in its setup settings. A sideways swipe moves to the next
+or previous tab, unless it starts within 24px of the screen's side,
+where Safari's back and forward swipes begin, on a key that presses on
+touch-down, on a form field, or in a sideways scroller.
 
 ```
 phone ──POST /companion/command──▶ service ──serviceEvents: companion-request──▶ app
@@ -391,19 +397,23 @@ phone ◀──────── reply ──────────── ser
   subtitle tracks, recent and favorite channels, and whether Movies, Series,
   and AI requests are available. While a phone is in use, the app also
   refreshes it every minute so the program titles stay current, and sends
-  only a snapshot that changed. A phone says hello every few minutes to
-  stay in use.
+  only a snapshot that changed. An open page says hello every few minutes
+  to stay in use. Where AI requests are not available, the empty Search
+  tab says what they need, above its channels: with no AI server in the
+  setup state, a link that opens the Setup tab's AI group; with one, a
+  note to turn on "Use AI features" on the TV.
 - **Volume.** The service changes the volume and mute itself through
   `com.webos.audio` on its anonymous palmbus handle, without waking the app.
   If the TV refuses that handle, the press goes to the app, which calls the
   same methods as itself.
 - **Privacy.** Nothing a phone sees includes a stream URL, a login, or a
   channel, program, or title that parental controls guard; a guarded channel
-  that plays shows no name.
+  that plays shows no name. Text from the TV reaches the page only through
+  `textContent`.
 - **Lifecycle.** The remote works while the app is in the foreground; a
   stop also ends every open phone connection. When
   the app returns from the background, the service binds its previous port
-  again with the same setup token, so an open phone reconnects by
+  again with the same setup token, so an open phone page reconnects by
   itself and says hello again. A new service process starts with a new
   token, and the phone must scan the TV's QR code again.
 
@@ -428,7 +438,7 @@ Source-enable actions also use this queue for URL, Xtream, and uploaded
 playlists; missing `enabled` fields remain backward-compatible and mean enabled.
 
 The TV also publishes state after service startup and local Settings changes.
-The setup page refreshes the snapshot periodically. Xtream snapshots contain
+The phone page's Setup tab refreshes the snapshot periodically. Xtream snapshots contain
 the account id, display name, server URL, and username, but never the password.
 Online-subtitle snapshots contain only the preferred language and configured
 flags for each provider, plus the OpenSubtitles username. AI snapshots contain

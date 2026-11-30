@@ -1,0 +1,1565 @@
+// @vitest-environment node
+
+import { JSDOM, VirtualConsole, type DOMWindow } from 'jsdom';
+import { describe, expect, it, vi } from 'vitest';
+import { buildPhonePage, loadMessages } from '../../../scripts/build-phone-page.mjs';
+
+const PAGE_HTML = buildPhonePage();
+
+// Reselecting the Setup tab rereads the TV's setup state, as the page's
+// periodic refresh does.
+async function refreshSetupTab(dom: JSDOM): Promise<void> {
+  dom.window.document.querySelector<HTMLElement>('[data-tab="setup"]')!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+}
+
+function response(data: unknown, status = 200): {
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+} {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => data,
+  };
+}
+
+describe('phone page setup', () => {
+  it('switches language from the globe menu and saves it in a cookie', () => {
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host:1234/',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+      },
+    });
+
+    const trigger = dom.window.document.querySelector<HTMLButtonElement>('#language-trigger')!;
+    trigger.click();
+    const option = dom.window.document.querySelector<HTMLButtonElement>(
+      '[data-locale="zh-CN"]',
+    )!;
+    option.click();
+
+    expect(dom.window.document.documentElement.lang).toBe('zh-CN');
+    expect(dom.window.document.querySelector('.pair-title')!.textContent).toBe('连接电视');
+    expect(dom.window.document.querySelector('#language-current')!.textContent).toBe('ZH');
+    expect(dom.window.document.querySelector('[data-message="programGuideSources"]')!.textContent)
+      .toBe('手动 XMLTV 源');
+    expect(dom.window.document.cookie).toContain('iptv_setup_locale=zh-CN');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    dom.window.close();
+  });
+
+  it('relabels the sources list at once when the language changes', async () => {
+    let stateReads = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/setup-state?token=abc123') === 0) {
+        stateReads += 1;
+        // The TV is busy after the first read; the page relabels without it.
+        if (stateReads > 1) return new Promise(() => {});
+        return Promise.resolve(response({
+          playlists: [], xtreamAccounts: [], uploadedPlaylists: [], manualEpgSources: [],
+        }));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const doc = dom.window.document;
+    const messages = loadMessages() as Record<string, Record<string, string>>;
+    expect(doc.querySelector('.configured-empty')!.textContent).toBe(messages.en.noConfiguredSources);
+
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+    doc.querySelector<HTMLButtonElement>('[data-locale="zh-CN"]')!.click();
+    expect(doc.querySelector('.configured-empty')!.textContent).toBe(messages['zh-CN'].noConfiguredSources);
+    dom.window.close();
+  });
+
+  it('keeps what was just saved when the language changes before the TV answers again', async () => {
+    let stateReads = 0;
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([{ id: 'u1', name: 'One', count: 2, createdAt: 1, url: 'http://host/uploads/u1.m3u' }]));
+      if (url.indexOf('/setup-state?token=abc123') === 0) {
+        stateReads += 1;
+        // After the save the TV is busy and doesn't answer.
+        if (stateReads > 1) return Promise.resolve(response({ error: 'busy' }, 503));
+        return Promise.resolve(response({
+          playlists: [], xtreamAccounts: [], uploadedPlaylists: [], manualEpgSources: [], onlineSubtitles: {},
+          ai: { baseUrl: 'http://old.test/v1', model: 'm', apiKeyConfigured: false, extraHeadersConfigured: false },
+        }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') return Promise.resolve(response({ id: 7 }, 201));
+      if (url === '/setup-actions/7?token=abc123') return Promise.resolve(response({ id: 7, pending: false }));
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        window.HTMLFormElement.prototype.reportValidity = () => true;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const doc = dom.window.document;
+    const form = doc.querySelector<HTMLFormElement>('.config-fields[data-action="ai"]')!;
+    const baseUrl = form.querySelector<HTMLInputElement>('[name="baseUrl"]')!;
+    baseUrl.value = 'http://new.test/v1';
+    baseUrl.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 5; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
+
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+    doc.querySelector<HTMLButtonElement>('[data-locale="zh-CN"]')!.click();
+    expect(baseUrl.value).toBe('http://new.test/v1');
+    // The uploaded playlist relabels too.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const zh = (loadMessages() as Record<string, Record<string, Record<string, string>>>)['zh-CN'];
+    expect(doc.querySelector('#list .size')!.textContent).toContain(zh.channelCount.other.replace('{count}', '2'));
+    dom.window.close();
+  });
+
+  it('relabels uploads on a language change before the TV has sent its setup', async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/uploads') return Promise.resolve(response([{ id: 'u1', name: 'One', count: 2, createdAt: 1, url: 'http://host/uploads/u1.m3u' }]));
+      // The TV app isn't answering.
+      if (url.indexOf('/setup-state') === 0) return Promise.resolve(response({ error: 'busy' }, 503));
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const doc = dom.window.document;
+    // Leave Setup, so the language change does not refetch the TV's state.
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+    doc.querySelector<HTMLButtonElement>('[data-locale="zh-CN"]')!.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const zh = (loadMessages() as Record<string, Record<string, Record<string, string>>>)['zh-CN'];
+    expect(doc.querySelector('#list .size')!.textContent).toContain(zh.channelCount.other.replace('{count}', '2'));
+    dom.window.close();
+  });
+
+  it('relabels save and upload results when the language changes', async () => {
+    const fetchMock = vi.fn((url: string, options?: { method?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/setup-state?token=abc123') === 0) {
+        return Promise.resolve(response({ playlists: [], xtreamAccounts: [], uploadedPlaylists: [], manualEpgSources: [], onlineSubtitles: {} }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') return Promise.resolve(response({ id: 3 }, 201));
+      if (url === '/setup-actions/3?token=abc123') return Promise.resolve(response({ id: 3, pending: false }));
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        // An upload the service takes at once.
+        window.XMLHttpRequest = class {
+          upload = {};
+          status = 200;
+          responseText = JSON.stringify({ id: 'a', name: 'a.m3u', count: 1 });
+          onload: (() => void) | null = null;
+          open() {}
+          setRequestHeader() {}
+          send() { setTimeout(() => this.onload && this.onload(), 0); }
+          abort() {}
+        } as unknown as typeof window.XMLHttpRequest;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const doc = dom.window.document;
+    const form = doc.querySelector<HTMLFormElement>('.config-fields[data-action="online-subtitles"]')!;
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    const drop = new dom.window.Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, 'dataTransfer', { value: { files: [new dom.window.File(['#EXTM3U'], 'a.m3u')] } });
+    doc.dispatchEvent(drop);
+    for (let i = 0; i < 6; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
+    const messages = loadMessages() as Record<string, Record<string, string>>;
+    const status = form.querySelector('.config-status')!;
+    const uploaded = doc.querySelector('#list .item .msg')!;
+    expect(status.textContent).toBe(messages.en.savedToTv);
+    expect(uploaded.textContent).toBe(messages.en.success);
+
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+    doc.querySelector<HTMLButtonElement>('[data-locale="zh-CN"]')!.click();
+    expect(status.textContent).toBe(messages['zh-CN'].savedToTv);
+    expect(uploaded.textContent).toBe(messages['zh-CN'].success);
+    dom.window.close();
+  });
+
+  it('relabels every tab after a language change once a playlist is uploaded', () => {
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host:1234/',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+      },
+    });
+    const doc = dom.window.document;
+    // An upload replaces the list's "No playlists yet" row.
+    doc.querySelector('#list .empty')!.remove();
+
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+    doc.querySelector<HTMLButtonElement>('[data-locale="zh-CN"]')!.click();
+
+    const zh = (loadMessages() as Record<string, Record<string, string>>)['zh-CN'];
+    expect(doc.querySelector('.search-submit')!.getAttribute('aria-label')).toBe(zh.tabSearch);
+    expect(doc.activeElement).toBe(doc.querySelector('#language-trigger'));
+    dom.window.close();
+  });
+
+  it('defines every English message in every locale', () => {
+    const messages = loadMessages() as Record<string, Record<string, string | Record<string, string>>>;
+    const englishKeys = Object.keys(messages.en).sort();
+    for (const [locale, text] of Object.entries(messages)) {
+      expect(Object.keys(text).sort(), locale).toEqual(englishKeys);
+      const rules = new Intl.PluralRules(locale);
+      const forms = text.channelCount as Record<string, string>;
+      // A lone `other` form is deliberate for languages whose nouns don't inflect after numbers.
+      if (Object.keys(forms).length === 1) {
+        expect(forms.other, locale).toContain('{count}');
+        continue;
+      }
+      for (let n = 0; n <= 200; n += 1) {
+        const category = rules.select(n);
+        expect(forms[category], `${locale}:${n}:${category}`).toContain('{count}');
+      }
+    }
+  });
+
+  it('connects automatically after the fourth pairing digit', async () => {
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/pair' && options?.method === 'POST') {
+        return Promise.resolve(response({ token: 'paired-token' }));
+      }
+      if (url === '/setup-state?token=paired-token') {
+        return Promise.resolve(response({
+          playlists: [],
+          xtreamAccounts: [],
+          manualEpgSources: [],
+        }));
+      }
+      if (url === '/uploads') return Promise.resolve(response([]));
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        window.HTMLFormElement.prototype.reportValidity = () => true;
+      },
+    });
+
+    const code = dom.window.document.querySelector<HTMLInputElement>('#pair-code')!;
+    code.value = '1234';
+    code.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    expect(Array.from(dom.window.document.querySelectorAll('.pair-slot'))
+      .map(slot => slot.textContent)).toEqual(['1', '2', '3', '4']);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const request = fetchMock.mock.calls.find(call => call[0] === '/pair');
+    expect(JSON.parse(String(request![1]?.body))).toEqual({ code: '1234' });
+    expect(dom.window.document.querySelector<HTMLElement>('#pair-card')!.hidden).toBe(true);
+    expect(dom.window.document.querySelector<HTMLElement>('#setup-card')!.hidden).toBe(false);
+    expect(dom.window.document.querySelector('[data-message="programGuideSources"]')!.textContent)
+      .toBe('Manual XMLTV sources');
+    expect(dom.window.document.querySelector('.epg-source-empty')?.textContent)
+      .toBe('No EPG sources added yet');
+    dom.window.close();
+  });
+
+  it('submits a playlist with the QR token and waits for TV acknowledgement', async () => {
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url === '/setup-state?token=abc123') {
+        return Promise.resolve(response({
+          playlists: [],
+          xtreamAccounts: [],
+          manualEpgSources: [],
+        }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') {
+        return Promise.resolve(response({ id: 7, type: 'playlist' }, 201));
+      }
+      if (url === '/setup-actions/7?token=abc123') {
+        return Promise.resolve(response({ id: 7, pending: false }));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const errors: Error[] = [];
+    const virtualConsole = new VirtualConsole();
+    virtualConsole.on('jsdomError', error => errors.push(error));
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      virtualConsole,
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        window.HTMLFormElement.prototype.reportValidity = () => true;
+      },
+    });
+
+    const form = dom.window.document.querySelector<HTMLFormElement>(
+      '.config-fields[data-action="playlist"]',
+    )!;
+    form.querySelector<HTMLInputElement>('[name="name"]')!.value = 'Alpha';
+    form.querySelector<HTMLInputElement>('[name="url"]')!.value = 'http://host/a.m3u';
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const post = fetchMock.mock.calls.find(call => call[0] === '/setup-actions?token=abc123');
+    expect(post).toBeDefined();
+    expect(JSON.parse(String(post![1]?.body))).toEqual({
+      type: 'playlist',
+      name: 'Alpha',
+      url: 'http://host/a.m3u',
+    });
+    expect(form.querySelector('.config-status')!.textContent).toBe('Saved on TV');
+    expect(form.querySelector<HTMLInputElement>('[name="url"]')!.value).toBe('');
+    expect(errors).toEqual([]);
+    dom.window.close();
+  });
+
+  it('renders synchronized sources and removes an Xtream account by id', async () => {
+    let removed = false;
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url === '/setup-state?token=abc123') {
+        return Promise.resolve(response({
+          playlists: [{ id: 'p1', name: 'Alpha', url: 'http://host/a.m3u' }],
+          xtreamAccounts: removed
+            ? []
+            : [{ id: 'x1', name: 'host', serverUrl: 'http://host', username: 'u1' }],
+          manualEpgSources: [{
+            url: 'http://host/epg.xml',
+            playlistIds: ['p1'],
+          }],
+        }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') {
+        return Promise.resolve(response({ id: 9, type: 'remove-source' }, 201));
+      }
+      if (url === '/setup-actions/9?token=abc123') {
+        removed = true;
+        return Promise.resolve(response({ id: 9, pending: false }));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(dom.window.document.querySelectorAll('.configured-item')).toHaveLength(2);
+    expect(dom.window.document.querySelectorAll('.epg-source-row')).toHaveLength(1);
+    expect(Array.from(dom.window.document.querySelectorAll('.epg-scope-option.selected'))
+      .map(option => option.textContent)).toEqual(['Alpha']);
+    expect(dom.window.document.querySelector('#configured-list')!.textContent)
+      .not.toContain('password');
+    const buttons = dom.window.document.querySelectorAll<HTMLButtonElement>('.configured-remove');
+    expect(buttons).toHaveLength(2);
+    buttons[1].click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const post = fetchMock.mock.calls.find(call =>
+      call[0] === '/setup-actions?token=abc123' && call[1]?.method === 'POST');
+    expect(JSON.parse(String(post![1]?.body))).toEqual({
+      type: 'remove-source',
+      sourceId: 'x1',
+    });
+    expect(dom.window.document.querySelector('#configured-list')!.textContent)
+      .not.toContain('host · u1');
+    dom.window.close();
+  });
+
+  it('submits ordered EPG sources with playlist scopes', async () => {
+    const posts: unknown[] = [];
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url === '/setup-state?token=abc123') {
+        return Promise.resolve(response({
+          playlists: [
+            { id: 'p1', name: 'Alpha', url: 'http://host/a.m3u' },
+            { id: 'p2', name: 'Bravo', url: 'http://host/b.m3u' },
+          ],
+          xtreamAccounts: [],
+          manualEpgSources: [
+            { url: 'http://host/a.xml', playlistIds: ['p1'] },
+            { url: 'http://host/b.xml', playlistIds: [] },
+          ],
+        }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') {
+        posts.push(JSON.parse(String(options.body)));
+        return Promise.resolve(response({ id: 30, type: 'manual-epg-sources' }, 201));
+      }
+      if (url === '/setup-actions/30?token=abc123') {
+        return Promise.resolve(response({ id: 30, pending: false }));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        window.HTMLFormElement.prototype.reportValidity = () => true;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const rows = dom.window.document.querySelectorAll<HTMLElement>('.epg-source-row');
+    rows[0].querySelector<HTMLButtonElement>('.epg-source-control.down')!.click();
+    const reordered = dom.window.document.querySelectorAll<HTMLElement>('.epg-source-row');
+    expect(reordered[0].querySelector<HTMLInputElement>('.epg-url-input')!.value)
+      .toBe('http://host/b.xml');
+    const alpha = Array.from(reordered[0].querySelectorAll<HTMLButtonElement>(
+      '.epg-scope-option',
+    )).find(option => option.textContent === 'Alpha')!;
+    alpha.click();
+
+    dom.window.document.querySelector<HTMLFormElement>('#epg-form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(posts).toEqual([{
+      type: 'manual-epg-sources',
+      sources: [
+        { url: 'http://host/b.xml', playlistIds: ['p1'] },
+        { url: 'http://host/a.xml', playlistIds: ['p1'] },
+      ],
+    }]);
+    dom.window.close();
+  });
+
+  it('rejects duplicate EPG URLs before submitting', async () => {
+    const posts: unknown[] = [];
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url === '/setup-state?token=abc123') {
+        return Promise.resolve(response({
+          playlists: [{ id: 'p1', name: 'Alpha', url: 'http://host/a.m3u' }],
+          xtreamAccounts: [],
+          manualEpgSources: [
+            { url: 'http://host/a.xml', playlistIds: ['p1'] },
+            { url: 'http://host/b.xml', playlistIds: [] },
+          ],
+        }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') {
+        posts.push(JSON.parse(String(options.body)));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        window.HTMLFormElement.prototype.reportValidity = () => true;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const inputs = dom.window.document.querySelectorAll<HTMLInputElement>('.epg-url-input');
+    inputs[1].value = inputs[0].value;
+    inputs[1].dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    dom.window.document.querySelector<HTMLFormElement>('#epg-form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(posts).toEqual([]);
+    expect(dom.window.document.querySelector('#epg-form .config-status')?.textContent)
+      .toBe('Each EPG source must use a unique URL.');
+    expect(dom.window.document.activeElement).toBe(inputs[1]);
+    dom.window.close();
+  });
+
+  it('does not overwrite unsaved EPG scope changes during state refresh', async () => {
+    let stateRequests = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url === '/setup-state?token=abc123') {
+        stateRequests += 1;
+        return Promise.resolve(response({
+          playlists: [{ id: 'p1', name: 'Alpha', url: 'http://host/a.m3u' }],
+          xtreamAccounts: [],
+          manualEpgSources: [{
+            url: 'http://host/epg.xml',
+            playlistIds: ['p1'],
+          }],
+        }));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const alpha = Array.from(dom.window.document.querySelectorAll<HTMLButtonElement>(
+      '.epg-scope-option',
+    )).find(option => option.textContent === 'Alpha')!;
+    alpha.click();
+    expect(Array.from(dom.window.document.querySelectorAll('.epg-scope-option.selected'))
+      .map(option => option.textContent)).toEqual(['All playlists']);
+    const input = dom.window.document.querySelector<HTMLInputElement>('.epg-url-input')!;
+    input.focus();
+
+    await refreshSetupTab(dom);
+
+    expect(stateRequests).toBeGreaterThanOrEqual(2);
+    expect(dom.window.document.querySelector('.epg-url-input')).toBe(input);
+    expect(dom.window.document.activeElement).toBe(input);
+    expect(Array.from(dom.window.document.querySelectorAll('.epg-scope-option.selected'))
+      .map(option => option.textContent)).toEqual(['All playlists']);
+    dom.window.close();
+  });
+
+  it('reconciles dirty EPG scopes when playlists change', async () => {
+    let stateRequests = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url === '/setup-state?token=abc123') {
+        stateRequests += 1;
+        return Promise.resolve(response({
+          playlists: stateRequests === 1
+            ? [
+              { id: 'p1', name: 'Alpha', url: 'http://host/a.m3u' },
+              { id: 'p2', name: 'Bravo', url: 'http://host/b.m3u' },
+            ]
+            : [
+              { id: 'p2', name: 'Bravo', url: 'http://host/b.m3u' },
+              { id: 'p3', name: 'Charlie', url: 'http://host/c.m3u' },
+            ],
+          xtreamAccounts: [],
+          manualEpgSources: [{
+            url: 'http://host/epg.xml',
+            playlistIds: ['p1'],
+          }],
+        }));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const input = dom.window.document.querySelector<HTMLInputElement>('.epg-url-input')!;
+    input.value = 'http://host/unsaved.xml';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    input.focus();
+
+    await refreshSetupTab(dom);
+
+    expect(dom.window.document.querySelector('.epg-url-input')).toBe(input);
+    expect(input.value).toBe('http://host/unsaved.xml');
+    expect(dom.window.document.activeElement).toBe(input);
+    expect(Array.from(dom.window.document.querySelectorAll('.epg-scope-option'))
+      .map(option => option.textContent)).toEqual([
+      'All playlists',
+      'Bravo',
+      'Charlie',
+    ]);
+    expect(Array.from(dom.window.document.querySelectorAll('.epg-scope-option.selected'))
+      .map(option => option.textContent)).toEqual(['All playlists']);
+    dom.window.close();
+  });
+
+  it('toggles URL, Xtream, and uploaded sources through setup actions', async () => {
+    let nextId = 20;
+    const posts: unknown[] = [];
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') {
+        return Promise.resolve(response([
+          { id: 'upload-1', name: 'Uploaded', count: 2, createdAt: 1 },
+        ]));
+      }
+      if (url === '/setup-state?token=abc123') {
+        return Promise.resolve(response({
+          playlists: [{ id: 'p1', name: 'Alpha', url: 'http://host/a.m3u' }],
+          xtreamAccounts: [{
+            id: 'x1',
+            name: 'host',
+            serverUrl: 'http://host',
+            username: 'u1',
+            enabled: false,
+          }],
+          uploadedPlaylists: [{
+            id: 'u1',
+            uploadId: 'upload-1',
+            enabled: false,
+          }],
+          manualEpgSources: [],
+        }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') {
+        posts.push(JSON.parse(String(options.body)));
+        return Promise.resolve(response({
+          id: nextId++,
+          type: 'set-source-enabled',
+        }, 201));
+      }
+      if (url.indexOf('/setup-actions/') === 0) {
+        return Promise.resolve(response({ pending: false }));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const switches = dom.window.document.querySelectorAll<HTMLButtonElement>('.source-switch');
+    expect(switches).toHaveLength(3);
+    expect(Array.from(switches).map(button => button.getAttribute('aria-pressed')))
+      .toEqual(['true', 'false', 'false']);
+    switches.forEach(button => button.click());
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(posts).toEqual([
+      { type: 'set-source-enabled', sourceId: 'p1', enabled: false },
+      { type: 'set-source-enabled', sourceId: 'x1', enabled: true },
+      { type: 'set-source-enabled', sourceId: 'u1', enabled: true },
+    ]);
+    dom.window.close();
+  });
+
+  it('masks saved subtitle credentials and clears one on a single delete', async () => {
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url === '/setup-state?token=abc123') {
+        return Promise.resolve(response({
+          playlists: [],
+          xtreamAccounts: [],
+          manualEpgSources: [],
+          onlineSubtitles: {
+            preferredLanguage: '',
+            subdlConfigured: true,
+            assrtConfigured: false,
+            opensubtitlesConfigured: true,
+            opensubtitlesApiKeyConfigured: true,
+            opensubtitlesPasswordConfigured: true,
+            opensubtitlesUsername: 'u1',
+          },
+        }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') {
+        return Promise.resolve(response({ id: 12, type: 'online-subtitles' }, 201));
+      }
+      if (url === '/setup-actions/12?token=abc123') {
+        return Promise.resolve(response({ id: 12, pending: false }));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        window.HTMLFormElement.prototype.reportValidity = () => true;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const form = dom.window.document.querySelector<HTMLFormElement>(
+      '.config-fields[data-action="online-subtitles"]',
+    )!;
+    const subdl = form.querySelector<HTMLInputElement>('[name="subdlApiKey"]')!;
+    expect(subdl.value).toBe('********');
+    expect(form.querySelector<HTMLInputElement>('[name="opensubtitlesUsername"]')!.value)
+      .toBe('u1');
+    subdl.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+      key: 'Backspace',
+      bubbles: true,
+      cancelable: true,
+    }));
+    expect(subdl.value).toBe('');
+    const password = form.querySelector<HTMLInputElement>(
+      '[name="opensubtitlesPassword"]',
+    )!;
+    password.value = 'p1';
+    password.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const post = fetchMock.mock.calls.find(call =>
+      call[0] === '/setup-actions?token=abc123' && call[1]?.method === 'POST');
+    expect(JSON.parse(String(post![1]?.body))).toEqual({
+      type: 'online-subtitles',
+      preferredLanguage: '',
+      subdlApiKey: '',
+      opensubtitles: { password: 'p1' },
+    });
+    expect(dom.window.document.querySelector('#subtitle-state')!.textContent)
+      .toBe('SubDL: Configured · Assrt: Built-in access · OpenSubtitles: Configured');
+    expect(password.value).toBe('********');
+    dom.window.close();
+  });
+
+  it('shows the TV\'s AI endpoint with masked secrets and sends only what changed', async () => {
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url === '/setup-state?token=abc123') {
+        return Promise.resolve(response({
+          playlists: [],
+          xtreamAccounts: [],
+          manualEpgSources: [],
+          onlineSubtitles: {},
+          ai: {
+            baseUrl: 'http://host:8080/v1',
+            model: 'm1',
+            apiKeyConfigured: true,
+            extraHeadersConfigured: false,
+          },
+        }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') {
+        return Promise.resolve(response({ id: 13, type: 'ai' }, 201));
+      }
+      if (url === '/setup-actions/13?token=abc123') {
+        return Promise.resolve(response({ id: 13, pending: false }));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        window.HTMLFormElement.prototype.reportValidity = () => true;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const form = dom.window.document.querySelector<HTMLFormElement>('.config-fields[data-action="ai"]')!;
+    const field = (name: string) => form.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+    expect(field('baseUrl').value).toBe('http://host:8080/v1');
+    expect(field('aiModel').value).toBe('m1');
+    expect(field('aiApiKey').value).toBe('********');
+    expect(field('aiExtraHeaders').value).toBe('');
+    expect(form.querySelector('[data-message="aiIntro"]')!.textContent)
+      .toBe('Optional features powered by an AI model you choose, such as AI search and translation. '
+        + 'After saving, turn on “Use AI features” in the TV’s settings, which also explain what each feature sends.');
+    expect(form.querySelector('[data-message="aiServerHint"]')!.textContent)
+      .toBe('Works with any OpenAI-compatible server, such as an online AI service or a local model on your home network.');
+    const typeUrl = (value: string) => {
+      field('baseUrl').value = value;
+      field('baseUrl').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    };
+    // Another server clears the masked key; coming back restores the mask.
+    typeUrl('192.168.1.5:8080/v1');
+    expect(field('aiApiKey').value).toBe('');
+    typeUrl('host:8080/v1');
+    expect(field('aiApiKey').value).toBe('********');
+    field('aiModel').value = 'm2';
+    field('aiModel').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    // A pasted full endpoint keeps only its base.
+    typeUrl('192.168.1.5:8080/v1/chat/completions/');
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const post = fetchMock.mock.calls.find(call =>
+      call[0] === '/setup-actions?token=abc123' && call[1]?.method === 'POST');
+    expect(JSON.parse(String(post![1]?.body))).toEqual({
+      type: 'ai',
+      baseUrl: 'http://192.168.1.5:8080/v1',
+      model: 'm2',
+    });
+    dom.window.close();
+  });
+
+  it('hides the TV\'s key when the phone clears Server URL, and shows no stale mask after saving', async () => {
+    let state = {
+      baseUrl: 'http://ai.test/v1',
+      model: 'm1',
+      apiKeyConfigured: true,
+      extraHeadersConfigured: false,
+    };
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url === '/setup-state?token=abc123') {
+        return Promise.resolve(response({
+          playlists: [], xtreamAccounts: [], manualEpgSources: [], onlineSubtitles: {}, ai: state,
+        }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') {
+        const body = JSON.parse(String(options.body)) as { baseUrl: string };
+        state = { ...state, baseUrl: body.baseUrl, apiKeyConfigured: false };
+        return Promise.resolve(response({ id: 15, type: 'ai' }, 201));
+      }
+      if (url === '/setup-actions/15?token=abc123') return Promise.resolve(response({ id: 15, pending: false }));
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        window.HTMLFormElement.prototype.reportValidity = () => true;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const form = dom.window.document.querySelector<HTMLFormElement>('.config-fields[data-action="ai"]')!;
+    const field = (name: string) => form.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+    const typeUrl = (value: string) => {
+      field('baseUrl').value = value;
+      field('baseUrl').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    };
+    // An empty address is no server, so the key doesn't stay with it.
+    typeUrl('');
+    expect(field('aiApiKey').value).toBe('');
+    typeUrl('ai.test/v1');
+    expect(field('aiApiKey').value).toBe('********');
+
+    typeUrl('http://other.lan:8080/v1');
+    expect(field('aiApiKey').value).toBe('');
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    typeUrl('http://other.lan:8080/v1/');
+    expect(field('aiApiKey').value).toBe('');
+    dom.window.close();
+  });
+
+  it('still sends a key the user deleted, and rechecks the mask when the TV state changes', async () => {
+    let state = { baseUrl: 'http://host:8080/v1', model: 'm1', apiKeyConfigured: true, extraHeadersConfigured: false };
+    const posts: unknown[] = [];
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url === '/setup-state?token=abc123') {
+        return Promise.resolve(response({ playlists: [], xtreamAccounts: [], manualEpgSources: [], onlineSubtitles: {}, ai: state }));
+      }
+      if (url === '/setup-actions?token=abc123' && options?.method === 'POST') {
+        posts.push(JSON.parse(String(options.body)));
+        return Promise.resolve(response({ id: 16, type: 'ai' }, 201));
+      }
+      if (url === '/setup-actions/16?token=abc123') return Promise.resolve(response({ id: 16, pending: false }));
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        window.HTMLFormElement.prototype.reportValidity = () => true;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const form = dom.window.document.querySelector<HTMLFormElement>('.config-fields[data-action="ai"]')!;
+    const field = (name: string) => form.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+
+    // A deliberate delete still clears the TV's key.
+    field('aiApiKey').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(posts[0]).toMatchObject({ apiKey: '' });
+
+    // While the phone types server B, the TV saves B with its own key. The
+    // next poll must show that key as configured, and a save must keep it.
+    posts.length = 0;
+    field('baseUrl').value = 'http://other.lan:8080/v1';
+    field('baseUrl').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    state = { ...state, baseUrl: 'http://other.lan:8080/v1', apiKeyConfigured: true };
+    await refreshSetupTab(dom);
+    expect(field('aiApiKey').value).toBe('********');
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(posts[0]).not.toHaveProperty('apiKey');
+    dom.window.close();
+  });
+});
+
+describe('phone remote tabs', () => {
+  type Sent = { type: string; [field: string]: unknown };
+
+  function remotePage(
+    state: Record<string, unknown>,
+    replies: (command: Sent) => unknown = () => ({ ok: true }),
+    prepare: (window: DOMWindow) => void = () => {},
+    setup: Record<string, unknown> = {},
+  ) {
+    const sent: Sent[] = [];
+    const intervals: Array<{ run: () => void; ms: number }> = [];
+    let served = false;
+    const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/setup-state?token=abc123') === 0) {
+        return Promise.resolve(response({ playlists: [], xtreamAccounts: [], manualEpgSources: [], ...setup }));
+      }
+      if (url.indexOf('/companion/state') === 0) {
+        // The first read answers; the long-poll that follows stays open.
+        if (served) return new Promise(() => {});
+        served = true;
+        return Promise.resolve(response({ version: 1, state }));
+      }
+      if (url === '/companion/command?token=abc123' && options?.method === 'POST') {
+        const command = JSON.parse(String(options.body)) as Sent;
+        sent.push(command);
+        return Promise.resolve(response(replies(command)));
+      }
+      return Promise.resolve(response({ error: 'unexpected request' }, 500));
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+        const setInterval = window.setInterval.bind(window);
+        window.setInterval = ((run: () => void, ms: number) => {
+          intervals.push({ run, ms });
+          return setInterval(run, ms);
+        }) as typeof window.setInterval;
+        prepare(window);
+      },
+    });
+    return { dom, sent, intervals, fetchMock, doc: dom.window.document };
+  }
+
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  const STATE = {
+    section: 'live',
+    playing: { kind: 'live', title: '<img src=x onerror=alert(1)>Alpha', detail: 'Bravo', paused: false },
+    audio: [
+      { index: 0, label: 'Track 1', active: true, available: true },
+      { index: 1, label: 'Track 2', active: false, available: true },
+    ],
+    subtitles: [{ index: 0, label: 'Track 3', active: false, available: true }],
+    recent: [{ key: 'ch1', name: 'Charlie', detail: '' }],
+    favorites: [],
+    catalog: false,
+    ai: false,
+  };
+
+  it('opens on Setup the first time and remembers the remote tab', async () => {
+    const { dom, doc } = remotePage(STATE);
+    await tick();
+    expect(doc.querySelector<HTMLElement>('#app-tabs')!.hidden).toBe(false);
+    expect(doc.querySelector<HTMLElement>('#setup-card')!.hidden).toBe(false);
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    expect(doc.querySelector<HTMLElement>('#remote-card')!.hidden).toBe(false);
+    expect(doc.querySelector<HTMLElement>('#setup-card')!.hidden).toBe(true);
+    expect(doc.cookie).toContain('iptv_setup_tab=remote');
+    dom.window.close();
+  });
+
+  it('switches tabs with a sideways swipe, except from an edge, a key, or a scroll', async () => {
+    const { dom, doc } = remotePage(STATE);
+    await tick();
+    const shown = () => ['remote', 'search', 'setup'].filter(tab => !doc.querySelector<HTMLElement>(`#${tab}-card`)!.hidden);
+    const swipe = (target: Element, from: [number, number], to: [number, number]) => {
+      const fire = (type: string, x: number, y: number, touches: unknown[]) => {
+        const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'touches', { value: touches });
+        Object.defineProperty(event, 'changedTouches', { value: [{ clientX: x, clientY: y }] });
+        target.dispatchEvent(event);
+      };
+      fire('touchstart', from[0], from[1], [{ clientX: from[0], clientY: from[1] }]);
+      fire('touchmove', to[0], to[1], [{ clientX: to[0], clientY: to[1] }]);
+      fire('touchend', to[0], to[1], []);
+    };
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    const remoteCard = doc.querySelector('#remote-card')!;
+
+    swipe(remoteCard, [700, 400], [200, 410]);
+    expect(shown()).toEqual(['search']);
+    expect(doc.cookie).toContain('iptv_setup_tab=search');
+    swipe(doc.querySelector('#search-card')!, [700, 400], [200, 400]);
+    expect(shown()).toEqual(['setup']);
+    // Setup is the last tab; a further left swipe stays on it.
+    swipe(doc.querySelector('#setup-card')!, [700, 400], [200, 400]);
+    expect(shown()).toEqual(['setup']);
+    // A short drag springs back.
+    swipe(doc.querySelector('#setup-card')!, [200, 400], [300, 400]);
+    expect(shown()).toEqual(['setup']);
+    swipe(doc.querySelector('#setup-card')!, [200, 400], [700, 400]);
+    swipe(doc.querySelector('#search-card')!, [200, 400], [700, 400]);
+    expect(shown()).toEqual(['remote']);
+    expect(remoteCard.getAttribute('style') || '').toBe('');
+
+    // Safari's back swipe starts at the edge.
+    swipe(remoteCard, [10, 400], [600, 400]);
+    swipe(remoteCard, [1014, 400], [400, 400]);
+    expect(shown()).toEqual(['remote']);
+    // A key presses on touch-down; dragging off it is not a swipe.
+    swipe(doc.querySelector('[data-key="right"]')!, [700, 400], [200, 400]);
+    expect(shown()).toEqual(['remote']);
+    // Mostly vertical is a scroll.
+    swipe(remoteCard, [700, 400], [600, 700]);
+    expect(shown()).toEqual(['remote']);
+    dom.window.close();
+  });
+
+  it('leaves a swipe alone while zoomed, and closes what the old tab left open', async () => {
+    const { dom, doc, fetchMock } = remotePage(STATE);
+    await tick();
+    // One read of the TV's setup state at start, though Setup opens first.
+    expect(fetchMock.mock.calls.filter(([url]) => url.indexOf('/setup-state') === 0)).toHaveLength(1);
+    const swipe = (target: Element, from: number, to: number) => {
+      for (const [type, x] of [['touchstart', from], ['touchmove', to], ['touchend', to]] as const) {
+        const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+        const point = [{ clientX: x, clientY: 400 }];
+        Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : point });
+        Object.defineProperty(event, 'changedTouches', { value: point });
+        target.dispatchEvent(event);
+      }
+    };
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    const searchCard = doc.querySelector<HTMLElement>('#search-card')!;
+
+    Object.defineProperty(dom.window, 'visualViewport', { value: { scale: 2 }, configurable: true });
+    swipe(searchCard, 700, 200);
+    expect(searchCard.hidden).toBe(false);
+    Object.defineProperty(dom.window, 'visualViewport', { value: { scale: 1 }, configurable: true });
+
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+    expect(doc.querySelector<HTMLElement>('#language-menu')!.hidden).toBe(false);
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.focus();
+    expect(doc.activeElement).toBe(input);
+    swipe(doc.querySelector('#search-results')!, 700, 200);
+    expect(doc.querySelector<HTMLElement>('#setup-card')!.hidden).toBe(false);
+    expect(doc.activeElement).not.toBe(input);
+    expect(doc.querySelector<HTMLElement>('#language-menu')!.hidden).toBe(true);
+    dom.window.close();
+  });
+
+  it('drags the next tab in beside the current one, and a flick switches', async () => {
+    const { dom, doc } = remotePage(STATE);
+    await tick();
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    const remoteCard = doc.querySelector<HTMLElement>('#remote-card')!;
+    const searchCard = doc.querySelector<HTMLElement>('#search-card')!;
+    let now = 1000;
+    dom.window.Date.now = () => now;
+    const touch = (type: string, x: number) => {
+      const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      const point = [{ clientX: x, clientY: 400 }];
+      Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : point });
+      Object.defineProperty(event, 'changedTouches', { value: point });
+      remoteCard.dispatchEvent(event);
+      return event;
+    };
+
+    // Tab buttons laid out as on a phone; jsdom has no layout.
+    const tabBox = { remote: [3, 80], search: [85, 70], setup: [157, 66] } as const;
+    for (const [tab, [left, width]] of Object.entries(tabBox)) {
+      const button = doc.querySelector(`[data-tab="${tab}"]`)!;
+      Object.defineProperty(button, 'offsetLeft', { value: left });
+      Object.defineProperty(button, 'offsetWidth', { value: width });
+    }
+    const indicator = doc.querySelector<HTMLElement>('#app-tab-indicator')!;
+    const dock = doc.querySelector<HTMLElement>('#search-dock')!;
+    // A card is the screen's width here, so the next sits 1024 + 16px away.
+    const step = 1040;
+
+    touch('touchstart', 600);
+    now += 40;
+    expect(touch('touchmove', 520).defaultPrevented).toBe(true);
+    // Both tabs show while dragging, the search dock moving with its card.
+    expect(searchCard.hidden).toBe(false);
+    expect(remoteCard.style.left).toBe('-80px');
+    expect(searchCard.style.position).toBe('absolute');
+    expect(searchCard.style.left).toBe(`${step - 80 + 512}px`);
+    expect(dock.style.transform).toBe(`translateX(calc(-50% + ${step - 80}px))`);
+    // The tab highlight follows, the same share of the way to Search.
+    const share = 80 / step;
+    expect(indicator.style.transform).toBe(`translateX(${3 + (85 - 3) * share}px)`);
+    expect(indicator.style.width).toBe(`${80 + (70 - 80) * share}px`);
+    // 80px in 40ms is a flick, well short of a third of the width.
+    touch('touchend', 520);
+    expect(searchCard.hidden).toBe(false);
+    expect(remoteCard.hidden).toBe(true);
+    expect(searchCard.getAttribute('style') || '').toBe('');
+    expect(indicator.style.transform).toBe('translateX(85px)');
+
+    // From Setup, Search comes in from the left, its dock beside it.
+    doc.querySelector<HTMLButtonElement>('[data-tab="setup"]')!.click();
+    const setupCard = doc.querySelector<HTMLElement>('#setup-card')!;
+    const drag = (type: string, x: number) => {
+      const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      const point = [{ clientX: x, clientY: 400 }];
+      Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : point });
+      Object.defineProperty(event, 'changedTouches', { value: point });
+      setupCard.dispatchEvent(event);
+    };
+    drag('touchstart', 300);
+    now += 400;
+    drag('touchmove', 400);
+    expect(dock.style.transform).toBe(`translateX(calc(-50% + ${100 - step}px))`);
+    // A slow, short drag springs back, the highlight with it.
+    drag('touchend', 400);
+    expect(setupCard.hidden).toBe(false);
+    expect(searchCard.hidden).toBe(true);
+    expect(dock.style.transform).toBe('');
+    expect(indicator.style.transform).toBe('translateX(157px)');
+    dom.window.close();
+  });
+
+  it('keeps the tab highlight on its tab when the language changes the tab widths', async () => {
+    const { dom, doc } = remotePage(STATE);
+    await tick();
+    // jsdom has no layout: each tab is as wide as its text.
+    const tabs = Array.from(doc.querySelectorAll<HTMLElement>('[data-tab]'));
+    tabs.forEach((tab, index) => {
+      Object.defineProperty(tab, 'offsetWidth', { get: () => tab.textContent!.length * 10 });
+      Object.defineProperty(tab, 'offsetLeft', {
+        get: () => tabs.slice(0, index).reduce((sum, previous) => sum + previous.offsetWidth, 0),
+      });
+    });
+    const search = doc.querySelector<HTMLElement>('[data-tab="search"]')!;
+    search.click();
+    const indicator = doc.querySelector<HTMLElement>('#app-tab-indicator')!;
+    expect(indicator.style.width).toBe(`${search.offsetWidth}px`);
+
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+    doc.querySelector<HTMLButtonElement>('[data-locale="zh-CN"]')!.click();
+    expect(indicator.style.width).toBe(`${search.offsetWidth}px`);
+    expect(indicator.style.transform).toBe(`translateX(${search.offsetLeft}px)`);
+    dom.window.close();
+  });
+
+  it('ends a swipe cleanly when a gesture is cut short or a tab is tapped mid-slide', async () => {
+    const { dom, doc } = remotePage(STATE);
+    await tick();
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    const remoteCard = doc.querySelector<HTMLElement>('#remote-card')!;
+    const searchCard = doc.querySelector<HTMLElement>('#search-card')!;
+    let now = 1000;
+    dom.window.Date.now = () => now;
+    const touch = (type: string, x: number, fingers = 1, cancelable = true) => {
+      const event = new dom.window.Event(type, { bubbles: true, cancelable });
+      const point = { clientX: x, clientY: 400 };
+      Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : Array(fingers).fill(point) });
+      Object.defineProperty(event, 'changedTouches', { value: [point] });
+      remoteCard.dispatchEvent(event);
+    };
+
+    // A second finger springs the half-dragged cards back, leaving no styles.
+    touch('touchstart', 600);
+    now += 400;
+    touch('touchmove', 500);
+    expect(searchCard.hidden).toBe(false);
+    touch('touchstart', 500, 2);
+    touch('touchend', 500);
+    expect(searchCard.hidden).toBe(true);
+    expect(remoteCard.getAttribute('style') || '').toBe('');
+    expect(doc.documentElement.style.overflowX).toBe('');
+
+    // A quick 40px that then holds still is no flick.
+    touch('touchstart', 600);
+    now += 20;
+    touch('touchmove', 560);
+    now += 500;
+    touch('touchend', 560);
+    expect(remoteCard.hidden).toBe(false);
+
+    // A scroll the browser already began is left to it.
+    touch('touchstart', 600);
+    touch('touchmove', 400, 1, false);
+    expect(remoteCard.style.left).toBe('');
+    touch('touchend', 400);
+
+    // With motion on, a tab tapped while the cards slide wins.
+    dom.window.matchMedia = (() => ({ matches: false })) as unknown as typeof dom.window.matchMedia;
+    touch('touchstart', 700);
+    now += 400;
+    touch('touchmove', 200);
+    touch('touchend', 200);
+    doc.querySelector<HTMLButtonElement>('[data-tab="setup"]')!.click();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(doc.querySelector<HTMLElement>('#setup-card')!.hidden).toBe(false);
+    expect(searchCard.hidden).toBe(true);
+    expect(doc.cookie).toContain('iptv_setup_tab=setup');
+    dom.window.close();
+  });
+
+  it('taps the Taptic Engine through a hidden switch where the phone cannot vibrate', async () => {
+    const { dom, doc } = remotePage(STATE);
+    await tick();
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    const key = doc.querySelector('[data-key="up"]')!;
+    const pointer = (type: string) => key.dispatchEvent(new dom.window.PointerEvent(type, { bubbles: true, cancelable: true }));
+    const toggle = () => doc.querySelector<HTMLInputElement>('.haptic-switch input[switch]')!;
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+
+    // iOS taps only on a gesture it trusts: the lift, not the touch-down.
+    pointer('pointerdown');
+    const before = toggle().checked;
+    pointer('pointerup');
+    expect(toggle().checked).toBe(!before);
+    // Sliding off a key is no press.
+    pointer('pointerdown');
+    pointer('pointerleave');
+    expect(toggle().checked).toBe(!before);
+    // Its clicks stay inside it, so an open menu stays open.
+    expect(doc.querySelector<HTMLElement>('#language-menu')!.hidden).toBe(false);
+    // A tab change taps too.
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    expect(toggle().checked).toBe(before);
+
+    const vibrate = vi.fn(() => true);
+    Object.defineProperty(dom.window.navigator, 'vibrate', { value: vibrate, configurable: true });
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    pointer('pointerdown');
+    expect(vibrate).toHaveBeenCalledWith(8);
+    pointer('pointerup');
+    expect(toggle().checked).toBe(before);
+    dom.window.close();
+  });
+
+  it('springs a short left drag back with the next tab staying on the right', async () => {
+    const { dom, doc } = remotePage(STATE);
+    await tick();
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    dom.window.matchMedia = (() => ({ matches: false })) as unknown as typeof dom.window.matchMedia;
+    const remoteCard = doc.querySelector<HTMLElement>('#remote-card')!;
+    const searchCard = doc.querySelector<HTMLElement>('#search-card')!;
+    let now = 1000;
+    dom.window.Date.now = () => now;
+    const touch = (type: string, x: number) => {
+      const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      const point = [{ clientX: x, clientY: 400 }];
+      Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : point });
+      Object.defineProperty(event, 'changedTouches', { value: point });
+      remoteCard.dispatchEvent(event);
+    };
+    touch('touchstart', 600);
+    now += 400;
+    touch('touchmove', 520);
+    touch('touchend', 520);
+    // Mid-spring: Remote heads home, Search back to its place a card's width
+    // (1024 + 16px) to the right, centered at 512.
+    expect(remoteCard.style.left).toBe('0px');
+    expect(searchCard.style.left).toBe(`${1040 + 512}px`);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(searchCard.hidden).toBe(true);
+    dom.window.close();
+  });
+
+  it('puts the tab highlight in place without sliding when the page opens', async () => {
+    const changes: string[] = [];
+    const { dom, doc } = remotePage(STATE, undefined, (window) => {
+      // Tabs laid out once shown, as on a phone; a hidden bar measures 0.
+      const lefts: Record<string, number> = { remote: 3, search: 85, setup: 157 };
+      Object.defineProperty(window.HTMLElement.prototype, 'offsetLeft', {
+        get(this: HTMLElement) {
+          return this.closest('[hidden]') ? 0 : lefts[this.getAttribute('data-tab') || ''] || 0;
+        },
+      });
+      new window.MutationObserver((records) => {
+        for (const record of records) {
+          const target = record.target as Element;
+          if (target.id === 'app-tab-indicator') changes.push('placed');
+          else if (target.classList.contains('app-tab-list')) {
+            changes.push((record.oldValue || '').indexOf('dragging') >= 0 ? 'moving' : 'still');
+          }
+        }
+      }).observe(window.document, {
+        attributes: true, attributeOldValue: true, subtree: true, attributeFilter: ['style', 'class'],
+      });
+    });
+    await tick();
+    expect(doc.querySelector<HTMLElement>('#app-tab-indicator')!.style.transform).not.toBe('');
+    // Placed on its tab while the transition was off, once the tabs show.
+    const still = changes.indexOf('still');
+    expect(still).toBeGreaterThanOrEqual(0);
+    expect(changes.slice(still, still + 3)).toEqual(['still', 'placed', 'moving']);
+    dom.window.close();
+  });
+
+  it('says what AI search needs on an empty Search tab, and leads to its setup', async () => {
+    const hints = (doc: Document) => [
+      !doc.querySelector<HTMLElement>('#ai-setup-hint')!.hidden,
+      !doc.querySelector<HTMLElement>('#ai-turn-on-hint')!.hidden,
+    ];
+    const open = async (state: Record<string, unknown>, setup: Record<string, unknown> = {}) => {
+      const page = remotePage(state, undefined, undefined, setup);
+      page.doc.cookie = 'iptv_setup_tab=search; Path=/';
+      await tick();
+      page.doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+      await tick();
+      await tick();
+      return page;
+    };
+
+    // No AI server on the TV: a link to set one up.
+    const bare = await open(STATE);
+    expect(hints(bare.doc)).toEqual([true, false]);
+    const input = bare.doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'news';
+    input.dispatchEvent(new bare.dom.window.Event('input', { bubbles: true }));
+    expect(hints(bare.doc)).toEqual([false, false]);
+    input.value = '';
+    input.dispatchEvent(new bare.dom.window.Event('input', { bubbles: true }));
+    // Folded, the AI group has no box to scroll to; the hint opens it first.
+    const group = bare.doc.querySelector('.config-fields[data-action="ai"]')!.closest('details')!;
+    expect(group.open).toBe(false);
+    let openWhenScrolled = false;
+    group.scrollIntoView = () => { openWhenScrolled = group.open; };
+    // Tapped while a swipe to Search still slides, the hint still wins.
+    bare.dom.window.matchMedia = (() => ({ matches: false })) as unknown as typeof bare.dom.window.matchMedia;
+    const searchCard = bare.doc.querySelector<HTMLElement>('#search-card')!;
+    bare.doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    let now = 1000;
+    bare.dom.window.Date.now = () => now;
+    for (const [type, x] of [['touchstart', 700], ['touchmove', 200], ['touchend', 200]] as const) {
+      const event = new bare.dom.window.Event(type, { bubbles: true, cancelable: true });
+      const point = [{ clientX: x, clientY: 400 }];
+      Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : point });
+      Object.defineProperty(event, 'changedTouches', { value: point });
+      bare.doc.querySelector('#remote-card')!.dispatchEvent(event);
+      now += 400;
+    }
+    expect(searchCard.hidden).toBe(false);
+    bare.doc.querySelector<HTMLButtonElement>('#ai-setup-hint')!.click();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(bare.doc.querySelector<HTMLElement>('#setup-card')!.hidden).toBe(false);
+    expect(searchCard.hidden).toBe(true);
+    expect(bare.doc.cookie).toContain('iptv_setup_tab=setup');
+    expect(openWhenScrolled).toBe(true);
+    bare.dom.window.close();
+
+    // A server set up, but the TV's AI switch off.
+    const off = await open(STATE, { ai: { baseUrl: 'http://host/v1', model: 'm1', apiKeyConfigured: false, extraHeadersConfigured: false } });
+    expect(hints(off.doc)).toEqual([false, true]);
+    off.dom.window.close();
+
+    // AI search on: nothing to say.
+    const on = await open({ ...STATE, ai: true }, { ai: { baseUrl: 'http://host/v1', model: 'm1' } });
+    expect(hints(on.doc)).toEqual([false, false]);
+    on.dom.window.close();
+  });
+
+  it('shows what plays as plain text and switches tracks and sections on the TV', async () => {
+    const { dom, doc, sent } = remotePage(STATE, command => (
+      command.type === 'volume' ? { ok: true, volume: { available: true, volume: 9, muted: false } } : { ok: true }
+    ));
+    doc.cookie = 'iptv_setup_tab=remote; Path=/';
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    await tick();
+    await tick();
+
+    expect(doc.querySelector('#now-title')!.textContent).toBe('<img src=x onerror=alert(1)>Alpha');
+    expect(doc.querySelector('#now-card img')).toBeNull();
+    expect(doc.querySelector('#now-detail')!.textContent).toBe('Bravo');
+    expect(doc.querySelector('#audio-current')!.textContent).toBe('Track 1');
+    expect(doc.querySelector('#subtitle-current')!.textContent).toBe('Off');
+    expect(doc.querySelector<HTMLElement>('#remote-notice')!.hidden).toBe(true);
+    expect(doc.querySelector('#volume-level')!.textContent).toBe('Volume 9');
+    expect(doc.querySelector<HTMLButtonElement>('[data-section="movies"]')!.disabled).toBe(true);
+
+    doc.querySelector<HTMLButtonElement>('#audio-pill')!.click();
+    doc.querySelector<HTMLButtonElement>('#track-menu [data-index="1"]')!.click();
+    doc.querySelector<HTMLButtonElement>('[data-section="epg"]')!.click();
+    // A keyboard press of a D-pad key arrives as a click alone.
+    doc.querySelector<HTMLButtonElement>('.dpad [data-key="up"]')!
+      .dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, detail: 0 }));
+    await tick();
+    await tick();
+    expect(sent).toEqual(expect.arrayContaining([
+      { type: 'hello' },
+      { type: 'volume', action: 'status' },
+      { type: 'audio-track', index: 1 },
+      { type: 'section', section: 'epg' },
+      { type: 'key', action: 'up' },
+    ]));
+    dom.window.close();
+  });
+
+  it('searches on the TV and sets a reminder from a result', async () => {
+    const start = Date.UTC(2030, 0, 1, 20);
+    const { dom, doc, sent } = remotePage(STATE, command => {
+      if (command.type === 'search') {
+        return {
+          ok: true,
+          results: {
+            channels: [{ key: 'ch1', name: 'Alpha', detail: 'Bravo' }],
+            programs: [{ key: 'ch1', start, stop: start + 3600000, title: 'Charlie', channel: 'Alpha', live: false, reminder: false }],
+            titles: [],
+          },
+        };
+      }
+      if (command.type === 'program') return { ok: true, reminder: true };
+      return { ok: true };
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    expect(doc.querySelector('#search-results')!.textContent).toContain('Recently Watched');
+
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'alpha';
+    doc.querySelector<HTMLFormElement>('#search-form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await tick();
+    await tick();
+    expect(sent).toContainEqual({ type: 'search', query: 'alpha' });
+    const rows = doc.querySelectorAll('#search-results .result-row');
+    expect(rows).toHaveLength(2);
+
+    const reminder = rows[1].querySelector<HTMLButtonElement>('.result-action')!;
+    expect(reminder.textContent).toBe('Set reminder');
+    reminder.click();
+    await tick();
+    await tick();
+    expect(sent).toContainEqual({ type: 'program', key: 'ch1', start });
+    expect(reminder.textContent).toBe('Reminder set');
+    dom.window.close();
+  });
+
+  it('keeps saying hello while open, so the TV keeps the state current', async () => {
+    const { dom, doc, sent, intervals } = remotePage(STATE);
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    await tick();
+    const hellos = () => sent.filter(command => command.type === 'hello').length;
+    const before = hellos();
+    const hello = intervals.find(interval => interval.ms === 4 * 60 * 1000)!;
+    hello.run();
+    await tick();
+    expect(hellos()).toBe(before + 1);
+    dom.window.close();
+  });
+
+  it('explains a command the TV refused', async () => {
+    const { dom, doc } = remotePage(STATE, command => (
+      command.type === 'section' ? { ok: false, error: 'busy' } : { ok: true }
+    ));
+    doc.querySelector<HTMLButtonElement>('[data-tab="remote"]')!.click();
+    await tick();
+    await tick();
+    doc.querySelector<HTMLButtonElement>('[data-section="epg"]')!.click();
+    await tick();
+    await tick();
+    const toast = doc.querySelector<HTMLElement>('#phone-toast')!;
+    expect(toast.hidden).toBe(false);
+    expect(toast.textContent).toBe("Close what's open on the TV first.");
+    dom.window.close();
+  });
+
+  it('only removes a reminder already set, and says when a title is gone', async () => {
+    const start = Date.UTC(2030, 0, 1, 20);
+    const { dom, doc, sent } = remotePage(STATE, command => {
+      if (command.type === 'search') {
+        return {
+          ok: true,
+          results: {
+            channels: [],
+            programs: [{ key: 'ch1', start, stop: start + 3600000, title: 'Charlie', channel: 'Alpha', live: false, reminder: true }],
+            titles: [{ kind: 'movie', id: 'm1', name: 'Delta', year: 0, genre: '', rating: '', poster: '' }],
+          },
+        };
+      }
+      if (command.type === 'unremind') return { ok: true, reminder: false };
+      if (command.type === 'open-title') return { ok: false, error: 'missing' };
+      return { ok: true };
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'alpha';
+    doc.querySelector<HTMLFormElement>('#search-form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await tick();
+    await tick();
+    const [reminder, title] = Array.from(doc.querySelectorAll<HTMLButtonElement>('#search-results .result-action'));
+    reminder.click();
+    await tick();
+    await tick();
+    expect(sent).toContainEqual({ type: 'unremind', key: 'ch1', start });
+    expect(sent).not.toContainEqual({ type: 'program', key: 'ch1', start });
+    expect(reminder.textContent).toBe('Set reminder');
+    title.click();
+    await tick();
+    await tick();
+    expect(doc.querySelector('#phone-toast')!.textContent).toBe('This is no longer available.');
+    dom.window.close();
+  });
+
+  it('asks the TV\'s AI when it is ready and undoes what it did', async () => {
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => {
+      if (command.type === 'ask') {
+        return {
+          ok: true,
+          done: {
+            kind: 'reminder', title: 'Charlie', detail: 'Alpha',
+            undo: { type: 'unremind', key: 'ch1', start: 1 },
+          },
+        };
+      }
+      if (command.type === 'search') return { ok: true, results: { channels: [], programs: [], titles: [] } };
+      return { ok: true };
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    expect(input.placeholder).toBe("Search, or say what you'd like to watch");
+    input.value = 'remind me about the match tonight';
+    doc.querySelector<HTMLFormElement>('#search-form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await tick();
+    await tick();
+    expect(sent).toContainEqual({ type: 'ask', text: 'remind me about the match tonight', locale: 'en' });
+    expect(doc.querySelector('#ai-reply')!.textContent).toContain('Reminder set');
+    doc.querySelector<HTMLButtonElement>('#ai-reply .result-action')!.click();
+    await tick();
+    await tick();
+    expect(sent).toContainEqual({ type: 'unremind', key: 'ch1', start: 1 });
+    expect(doc.querySelector('#ai-reply')!.textContent).toBe('');
+    dom.window.close();
+  });
+});

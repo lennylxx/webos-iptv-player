@@ -9,8 +9,8 @@ import * as path from 'path';
 import * as net from 'net';
 import type * as http from 'http';
 import { startServer } from './server';
-import { uploadPath } from '../shared/upload';
 import { CompanionBridge } from '../companion/bridge';
+import { uploadPath } from '../shared/upload';
 
 let server: http.Server;
 let baseUrl: string;
@@ -78,46 +78,32 @@ describe('GET /info', () => {
     };
     expect(info.ip).toBeTruthy();
     expect(info.port).toBeGreaterThan(0);
-    expect(info.setupUrl).toMatch(/^http:\/\/.+:\d+\/setup\?token=[a-f0-9]{12}$/);
+    expect(info.setupUrl).toMatch(/^http:\/\/.+:\d+\/\?token=[a-f0-9]{12}$/);
     expect(info.manualUrl).toMatch(/^http:\/\/.+:\d+$/);
     expect(info.pairingCode).toMatch(/^\d{4}$/);
   });
 });
 
-describe('GET /setup', () => {
-  it('serves the setup page HTML', async () => {
+describe('GET /', () => {
+  // The page's own content and strings are tested in phone-page/page.test.ts.
+  it('serves the phone page HTML', async () => {
     const res = await fetch(setupUrl);
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toMatch(/text\/html/);
     const body = await res.text();
     expect(body).toMatch(/^<!DOCTYPE html>/);
-    expect(body).toContain('Set up IPTV');
-    expect(body).toContain('var MESSAGES = {');
-    expect(body).toContain('title: "Set up IPTV"');
-    expect(body).toContain('title: "设置 IPTV"');
-    expect(body).toContain('data-message="setupSources"');
-    expect(body).toContain('setupSources: "设置节目源"');
-    expect(body).toContain('uploadM3uFiles: "上传 M3U 文件"');
-    expect(body).toContain('success: "Successfully uploaded"');
-    expect(body).toContain('navigator.languages');
-    expect(body).toContain('navigator.language');
+    expect(body).toContain('id="app-tabs"');
   });
 
   it('serves the pairing page without a setup token', async () => {
-    const res = await fetch(`${baseUrl}/setup`);
-    expect(res.status).toBe(200);
-    expect(await res.text()).toContain('id="pair-form"');
-  });
-
-  it('serves the same pairing page at the short root URL', async () => {
     const res = await fetch(baseUrl);
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('id="pair-form"');
   });
 
-  it('does not serve the retired upload page route', async () => {
-    const res = await fetch(`${baseUrl}/upload`);
-    expect(res.status).toBe(404);
+  it('does not serve the retired setup and upload page routes', async () => {
+    expect((await fetch(`${baseUrl}/setup`)).status).toBe(404);
+    expect((await fetch(`${baseUrl}/upload`)).status).toBe(404);
   });
 });
 

@@ -36,7 +36,8 @@ that `tv.sh logs --service` and `tv.sh diag` read.
   handle (`docs/lan-service.md`). Register an app-only method with
   `appMethod` in `src/luna-reply.ts`, which owns the caller check, the
   `outcome=denied` log, the one-shot responder, and `lunaFailure`.
-- **HTTP:** phone setup pages, uploads, and the phone remote's
+- **HTTP:** the phone page (`src/phone-page/`, built into one file by
+  `scripts/build-phone-page.mjs`), uploads, and the phone remote's
   `/companion/*` relay; a separate loopback-only
   proxy server for Local proxy sessions, plus its `POST /open`,
   `/touch`, and `/close` control routes when run standalone off the TV
@@ -44,12 +45,12 @@ that `tv.sh logs --service` and `tv.sh diag` read.
 - Changes are pushed through `serviceEvents`; nothing polls.
 - The lifecycle follows the app's `visibilitychange`.
 
-Each contract between the service and the app is defined once in the
-top-level `shared/`, which `src/shared` links to; the service compiles it
-there with `preserveSymlinks`. A file in `shared/` imports only its
-siblings (ESLint enforces it) and stays ES5, since it runs on Node.js
-0.12.2 and in the app on Chromium 53. Never redeclare a wire type, route,
-or method name on either side.
+Each contract between the service, the app, and the phone page is defined
+once in the top-level `shared/`, which `src/shared` links to; the service
+compiles it there with `preserveSymlinks`. A file in `shared/` imports
+only its siblings (ESLint enforces it) and stays ES5, since it runs on
+Node.js 0.12.2 and in the app on Chromium 53. Never redeclare a wire
+type, route, or method name on either side.
 
 Keep both sides aligned with `src/services/setup-client.ts`,
 `src/services/upload-client.ts`, `src/services/manifest-service.ts`,

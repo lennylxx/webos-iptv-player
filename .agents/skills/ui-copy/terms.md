@@ -18,6 +18,7 @@ a new term after review, add a row here.
 | Resume playback | Resume | 继续播放 |
 | EPG time offset | EPG time correction | EPG 时间校正 |
 | Audio track | Audio track | 音轨 |
+| The phone page used to drive the TV | Phone remote; Settings section: Remote and setup from your phone or computer | 手机遥控器；设置分区：用手机或电脑遥控和设置 |
 | Animation modes | Full / Reduced / Essential | 完整 / 均衡 / 基础 |
 | Parental feature toggle | Use parental controls | 开启家长控制 |
 | PIN re-ask timing | Ask for PIN again | 再次要求 PIN |
@@ -132,7 +133,7 @@ Never reintroduce these for the concept named.
 | Guide layouts | List / Grid / 列表 / 网格, Single channel / Channel grid, Full guide, three-pane | Channel schedule / Timeline |
 | Watch live | Go live / Tune in / 返回直播 / 收看直播 | Watch live / 观看直播 |
 | LLM endpoint | an "AI provider" picker / Provider / 服务商 | Server URL / 服务器网址 (any OpenAI-compatible server) |
-| AI server examples (hints, placeholders, docs, setup page) | Naming a specific AI provider, service, or model, or prefilling its address or model | online AI service / local model on your home network, 在线 AI 服务 / 家庭网络中的本地模型 |
+| AI server examples (hints, placeholders, docs, phone page) | Naming a specific AI provider, service, or model, or prefilling its address or model | online AI service / local model on your home network, 在线 AI 服务 / 家庭网络中的本地模型 |
 | AI features | Smart features / 智能功能 | AI features / AI 功能 |
 | LLM tokens | 令牌, 词元 | Token |
 | Endpoint address | Endpoint / 终端 / Base URL | Server URL |

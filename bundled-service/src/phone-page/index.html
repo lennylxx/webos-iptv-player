@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Set up IPTV with playlist URL(s), Xtream account(s), or M3U file(s)">
+<title>Set up IPTV</title>
+<link rel="stylesheet" href="setup.css">
+<link rel="stylesheet" href="remote.css">
+</head>
+<body>
+  <div class="language-picker">
+    <button class="language-trigger" id="language-trigger" type="button"
+      aria-label="Language" aria-haspopup="menu" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <path d="M4.2 8.5c2.2 1.1 4.9 1.7 7.8 1.7s5.6-.6 7.8-1.7M4.2 15.5c2.2-1.1 4.9-1.7 7.8-1.7s5.6.6 7.8 1.7M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9c-2.4-2.5-3.6-5.5-3.6-9S9.6 5.5 12 3z"
+          fill="none" stroke="currentColor" stroke-width="1.8"/>
+      </svg>
+      <span class="language-current" id="language-current">EN</span>
+    </button>
+    <div class="language-menu" id="language-menu" role="menu" hidden></div>
+  </div>
+
+  <nav class="app-tabs" id="app-tabs" hidden>
+    <div class="app-tab-list" role="tablist">
+      <span class="app-tab-indicator" id="app-tab-indicator" aria-hidden="true"></span>
+      <button class="app-tab" type="button" role="tab" data-tab="remote" aria-selected="false"
+        data-message="tabRemote">Remote</button>
+      <button class="app-tab" type="button" role="tab" data-tab="search" aria-selected="false"
+        data-message="tabSearch">Search</button>
+      <button class="app-tab" type="button" role="tab" data-tab="setup" aria-selected="true"
+        data-message="tabSetup">Setup</button>
+    </div>
+  </nav>
+
+  <div class="card remote-card" id="remote-card" hidden>
+    <p class="tv-notice" id="remote-notice" hidden></p>
+    <section class="now-card idle" id="now-card">
+      <div class="now-head">
+        <span class="now-kind" id="now-kind" hidden></span>
+        <span class="now-title" id="now-title"></span>
+      </div>
+      <div class="now-detail" id="now-detail" hidden></div>
+      <div class="track-row">
+        <button class="track-pill" id="audio-pill" type="button" data-tracks="audio"
+          aria-expanded="false" disabled>
+          <span data-message="audioTrack">Audio track</span><strong id="audio-current">-</strong>
+        </button>
+        <button class="track-pill" id="subtitle-pill" type="button" data-tracks="subtitles"
+          aria-expanded="false" disabled>
+          <span data-message="subtitles">Subtitles</span><strong id="subtitle-current">-</strong>
+        </button>
+      </div>
+      <div class="track-menu" id="track-menu" role="menu" hidden></div>
+    </section>
+    <div class="quick-nav">
+      <button class="quick-nav-item" type="button" data-section="live" data-message="navLive">Live</button>
+      <button class="quick-nav-item" type="button" data-section="epg" data-message="navGuide">Guide</button>
+      <button class="quick-nav-item" type="button" data-section="movies" data-message="navMovies">Movies</button>
+      <button class="quick-nav-item" type="button" data-section="series" data-message="navSeries">Series</button>
+    </div>
+    <div class="dpad">
+      <button class="dpad-key dpad-up" type="button" data-key="up" data-label-message="keyUp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+      <button class="dpad-key dpad-left" type="button" data-key="left" data-label-message="keyLeft"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+      <button class="dpad-key dpad-right" type="button" data-key="right" data-label-message="keyRight"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+      <button class="dpad-key dpad-down" type="button" data-key="down" data-label-message="keyDown"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+      <button class="dpad-ok" type="button" data-key="select">OK</button>
+    </div>
+    <div class="key-row">
+      <button class="remote-key" type="button" data-key="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span data-message="back">Back</span></button>
+      <button class="remote-key accent" type="button" data-command="play-pause"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5l8 7-8 7z" fill="currentColor"/><path d="M16 5v14M20 5v14"/></svg><span
+        id="play-pause-label" data-message="pause">Pause</span></button>
+    </div>
+    <div class="color-keys">
+      <button class="color-key" type="button" data-key="red" style="--key-color:#e0485a"
+        data-label-message="keyRed"></button>
+      <button class="color-key" type="button" data-key="green" style="--key-color:#22a06b"
+        data-label-message="keyGreen"></button>
+      <button class="color-key" type="button" data-key="yellow" style="--key-color:#f2c230"
+        data-label-message="keyYellow"></button>
+      <button class="color-key" type="button" data-key="blue" style="--key-color:#3d6ef0"
+        data-label-message="keyBlue"></button>
+    </div>
+    <div class="rockers">
+      <div class="rocker">
+        <button type="button" data-volume="up" data-label-message="volumeUp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        <span class="rocker-label" data-message="volShort">VOL</span>
+        <button type="button" data-volume="down" data-label-message="volumeDown"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+      </div>
+      <div class="mute-stack">
+        <button class="mute-key" id="mute-key" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M16 9l5 6M21 9l-5 6"/></svg><span
+          id="mute-label" data-message="mute">Mute</span></button>
+        <span class="volume-level" id="volume-level" hidden></span>
+      </div>
+      <div class="rocker">
+        <button type="button" data-key="channel_up" data-label-message="channelUp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+        <span class="rocker-label" data-message="chShort">CH</span>
+        <button type="button" data-key="channel_down" data-label-message="channelDown"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card search-card" id="search-card" hidden>
+    <p class="tv-notice" id="search-notice" hidden></p>
+    <div class="search-dock" id="search-dock">
+      <form class="search-form" id="search-form" role="search">
+        <input class="search-input" id="search-input" type="search" enterkeyhint="search"
+          autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="search-submit" type="submit" data-label-message="tabSearch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
+      </form>
+    </div>
+    <p class="search-note" id="search-note" aria-live="polite" hidden></p>
+    <div id="ai-reply"></div>
+    <button class="ai-hint ai-hint-link" id="ai-setup-hint" type="button" data-message="aiSetupHint" hidden>Set up AI to use AI search</button>
+    <p class="ai-hint" id="ai-turn-on-hint" data-message="aiTurnOnHint" hidden>Turn on “Use AI features” in the TV’s settings to use AI search</p>
+    <div id="search-results"></div>
+  </div>
+
+  <div class="phone-toast" id="phone-toast" role="status" aria-live="polite" hidden></div>
+
+  <div class="card pair-card" id="pair-card" hidden>
+    <h1 class="pair-title">Connect to your TV</h1>
+    <p class="pair-instructions">Enter the 4-digit code shown on your TV.</p>
+    <form class="pair-form" id="pair-form">
+      <div class="pair-input">
+        <input class="pair-native-input" id="pair-code" type="text" inputmode="numeric"
+          pattern="[0-9]{4}" maxlength="4" autocomplete="one-time-code"
+          aria-label="Pairing code" autofocus required>
+        <span class="pair-slot" aria-hidden="true"></span>
+        <span class="pair-slot" aria-hidden="true"></span>
+        <span class="pair-slot" aria-hidden="true"></span>
+        <span class="pair-slot" aria-hidden="true"></span>
+      </div>
+      <p class="pair-status" aria-live="polite"></p>
+    </form>
+  </div>
+
+  <div class="card" id="setup-card" hidden>
+    <h1 class="title">Set up IPTV</h1>
+    <p class="subtitle">Set up IPTV with playlist URL(s), Xtream account(s), or M3U file(s)</p>
+
+    <div class="configured-section">
+      <div class="configured-heading" data-message="configuredSources">Configured sources</div>
+      <div id="configured-list">
+        <div class="configured-empty" data-message="noConfiguredSources">No sources configured yet</div>
+      </div>
+    </div>
+
+    <div class="config-section">
+      <div class="config-heading" data-message="setupSources">Set up sources</div>
+
+      <details class="config-group" open>
+        <summary><span class="config-type">URL</span><span data-message="playlistUrl">Playlist URL</span></summary>
+        <form class="config-fields" data-action="playlist">
+          <label class="config-field">
+            <span data-message="name">Name</span>
+            <input class="config-input" name="name" type="text" placeholder="My Playlist"
+              data-placeholder-message="playlistNamePlaceholder">
+          </label>
+          <label class="config-field">
+            <span data-message="playlistUrl">Playlist URL</span>
+            <input class="config-input" name="url" type="url"
+              placeholder="https://example.com/playlist.m3u" required>
+          </label>
+          <button class="config-save" type="submit" data-message="addPlaylist">Add playlist</button>
+          <p class="config-status" aria-live="polite"></p>
+        </form>
+      </details>
+
+      <details class="config-group">
+        <summary><span class="config-type">XC</span><span data-message="xtreamAccount">Xtream account</span></summary>
+        <form class="config-fields" data-action="xtream">
+          <label class="config-field">
+            <span data-message="serverUrl">Server URL</span>
+            <input class="config-input" name="serverUrl" type="url"
+              placeholder="https://example.com" required>
+          </label>
+          <div class="config-row">
+            <label class="config-field">
+              <span data-message="username">Username</span>
+              <input class="config-input" name="username" type="text"
+                autocomplete="username" required>
+            </label>
+            <label class="config-field">
+              <span data-message="password">Password</span>
+              <input class="config-input" name="password" type="password"
+                autocomplete="current-password" required>
+            </label>
+          </div>
+          <button class="config-save" type="submit" data-message="addAccount">Add account</button>
+          <p class="config-status" aria-live="polite"></p>
+        </form>
+      </details>
+
+      <details class="config-group">
+        <summary><span class="config-type">EPG</span><span data-message="programGuideSources">Manual XMLTV sources</span></summary>
+        <form class="config-fields epg-editor" data-action="manual-epg-sources"
+          id="epg-form">
+          <div id="epg-source-list"></div>
+          <button class="epg-add" id="add-epg-source" type="button"
+            data-message="addProgramGuideSource">Add EPG source</button>
+          <button class="config-save" type="submit"
+            data-message="saveProgramGuide">Save program guide</button>
+          <p class="config-status" aria-live="polite"></p>
+        </form>
+      </details>
+
+      <details class="config-group">
+        <summary><span class="config-type">SUB</span><span data-message="onlineSubtitles">Online subtitles</span></summary>
+        <form class="config-fields" data-action="online-subtitles">
+          <label class="config-field">
+            <span data-message="preferredSubtitle">Preferred subtitle language</span>
+            <select class="config-input" name="preferredLanguage">
+              <option value="" data-message="anyLanguage">Any language</option>
+              <option value="en">English</option>
+              <option value="zh-CN">简体中文</option>
+              <option value="zh-TW">繁體中文</option>
+              <option value="es">Español</option>
+              <option value="fr">Français</option>
+              <option value="de">Deutsch</option>
+              <option value="pt">Português</option>
+              <option value="ru">Русский</option>
+              <option value="ja">日本語</option>
+              <option value="ko">한국어</option>
+            </select>
+          </label>
+          <div class="config-provider-status" id="subtitle-state"></div>
+          <label class="config-field">
+            <span>SubDL.com <span data-message="apiKey">API key</span></span>
+            <input class="config-input" name="subdlApiKey" type="password"
+              autocomplete="off">
+          </label>
+          <label class="config-field">
+            <span>Assrt.net <span data-message="assrtToken">Token</span></span>
+            <input class="config-input" name="assrtApiKey" type="password"
+              autocomplete="off">
+          </label>
+          <div class="config-row opensubtitles-row">
+            <label class="config-field">
+              <span>OpenSubtitles.com <span data-message="apiKey">API key</span></span>
+              <input class="config-input" name="opensubtitlesApiKey" type="password"
+                autocomplete="off">
+            </label>
+            <label class="config-field">
+              <span data-message="username">Username</span>
+              <input class="config-input" name="opensubtitlesUsername" type="text"
+                autocomplete="off">
+            </label>
+          </div>
+          <label class="config-field">
+            <span data-message="password">Password</span>
+            <input class="config-input" name="opensubtitlesPassword" type="password"
+              autocomplete="off">
+          </label>
+          <button class="config-save" type="submit"
+            data-message="saveSubtitleSettings">Save subtitle settings</button>
+          <p class="config-status" aria-live="polite"></p>
+        </form>
+      </details>
+      <details class="config-group">
+        <summary><span class="config-type">AI</span><span data-message="aiFeatures">AI Features</span></summary>
+        <form class="config-fields" data-action="ai">
+          <label class="config-field">
+            <span data-message="serverUrl">Server URL</span>
+            <input class="config-input" name="baseUrl" type="text" inputmode="url"
+              autocapitalize="off" spellcheck="false" autocomplete="off"
+              placeholder="http://192.168.1.10:8080/v1">
+          </label>
+          <div class="config-provider-status" data-message="aiServerHint">Works with any OpenAI-compatible server, such as an online AI service or a local model on your home network.</div>
+          <div class="config-row">
+            <label class="config-field">
+              <span data-message="apiKey">API key</span>
+              <input class="config-input" name="aiApiKey" type="password" autocomplete="off">
+            </label>
+            <label class="config-field">
+              <span data-message="aiModel">Model</span>
+              <input class="config-input" name="aiModel" type="text" autocomplete="off">
+            </label>
+          </div>
+          <label class="config-field">
+            <span data-message="aiExtraHeaders">Extra HTTP headers</span>
+            <input class="config-input" name="aiExtraHeaders" type="password" autocomplete="off"
+              placeholder="api-key: value">
+          </label>
+          <div class="config-provider-status" data-message="aiIntro">Optional features powered by an AI model you choose, such as AI search and translation. After saving, turn on “Use AI features” in the TV’s settings, which also explain what each feature sends.</div>
+          <button class="config-save" type="submit"
+            data-message="saveAiSettings">Save AI settings</button>
+          <p class="config-status" aria-live="polite"></p>
+        </form>
+      </details>
+    </div>
+    <div class="upload-heading" data-message="uploadM3uFiles">Upload M3U files</div>
+    <label class="drop" id="drop">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 16V5"/>
+        <path d="M7.5 9.5L12 5l4.5 4.5"/>
+        <rect x="4" y="17" width="16" height="4" rx="1"/>
+        <circle cx="17" cy="19" r="0.8" fill="currentColor" stroke="none"/>
+      </svg>
+      <p class="primary">Drag &amp; drop your .m3u files here</p>
+      <p class="or">or</p>
+      <span class="browse">Browse Files</span>
+      <input type="file" id="file" multiple accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl">
+    </label>
+
+    <div class="section">Playlists</div>
+    <ul id="list"><li class="empty">No playlists yet</li></ul>
+  </div>
+
+<script src="main.ts"></script>
+</body>
+</html>

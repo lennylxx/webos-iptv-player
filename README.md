@@ -57,6 +57,7 @@
 - **M3U playlists** — load multiple M3U/M3U8 lists, auto-deduplicated, and temporarily disable a source without deleting its setup
 - **Xtream Codes accounts** — add or temporarily disable accounts, or switch between accounts from the top-bar avatar; playlists and EPG data are derived from their credentials
 - **LAN setup** — configure sources and online subtitle settings or upload `.m3u` files from a phone on the same network by scanning a QR code ([LAN service](docs/lan-service.md))
+- **Phone remote** — the same QR code turns the phone into a remote: D-pad, volume and mute, channels, audio and subtitle tracks, and a search whose results play on the TV; with AI features on, describe what to watch in your own words ([phone remote](docs/lan-service.md#phone-remote))
 - **Scheduled refresh** — refresh channel lists, program guides, and Xtream Movies/Series catalogs on separate schedules, turn channel-list or guide refresh off, or reload everything on demand with Refresh All Data
 
 **Live TV & on-demand**
@@ -275,11 +276,11 @@ Opens at http://localhost:3000. Video playback uses HLS.js, mpegts.js, and Shaka
 Open with the **Blue** key or the **Settings** tab in the top bar. Sections:
 
 - **Language** — follow the TV's system language when supported, or choose a language explicitly.
-- **Device Setup** — scan the QR code to configure the app from a phone, or open the shown URL on a computer and enter the pairing code.
+- **Remote and setup from your phone or computer** — scan the QR code to use a phone as a remote or set up sources, or open the shown URL on a computer and enter the pairing code.
 - **Parental controls** — set a PIN; lock Live TV groups, movie and series categories, or individual titles; show locked content with a lock or hide it; and choose when the PIN is asked again.
 - **Xtream Accounts** — add, edit, remove, or temporarily disable accounts; check credentials, connection usage, and expiry; choose TS, HLS, or Auto for live streams; and pick the **Live categories** to load, optionally showing new ones automatically. The playlist and EPG are derived from the account credentials on Save.
 - **Playlists** — add, edit, remove, or temporarily disable M3U URLs. Re-applied on Save.
-- **Upload Playlists** — lists playlists uploaded through Device Setup, with controls to temporarily disable or remove each upload. New uploads appear automatically through Luna push.
+- **Upload Playlists** — lists playlists uploaded through Remote and setup from your phone or computer, with controls to temporarily disable or remove each upload. New uploads appear automatically through Luna push.
 - **Channels** — check live-stream health; reorder, hide, rename, regroup, manually map entries to XMLTV channels (similar names are listed when no name contains the search, and with AI features on, AI suggestions come first), or correct one channel's EPG time; show hidden channels or reset customizations.
 - **Manual XMLTV sources** — add several program guide URLs, prioritized from top to bottom, and apply each to all playlists or to specific ones. Guide URLs are also discovered automatically from `url-tvg`, `x-tvg-url`, or `tvg-url` in M3U playlists.
 - **Program guide layout** — **Channel schedule** shows one channel's programs for the day; **Timeline** shows many channels side by side.

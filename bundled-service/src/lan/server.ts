@@ -96,13 +96,13 @@ function readBody(req: http.IncomingMessage, limitBytes = 16 * 1024 * 1024): Pro
   });
 }
 
-// The setup page HTML lives in the sibling setup module so it can be
-// edited as real HTML. The file is copied into the build output by build.sh.
-let _setupPageCache: string | null = null;
-function setupPageHtml(): string {
-  if (_setupPageCache !== null) return _setupPageCache;
-  _setupPageCache = fs.readFileSync(path.join(__dirname, '../setup/setup-page.html'), 'utf-8');
-  return _setupPageCache;
+// The phone page: bundled-service/src/phone-page, which
+// scripts/build-phone-page.mjs builds into one file beside this module.
+let _phonePageCache: string | null = null;
+function phonePageHtml(): string {
+  if (_phonePageCache !== null) return _phonePageCache;
+  _phonePageCache = fs.readFileSync(path.join(__dirname, '../phone-page/index.html'), 'utf-8');
+  return _phonePageCache;
 }
 
 /**
@@ -304,14 +304,14 @@ export function startServer(
         const info: ServiceInfo = {
           ip,
           port: parseInt(hostPort, 10) || boundPort,
-          setupUrl: 'http://' + ip + ':' + hostPort + '/setup?token=' + setupToken,
+          setupUrl: 'http://' + ip + ':' + hostPort + '/?token=' + setupToken,
           manualUrl: 'http://' + ip + ':' + hostPort,
           pairingCode,
           dataDir,
         };
         sendJson(res, 200, info);
-      } else if ((pathname === '/' || pathname === '/setup') && req.method === 'GET') {
-        send(res, 200, 'text/html; charset=utf-8', setupPageHtml());
+      } else if (pathname === '/' && req.method === 'GET') {
+        send(res, 200, 'text/html; charset=utf-8', phonePageHtml());
       } else if (pathname === ROUTES.pair && req.method === 'POST') {
         const client = req.socket.remoteAddress || 'unknown';
         const now = Date.now();

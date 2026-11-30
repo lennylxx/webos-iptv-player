@@ -43,14 +43,12 @@ import { execSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { join, extname } from 'node:path';
+import { buildPhonePage } from './build-phone-page.mjs';
 
 const ROOT = process.cwd();
 const SHOTS = join(ROOT, 'screenshots');
 const SCALE = 1; // device pixel ratio — 1 = native 1920x1080 (no upsampling)
-const SETUP_PAGE_HTML = await readFile(
-  join(ROOT, 'bundled-service/src/setup/setup-page.html'),
-  'utf8',
-);
+const SETUP_PAGE_HTML = buildPhonePage();
 
 // Radial "video frame" backdrop for the player shots (the fake stream can't decode
 // headless). One color pair, used as both a CSS gradient and a canvas gradient.
@@ -555,7 +553,7 @@ const UPLOADS = [
 const SERVICE_INFO = {
   ip: '192.168.1.42',
   port: UPLOAD_PORT,
-  setupUrl: `http://192.168.1.42:${UPLOAD_PORT}/setup?token=0123456789ab`,
+  setupUrl: `http://192.168.1.42:${UPLOAD_PORT}/?token=0123456789ab`,
   manualUrl: `http://192.168.1.42:${UPLOAD_PORT}`,
   pairingCode: '6993',
 };
@@ -1287,15 +1285,15 @@ try {
                 </style>
               </head>
               <body>
-                <iframe src="/setup?token=0123456789ab&amp;panel=sources"
+                <iframe src="/?token=0123456789ab&amp;panel=sources"
                         title="Source setup"></iframe>
-                <iframe src="/setup?token=0123456789ab&amp;panel=uploads"
+                <iframe src="/?token=0123456789ab&amp;panel=uploads"
                         title="Playlist upload"></iframe>
               </body>
             </html>`,
         });
       }
-      if (url.pathname === '/setup') {
+      if (url.pathname === '/') {
         return route.fulfill({
           status: 200,
           contentType: 'text/html',

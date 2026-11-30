@@ -18,93 +18,31 @@ import { RU_MESSAGES } from './ru';
 import { TR_MESSAGES } from './tr';
 import { UK_MESSAGES } from './uk';
 import { ZH_CN_MESSAGES } from './zh-CN';
+import { DEFAULT_LOCALE, isSupportedLocale, LOCALES, matchLocale, type SupportedLocale } from '../../shared/locales';
 
 export type { MessageKey, PluralMessageKey, TextMessageKey } from './en';
 type Messages = Readonly<MessageCatalog>;
 type Params = Record<string, string | number>;
-type LocaleDefinition = {
-  messages: Messages;
-  displayName: string;
-  systemExact: readonly string[];
-  systemPrefixes: readonly string[];
-};
 
-const LOCALES = {
-  en: {
-    messages: EN_MESSAGES,
-    displayName: 'English',
-    systemExact: [],
-    systemPrefixes: [],
-  },
-  de: {
-    messages: DE_MESSAGES,
-    displayName: 'Deutsch',
-    systemExact: [],
-    systemPrefixes: ['de'],
-  },
-  es: {
-    messages: ES_MESSAGES,
-    displayName: 'Español',
-    systemExact: [],
-    systemPrefixes: ['es'],
-  },
-  fr: {
-    messages: FR_MESSAGES,
-    displayName: 'Français',
-    systemExact: [],
-    systemPrefixes: ['fr'],
-  },
-  it: {
-    messages: IT_MESSAGES,
-    displayName: 'Italiano',
-    systemExact: [],
-    systemPrefixes: ['it'],
-  },
-  pl: {
-    messages: PL_MESSAGES,
-    displayName: 'Polski',
-    systemExact: [],
-    systemPrefixes: ['pl'],
-  },
-  'pt-BR': {
-    messages: PT_BR_MESSAGES,
-    displayName: 'Português (Brasil)',
-    systemExact: [],
-    systemPrefixes: ['pt'],
-  },
-  ru: {
-    messages: RU_MESSAGES,
-    displayName: 'Русский',
-    systemExact: [],
-    systemPrefixes: ['ru'],
-  },
-  tr: {
-    messages: TR_MESSAGES,
-    displayName: 'Türkçe',
-    systemExact: [],
-    systemPrefixes: ['tr'],
-  },
-  uk: {
-    messages: UK_MESSAGES,
-    displayName: 'Українська',
-    systemExact: [],
-    systemPrefixes: ['uk'],
-  },
-  'zh-CN': {
-    messages: ZH_CN_MESSAGES,
-    displayName: '简体中文',
-    systemExact: ['zh'],
-    systemPrefixes: ['zh-cn', 'zh-sg', 'zh-hans'],
-  },
-} as const satisfies Record<string, LocaleDefinition>;
+const MESSAGES = {
+  en: EN_MESSAGES,
+  de: DE_MESSAGES,
+  es: ES_MESSAGES,
+  fr: FR_MESSAGES,
+  it: IT_MESSAGES,
+  pl: PL_MESSAGES,
+  'pt-BR': PT_BR_MESSAGES,
+  ru: RU_MESSAGES,
+  tr: TR_MESSAGES,
+  uk: UK_MESSAGES,
+  'zh-CN': ZH_CN_MESSAGES,
+} as const satisfies Record<SupportedLocale, Messages>;
 
-export type SupportedLocale = keyof typeof LOCALES;
+export { DEFAULT_LOCALE, type SupportedLocale };
 export type LocalePreference = 'system' | SupportedLocale;
-export const DEFAULT_LOCALE: SupportedLocale = 'en';
 
 export function isLocalePreference(value: unknown): value is LocalePreference {
-  return value === 'system'
-    || (typeof value === 'string' && Object.prototype.hasOwnProperty.call(LOCALES, value));
+  return value === 'system' || isSupportedLocale(value);
 }
 
 export function localeOptions(): { value: SupportedLocale; label: string }[] {
@@ -123,16 +61,7 @@ export function resolveLocale(
   browserLanguage = typeof navigator === 'undefined' ? DEFAULT_LOCALE : navigator.language,
 ): SupportedLocale {
   if (preference !== 'system') return preference;
-  const language = browserLanguage.toLowerCase();
-  for (const locale of Object.keys(LOCALES) as SupportedLocale[]) {
-    const definition = LOCALES[locale];
-    if (definition.systemExact.some(value => language === value)
-        || definition.systemPrefixes.some(prefix =>
-          language === prefix || language.startsWith(`${prefix}-`))) {
-      return locale;
-    }
-  }
-  return DEFAULT_LOCALE;
+  return matchLocale(browserLanguage) || DEFAULT_LOCALE;
 }
 
 export function setLocale(locale: SupportedLocale): void {
@@ -162,7 +91,7 @@ export function formatNumber(
 }
 
 export function t(key: TextMessageKey, params?: Params): string {
-  let message = LOCALES[currentLocale].messages[key] as string;
+  let message = MESSAGES[currentLocale][key] as string;
   if (__ENABLE_PSEUDO_LOCALE__ && pseudoLocaleRequested()) {
     message = pseudoLocalize(EN_MESSAGES[key]);
   }
@@ -173,7 +102,7 @@ export function t(key: TextMessageKey, params?: Params): string {
 export function tp(key: PluralMessageKey, count: number, params?: Params): string {
   const pseudo = __ENABLE_PSEUDO_LOCALE__ && pseudoLocaleRequested();
   const locale = pseudo ? DEFAULT_LOCALE : currentLocale;
-  const forms = LOCALES[locale].messages[key] as PluralMessage;
+  const forms = MESSAGES[locale][key] as PluralMessage;
   const category = new Intl.PluralRules(locale).select(count);
   const message = forms[category] ?? forms.other;
   return interpolate(pseudo ? pseudoLocalize(message) : message, { ...params, count });
@@ -196,8 +125,7 @@ export function validateTranslations(): string[] {
   const errors: string[] = [];
   const keys = Object.keys(EN_MESSAGES) as MessageKey[];
   for (const locale of Object.keys(LOCALES) as SupportedLocale[]) {
-    const definition: LocaleDefinition = LOCALES[locale];
-    const messages = definition.messages;
+    const messages: Messages = MESSAGES[locale];
     for (const key of keys) {
       const source = EN_MESSAGES[key];
       const value = messages[key];

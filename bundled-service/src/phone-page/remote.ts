@@ -1,0 +1,1027 @@
+// The Remote and Search tabs. The TV owns every decision; this page sends
+// one command per press and shows the state the TV publishes. Text from the
+// TV is untrusted and only ever set through textContent.
+import type {
+  CompanionChannelRow,
+  CompanionCommand,
+  CompanionProgramRow,
+  CompanionReply,
+  CompanionResults,
+  CompanionState,
+  CompanionTitleRow,
+  CompanionTrack,
+  NavSection,
+  RemoteAction,
+  StateSnapshot,
+  VolumeAction,
+  VolumeStatus,
+} from '../shared/companion';
+import { authenticatedUrl, setupToken } from './auth';
+import { byId, clear, el } from './dom';
+import { ROUTES } from '../shared/routes';
+import { locale, tr, type MessageKey } from './i18n';
+
+type Tab = 'remote' | 'search' | 'setup';
+type Connection = 'connecting' | 'connected' | 'disconnected';
+type SearchState = { phase: 'idle' | 'loading' | 'shown'; results: CompanionResults | null };
+type AiState =
+  | { phase: 'loading'; query: string }
+  | { phase: 'failed'; query: string; limit: boolean }
+  | {
+      phase: 'shown';
+      query: string;
+      done: CompanionReply['done'] | null;
+      results: CompanionResults | null;
+      reasons: Record<string, string> | null;
+    };
+
+const REPEAT_DELAY_MS = 450;
+const REPEAT_EVERY_MS = 160;
+const RETRY_MS = 3000;
+const SEARCH_DELAY_MS = 350;
+const MAX_QUEUED_KEYS = 3;
+// The TV forgets a phone that sent nothing for ten minutes; say hello well before.
+const HELLO_EVERY_MS = 4 * 60 * 1000;
+const TOAST_MS = 3000;
+const REPEATING: RemoteAction[] = ['up', 'down', 'left', 'right', 'channel_up', 'channel_down'];
+const TAB_COOKIE = 'iptv_setup_tab';
+
+const appTabs = byId('app-tabs');
+const tabList = appTabs.querySelector<HTMLElement>('.app-tab-list')!;
+const tabIndicator = byId('app-tab-indicator');
+const remoteCard = byId('remote-card');
+const searchCard = byId('search-card');
+const searchDock = byId('search-dock');
+const setupCard = byId('setup-card');
+const nowCard = byId('now-card');
+const nowKind = byId('now-kind');
+const nowTitle = byId('now-title');
+const nowDetail = byId('now-detail');
+const audioPill = byId<HTMLButtonElement>('audio-pill');
+const subtitlePill = byId<HTMLButtonElement>('subtitle-pill');
+const audioCurrent = byId('audio-current');
+const subtitleCurrent = byId('subtitle-current');
+const trackMenu = byId('track-menu');
+const playPauseLabel = byId('play-pause-label');
+const muteKey = byId<HTMLButtonElement>('mute-key');
+const muteLabel = byId('mute-label');
+const volumeLevel = byId('volume-level');
+const searchForm = byId<HTMLFormElement>('search-form');
+const searchInput = byId<HTMLInputElement>('search-input');
+const searchNote = byId('search-note');
+const aiReplyEl = byId('ai-reply');
+const searchResults = byId('search-results');
+const aiSetupHint = byId<HTMLButtonElement>('ai-setup-hint');
+const aiTurnOnHint = byId('ai-turn-on-hint');
+const toast = byId('phone-toast');
+
+let currentTab: Tab = savedTab();
+let tvState: CompanionState | null = null;
+let stateVersion = -1;
+let connection: Connection = 'connecting';
+let tokenRejected = false;
+let pollGeneration = 0;
+let polling = false;
+let volumeState: VolumeStatus | null = null;
+let openTracks: '' | 'audio' | 'subtitles' = '';
+let keyQueue: Promise<void> = Promise.resolve();
+let refreshSetup: () => void = () => {};
+// Whether the TV has an AI server set up, or null before Setup has heard.
+let aiConfigured: () => boolean | null = () => null;
+let queuedKeys = 0;
+let searchSeq = 0;
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+let searchState: SearchState = { phase: 'idle', results: null };
+let aiState: AiState | null = null;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+const ignore = (): void => { /* the notice or a toast says it */ };
+
+function companionCommand(command: CompanionCommand): Promise<CompanionReply> {
+  return fetch(authenticatedUrl(ROUTES.companionCommand), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(command),
+  }).then((response) => {
+    if (response.status === 403) {
+      tokenRejected = true;
+      setConnection('disconnected');
+      throw new Error('forbidden');
+    }
+    return response.json().then((data: CompanionReply) => {
+      if (!response.ok) throw new Error((data && data.error) || `HTTP ${response.status}`);
+      setConnection('connected');
+      return data;
+    });
+  }, (error: unknown) => {
+    setConnection('disconnected');
+    throw error;
+  });
+}
+
+function setConnection(state: Connection): void {
+  if (connection === state) return;
+  connection = state;
+  renderConnection();
+}
+
+function renderConnection(): void {
+  for (const notice of [byId('remote-notice'), byId('search-notice')]) {
+    notice.hidden = connection !== 'disconnected';
+    clear(notice);
+    notice.appendChild(el('strong', '', tr('tvDisconnected')));
+    notice.appendChild(document.createTextNode(tr('reconnectHint')));
+  }
+}
+
+function selectTab(tab: Tab): void {
+  // iOS keeps the keyboard up for a focused field that gets hidden.
+  const focused = document.activeElement as HTMLElement | null;
+  if (focused && focused.blur && !cardOf(tab).contains(focused) && [remoteCard, searchCard, setupCard].some(card => card.contains(focused))) {
+    focused.blur();
+  }
+  currentTab = tab;
+  appTabs.querySelectorAll('[data-tab]').forEach((button) => {
+    button.setAttribute('aria-selected', button.getAttribute('data-tab') === tab ? 'true' : 'false');
+  });
+  placeIndicator(tab);
+  remoteCard.hidden = tab !== 'remote';
+  searchCard.hidden = tab !== 'search';
+  setupCard.hidden = tab !== 'setup';
+  closeTracks();
+  if (tab === 'setup') {
+    refreshSetup();
+    return;
+  }
+  startCompanion();
+  if (tab === 'search') renderSearch();
+}
+
+// The page opens on the tab used last; the TV's QR code sits in its
+// setup settings, so a first visit opens on Setup.
+function savedTab(): Tab {
+  const match = new RegExp(`(?:^|;\\s*)${TAB_COOKIE}=(remote|search|setup)(?:;|$)`).exec(document.cookie || '');
+  return match ? match[1] as Tab : 'setup';
+}
+
+function saveTab(tab: Tab): void {
+  document.cookie = `${TAB_COOKIE}=${tab}; Path=/; Max-Age=31536000; SameSite=Lax`;
+}
+
+function startCompanion(): void {
+  if (tokenRejected) return;
+  pollState();
+  companionCommand({ type: 'hello' }).catch(ignore);
+  if (currentTab === 'remote') refreshVolume();
+}
+
+function pageHidden(): boolean {
+  return document.visibilityState === 'hidden';
+}
+
+function pollState(): void {
+  if (polling || !setupToken()) return;
+  polling = true;
+  const generation = ++pollGeneration;
+  const next = (): void => {
+    if (generation !== pollGeneration || currentTab === 'setup' || pageHidden() || tokenRejected) {
+      polling = false;
+      return;
+    }
+    const path = ROUTES.companionState + (stateVersion >= 0 ? `?since=${stateVersion}` : '');
+    fetch(authenticatedUrl(path)).then((response) => {
+      if (response.status === 403) {
+        tokenRejected = true;
+        throw new Error('forbidden');
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json() as Promise<StateSnapshot>;
+    }).then((data) => {
+      if (generation !== pollGeneration) return;
+      // Back after the TV app was away: it forgot this phone, so say hello again.
+      if (connection === 'disconnected') {
+        setConnection('connected');
+        companionCommand({ type: 'hello' }).catch(ignore);
+      }
+      if (data && typeof data.version === 'number') stateVersion = data.version;
+      if (data && data.state) {
+        tvState = data.state;
+        setConnection('connected');
+        renderRemote();
+        if (currentTab === 'search' && searchState.phase === 'idle') renderSearch();
+      }
+      next();
+    }).catch(() => {
+      if (generation !== pollGeneration) return;
+      polling = false;
+      setConnection('disconnected');
+      if (!tokenRejected) setTimeout(pollState, RETRY_MS);
+    });
+  };
+  next();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!pageHidden() && currentTab !== 'setup' && !appTabs.hidden) startCompanion();
+});
+
+appTabs.addEventListener('click', (event) => {
+  const button = (event.target as Element).closest('[data-tab]');
+  if (!button) return;
+  if (finishSettle) finishSettle();
+  tap();
+  const tab = button.getAttribute('data-tab') as Tab;
+  saveTab(tab);
+  selectTab(tab);
+});
+
+// iOS shows :active only on pages that listen for touches.
+document.addEventListener('touchstart', () => { /* enables :active */ }, { passive: true });
+
+const TABS: Tab[] = ['remote', 'search', 'setup'];
+// Safari's back and forward swipes start at the screen's edges.
+const SWIPE_EDGE_PX = 24;
+// Movement before a touch counts as a swipe or a scroll.
+const SWIPE_DECIDE_PX = 10;
+const SWIPE_GAP_PX = 16;
+// A quick flick switches with less distance.
+const FLICK_PX_PER_MS = 0.5;
+const SETTLE_MS = 250;
+
+function tabButton(tab: Tab): HTMLElement {
+  return appTabs.querySelector<HTMLElement>(`[data-tab="${tab}"]`)!;
+}
+
+// The selected-tab highlight, on `from` or `progress` of the way to `to`.
+function placeIndicator(from: Tab, to: Tab | null = null, progress = 0): void {
+  const a = tabButton(from);
+  const b = to ? tabButton(to) : a;
+  const left = a.offsetLeft + (b.offsetLeft - a.offsetLeft) * progress;
+  const width = a.offsetWidth + (b.offsetWidth - a.offsetWidth) * progress;
+  tabIndicator.style.transform = `translateX(${left}px)`;
+  tabIndicator.style.width = `${width}px`;
+}
+
+window.addEventListener('resize', () => placeIndicator(currentTab));
+
+function cardOf(tab: Tab): HTMLElement {
+  return tab === 'remote' ? remoteCard : tab === 'search' ? searchCard : setupCard;
+}
+
+function scrollsSideways(target: Element | null): boolean {
+  for (let el = target; el && el !== document.body; el = el.parentElement) {
+    const overflow = getComputedStyle(el).overflowX;
+    if ((overflow === 'auto' || overflow === 'scroll') && el.scrollWidth > el.clientWidth) return true;
+  }
+  return false;
+}
+
+function reducedMotion(): boolean {
+  return !window.matchMedia || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+interface Drag {
+  x: number;
+  y: number;
+  // Whether the touch is a swipe, a scroll (false), or not yet known.
+  sideways: boolean | null;
+  dx: number;
+  lastX: number;
+  lastTime: number;
+  speed: number;
+  // The card's top on the page and the neighbor's on screen.
+  top: number;
+  neighborTop: number;
+  width: number;
+  neighbor: Tab | null;
+}
+
+let drag: Drag | null = null;
+// Ends a settling swipe at once, for a tap that comes before it does.
+let finishSettle: (() => void) | null = null;
+
+// The fixed search dock follows its card, which moves by `left` because a
+// transform would make the card the dock's containing block.
+function place(tab: Tab, offset: number): void {
+  const card = cardOf(tab);
+  if (card.style.position === 'absolute') {
+    // The neighbor is centered on the screen, as the cards are.
+    card.style.left = `${offset + window.innerWidth / 2}px`;
+  } else {
+    card.style.position = 'relative';
+    card.style.left = `${offset}px`;
+  }
+  if (tab === 'search') searchDock.style.transform = `translateX(calc(-50% + ${offset}px))`;
+}
+
+function showNeighbor(current: Drag, tab: Tab | null): void {
+  if (current.neighbor === tab) return;
+  if (current.neighbor) releaseCard(current.neighbor, true);
+  current.neighbor = tab;
+  if (!tab) return;
+  const card = cardOf(tab);
+  card.hidden = false;
+  card.style.position = 'absolute';
+  card.style.top = `${current.neighborTop + window.scrollY}px`;
+  card.style.width = `${current.width}px`;
+  card.style.marginLeft = `${-current.width / 2}px`;
+  card.style.transform = '';
+}
+
+function releaseCard(tab: Tab, hide: boolean): void {
+  const card = cardOf(tab);
+  for (const name of ['position', 'top', 'left', 'width', 'marginLeft', 'transition'] as const) card.style[name] = '';
+  if (tab === 'search') {
+    searchDock.style.transform = '';
+    searchDock.style.transition = '';
+  }
+  if (hide) card.hidden = true;
+}
+
+// Where the neighbor sits when the current card is at `offset`: on the side
+// the drag pulls it in from.
+function neighborOffset(current: Drag, offset: number): number {
+  return offset + (current.dx < 0 ? 1 : -1) * (current.width + SWIPE_GAP_PX);
+}
+
+function follow(current: Drag): void {
+  const index = TABS.indexOf(currentTab);
+  const next = TABS[index + (current.dx < 0 ? 1 : -1)] || null;
+  showNeighbor(current, current.dx === 0 ? null : next);
+  // Past the first or last tab, the card only gives a little.
+  const dx = next ? current.dx : current.dx / 3;
+  place(currentTab, dx);
+  if (next && current.neighbor) {
+    place(next, neighborOffset(current, dx));
+    placeIndicator(currentTab, next, Math.min(1, Math.abs(dx) / (current.width + SWIPE_GAP_PX)));
+  } else {
+    placeIndicator(currentTab);
+  }
+}
+
+// Returns whether the swipe changes the tab.
+function settle(current: Drag): boolean {
+  tabList.classList.remove('dragging');
+  const target = current.neighbor;
+  const go = !!target && (Math.abs(current.dx) > current.width / 3
+    || (Math.abs(current.dx) > SWIPE_DECIDE_PX * 3 && current.speed > FLICK_PX_PER_MS
+      && (current.speed > 0) === (current.dx < 0)));
+  const from = currentTab;
+  const finish = (): void => {
+    finishSettle = null;
+    document.documentElement.style.overflowX = '';
+    releaseCard(from, false);
+    if (target) releaseCard(target, !go);
+    if (!go || !target) {
+      placeIndicator(from);
+      return;
+    }
+    // Keep the new tab where it showed while it slid in.
+    const scroll = current.top - current.neighborTop;
+    saveTab(target);
+    selectTab(target);
+    window.scrollTo(0, Math.max(0, scroll));
+  };
+  if (reducedMotion() || (!go && current.dx === 0)) {
+    finish();
+    return go;
+  }
+  finishSettle = finish;
+  const end = go ? (current.dx < 0 ? -1 : 1) * (current.width + SWIPE_GAP_PX) : 0;
+  const cards = target ? [from, target] : [from];
+  for (const tab of cards) {
+    const card = cardOf(tab);
+    card.style.transition = `left ${SETTLE_MS}ms ease-out`;
+    if (tab === 'search') searchDock.style.transition = `transform ${SETTLE_MS}ms ease-out`;
+  }
+  place(from, end);
+  if (target) place(target, neighborOffset(current, end));
+  placeIndicator(from, go ? target : null, go ? 1 : 0);
+  setTimeout(() => {
+    if (finishSettle === finish) finish();
+  }, SETTLE_MS);
+  return go;
+}
+
+document.addEventListener('touchstart', (event) => {
+  // A second finger ends a swipe under way.
+  const previous = drag;
+  drag = null;
+  if (previous && previous.sideways) settle(previous);
+  if (finishSettle || appTabs.hidden || event.touches.length !== 1) return;
+  const touch = event.touches[0];
+  const target = event.target as Element;
+  if (touch.clientX < SWIPE_EDGE_PX || touch.clientX > window.innerWidth - SWIPE_EDGE_PX) return;
+  // Zoomed in, a sideways drag pans the page.
+  if (window.visualViewport && window.visualViewport.scale > 1.01) return;
+  if (target.closest('[data-press], input, textarea, select, .language-menu') || scrollsSideways(target)) return;
+  const rect = cardOf(currentTab).getBoundingClientRect();
+  drag = {
+    x: touch.clientX,
+    y: touch.clientY,
+    sideways: null,
+    dx: 0,
+    lastX: touch.clientX,
+    lastTime: Date.now(),
+    speed: 0,
+    top: rect.top + window.scrollY,
+    // The neighbor shows from the top of the screen once the card has scrolled up.
+    neighborTop: Math.max(rect.top, SWIPE_GAP_PX),
+    width: rect.width || window.innerWidth,
+    neighbor: null,
+  };
+}, { passive: true });
+
+document.addEventListener('touchmove', (event) => {
+  const current = drag;
+  if (!current) return;
+  if (event.touches.length !== 1) {
+    drag = null;
+    settle(current);
+    return;
+  }
+  const touch = event.touches[0];
+  const dx = touch.clientX - current.x;
+  const dy = touch.clientY - current.y;
+  if (current.sideways === null) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_DECIDE_PX) return;
+    // A scroll the browser already began can't be taken over.
+    current.sideways = Math.abs(dx) > Math.abs(dy) && event.cancelable;
+    if (!current.sideways) {
+      drag = null;
+      return;
+    }
+    document.documentElement.style.overflowX = 'hidden';
+    tabList.classList.add('dragging');
+    closeTracks();
+  }
+  event.preventDefault();
+  const now = Date.now();
+  if (now > current.lastTime) current.speed = (current.lastX - touch.clientX) / (now - current.lastTime);
+  current.lastX = touch.clientX;
+  current.lastTime = now;
+  current.dx = dx;
+  follow(current);
+}, { passive: false });
+
+// A finger held still before lifting is no flick.
+const FLICK_HOLD_MS = 80;
+
+function endDrag(): void {
+  const current = drag;
+  drag = null;
+  if (!current || !current.sideways) return;
+  if (Date.now() - current.lastTime > FLICK_HOLD_MS) current.speed = 0;
+  if (settle(current)) tap();
+}
+
+document.addEventListener('touchend', endDrag, { passive: true });
+document.addEventListener('touchcancel', endDrag, { passive: true });
+
+// iOS has no vibrate, but toggling a native switch taps the Taptic Engine
+// (iOS 18). The switch stays hidden; its clicks stop at its label.
+let hapticSwitch: HTMLLabelElement | null = null;
+
+function iosTap(): void {
+  if (!hapticSwitch) {
+    hapticSwitch = el('label', 'haptic-switch');
+    hapticSwitch.hidden = true;
+    hapticSwitch.setAttribute('aria-hidden', 'true');
+    const input = el('input', '');
+    input.type = 'checkbox';
+    input.tabIndex = -1;
+    input.setAttribute('switch', '');
+    hapticSwitch.appendChild(input);
+    hapticSwitch.addEventListener('click', event => event.stopPropagation());
+    document.body.appendChild(hapticSwitch);
+  }
+  hapticSwitch.click();
+}
+
+// Android buzzes as a key goes down. iOS has no vibrate and taps only on a
+// gesture it trusts, so its keys tap as the finger lifts.
+function vibrate(): void {
+  if (!('vibrate' in navigator)) return;
+  try {
+    navigator.vibrate(8);
+  } catch {
+    // Not allowed here.
+  }
+}
+
+// Feedback for a click or a finished gesture, on either phone.
+function tap(): void {
+  if ('vibrate' in navigator) vibrate();
+  else iosTap();
+}
+
+function flash(key: MessageKey): void {
+  toast.textContent = tr(key);
+  toast.hidden = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, TOAST_MS);
+}
+
+// A command whose refusal the phone explains; a dropped connection shows in the notice.
+function act(command: CompanionCommand): Promise<CompanionReply> {
+  return companionCommand(command).then((data) => {
+    if (!data || !data.ok) {
+      const error = data && data.error;
+      flash(error === 'busy' ? 'tvBusy' : error === 'missing' || error === 'unavailable' ? 'unavailable' : 'tvNoReply');
+    }
+    return data;
+  }, (error: unknown) => {
+    if (connection !== 'disconnected') flash('tvNoReply');
+    throw error;
+  });
+}
+
+setInterval(() => {
+  if (!pageHidden() && currentTab !== 'setup' && !appTabs.hidden && !tokenRejected) {
+    companionCommand({ type: 'hello' }).catch(ignore);
+  }
+}, HELLO_EVERY_MS);
+
+// Presses go out in order; a backlog drops repeats rather than lag behind.
+function sendKey(action: RemoteAction): void {
+  if (queuedKeys >= MAX_QUEUED_KEYS) return;
+  vibrate();
+  queuedKeys += 1;
+  keyQueue = keyQueue
+    .then(() => companionCommand({ type: 'key', action }).then(ignore, ignore))
+    .then(() => { queuedKeys -= 1; });
+}
+
+function bindPress(target: HTMLButtonElement, fire: () => void, repeat: boolean): void {
+  // Fires on touch-down, so a swipe must not start here.
+  target.setAttribute('data-press', '');
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pressing = false;
+  const stop = (event: Event): void => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    target.classList.remove('pressed');
+    const lifted = pressing && (event.type === 'pointerup' || event.type === 'touchend' || event.type === 'mouseup');
+    pressing = false;
+    if (lifted && !('vibrate' in navigator)) iosTap();
+  };
+  const start = (event: MouseEvent | TouchEvent): void => {
+    if (('button' in event && event.button > 0) || target.disabled) return;
+    event.preventDefault();
+    stop(event);
+    pressing = true;
+    target.classList.add('pressed');
+    fire();
+    if (!repeat) return;
+    const loop = (): void => {
+      fire();
+      timer = setTimeout(loop, REPEAT_EVERY_MS);
+    };
+    timer = setTimeout(loop, REPEAT_DELAY_MS);
+  };
+  if (window.PointerEvent) {
+    target.addEventListener('pointerdown', start);
+    for (const type of ['pointerup', 'pointerleave', 'pointercancel']) target.addEventListener(type, stop);
+  } else {
+    target.addEventListener('touchstart', start);
+    target.addEventListener('mousedown', start);
+    for (const type of ['touchend', 'touchcancel', 'mouseup', 'mouseleave']) target.addEventListener(type, stop);
+  }
+  // A keyboard or switch control press arrives as a click alone.
+  target.addEventListener('click', (event) => {
+    if (event.detail === 0 && !target.disabled) fire();
+  });
+  target.addEventListener('contextmenu', event => event.preventDefault());
+}
+
+remoteCard.querySelectorAll<HTMLButtonElement>('[data-key]').forEach((button) => {
+  const action = button.getAttribute('data-key') as RemoteAction;
+  bindPress(button, () => sendKey(action), REPEATING.indexOf(action) >= 0);
+});
+
+bindPress(remoteCard.querySelector<HTMLButtonElement>('[data-command="play-pause"]')!, () => {
+  vibrate();
+  act({ type: 'play-pause' }).catch(ignore);
+}, false);
+
+function applyVolume(action: VolumeAction): void {
+  vibrate();
+  companionCommand({ type: 'volume', action }).then((data) => {
+    if (!data || !data.volume) return;
+    volumeState = data.volume;
+    renderVolume();
+  }).catch(ignore);
+}
+
+function refreshVolume(): void {
+  companionCommand({ type: 'volume', action: 'status' }).then((data) => {
+    volumeState = data && data.volume ? data.volume : null;
+    renderVolume();
+  }).catch(ignore);
+}
+
+remoteCard.querySelectorAll<HTMLButtonElement>('[data-volume]').forEach((button) => {
+  bindPress(button, () => applyVolume(button.getAttribute('data-volume') as VolumeAction), true);
+});
+bindPress(muteKey, () => applyVolume(volumeState && volumeState.muted ? 'unmute' : 'mute'), false);
+
+remoteCard.querySelector('.quick-nav')!.addEventListener('click', (event) => {
+  const button = (event.target as Element).closest<HTMLButtonElement>('[data-section]');
+  if (!button || button.disabled) return;
+  tap();
+  act({ type: 'section', section: button.getAttribute('data-section') as NavSection }).catch(ignore);
+});
+
+function closeTracks(): void {
+  openTracks = '';
+  trackMenu.hidden = true;
+  for (const pill of [audioPill, subtitlePill]) pill.setAttribute('aria-expanded', 'false');
+}
+
+for (const pill of [audioPill, subtitlePill]) {
+  pill.addEventListener('click', () => {
+    const kind = pill.getAttribute('data-tracks') as 'audio' | 'subtitles';
+    if (openTracks === kind) {
+      closeTracks();
+      return;
+    }
+    closeTracks();
+    openTracks = kind;
+    pill.setAttribute('aria-expanded', 'true');
+    renderTracks();
+  });
+}
+
+trackMenu.addEventListener('click', (event) => {
+  const option = (event.target as Element).closest<HTMLButtonElement>('[data-index]');
+  if (!option || option.disabled) return;
+  const index = Number(option.getAttribute('data-index'));
+  const command: CompanionCommand = openTracks === 'audio'
+    ? { type: 'audio-track', index }
+    : { type: 'subtitle-track', index };
+  tap();
+  closeTracks();
+  act(command).catch(ignore);
+});
+
+function activeTrack(list: CompanionTrack[]): CompanionTrack | null {
+  return list.find(track => track.active) ?? null;
+}
+
+function trackOption(label: string, index: number, active: boolean, available: boolean): HTMLButtonElement {
+  const option = el('button', 'track-option');
+  option.type = 'button';
+  option.setAttribute('role', 'menuitemradio');
+  option.setAttribute('aria-checked', active ? 'true' : 'false');
+  option.setAttribute('data-index', String(index));
+  option.disabled = !available;
+  option.appendChild(el('span', '', label));
+  if (active) option.appendChild(el('span', '', '✓'));
+  return option;
+}
+
+function renderTracks(): void {
+  clear(trackMenu);
+  if (!openTracks || !tvState) {
+    trackMenu.hidden = true;
+    return;
+  }
+  const list = openTracks === 'audio' ? tvState.audio || [] : tvState.subtitles || [];
+  if (openTracks === 'subtitles') trackMenu.appendChild(trackOption(tr('subtitlesOff'), -1, !activeTrack(list), true));
+  for (const track of list) {
+    trackMenu.appendChild(trackOption(track.label, track.index, track.active, track.available !== false));
+  }
+  trackMenu.hidden = false;
+}
+
+function renderVolume(): void {
+  const available = !!(volumeState && volumeState.available);
+  const level = volumeState ? volumeState.volume : null;
+  volumeLevel.hidden = !available || typeof level !== 'number';
+  if (!volumeLevel.hidden && level !== null) volumeLevel.textContent = tr('volumeLevel', { level });
+  const muted = available && !!volumeState && volumeState.muted === true;
+  muteKey.setAttribute('aria-pressed', muted ? 'true' : 'false');
+  muteLabel.textContent = tr(muted ? 'unmute' : 'mute');
+}
+
+function renderRemote(): void {
+  const playing = tvState ? tvState.playing : null;
+  nowCard.classList.toggle('idle', !playing);
+  nowKind.hidden = !playing || (playing.kind !== 'live' && playing.kind !== 'catchup');
+  if (playing && !nowKind.hidden) {
+    nowKind.setAttribute('data-kind', playing.kind);
+    nowKind.textContent = tr(playing.kind === 'live' ? 'kindLive' : 'kindCatchup');
+  }
+  nowTitle.textContent = playing ? playing.title || '—' : tr('nothingPlaying');
+  nowDetail.hidden = !playing || !playing.detail;
+  nowDetail.textContent = playing && playing.detail ? playing.detail : '';
+  const audio = playing && tvState ? tvState.audio : [];
+  const subtitles = playing && tvState ? tvState.subtitles : [];
+  const audioActive = activeTrack(audio);
+  const subtitleActive = activeTrack(subtitles);
+  audioCurrent.textContent = audioActive ? audioActive.label : '—';
+  subtitleCurrent.textContent = subtitleActive ? subtitleActive.label : playing ? tr('subtitlesOff') : '—';
+  audioPill.disabled = audio.length < 2;
+  subtitlePill.disabled = subtitles.length === 0;
+  if ((openTracks === 'audio' && audio.length < 2) || (openTracks === 'subtitles' && !subtitles.length)) closeTracks();
+  else if (openTracks) renderTracks();
+  playPauseLabel.textContent = tr(playing && playing.paused ? 'play' : 'pause');
+  remoteCard.querySelectorAll<HTMLButtonElement>('[data-section]').forEach((button) => {
+    const section = button.getAttribute('data-section');
+    button.classList.toggle('active', !!tvState && tvState.section === section);
+    button.disabled = (section === 'movies' || section === 'series') && !!tvState && !tvState.catalog;
+  });
+}
+
+// ---- Search ----
+
+function timeLabel(ms: number): string {
+  const date = new Date(ms);
+  const time = date.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+  if (date.toDateString() === new Date().toDateString()) return time;
+  return `${date.toLocaleDateString(locale(), { weekday: 'short' })} ${time}`;
+}
+
+function resultRow(
+  title: string,
+  detail: string,
+  actionText: string,
+  done: boolean,
+  onAction: (button: HTMLButtonElement) => void,
+  poster?: string,
+): HTMLDivElement {
+  const row = el('div', 'result-row');
+  if (poster !== undefined) {
+    if (poster) {
+      const img = el('img', 'result-poster');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.referrerPolicy = 'no-referrer';
+      img.src = poster;
+      img.onerror = () => img.removeAttribute('src');
+      row.appendChild(img);
+    } else {
+      row.appendChild(el('div', 'result-poster'));
+    }
+  }
+  const text = el('div', 'result-text');
+  text.appendChild(el('div', 'result-title', title));
+  if (detail) text.appendChild(el('div', 'result-detail', detail));
+  row.appendChild(text);
+  const action = el('button', `result-action${done ? ' done' : ''}`, actionText);
+  action.type = 'button';
+  action.addEventListener('click', () => {
+    tap();
+    onAction(action);
+  });
+  row.appendChild(action);
+  return row;
+}
+
+function resultSection(heading: string, rows: HTMLElement[]): HTMLElement {
+  const wrap = el('section', 'result-section');
+  wrap.appendChild(el('h2', 'result-heading', heading));
+  for (const row of rows) wrap.appendChild(row);
+  return wrap;
+}
+
+function channelRows(list: CompanionChannelRow[]): HTMLElement[] {
+  return list.map(channel => resultRow(channel.name, channel.detail, tr('playChannel'), false, () => {
+    act({ type: 'play-channel', key: channel.key }).catch(ignore);
+  }));
+}
+
+function programRows(list: CompanionProgramRow[]): HTMLElement[] {
+  return list.map((program) => {
+    const detail = `${program.live ? tr('liveNow') : timeLabel(program.start)} · ${program.channel}`;
+    const actionText = program.live ? tr('playChannel') : tr(program.reminder ? 'reminderSet' : 'setReminder');
+    return resultRow(program.title, detail, actionText, !program.live && program.reminder, (button) => {
+      // A set reminder is only ever removed, even if its program has started since.
+      const type = !program.live && program.reminder ? 'unremind' : 'program';
+      act({ type, key: program.key, start: program.start }).then((data) => {
+        if (!data || !data.ok || program.live) return;
+        program.reminder = data.reminder === true;
+        button.textContent = tr(program.reminder ? 'reminderSet' : 'setReminder');
+        button.classList.toggle('done', program.reminder);
+      }).catch(ignore);
+    });
+  });
+}
+
+function titleRows(list: CompanionTitleRow[], reasons: Record<string, string> | null): HTMLElement[] {
+  return list.map((item) => {
+    const parts = [tr(item.kind === 'series' ? 'seriesLabel' : 'movieLabel')];
+    if (item.year) parts.push(String(item.year));
+    if (item.genre) parts.push(item.genre);
+    const row = resultRow(item.name, parts.join(' · '), tr(item.kind === 'series' ? 'openOnTv' : 'playOnTv'), false, () => {
+      act({ type: 'open-title', kind: item.kind, id: item.id }).catch(ignore);
+    }, item.poster || '');
+    const reason = reasons && reasons[`${item.kind}:${item.id}`];
+    if (reason) row.querySelector('.result-text')!.appendChild(el('div', 'result-reason', reason));
+    return row;
+  });
+}
+
+function renderResults(results: CompanionResults, reasons: Record<string, string> | null): void {
+  if (results.channels && results.channels.length) {
+    searchResults.appendChild(resultSection(tr('resultsChannels'), channelRows(results.channels)));
+  }
+  if (results.programs && results.programs.length) {
+    searchResults.appendChild(resultSection(tr('resultsPrograms'), programRows(results.programs)));
+  }
+  if (results.titles && results.titles.length) {
+    searchResults.appendChild(resultSection(tr(reasons ? 'aiPicks' : 'resultsTitles'), titleRows(results.titles, reasons)));
+  }
+}
+
+function hasResults(results: CompanionResults | null): boolean {
+  return !!results && (results.channels || []).length + (results.programs || []).length
+    + (results.titles || []).length > 0;
+}
+
+function setNote(key: MessageKey | '', isError = false): void {
+  searchNote.hidden = !key;
+  searchNote.textContent = key ? tr(key) : '';
+  searchNote.classList.toggle('err', isError);
+}
+
+function renderAiReply(): void {
+  clear(aiReplyEl);
+  if (!aiState || aiState.phase !== 'shown' || !aiState.done) return;
+  const done = aiState.done;
+  const card = el('div', 'ai-reply');
+  const head = el('div', 'ai-reply-head');
+  head.appendChild(el('span', 'ai-reply-title', `✦ ${tr(done.kind === 'reminder' ? 'reminderSet' : 'aiDone')}`));
+  const undoCommand = done.undo;
+  if (undoCommand) {
+    const undo = el('button', 'result-action', tr('undo'));
+    undo.type = 'button';
+    undo.addEventListener('click', () => {
+      act(undoCommand).then((data) => {
+        if (!data || !data.ok) return;
+        aiState = null;
+        renderSearch();
+      }).catch(ignore);
+    });
+    head.appendChild(undo);
+  }
+  card.appendChild(head);
+  const parts = done.kind === 'audio' ? [tr('audioTrack'), done.title]
+    : done.kind === 'subtitles' ? [tr('subtitles'), done.title]
+      : done.kind === 'subtitles-off' ? [tr('subtitles'), tr('subtitlesOff')]
+        : [done.title, done.detail];
+  let detail = parts.filter(Boolean).join(' · ');
+  if (done.start) detail = `${timeLabel(done.start)} · ${detail}`;
+  if (detail) card.appendChild(el('div', 'ai-reply-detail', detail));
+  aiReplyEl.appendChild(card);
+}
+
+function renderSearch(): void {
+  const ai = !!(tvState && tvState.ai);
+  searchInput.placeholder = tr(ai ? 'askPlaceholder' : 'searchPlaceholder');
+  searchInput.setAttribute('aria-label', tr('tabSearch'));
+  const query = searchInput.value.trim();
+  // Where AI search isn't on, the empty tab says what it takes.
+  const configured = !tvState || ai || query ? null : aiConfigured();
+  aiSetupHint.hidden = configured !== false;
+  aiTurnOnHint.hidden = configured !== true;
+  clear(searchResults);
+  renderAiReply();
+  if (aiState && aiState.phase === 'loading') {
+    setNote('aiLoading');
+    return;
+  }
+  if (aiState && aiState.phase === 'failed') setNote(aiState.limit ? 'aiLimit' : 'aiFailed', true);
+  else if (aiState && aiState.phase === 'shown' && !aiState.done && !hasResults(aiState.results)) setNote('noResults');
+  else if (searchState.phase === 'loading') setNote('searching');
+  else if (searchState.phase === 'shown' && !hasResults(searchState.results) && !aiState) setNote('noResults');
+  else setNote('');
+  if (aiState && aiState.phase === 'shown' && aiState.results && hasResults(aiState.results)) {
+    renderResults(aiState.results, aiState.reasons || {});
+    return;
+  }
+  if (query && searchState.phase === 'shown' && searchState.results) {
+    renderResults(searchState.results, null);
+    return;
+  }
+  if (!query && tvState) {
+    if ((tvState.recent || []).length) {
+      searchResults.appendChild(resultSection(tr('recentChannels'), channelRows(tvState.recent)));
+    }
+    if ((tvState.favorites || []).length) {
+      searchResults.appendChild(resultSection(tr('favoriteChannels'), channelRows(tvState.favorites)));
+    }
+  }
+}
+
+function runSearch(query: string): void {
+  const seq = ++searchSeq;
+  aiState = null;
+  if (!query) {
+    searchState = { phase: 'idle', results: null };
+    renderSearch();
+    return;
+  }
+  searchState = { phase: 'loading', results: searchState.results };
+  renderSearch();
+  companionCommand({ type: 'search', query }).then((data) => {
+    if (seq !== searchSeq) return;
+    if (!data || !data.ok) {
+      if (data && data.error === 'superseded') return;
+      throw new Error('search');
+    }
+    searchState = { phase: 'shown', results: data.results ?? null };
+    renderSearch();
+  }).catch(() => {
+    if (seq !== searchSeq) return;
+    searchState = { phase: 'shown', results: null };
+    renderSearch();
+    setNote('tvNoReply', true);
+  });
+}
+
+function runAsk(query: string): void {
+  const seq = ++searchSeq;
+  aiState = { phase: 'loading', query };
+  renderSearch();
+  companionCommand({ type: 'ask', text: query, locale: locale() }).then((data) => {
+    if (seq !== searchSeq) return;
+    aiState = !data || !data.ok
+      ? { phase: 'failed', query, limit: !!data && data.error === 'limit' }
+      : { phase: 'shown', query, done: data.done ?? null, results: data.results ?? null, reasons: data.reasons ?? null };
+    renderSearch();
+    if (aiState.phase === 'failed') runKeywordFallback(query, seq);
+  }).catch(() => {
+    if (seq !== searchSeq) return;
+    aiState = { phase: 'failed', query, limit: false };
+    renderSearch();
+    runKeywordFallback(query, seq);
+  });
+}
+
+// A failed AI search still shows the plain results, as on the TV.
+function runKeywordFallback(query: string, seq: number): void {
+  companionCommand({ type: 'search', query }).then((data) => {
+    if (seq !== searchSeq || !data || !data.ok) return;
+    searchState = { phase: 'shown', results: data.results ?? null };
+    if (aiState && aiState.phase === 'failed') aiState = { phase: 'failed', query, limit: aiState.limit };
+    renderSearch();
+  }).catch(() => { /* the note already says it failed */ });
+}
+
+searchInput.addEventListener('input', () => {
+  if (searchTimer) clearTimeout(searchTimer);
+  const query = searchInput.value.trim();
+  renderSearch();
+  searchTimer = setTimeout(() => {
+    searchTimer = null;
+    runSearch(query);
+  }, SEARCH_DELAY_MS);
+});
+
+searchForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = null;
+  searchInput.blur();
+  const query = searchInput.value.trim();
+  if (tvState && tvState.ai && query) runAsk(query);
+  else runSearch(query);
+});
+
+aiSetupHint.addEventListener('click', () => {
+  if (finishSettle) finishSettle();
+  tap();
+  saveTab('setup');
+  selectTab('setup');
+  // A folded group has no box to scroll to.
+  const group = document.querySelector('.config-fields[data-action="ai"]')!.closest('details')!;
+  group.open = true;
+  group.scrollIntoView({ block: 'start' });
+});
+
+function renderCompanion(): void {
+  // New tab text, as after a language change, moves the tabs under it.
+  placeIndicator(currentTab);
+  renderConnection();
+  renderRemote();
+  renderVolume();
+  if (currentTab === 'search') renderSearch();
+}
+
+// Shows the tabs, on the one used last, once the page is paired, and
+// returns that tab.
+export function show(onSetupTab: () => void, hasAiServer: () => boolean | null): Tab {
+  refreshSetup = onSetupTab;
+  aiConfigured = hasAiServer;
+  appTabs.hidden = false;
+  // The highlight starts on its tab rather than sliding in from the left.
+  tabList.classList.add('dragging');
+  selectTab(currentTab);
+  void tabIndicator.offsetWidth;
+  tabList.classList.remove('dragging');
+  return currentTab;
+}
+
+// Redraws the Remote and Search tabs' text, as after a language change.
+export const render = renderCompanion;

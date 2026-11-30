@@ -1,16 +1,18 @@
 ---
 name: ui-copy
-description: Write UI copy and translate it into every locale — glossary first, industry-standard terms researched and approved by the user before any translation, idiomatic per-language phrasing, key reuse, plurals, and length checks. Use when adding or changing any user-visible string, naming a feature or setting, adding a locale, or reviewing translations in src/i18n.
+description: Write UI copy and translate it into every locale — glossary first, industry-standard terms researched and approved by the user before any translation, idiomatic per-language phrasing, key reuse, plurals, and length checks. Use when adding or changing any user-visible string, naming a feature or setting, adding a locale, or reviewing translations in src/i18n or the phone page's messages.
 ---
 
 # UI copy and translation
 
-Strings live in `src/i18n/*.ts`: `en.ts` is the source and defines the
-key types; every other locale (de, es, fr, it, pl, pt-BR, ru, tr, uk,
-zh-CN) must cover it. The costliest past mistake was naming **one
-concept several ways** — across screens, between the TV and the setup
-page, and between languages — then fixing it file by file. Settle the
-words first, translate second.
+TV strings live in `src/i18n/*.ts`, with `en.ts` the source that defines
+the key types; the phone page's live in
+`bundled-service/src/phone-page/messages/*.json`, with `en.json` the
+source. Every other locale (de, es, fr, it, pl, pt-BR, ru, tr, uk, zh-CN)
+must cover both. The costliest past mistake was naming **one concept
+several ways** — across screens, between the TV and the phone page, and
+between languages — then fixing it file by file. Settle the words first,
+translate second.
 
 ## Process
 
@@ -39,12 +41,13 @@ words first, translate second.
    are unsure about instead of guessing silently.
 
 When the user changes a term later, update `terms.md` first, then
-sweep every locale, both READMEs, and the setup page for the old term.
+sweep every locale, both READMEs, and the phone page
+(`bundled-service/src/phone-page/messages/`) for the old term.
 
 ## Terms
 
 - **One concept, one term**, in every screen, hint, toast, README, and
-  the LAN setup page. A label in an overlay uses the same name as the
+  the phone page. A label in an overlay uses the same name as the
   setting that controls it.
 - **One term, one concept.** Don't let a word drift onto a neighbor
   (a config *source* vs. a stream being *unavailable*; *connecting* vs.

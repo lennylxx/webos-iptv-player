@@ -710,7 +710,7 @@ test.describe('Settings navigation', () => {
       body: JSON.stringify({
         ip: '192.168.100.200',
         port: 9999,
-        setupUrl: 'http://192.168.100.200:9999/setup?token=abc123',
+        setupUrl: 'http://192.168.100.200:9999/?token=abc123',
         manualUrl: 'http://192.168.100.200:9999',
         pairingCode: '1234',
       }),
@@ -1903,7 +1903,7 @@ test.describe('Settings upload', () => {
         body: JSON.stringify({
           ip: '192.168.1.2',
           port: 9999,
-          setupUrl: 'http://192.168.1.2:9999/setup?token=abc123',
+          setupUrl: 'http://192.168.1.2:9999/?token=abc123',
           manualUrl: 'http://192.168.1.2:9999',
           pairingCode: '1234',
         }),
@@ -2095,7 +2095,7 @@ test.describe('Settings phone setup card', () => {
       body: JSON.stringify({
         ip: '10.0.0.2',
         port: 8890,
-        setupUrl: 'http://10.0.0.2:8890/setup',
+        setupUrl: 'http://10.0.0.2:8890/?token=abc123',
         manualUrl: 'http://10.0.0.2:8890',
         pairingCode: '123456',
       }),
