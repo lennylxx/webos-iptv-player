@@ -198,6 +198,29 @@ describe('CompanionClient commands', () => {
     expect(host.playChannel).toHaveBeenCalledWith(1);
   });
 
+  it('tunes the channel at a list place itself, even where its stream sits earlier, never a guarded one', () => {
+    state.channels.push(channel('ch1', 'Alpha Sports'));
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(client.playChannelAt(3)).toEqual({ ok: true });
+    expect(host.playChannel).toHaveBeenCalledWith(3);
+    state.guarded = ['ch3'];
+    expect(client.playChannelAt(2)).toEqual({ ok: false, error: 'missing' });
+    expect(client.playChannelAt(9)).toEqual({ ok: false, error: 'missing' });
+    expect(host.playChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('tunes the list place a row was offered for, while its stream is still there', async () => {
+    state.channels.push(channel('ch1', 'Alpha Sports'));
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'play-channel', key: 'ch1', index: 3 })).toEqual({ ok: true });
+    expect(host.playChannel).toHaveBeenLastCalledWith(3);
+    // A place that now holds another stream: the key decides.
+    expect(await client.execute({ type: 'play-channel', key: 'ch1', index: 1 })).toEqual({ ok: true });
+    expect(host.playChannel).toHaveBeenLastCalledWith(0);
+  });
+
   it('toggles a future program reminder and tunes one on air', async () => {
     const host = makeHost();
     const client = new CompanionClient(host);

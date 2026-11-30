@@ -1880,6 +1880,29 @@ describe('phone remote tabs', () => {
     dom.window.close();
   });
 
+  it('tunes the list place a channel row was offered for', async () => {
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? {
+      ok: true,
+      results: { channels: [{ key: 'ch2', name: 'Delta 4', detail: '' }, { key: 'ch1', name: 'Alpha', detail: '', index: 3 }], programs: [], titles: [] },
+    } : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'channel 4';
+    doc.querySelector<HTMLFormElement>('#search-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 4; i += 1) await tick();
+    const plays = doc.querySelectorAll<HTMLButtonElement>('#ai-thread .result-action');
+    plays[0].click();
+    plays[1].click();
+    await tick();
+    expect(sent.filter(c => c.type === 'play-channel')).toEqual([
+      { type: 'play-channel', key: 'ch2' },
+      { type: 'play-channel', key: 'ch1', index: 3 },
+    ]);
+    dom.window.close();
+  });
+
   it('reads out only the latest of outcomes that land together', async () => {
     const { dom, doc } = remotePage({ ...STATE, ai: true }, command => (command.type !== 'ask' ? { ok: true }
       : command.text === 'remind' ? { ok: true, done: { kind: 'reminder', title: 'Match', detail: '', start: 1 } }

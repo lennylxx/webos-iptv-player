@@ -16,7 +16,7 @@ import {
 } from '../../../shared/volume';
 import { channelKey } from '../../utils/channel';
 import { buildCompanionState, type PlayingSummary } from './companion-state';
-import { CompanionSearch, companionChannels } from './companion-search';
+import { CompanionSearch, companionChannels, guardedChannel } from './companion-search';
 import { CompanionAsk } from './companion-intent';
 import { companionRequestPath, ROUTES } from '../../../shared/routes';
 
@@ -129,6 +129,7 @@ export class CompanionClient {
       selectSubtitleTrack: index => host.selectSubtitleTrack(index),
       setPaused: paused => host.setPaused(paused),
       playChannel: key => this.playChannel(key),
+      playChannelAt: index => this.playChannelAt(index),
       program: (key, start) => this.program(key, start),
       openTitle: (kind, id) => this.openTitle(kind, id),
     }, this.search);
@@ -309,8 +310,14 @@ export class CompanionClient {
         this.host.selectSubtitleTrack(index);
         return { ok: true };
       }
-      case 'play-channel':
-        return this.playChannel(text(command.key));
+      case 'play-channel': {
+        // A row offered for a list place tunes that place, while its stream is still there.
+        const key = text(command.key);
+        const index = integer(command.index);
+        const at = index === null ? null : PlaylistService.getByIndex(index);
+        if (index !== null && at && channelKey(at) === key) return this.playChannelAt(index);
+        return this.playChannel(key);
+      }
       case 'program':
         return this.program(text(command.key), integer(command.start));
       case 'unremind':
@@ -357,6 +364,16 @@ export class CompanionClient {
     const channel = companionChannels().find(item => channelKey(item) === key);
     const index = channel ? PlaylistService.indexOf(channel) : -1;
     if (!channel || index < 0) return { ok: false, error: 'missing' };
+    if (this.host.busy()) return { ok: false, error: 'busy' };
+    this.host.playChannel(index);
+    return { ok: true };
+  }
+
+  // The channel at a list position itself, as the remote's digits tune it,
+  // even where the same stream sits earlier in the list.
+  playChannelAt(index: number): CompanionReply {
+    const channel = PlaylistService.getByIndex(index);
+    if (!channel || guardedChannel(channel)) return { ok: false, error: 'missing' };
     if (this.host.busy()) return { ok: false, error: 'busy' };
     this.host.playChannel(index);
     return { ok: true };

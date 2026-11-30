@@ -32,7 +32,11 @@ const CATALOG_IDLE_MS = 10 * 60 * 1000;
 export function companionChannels(): Channel[] {
   const channels = PlaylistService.channels;
   if (!ParentalControlService.enabled) return channels;
-  return channels.filter(channel => !ParentalControlService.protects(liveParentalRequest(channel)));
+  return channels.filter(channel => !guardedChannel(channel));
+}
+
+export function guardedChannel(channel: Channel): boolean {
+  return ParentalControlService.enabled && ParentalControlService.protects(liveParentalRequest(channel));
 }
 
 export function nowAiring(channel: Channel, now = Date.now()): Programme | null {

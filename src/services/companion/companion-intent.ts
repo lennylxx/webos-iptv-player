@@ -20,6 +20,7 @@ import {
   companionChannels,
   COMPANION_RESULT_LIMIT,
   findPrograms,
+  guardedChannel,
   programRow,
   titleRow,
   visibleSeries,
@@ -37,6 +38,7 @@ const PICK_PROMPT_VERSION = 1;
 export const ACTIONS = ['search', 'remind', 'play', 'recent', 'audio', 'subtitles', 'subtitles_off', 'pause', 'resume'] as const;
 export type CompanionAction = typeof ACTIONS[number];
 const TRACK_LIMIT = 12;
+const CHANNEL_NUMBER_LIMIT = 99999;
 const PICK_CANDIDATES = 24;
 const REASON_LENGTH = 140;
 // Program searches without a time look this far ahead: the remote is about what's on soon.
@@ -54,6 +56,7 @@ const SYSTEM_PROMPT = [
   'The user message is JSON {"request":"...","playing":"live|catchup|vod|none","audio":[...],"subtitles":[...],"types":[...],"groups":[...],"categories":[...],"genres":[...]}: the request, what plays now, its numbered audio and subtitle tracks, the kinds of results that exist, and the names in the viewer\'s lists. groups are channel groups, categories are movie and series categories, genres are program guide categories. A list may be missing.',
   'action: "audio" switches the audio track and "subtitles" turns subtitles on or switches them, with track the number of the matching entry; "subtitles_off" turns subtitles off; "pause" and "resume" control what plays; "recent" goes back to a channel watched recently, described by keywords and groups; "remind" finds a program and sets a reminder for it; "play" finds a channel, program, movie, or series and starts it now; "search" is any other request to find something.',
   'track: -1 unless action is audio or subtitles.',
+  'channel: the number when the request switches to a channel by its place in the list, as in "channel 5", "go to 5", "number 5", or "5 台"; such a request is always action "play". -1 when the number is part of a channel\'s name ("Alpha-5", "Bravo 4"), when "play" or "watch" is followed by a number alone, which is a title ("play 4096"), and for an episode, a time, a count, or any other request.',
   'types: the kinds the request asks for (program is a TV guide listing); [] when it does not say.',
   'keywords: words a matching title, channel, or description would contain, as the request writes them, plus their common spellings in other languages; [] when the request names only a kind, genre, language, country, or time.',
   'groups, categories, genres: names copied exactly from the given lists that match the request\'s topic, language, or country; [] when none clearly matches.',
@@ -71,6 +74,7 @@ const PICK_PROMPT = [
 interface Reply {
   action: CompanionAction;
   track: number;
+  channel: number;
   types: AskType[];
   keywords: string[];
   groups?: string[];
@@ -94,6 +98,7 @@ export interface CompanionAskHost {
   selectSubtitleTrack(index: number): void;
   setPaused(paused: boolean): void;
   playChannel(key: string): CompanionReply;
+  playChannelAt(index: number): CompanionReply;
   program(key: string, start: number): CompanionReply;
   openTitle(kind: 'movie' | 'series', id: string): CompanionReply;
 }
@@ -103,6 +108,7 @@ export function intentSchema(types: AskType[], vocabulary: { groups: string[]; c
   const properties: Record<string, JsonSchema> = {
     action: { type: 'string', enum: ACTIONS.slice() },
     track: { type: 'integer', minimum: -1, maximum: TRACK_LIMIT },
+    channel: { type: 'integer', minimum: -1, maximum: CHANNEL_NUMBER_LIMIT },
     ...search.properties,
   };
   return {
@@ -216,8 +222,11 @@ export class CompanionAsk {
       if (!current() || !(await wanted()) || !current()) return { ok: false, error: 'cancelled' };
       const reply = outcome.value;
       const filter = filterFromReply(reply);
+      const numbered = reply.action === 'play' || reply.action === 'search'
+        ? this.numbered(reply.channel, filter, text) : null;
       log.info('Companion AI request', 'event=companion.ask.outcome', `action=${reply.action}`,
-        `cached=${outcome.cached ? 1 : 0}`);
+        `path=${numbered ? 'number' : 'action'}`, `cached=${outcome.cached ? 1 : 0}`);
+      if (numbered) return numbered;
       return await this.act(reply.action, reply.track, filter, { text, locale, account, catalog, names, current, wanted, signal });
     } catch (error) {
       if (!current()) return { ok: false, error: 'cancelled' };
@@ -299,6 +308,55 @@ export class CompanionAsk {
     if (!channel) return { ok: true, results: empty() };
     const row = channelRow(channel);
     const tuned = this.host.playChannel(row.key);
+    if (!tuned.ok) return tuned;
+    return { ok: true, done: { kind: 'tune', title: row.name, detail: row.detail } };
+  }
+
+  // The channel the remote's digits would tune: its place in the list, as
+  // the player's banner numbers it. The AI's number is untrusted: one the
+  // request doesn't write, a number that is a title ("4096") or part of a
+  // channel's name ("Alpha-5"), or no unguarded channel there, goes the
+  // normal way (null), so a guarded place reads as an empty one.
+  private numbered(number: number, filter: AskFilter, text: string): CompanionReply | null {
+    if (number <= 0) return null;
+    const plain = text.replace(/[\uff10-\uff19]/g, digit => String(digit.charCodeAt(0) - 0xff10));
+    const digits = plain.match(/\d+/g);
+    // With no digits, as in "五台", the number is in words.
+    if (digits && digits.map(Number).indexOf(number) < 0) return null;
+    const written = String(number);
+    const named = filter.keywords.map(compactName).filter(keyword => keyword.indexOf(written) >= 0);
+    if (named.indexOf(written) >= 0) return null;
+    if (named.length && companionChannels().some((item) => {
+      const name = compactName(item.name);
+      // A short name ("E") inside "channel5" is no channel the number names.
+      return !!name && named.some(keyword => name.indexOf(keyword) >= 0
+        || (name.indexOf(written) >= 0 && keyword.indexOf(name) >= 0));
+    })) return null;
+    // The request itself may name a channel with the number ("play Bravo 4")
+    // where the AI read only a number. Where another channel sits at that
+    // number, the viewer picks between the two. A guarded name reads as no
+    // name, so how the request goes never tells it is there.
+    const said = compactName(plain);
+    let spoken: { channel: Channel; length: number } | null = null;
+    for (const item of companionChannels()) {
+      const name = compactName(item.name);
+      if (name.length <= written.length || name.indexOf(written) < 0 || said.indexOf(name) < 0) continue;
+      if (!spoken || name.length > spoken.length) spoken = { channel: item, length: name.length };
+    }
+    const placed = PlaylistService.getByIndex(number - 1);
+    const open = placed && !guardedChannel(placed) ? placed : null;
+    if (spoken) {
+      const row = channelRow(spoken.channel);
+      if (open && channelKey(open) !== row.key) {
+        return { ok: true, results: { channels: [row, { ...channelRow(open), index: number - 1 }], programs: [], titles: [] } };
+      }
+      const tuned = this.host.playChannel(row.key);
+      if (!tuned.ok) return tuned;
+      return { ok: true, done: { kind: 'tune', title: row.name, detail: row.detail } };
+    }
+    if (!open) return null;
+    const row = channelRow(open);
+    const tuned = this.host.playChannelAt(number - 1);
     if (!tuned.ok) return tuned;
     return { ok: true, done: { kind: 'tune', title: row.name, detail: row.detail } };
   }
@@ -543,6 +601,12 @@ interface ActContext {
   // Whether the phone that asked still waits.
   wanted: () => Promise<boolean>;
   signal: AbortSignal;
+}
+
+// A name folded, without the spaces and marks it is written with, so
+// "Alpha5" meets "Alpha-5" and "Sports 1" meets "Sports 1 HD".
+function compactName(name: string): string {
+  return foldSearchText(name).replace(/[\s\-_.·・:|/]+/g, '');
 }
 
 function empty(): CompanionResults {

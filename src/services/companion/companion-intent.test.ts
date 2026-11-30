@@ -106,7 +106,7 @@ const movie = (id: string, name: string): VodItem => ({
 function reply(patch: Record<string, unknown>) {
   return {
     value: {
-      action: 'search', track: -1, types: [], keywords: [], groups: [], categories: [], genres: [],
+      action: 'search', track: -1, channel: -1, types: [], keywords: [], groups: [], categories: [], genres: [],
       time: 'any', from_hour: -1, to_hour: -1, ...patch,
     },
     dropped: 0,
@@ -129,6 +129,7 @@ function makeHost(patch: Partial<CompanionAskHost> = {}) {
     selectSubtitleTrack: vi.fn(),
     setPaused: vi.fn(),
     playChannel: vi.fn(() => ({ ok: true })),
+    playChannelAt: vi.fn(() => ({ ok: true })),
     program: vi.fn((key: string, start: number) => {
       state.reminders.push({ channelKey: key, startMs: start });
       return { ok: true, reminder: true };
@@ -141,6 +142,8 @@ function makeHost(patch: Partial<CompanionAskHost> = {}) {
 }
 
 const signal = () => new AbortController().signal;
+// The arguments a host method was called with.
+const calls = (method: unknown) => (method as { mock: { calls: unknown[][] } }).mock.calls;
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
@@ -314,6 +317,91 @@ describe('CompanionAsk', () => {
     expect(host.playChannel).not.toHaveBeenCalled();
     expect(host.openTitle).toHaveBeenCalledWith('movie', 'm4');
     expect(result.done).toEqual({ kind: 'title', title: 'Delta', detail: '' });
+  });
+
+  // What a request tuned: list places by number, channel keys by name.
+  const tuneWith = async (text: string, patch: Record<string, unknown>, picks = false) => {
+    run.mockReset();
+    run.mockResolvedValueOnce(reply(patch));
+    if (picks) run.mockResolvedValueOnce({ value: { picks: [{ index: 0, reason: 'Fits.' }] }, dropped: 0, cached: false });
+    const { host, ask } = makeHost();
+    const result = await ask.ask(text, 'en', signal());
+    return {
+      places: calls(host.playChannelAt).map(call => call[0]),
+      named: calls(host.playChannel).map(call => call[0]),
+      opened: calls(host.openTitle).map(call => call[1]),
+      result,
+    };
+  };
+
+  it('tunes the channel a request gives by number, as the remote\'s digits do', async () => {
+    const logged = vi.spyOn(console, 'log').mockImplementation(() => {});
+    // The same stream earlier in the list: the place asked for still wins.
+    state.channels.push(channel('ch1', 'Sports One', 'Copy'));
+    const byNumber = await tuneWith('channel 4', { action: 'play', channel: 4 });
+    expect(byNumber.places).toEqual([3]);
+    expect(byNumber.result.done).toEqual({ kind: 'tune', title: 'Sports One', detail: 'Alpha vs Bravo' });
+    expect(logged.mock.calls.map(args => args.join(' ')).join('\n')).toContain('path=number');
+    // Full-width digits, a number in words (a small model may also give the
+    // words as keywords), and a search the AI mislabeled.
+    expect((await tuneWith('切到２台', { action: 'play', channel: 2 })).places).toEqual([1]);
+    expect((await tuneWith('切到二台', { action: 'play', channel: 2, keywords: ['二台'] })).places).toEqual([1]);
+    expect((await tuneWith('switch to 2', { action: 'search', channel: 2 })).places).toEqual([1]);
+    // A model that echoes the request as a keyword, beside a short channel name.
+    state.channels.push(channel('ch9', 'E', 'Kids'));
+    expect((await tuneWith('切到2台', { action: 'play', channel: 2, keywords: ['2台 E'] })).places).toEqual([1]);
+    logged.mockRestore();
+  });
+
+  it('reads a guarded place as an empty one, not as something to hide', async () => {
+    state.guarded = ['ch3'];
+    const asked = async (number: number) => {
+      const { places, named, result } = await tuneWith(`sports on ${String(number)}`, { action: 'play', channel: number, keywords: ['Sports'] });
+      return { places, named, result };
+    };
+    const guarded = await asked(3);
+    // Neither tunes the place; both go on to the channel the words name.
+    expect(guarded).toMatchObject({ places: [], named: ['ch1'] });
+    expect(guarded).toEqual(await asked(9));
+  });
+
+  it('distrusts a channel number the request doesn\'t give, or one that is part of a name or title', async () => {
+    state.channels.push(channel('ch4', 'Sports 1 HD', 'Sports'), channel('ch5', 'Alpha-5', 'Sports'));
+    // The AI's number isn't in the request.
+    expect((await tuneWith('play the 5 o\'clock news', { action: 'play', channel: 1, keywords: ['News'] })).places).toEqual([]);
+    expect((await tuneWith('２台的新闻', { action: 'play', channel: 4, keywords: ['News'] })).places).toEqual([]);
+    // A channel named with the number, however it's written, tunes by name.
+    const loose = await tuneWith('play Sports 1', { action: 'play', channel: 1, keywords: ['Sports 1'] });
+    expect(loose).toMatchObject({ places: [], named: ['ch4'] });
+    expect(await tuneWith('切到 Alpha5', { action: 'play', channel: 5, keywords: ['Alpha5'] })).toMatchObject({ places: [], named: ['ch5'] });
+    // The request names a channel with the number though the AI read only a
+    // number: with another channel at that number, both are offered, the
+    // longest name said first; a name that is only the number doesn't count.
+    state.channels.push(channel('ch6', 'Bravo 4', 'News'), channel('ch7', 'Bravo 4 HD', 'News'), channel('ch8', '2', 'Misc'),
+      channel('ch10', 'Delta 99', 'News'));
+    const offered = (outcome: { result: { results?: { channels: Array<{ key: string }> } } }) =>
+      (outcome.result.results?.channels ?? []).map(row => row.key);
+    const both = await tuneWith('play Bravo 4 HD', { action: 'play', channel: 4 });
+    expect(both).toMatchObject({ places: [], named: [] });
+    expect(offered(both)).toEqual(['ch7', 'ch4']);
+    // The row for the number carries its place, so its Play tunes that place.
+    expect(both.result.results!.channels.map(row => row.index)).toEqual([undefined, 3]);
+    expect(offered(await tuneWith('play bravo-4', { action: 'play', channel: 4 }))).toEqual(['ch6', 'ch4']);
+    // With nothing else at that number, or the same channel there, it tunes.
+    expect(await tuneWith('play Delta 99', { action: 'play', channel: 99 })).toMatchObject({ places: [], named: ['ch10'] });
+    expect(await tuneWith('play Alpha-5', { action: 'play', channel: 5 })).toMatchObject({ places: [], named: ['ch5'] });
+    expect((await tuneWith('切到2台', { action: 'play', channel: 2 })).places).toEqual([1]);
+    // A numbered name the request doesn't say stays out of the way.
+    expect((await tuneWith('channel 4', { action: 'play', channel: 4 })).places).toEqual([3]);
+    // A guarded name reads as no name: the number tunes, as with no such channel.
+    state.guarded = ['ch6'];
+    expect(await tuneWith('play Bravo 4', { action: 'play', channel: 4 })).toMatchObject({ places: [3], named: [] });
+    state.guarded = [];
+    // A number that is a title, in a list long enough to have a channel there.
+    for (let n = 0; n < 2000; n += 1) state.channels.push(channel(`x${String(n)}`, 'Filler', 'Filler'));
+    state.movies = [movie('m9', '4096')];
+    expect(await tuneWith('play 4096', { action: 'play', channel: 4096, keywords: ['4096'] }, true))
+      .toMatchObject({ places: [], opened: ['m9'] });
   });
 
   it('still tunes a channel the request names exactly', async () => {

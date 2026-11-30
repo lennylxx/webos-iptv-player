@@ -844,7 +844,9 @@ function resultSection(heading: string, rows: HTMLElement[]): HTMLElement {
 
 function channelRows(list: CompanionChannelRow[]): HTMLElement[] {
   return list.map(channel => resultRow(channel.name, channel.detail, tr('playChannel'), false, () => {
-    act({ type: 'play-channel', key: channel.key }).catch(ignore);
+    const command: CompanionCommand = typeof channel.index === 'number'
+      ? { type: 'play-channel', key: channel.key, index: channel.index } : { type: 'play-channel', key: channel.key };
+    act(command).catch(ignore);
   }));
 }
 

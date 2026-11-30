@@ -22,7 +22,8 @@ export type CompanionCommand =
   | { type: 'audio-track'; index: number }
   // -1 turns subtitles off.
   | { type: 'subtitle-track'; index: number }
-  | { type: 'play-channel'; key: string }
+  // index: the list place a row stands for, where its stream sits more than once.
+  | { type: 'play-channel'; key: string; index?: number }
   // A future program toggles its reminder; one on air tunes in.
   | { type: 'program'; key: string; start: number }
   | { type: 'unremind'; key: string; start: number }
@@ -51,6 +52,8 @@ export interface CompanionChannelRow {
   name: string;
   // What airs now, or ''.
   detail: string;
+  // The list place this row stands for, when it was offered for one.
+  index?: number;
 }
 
 export interface CompanionState {

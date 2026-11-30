@@ -384,7 +384,9 @@ phone ◀──────── reply ──────────── ser
 - **Commands.** The phone posts one command per press: a remote key
   (`key`, the same `Action` the TV remote sends, through
   `KeyHandler.press`), `play-pause`, `section`, `audio-track`,
-  `subtitle-track`, `play-channel`, `program` (a future program toggles its
+  `subtitle-track`, `play-channel` (by key; a row offered for a list place
+  carries its `index`, which wins while that stream is still there),
+  `program` (a future program toggles its
   reminder, one on air tunes in), `unremind` (removes a reminder, never tunes
   in), `open-title` (a movie plays, a series opens; only a title that phone
   was shown, in the same account, and still unguarded), `search`, `ask` (the
