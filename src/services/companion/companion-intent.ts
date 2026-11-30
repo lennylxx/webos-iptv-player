@@ -64,21 +64,63 @@ const LANGUAGES: Record<string, string> = {
 
 const SYSTEM_PROMPT = [
   'You turn what a TV viewer types or says on their phone into one action on their IPTV TV app.',
-  'The user message is JSON {"request":"...","playing":"live|catchup|vod|none","audio":[...],"subtitles":[...],"types":[...],"groups":[...],"categories":[...],"genres":[...],"names_language":"..."}: the request, what plays now, its numbered audio and subtitle tracks, the kinds of results that exist, the names in the viewer\'s lists, and the language most channel and program names are written in. groups are channel groups, categories are movie and series categories, genres are program guide categories. A list or names_language may be missing.',
-  'action: "audio" switches the audio track and "subtitles" turns subtitles on or switches them, with track the number of the matching entry; "subtitles_off" turns subtitles off; "pause" and "resume" control what plays; "recent" goes back to the channel watched before or one watched recently, described by keywords and groups ("previous channel", "go back", "back to live"); "channel_up" and "channel_down" step to the next or the earlier channel in the list ("next channel", "channel up", "channel down"); "volume_up", "volume_down", "mute", and "unmute" change the TV\'s sound; "open_guide" and "open_settings" open the TV guide or the app\'s settings; "favorite_add" and "favorite_remove" add a channel to favorites or remove it, the channel named in keywords or by its number in channel, with keywords [] for the one playing ("this channel"); "next_episode" and "previous_episode" step through the series playing; "record" asks to record a program, named in keywords and time, or on a channel named or numbered, with keywords [] for the one playing ("record this"); "unsupported" is a request to the TV that none of these actions does, such as turning it off, seeking, adding to a watchlist, watching an earlier program again, or switching the input; "info" asks only what the TV itself plays now, how long it runs, or what comes next on it ("what\'s this", "how long is left", "what\'s next"), and a request that names a channel, program, genre, or time ("what\'s on Bravo 4", "what sports are on tonight") is "search" instead; "remind" finds a program and sets a reminder for it; "play" finds a channel, program, movie, or series and starts it now; "search" is any other request to find something.',
+  'The user message is JSON {"request":"...","playing":"live|catchup|vod|none","audio":[...],"subtitles":[...],'
+    + '"types":[...],"groups":[...],"categories":[...],"genres":[...],"names_language":"..."}: the request, what plays '
+    + 'now, its numbered audio and subtitle tracks, the kinds of results that exist, the names in the viewer\'s lists, '
+    + 'and the language most channel and program names are written in. groups are channel groups, categories are '
+    + 'movie and series categories, genres are program guide categories. A list or names_language may be missing.',
+  'action, one of:',
+  '- "audio" switches the audio track and "subtitles" turns subtitles on or switches them, with track the number of '
+    + 'the matching entry; "subtitles_off" turns subtitles off.',
+  '- "pause" and "resume" control what plays.',
+  '- "recent" goes back to the channel watched before or one watched recently, described by keywords and groups '
+    + '("previous channel", "go back", "back to live").',
+  '- "channel_up" and "channel_down" step to the next or the earlier channel in the list ("next channel", '
+    + '"channel up", "channel down").',
+  '- "volume_up", "volume_down", "mute", and "unmute" change the TV\'s sound.',
+  '- "open_guide" and "open_settings" open the TV guide or the app\'s settings.',
+  '- "favorite_add" and "favorite_remove" add a channel to favorites or remove it, the channel named in keywords or '
+    + 'by its number in channel, with keywords [] for the one playing ("this channel").',
+  '- "next_episode" and "previous_episode" step through the series playing.',
+  '- "record" asks to record a program, named in keywords and time, or on a channel named or numbered, with '
+    + 'keywords [] for the one playing ("record this").',
+  '- "unsupported" is a request to the TV that none of these actions does, such as turning it off, seeking, adding '
+    + 'to a watchlist, watching an earlier program again, or switching the input.',
+  '- "info" asks only what the TV itself plays now, how long it runs, or what comes next on it ("what\'s this", '
+    + '"how long is left", "what\'s next"); a request that names a channel, program, genre, or time ("what\'s on '
+    + 'Bravo 4", "what sports are on tonight") is "search" instead.',
+  '- "remind" finds a program and sets a reminder for it.',
+  '- "play" finds a channel, program, movie, or series and starts it now.',
+  '- "search" is any other request to find something.',
   'track: -1 unless action is audio or subtitles.',
-  'channel: the number when the request switches to a channel by its place in the list, as in "channel 5", "go to 5", "number 5", "5 台", or an ordinal such as "the first channel" (1); a request that only switches to it is action "play", one that favorites or records it keeps that action. -1 when the number is part of a channel\'s name ("Alpha-5", "Bravo 4"), when "play" or "watch" is followed by a number alone, which is a title ("play 4096"), and for an episode, a time, a count, or any other request.',
+  'channel: the number when the request switches to a channel by its place in the list, as in "channel 5", '
+    + '"go to 5", "number 5", "5 台", or an ordinal such as "the first channel" (1); a request that only switches to '
+    + 'it is action "play", one that favorites or records it keeps that action. -1 when the number is part of a '
+    + 'channel\'s name ("Alpha-5", "Bravo 4"), when "play" or "watch" is followed by a number alone, which is a '
+    + 'title ("play 4096"), and for an episode, a time, a count, or any other request.',
   'types: the kinds the request asks for (program is a TV guide listing); [] when it does not say.',
-  'keywords: words a matching title, channel, or description would contain, as the request writes them, plus their common spellings in other languages, and for a name with a number in it, that name with the number in digits ("Alpha five" gives "Alpha5"). When names_language is given and differs from the request\'s, also give the words in names_language, and a channel\'s name as it is usually listed in that language. A channel\'s own name always goes in keywords whole, as written, even where its words are also group names; a short or familiar name for a channel goes with the full name it is commonly listed under. A topic no listed group, category, or genre covers, such as sports, news, or cooking, goes in keywords as several words its program titles contain, from the general to the specific (for sports: the sports, leagues, and championships). [] when the request names only a kind, a listed group, category, or genre, a language, a country, or a time.',
-  'groups, categories, genres: names copied exactly from the given lists that match the request\'s topic, language, or country; [] when none clearly matches.',
-  'time: when a program airs; "any" when the request gives no time. from_hour, to_hour: the hours 0-24 the request names, else -1.',
+  'keywords: words a matching title, channel, or description would contain, as the request writes them, plus their '
+    + 'common spellings in other languages, and for a name with a number in it, that name with the number in digits '
+    + '("Alpha five" gives "Alpha5"). When names_language is given and differs from the request\'s, also give the '
+    + 'words in names_language, and a channel\'s name as it is usually listed in that language. A channel\'s own name '
+    + 'always goes in keywords whole, as written, even where its words are also group names; a short or familiar '
+    + 'name for a channel goes with the full name it is commonly listed under. A topic no listed group, category, or '
+    + 'genre covers, such as sports, news, or cooking, goes in keywords as several words its program titles contain, '
+    + 'from the general to the specific (for sports: the sports, leagues, and championships). [] when the request '
+    + 'names only a kind, a listed group, category, or genre, a language, a country, or a time.',
+  'groups, categories, genres: names copied exactly from the given lists that match the request\'s topic, language, '
+    + 'or country; [] when none clearly matches.',
+  'time: when a program airs; "any" when the request gives no time. from_hour, to_hour: the hours 0-24 the request '
+    + 'names, else -1.',
   'Never invent names or titles.',
 ].join('\n');
 
 const PICK_PROMPT = [
   'You pick what a TV viewer should watch from their own movie and series library.',
-  'The user message is JSON {"request":"...","language":"...","count":N,"titles":[...]}: the request, the language to write in, how many to pick, and numbered titles with their year, genre, and rating.',
-  'picks: up to count titles that best fit the request, best first, each with index, the title\'s number, and reason, one short sentence in the language given on why it fits, without spoilers.',
+  'The user message is JSON {"request":"...","language":"...","count":N,"titles":[...]}: the request, the language '
+    + 'to write in, how many to pick, and numbered titles with their year, genre, and rating.',
+  'picks: up to count titles that best fit the request, best first, each with index, the title\'s number, and '
+    + 'reason, one short sentence in the language given on why it fits, without spoilers.',
   'Pick only from the list. Never invent titles.',
 ].join('\n');
 
