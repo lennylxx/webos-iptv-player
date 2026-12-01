@@ -355,8 +355,13 @@ export class M3UStreamParser {
 
   private processLocation(line: string, format: ParsedPlaylist['format']): void {
     if (line.charCodeAt(0) === 35) return;
-    const pipeAt = headerSuffixStart(line);
-    const pipeHeaders = pipeAt >= 0 ? line.slice(pipeAt + 1) : '';
+    let pipeAt = headerSuffixStart(line);
+    let separator: '|' | '%7C' | '%7c' = '|';
+    if (pipeAt < 0) {
+      pipeAt = encodedHeaderSuffixStart(line);
+      if (pipeAt >= 0) separator = line.charCodeAt(pipeAt + 2) === 99 ? '%7c' : '%7C';
+    }
+    const pipeHeaders = pipeAt >= 0 ? line.slice(pipeAt + separator.length) : '';
     if (pipeAt >= 0) line = line.slice(0, pipeAt);
     if (!this.current && format === 'unknown' && !isPlaylistLocation(line)) {
       this.addIssue(
@@ -387,9 +392,12 @@ export class M3UStreamParser {
     this.current.url = line;
     if (pipeHeaders) {
       this.current.urlSuffix = pipeHeaders;
+      if (separator !== '|') this.current.urlSuffixSeparator = separator;
+      else delete this.current.urlSuffixSeparator;
       addEncodedHeaders(this.current, pipeHeaders, HEADER_RANK_PIPE);
     } else {
       delete this.current.urlSuffix;
+      delete this.current.urlSuffixSeparator;
     }
     const origin = this.catchup.origin;
     this.catchup.origin = 'none';
@@ -1214,6 +1222,12 @@ const KNOWN_SUFFIX_HEADERS = new Set([
   'user-agent',
 ]);
 
+// A known header, or a hyphenated name as custom headers have (X-Some-Token);
+// a plain query name such as `b` in `?a=1|b=2` is neither.
+function isHeaderLikeKey(key: string): boolean {
+  return KNOWN_SUFFIX_HEADERS.has(key) || /^[a-z\d]+(?:-[a-z\d]+)+$/.test(key);
+}
+
 function isSuffixKeyChar(code: number): boolean {
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
     || code === 95 || code === 46 || code === 45;
@@ -1229,7 +1243,8 @@ function suffixPairKey(text: string, start: number): string | null {
 }
 
 /** Index of the Kodi-style `|Name=value&Name2=value2` suffix, or -1. Only a
- *  suffix naming a known header counts, so a `|` inside the URL stays put. */
+ *  suffix naming a known or hyphenated header counts, so a `|` inside the
+ *  URL stays put. */
 export function headerSuffixStart(location: string): number {
   // Walk the '&'-separated pairs from the end, so each pipe costs only its
   // own name rather than a rescan of the whole suffix after it.
@@ -1241,15 +1256,25 @@ export function headerSuffixStart(location: string): number {
     const amp = location.lastIndexOf('&', end - 1);
     for (; pipe > amp && pipe > 0; pipe = location.lastIndexOf('|', pipe - 1)) {
       const key = suffixPairKey(location, pipe + 1);
-      if (key !== null && (known || KNOWN_SUFFIX_HEADERS.has(key))) return pipe;
+      if (key !== null && (known || isHeaderLikeKey(key))) return pipe;
     }
     if (amp < 0) return -1;
     const key = suffixPairKey(location, amp + 1);
     if (key === null) return -1;
+    // A hyphenated name only vouches for its own pipe: `?a=1|b=2&c-d=3` stays.
     known = known || KNOWN_SUFFIX_HEADERS.has(key);
     end = amp;
   }
   return -1;
+}
+
+/** headerSuffixStart for a line whose `|` was percent-encoded as `%7C`;
+ *  the index is that of the `%`. */
+export function encodedHeaderSuffixStart(location: string): number {
+  if (!/%7c/i.test(location)) return -1;
+  // Same length, so an index in the copy is one in the line.
+  const at = headerSuffixStart(location.replace(/%7c/gi, '%7|'));
+  return at >= 2 && location.slice(at - 2, at + 1).toLowerCase() === '%7c' ? at - 2 : -1;
 }
 
 function decodeHeaderPart(value: string): string {

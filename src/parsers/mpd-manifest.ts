@@ -11,6 +11,10 @@ export interface MpdManifest {
   isLive: boolean;
   hasContentProtection: boolean;
   drm: MpdDrmInfo | null;
+  /** Every ContentProtection `default_KID`, as lowercase hex. */
+  keyIds: string[];
+  /** A ContentProtection names ClearKey itself. */
+  clearKeyDeclared: boolean;
 }
 
 export interface MpdDrmInfo {
@@ -28,12 +32,31 @@ const MP4_PROTECTION_SCHEME = 'urn:mpeg:dash:mp4protection:2011';
 export const PLAYREADY_SCHEME = 'urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95';
 export const WIDEVINE_SCHEME = 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed';
 export const CLEARKEY_SCHEME = 'urn:uuid:e2719d58-a985-b3c9-781a-b030af78d30e';
+// The W3C common PSSH system, which ClearKey also reads.
+const COMMON_KEY_SCHEME = 'urn:uuid:1077efec-c0b2-4d02-ace3-3c1e52e2fb4b';
 const DV_CODECS = ['dvh1', 'dvhe', 'dvav', 'dva1', 'dav1', 'dvc1'];
 
 const EMPTY: MpdManifest = {
   audio: [], subtitles: [], closedCaptions: [], variants: [],
-  isLive: false, hasContentProtection: false, drm: null,
+  isLive: false, hasContentProtection: false, drm: null, keyIds: [], clearKeyDeclared: false,
 };
+
+function keyProtection(root: Element): Pick<MpdManifest, 'keyIds' | 'clearKeyDeclared'> {
+  const keyIds: string[] = [];
+  let clearKeyDeclared = false;
+  for (const element of descendants(root, 'ContentProtection')) {
+    const scheme = (element.getAttribute('schemeIdUri') || '').toLowerCase();
+    if (scheme === CLEARKEY_SCHEME || scheme === COMMON_KEY_SCHEME) clearKeyDeclared = true;
+    // The cenc prefix varies, so match the attribute's local name.
+    for (let i = 0; i < element.attributes.length; i++) {
+      const attribute = element.attributes[i];
+      if (attribute.localName !== 'default_KID') continue;
+      const hex = attribute.value.replace(/-/g, '').trim().toLowerCase();
+      if (/^[0-9a-f]{32}$/.test(hex) && keyIds.indexOf(hex) < 0) keyIds.push(hex);
+    }
+  }
+  return { keyIds, clearKeyDeclared };
+}
 
 function drmProtection(root: Element): MpdDrmInfo | null {
   const schemes = descendants(root, 'ContentProtection').map(element =>
@@ -550,7 +573,7 @@ export function parseMpd(
   if (!period) {
     const drm = drmProtection(root);
     return { ...EMPTY, isLive: root.getAttribute('type') === 'dynamic',
-      hasContentProtection: !!drm, drm };
+      hasContentProtection: !!drm, drm, ...keyProtection(root) };
   }
 
   const audio: ManifestAudio[] = [];
@@ -639,6 +662,7 @@ export function parseMpd(
     isLive: root.getAttribute('type') === 'dynamic',
     hasContentProtection: !!drm,
     drm,
+    ...keyProtection(root),
   };
 }
 

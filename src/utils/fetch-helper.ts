@@ -135,6 +135,7 @@ export async function fetchLimitedText(
   timeout: number,
   signal?: AbortSignal,
   requiredPrefix?: string | readonly string[] | FetchPrefixValidator,
+  headers?: Record<string, string>,
 ): Promise<string> {
   const session = new FetchSession(url, { timeout, signal });
   const validator = typeof requiredPrefix === 'function' ? requiredPrefix : null;
@@ -159,7 +160,7 @@ export async function fetchLimitedText(
       : matchPrefixes(Array.from(bytes), prefixes);
 
   try {
-    const response = await session.open();
+    const response = await session.open(headers ? { headers } : {});
     if (!response.ok) {
       throw new FetchTextError(
         'http', `HTTP ${response.status}: ${response.statusText}`, response.status);

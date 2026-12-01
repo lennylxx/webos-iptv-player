@@ -180,6 +180,32 @@ function clearKeyConfig(
   return config;
 }
 
+function clearKeysOf(value: unknown): Record<string, string> | null {
+  const config = clearKeyConfig(value, {}, []);
+  return config.type === 'clearkey' && Object.keys(config.clearKeys).length ? config.clearKeys : null;
+}
+
+/**
+ * The hex key map a ClearKey license server answered, or null: a W3C JWK
+ * set, or, as many IPTV servers send, a JWK set with hex IDs and keys or a
+ * plain `{kid: key}` map.
+ */
+export function clearKeysFromLicense(value: unknown): Record<string, string> | null {
+  const object = record(value);
+  if (!object) return null;
+  if (!Object.prototype.hasOwnProperty.call(object, 'keys')) return clearKeysOf(object);
+  if (!Array.isArray(object.keys)) return null;
+  const strict = clearKeysOf(object);
+  if (strict) return strict;
+  const pairs: Record<string, unknown> = {};
+  for (const item of object.keys) {
+    const key = record(item);
+    if (!key || (key.kty !== undefined && key.kty !== 'oct') || typeof key.kid !== 'string') return null;
+    pairs[key.kid] = key.k;
+  }
+  return clearKeysOf(pairs);
+}
+
 function headerText(value: string): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const pair of value.split('&')) {

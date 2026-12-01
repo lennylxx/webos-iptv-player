@@ -372,6 +372,30 @@ test('ClearKey: Kodi JSON keys override manifest DRM and drive the webOS Shaka p
   await expect(page.locator('#video-player source')).toHaveCount(0);
 });
 
+test('ClearKey: a pipe header suffix reaches the MPD but never the license (webOS route)', async ({ page }) => {
+  await installShakaStub(page, { webOS: true });
+  const mpdTokens: Array<string | undefined> = [];
+  page.on('request', request => {
+    if (request.url() === DASH_URL && request.method() === 'GET') {
+      mpdTokens.push(request.headers()['x-some-token']);
+    }
+  });
+  await startDash(page, DASH_M3U.replace(DASH_URL,
+    `#KODIPROP:inputstream.adaptive.drm_legacy=org.w3.clearkey|${KID}:ffeeddccbbaa99887766554433221100\n`
+    + `${DASH_URL}|X-Some-Token=abc123`));
+  await expectDrmPills(page, 'ClearKey');
+  const state = await page.evaluate(() => (window as unknown as {
+    __shakaE2E: {
+      loadedUrl: string; manifestHeaders: Record<string, string>; licenseHeaders: Record<string, string>;
+    };
+  }).__shakaE2E);
+  expect(state.loadedUrl).toBe(DASH_URL);
+  expect(state.manifestHeaders).toEqual({ 'X-Some-Token': 'abc123' });
+  expect(state.licenseHeaders).toEqual({});
+  // The app's own MPD read carries it too.
+  expect(mpdTokens).toContain('abc123');
+});
+
 test('configures Widevine and forwards license headers to Shaka', async ({ page }) => {
   await installShakaStub(page);
   await routePlaylist(page, WIDEVINE_M3U);

@@ -26,10 +26,13 @@ from:
 - `#KODIPROP:inputstream.adaptive.stream_headers=` and
   `manifest_headers=`, as `Name=value&Name2=value2`;
 - `#EXTHTTP:{"Name": "value"}`;
-- a Kodi-style URL suffix, `http://host/a.m3u8|Referer=http://host/&User-Agent=Agent%201`.
-  The suffix counts only when it names a known header (Referer,
-  User-Agent, Cookie, Authorization, or Origin), so a `|` inside an
-  ordinary URL stays part of it.
+- a Kodi-style URL suffix, `http://host/a.m3u8|Referer=http://host/&User-Agent=Agent%201`,
+  whose values are URL-decoded (a `+` is a space, so a literal one is
+  `%2B`). The suffix counts only when it names a
+  known header (Referer, User-Agent, Cookie, Authorization, or Origin)
+  or a hyphenated one such as `X-Some-Token`, so a `|` inside an
+  ordinary URL, as in `?a=1|b=2`, stays part of it. A playlist that
+  percent-encoded the `|` as `%7C` splits under the same rule.
 
 When two sources set the same header, the URL suffix wins over
 `#EXTHTTP`, which wins over `#EXTVLCOPT` and `#KODIPROP`, which win over
@@ -50,6 +53,8 @@ http://host/ch1/index.m3u8
 http://host/ch2/index.m3u8
 #EXTINF:-1 tvg-id="ch3" group-title="Header channels",Channel 3
 http://host/ch3/index.m3u8|Referer=http://host/&User-Agent=Agent%201
+#EXTINF:-1 tvg-id="ch4" group-title="Header channels",Channel 4
+http://host/ch4/manifest.mpd|X-Some-Token=abc123
 ```
 
 In Local proxy mode an `http://user:password@host/a.m3u8` URL is a
@@ -65,10 +70,15 @@ segment through the browser, which sends its own User-Agent and Referer
 and lets the page set neither, nor a Cookie for another site. A
 User-Agent alone is often not checked, so such a channel still starts on
 the element. Any other header (Referer, Cookie, Authorization, Origin,
-or a custom one) needs a path that sends it.
+or a custom one) needs a path that sends it. On webOS, Shaka is one for
+the headers a script may set, such as Authorization or a custom token,
+since the WebView applies no CORS to the app: a Widevine or ClearKey
+channel sends them itself
+([details](mpeg-dash.md#channel-http-headers-on-shaka)).
 
 UMS does not verify TLS certificates, so Cookie and Authorization never
-go to an https URL, on any path. A https channel whose only extra
+go to an https URL through Media service or the proxy; the page's own
+requests verify it. A https channel whose only extra
 header is one of those plays as a channel without headers. One with a
 Cookie or Authorization and a User-Agent plays only on `<video>`: it
 does not count as User-Agent-only, so it gets no
@@ -239,7 +249,9 @@ restarts.
 ### Manifests the page cannot read
 
 The app reads a master playlist or MPD itself, without the channel's
-headers, for audio-track names, subtitles, and DRM. When the server
+headers, for audio-track names, subtitles, and DRM; an MPD read off
+Media service sends the ones a script may set
+([Shaka](mpeg-dash.md#channel-http-headers-on-shaka)). When the server
 refuses that read with an HTTP 4xx, or the URL carries
 `user:password@`, the app asks the bundled service's `fetchManifest` to
 read it with the channel's headers
@@ -260,7 +272,8 @@ requests never carry the channel's headers.
 A DRM declared with `#KODIPROP` decides the path before the load. A DRM
 only the MPD declares is found when the app reads the MPD: a Widevine or
 ClearKey MPD then leaves Media service, for the proxy in Local proxy
-mode or for Shaka without headers otherwise. An MPD the app cannot read
+mode or otherwise for Shaka, which sends only the headers a script may
+set. An MPD the app cannot read
 at all loads as configured, and if UMS rejects that load or reports a
 stream error, Media service retries it once as PlayReady before the
 stream counts as failed. A timeout or a missing window gets no such
@@ -442,8 +455,11 @@ stream this way.
 ## Platform limits
 
 - License requests never carry the channel's headers ([DRM](#drm)).
-- Cookie and Authorization never go to an https URL
-  ([why](#why-video-cannot-send-them)).
+- Cookie and Authorization never go to an https URL through Media
+  service or the proxy ([why](#why-video-cannot-send-them)).
+- In Media service mode a Widevine or ClearKey channel sends no
+  Referer, User-Agent, Cookie, or Origin: only Local proxy mode can
+  ([Shaka](mpeg-dash.md#channel-http-headers-on-shaka)).
 - Media service sends Authorization only on the first manifest request,
   not on segments or live playlist refreshes. A stream that needs it on
   every request plays only in Local proxy mode.
