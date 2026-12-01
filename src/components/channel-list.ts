@@ -491,7 +491,7 @@ export class ChannelList {
 
     // Restore focus on the reused node (or fall back to a sensible default).
     let target: HTMLElement | null = null;
-    target = this.editor.focusGroupPicker();
+    target = this.editor.focusGroupPicker(prevFocusedKey);
     if (!target && wantedKey) {
       target = this.container.querySelector<HTMLElement>(
         `[data-key="${attrSelectorEscape(wantedKey)}"]`,

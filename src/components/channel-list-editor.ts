@@ -527,7 +527,7 @@ export class ChannelListEditor {
     return key;
   }
 
-  focusGroupPicker(): HTMLElement | null {
+  focusGroupPicker(previousKey: string | null): HTMLElement | null {
     if (this.epgOffsetFor) {
       return this.container.querySelector<HTMLElement>('[data-epg-offset-reset]');
     }
@@ -541,9 +541,14 @@ export class ChannelListEditor {
     }
     if (this.groupPickerFor) {
       // The new-group field is the picker's only control while it is open.
-      return this.container.querySelector<HTMLElement>(this.newGroupOpen
-        ? '.group-picker .edit-text-input'
-        : '.group-picker [data-focusable]');
+      if (this.newGroupOpen) {
+        return this.container.querySelector<HTMLElement>('.group-picker .edit-text-input');
+      }
+      // A render while the picker is open keeps its option; only opening it starts at the top.
+      const options = Array.from(
+        this.container.querySelectorAll<HTMLElement>('.group-picker [data-focusable]'),
+      );
+      return options.find(option => option.dataset.key === previousKey) ?? options[0] ?? null;
     }
     return null;
   }

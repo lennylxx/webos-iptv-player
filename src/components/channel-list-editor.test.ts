@@ -1684,29 +1684,55 @@ describe('ChannelList edit mode', () => {
     expect(data.raw[0].sourceGroup).toBe('News');
   });
 
-  it('traps d-pad inside the group picker overlay', () => {
-    enterEdit();
-    hover(channelItems()[0]);
-    list.handleAction('select');
-    list.handleAction('red');
-
-    // jsdom has no layout, so place the overlay below the list explicitly:
-    // without a trap, "up" from the first option scores a channel behind it.
+  describe('group picker d-pad trap', () => {
+    // jsdom has no layout, so place the channels explicitly: without a trap,
+    // a move off the picker's edge scores a channel behind it.
     const stub = (el: HTMLElement, y: number): void => {
       el.getBoundingClientRect = () =>
         ({ left: 0, top: y, width: 100, height: 40, right: 100, bottom: y + 40,
           x: 0, y, toJSON() {} }) as DOMRect;
     };
-    channelItems().forEach((el, i) => stub(el, i * 40));
-    const options = Array.from(container.querySelectorAll<HTMLElement>('.group-picker-option'));
-    options.forEach((el, i) => stub(el, 400 + i * 40));
+    const openPicker = (channelTop: number): HTMLElement[] => {
+      enterEdit();
+      hover(channelItems()[0]);
+      list.handleAction('select');
+      list.handleAction('red');
+      channelItems().forEach((el, i) => stub(el, channelTop + i * 40));
+      const options = Array.from(container.querySelectorAll<HTMLElement>('.group-picker-option'));
+      options.forEach((el, i) => stub(el, 400 + i * 40));
+      return options;
+    };
 
-    hover(options[0]);
-    list.handleAction('up');
-    expect(container.querySelector('.focused')?.closest('.group-picker')).not.toBeNull();
+    it('keeps up from the first option in the picker', () => {
+      const options = openPicker(0);
+      hover(options[0]);
+      list.handleAction('up');
+      list.handleAction('select');
+      expect(container.querySelector('.group-picker')).toBeNull();
+    });
 
-    list.handleAction('down');
-    expect(container.querySelector('.focused')?.closest('.group-picker')).not.toBeNull();
+    it('keeps down from the last option in the picker', () => {
+      const options = openPicker(1000);
+      hover(options[options.length - 1]);
+      list.handleAction('down');
+      list.handleAction('select');
+      expect(container.querySelector('.group-picker .edit-text-input')).not.toBeNull();
+    });
+  });
+
+  it('keeps the focused group picker option across a re-render', () => {
+    enterEdit();
+    hover(channelItems()[0]);
+    list.handleAction('select');
+    list.handleAction('red');
+    const sports = Array.from(container.querySelectorAll<HTMLElement>('.group-picker-option'))
+      .find(el => el.dataset.groupChoice === 'Sports');
+    hover(sports!);
+
+    list.render();
+    list.handleAction('select');
+
+    expect(data.raw[0].group).toBe('Sports');
   });
 
   it('red can create a new group for the focused channel', () => {
