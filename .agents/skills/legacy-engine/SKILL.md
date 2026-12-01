@@ -152,6 +152,10 @@ degrades both axes from `scripts/chromium-53-simulation.mjs`:
   `scripts/serve.mjs` prepends to its bundle. `KEEP_GLOBALS` exempts only
   what the harness or desktop preview needs: exempting `AbortController` for
   hls.js once silently cost the app's own polyfill its coverage.
+  Playwright's fake clock builds itself with post-53 APIs, and init
+  scripts run in the order they were added, so `stripApisAfterClock`
+  (`e2e/helpers.ts`) re-adds the removal behind the clock's script on the
+  first `page.clock` call rather than exempting what the clock uses.
 - **Events.** Deleting `PointerEvent` does not stop the engine firing
   `pointermove`, so DOM events newer than Chromium 53 (`pointer*`,
   `transitionstart`, `auxclick`, …, derived from BCD's `*_event` entries)

@@ -1,8 +1,6 @@
 import { type Browser, type Page } from '@playwright/test';
-import { LEGACY_HEADER, postTargetApis, removeApis } from '../scripts/chromium-53-simulation.mjs';
-import { stubUploadService } from './helpers';
-
-const POST_TARGET_APIS = postTargetApis();
+import { LEGACY_HEADER } from '../scripts/chromium-53-simulation.mjs';
+import { stripApisAfterClock, stubUploadService } from './helpers';
 
 /**
  * A second page driven through the webOS 4 simulation, inside whatever project
@@ -16,7 +14,7 @@ export async function newLegacyPage(browser: Browser): Promise<{ page: Page; clo
     extraHTTPHeaders: { [LEGACY_HEADER]: '1' },
   });
   const page = await context.newPage();
-  await page.addInitScript(removeApis, POST_TARGET_APIS);
+  await stripApisAfterClock(page);
   await stubUploadService(page);
   return { page, close: () => context.close() };
 }

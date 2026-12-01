@@ -601,8 +601,8 @@ describe('Sidebar', () => {
         sidebar.refresh();
         sidebar.handleAction('left');
         expect(groupItems().length).toBeLessThan(60);
-        expect(el.querySelector<HTMLElement>('.sidebar-group-spacer')?.style.height)
-          .toBe('3200192px');
+        expect(el.querySelector('.sidebar-group-spacer')?.getAttribute('style'))
+          .toBe('height:3200192px');
       } finally {
         PlaylistService.getGroupsForPlaylist = originalGroups;
         PlaylistService.getGroupCount = originalCount;

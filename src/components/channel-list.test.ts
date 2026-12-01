@@ -618,8 +618,8 @@ describe('ChannelList.render', () => {
     try {
       list.render();
       expect(container.querySelectorAll('.group-item').length).toBeLessThan(60);
-      expect(container.querySelector<HTMLElement>('.group-list-spacer')?.style.height)
-        .toBe('3400204px');
+      expect(container.querySelector('.group-list-spacer')?.getAttribute('style'))
+        .toBe('height:3400204px');
     } finally {
       playlistMock.getGroupsForPlaylist = original;
       playlistMock.groupsRevision++;

@@ -1133,8 +1133,10 @@ describe('phone remote tabs', () => {
     expect(dock.style.transform).toBe(`translateX(calc(-50% + ${step - 80}px))`);
     // The tab highlight follows, the same share of the way to Search.
     const share = 80 / step;
-    expect(indicator.style.transform).toBe(`translateX(${3 + (85 - 3) * share}px)`);
-    expect(indicator.style.width).toBe(`${80 + (70 - 80) * share}px`);
+    // CSSOM keeps six significant digits of the fractional position.
+    const indicatorX = /^translateX\(([^)]+)px\)$/.exec(indicator.style.transform)?.[1];
+    expect(Number(indicatorX)).toBeCloseTo(3 + (85 - 3) * share, 4);
+    expect(parseFloat(indicator.style.width)).toBeCloseTo(80 + (70 - 80) * share, 4);
     // 80px in 40ms is a flick, well short of a third of the width.
     touch('touchend', 520);
     expect(searchCard.hidden).toBe(false);
@@ -1155,7 +1157,7 @@ describe('phone remote tabs', () => {
     drag('touchstart', 300);
     now += 400;
     drag('touchmove', 400);
-    expect(dock.style.transform).toBe(`translateX(calc(-50% + ${100 - step}px))`);
+    expect(dock.style.transform).toBe(`translateX(calc(-50% - ${step - 100}px))`);
     // A slow, short drag springs back, the highlight with it.
     drag('touchend', 400);
     expect(setupCard.hidden).toBe(false);

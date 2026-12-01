@@ -169,7 +169,7 @@ describe('TimelineView', () => {
 
     expect(Array.from(host.querySelectorAll('*'))).toEqual(before);
     expect(Array.from(host.querySelectorAll('*')).map(el => el.textContent)).toEqual(texts);
-    expect(host.querySelector<HTMLElement>('.tl-band')!.style.transform).toBe('translate3d(0, 80px, 0)');
+    expect(host.querySelector<HTMLElement>('.tl-band')!.style.transform).toBe('translate3d(0px, 80px, 0px)');
     expect(rowAt(1).querySelector('.tl-name')?.classList.contains('is-focused')).toBe(true);
     expect(rowAt(0).querySelector('.tl-name')?.classList.contains('is-focused')).toBe(false);
   });
@@ -273,7 +273,7 @@ describe('TimelineView', () => {
     // Six on screen and one of overscan on each side, however far it scrolled.
     expect(host.querySelectorAll('.tl-row').length).toBeLessThanOrEqual(8);
     expect(host.querySelector<HTMLElement>('.tl-layer')!.style.transform)
-      .toBe(`translate3d(0, ${-tl.scrollOffset}px, 0)`);
+      .toBe(`translate3d(0px, ${-tl.scrollOffset}px, 0px)`);
   });
 
   it('fits the names again at another text size', () => {

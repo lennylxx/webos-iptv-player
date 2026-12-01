@@ -393,8 +393,8 @@ describe('EpgGrid.render', () => {
       grid.render();
       grid.handleAction('left');
       expect(container.querySelectorAll('.epg-group-option').length).toBeLessThan(60);
-      expect(container.querySelector<HTMLElement>('.epg-group-options-spacer')?.style.height)
-        .toBe('2200088px');
+      expect(container.querySelector('.epg-group-options-spacer')?.getAttribute('style'))
+        .toBe('height:2200088px');
     } finally {
       playlistMock.getGroupsForPlaylist = originalGroups;
       playlistMock.getGroupCount = originalCount;
