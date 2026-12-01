@@ -75,6 +75,7 @@
   "movieLabel": "Фильм",
   "mute": "Выключить звук",
   "name": "Название",
+  "nameOneExactly": "Укажите точное название одного из них.",
   "navGuide": "Телегид",
   "navLive": "Эфир",
   "navMovies": "Фильмы",
@@ -159,6 +160,11 @@
   "volumeDown": "Тише",
   "volumeLevel": "Громкость {level}",
   "volumeUp": "Громче",
+  "watchlistAdded": "Добавлено в «Смотреть позже»",
+  "watchlistAlreadyAdded": "«{name}» уже в списке «Смотреть позже»",
+  "watchlistFull": "Список «Смотреть позже» заполнен. Удалите из него что-нибудь, чтобы добавить новое.",
+  "watchlistNotAdded": "«{name}» нет в списке «Смотреть позже»",
+  "watchlistRemoved": "Удалено из «Смотреть позже»",
   "xmltvUrl": "URL XMLTV",
   "xtreamAccount": "Аккаунт Xtream"
 }

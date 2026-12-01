@@ -72,6 +72,7 @@
   "movieLabel": "电影",
   "mute": "静音",
   "name": "名称",
+  "nameOneExactly": "请准确说出其中一个的名称。",
   "navGuide": "节目指南",
   "navLive": "直播",
   "navMovies": "电影",
@@ -156,6 +157,11 @@
   "volumeDown": "音量减",
   "volumeLevel": "音量 {level}",
   "volumeUp": "音量加",
+  "watchlistAdded": "已加入稍后观看",
+  "watchlistAlreadyAdded": "“{name}”已在稍后观看中",
+  "watchlistFull": "稍后观看已满，请先移除内容再添加。",
+  "watchlistNotAdded": "“{name}”不在稍后观看中",
+  "watchlistRemoved": "已从稍后观看中移除",
   "xmltvUrl": "XMLTV URL",
   "xtreamAccount": "Xtream 账户"
 }

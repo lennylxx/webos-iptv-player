@@ -127,6 +127,7 @@ function makeHost(patch: Partial<CompanionHost> = {}): Mocked<CompanionHost> {
     skipEpisode: vi.fn(() => true),
     seekState: vi.fn(() => null),
     seekTo: vi.fn(() => true),
+    setWatchlist: vi.fn((): 'added' | 'removed' | 'full' | 'same' => 'added'),
     account: vi.fn(() => account),
     openMovie: vi.fn(),
     openSeries: vi.fn(),
@@ -264,6 +265,23 @@ describe('CompanionClient commands', () => {
     host.busy.mockReturnValue(false);
     expect(client.openSection('settings')).toEqual({ ok: true });
     expect(host.openSection).toHaveBeenCalledWith('settings');
+  });
+
+  it('changes the watchlist only for a title the phone was shown, while the TV is free', async () => {
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    const item = { accountId: 'a1', streamId: 'm1', name: 'Movie One', poster: '', rating: '', categoryId: 'c1', containerExtension: 'mp4' };
+    expect(await client.execute({ type: 'watchlist', kind: 'movie', id: 'm1', on: true })).toEqual({ ok: false, error: 'missing' });
+    client.search.remember('movie', item as never);
+    expect(await client.execute({ type: 'watchlist', kind: 'movie', id: 'm1', on: true })).toEqual({ ok: true });
+    expect(host.setWatchlist).toHaveBeenLastCalledWith(account, 'movie', item, true);
+    host.setWatchlist.mockReturnValueOnce('full').mockReturnValueOnce('same');
+    expect(client.setWatchlist('movie', 'm1', true)).toEqual({ ok: true, full: true });
+    expect(client.setWatchlist('movie', 'm1', true)).toEqual({ ok: true, same: true });
+    expect(await client.execute({ type: 'watchlist', kind: 'movie', id: 'm1', on: 'yes' })).toEqual({ ok: false, error: 'invalid' });
+    host.busy.mockReturnValue(true);
+    expect(await client.execute({ type: 'watchlist', kind: 'movie', id: 'm1', on: false })).toEqual({ ok: false, error: 'busy' });
+    expect(host.setWatchlist).toHaveBeenCalledTimes(3);
   });
 
   it('seeks only within what the undo was offered for, and only while the TV is free', async () => {

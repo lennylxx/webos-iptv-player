@@ -75,6 +75,7 @@
   "movieLabel": "Фільм",
   "mute": "Вимкнути звук",
   "name": "Назва",
+  "nameOneExactly": "Вкажіть точну назву одного з них.",
   "navGuide": "Телегід",
   "navLive": "Ефір",
   "navMovies": "Фільми",
@@ -159,6 +160,11 @@
   "volumeDown": "Тихіше",
   "volumeLevel": "Гучність {level}",
   "volumeUp": "Гучніше",
+  "watchlistAdded": "Додано до «Переглянути пізніше»",
+  "watchlistAlreadyAdded": "«{name}» уже в списку «Переглянути пізніше»",
+  "watchlistFull": "Список «Переглянути пізніше» заповнено. Видаліть із нього щось, щоб додати нове.",
+  "watchlistNotAdded": "«{name}» немає в списку «Переглянути пізніше»",
+  "watchlistRemoved": "Видалено з «Переглянути пізніше»",
   "xmltvUrl": "URL XMLTV",
   "xtreamAccount": "Обліковий запис Xtream"
 }

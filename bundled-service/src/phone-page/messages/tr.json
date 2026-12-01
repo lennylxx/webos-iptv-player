@@ -72,6 +72,7 @@
   "movieLabel": "Film",
   "mute": "Sesi kapat",
   "name": "Ad",
+  "nameOneExactly": "Bunu yapmak için bunlardan birinin tam adını belirtin.",
   "navGuide": "TV Rehberi",
   "navLive": "Canlı",
   "navMovies": "Filmler",
@@ -156,6 +157,11 @@
   "volumeDown": "Sesi kıs",
   "volumeLevel": "Ses {level}",
   "volumeUp": "Sesi aç",
+  "watchlistAdded": "İzleme Listesine eklendi",
+  "watchlistAlreadyAdded": "“{name}” zaten İzleme Listesi’nde",
+  "watchlistFull": "İzleme Listesi dolu. Yeni içerik eklemeden önce bir içeriği kaldırın.",
+  "watchlistNotAdded": "“{name}” İzleme Listesi’nde değil",
+  "watchlistRemoved": "İzleme Listesinden kaldırıldı",
   "xmltvUrl": "XMLTV URL’si",
   "xtreamAccount": "Xtream hesabı"
 }

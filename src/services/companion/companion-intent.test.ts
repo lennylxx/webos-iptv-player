@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Channel, Programme, VodItem } from '../../types';
+import type { Channel, Programme, SeriesItem, VodItem } from '../../types';
 
 const { state, run } = vi.hoisted(() => ({
   state: {
@@ -10,7 +10,9 @@ const { state, run } = vi.hoisted(() => ({
     reminders: [] as Array<{ channelKey: string; startMs: number }>,
     recent: [] as string[],
     favorites: [] as string[],
+    watchlist: [] as string[],
     movies: [] as VodItem[],
+    series: [] as SeriesItem[],
   },
   run: vi.fn(),
 }));
@@ -72,11 +74,12 @@ vi.mock('../storage-service', () => ({
   StorageService: {
     getRecentlyWatchedLive: () => state.recent.map(channelKey => ({ channelKey, updatedAt: 1 })),
     getFavorites: () => state.favorites.slice(),
+    isWatchlisted: (_account: string, kind: string, id: string) => state.watchlist.includes(`${kind}:${id}`),
   },
 }));
 vi.mock('../xtream-catalog', () => ({
   loadAllVodStreams: async () => state.movies,
-  loadAllSeries: async () => [],
+  loadAllSeries: async () => state.series,
 }));
 vi.mock('../ask-search/catalog-source', () => ({
   askCatalogCategories: async () => ({ names: ['Comedy'], movies: new Map([['Comedy', ['c1']]]), series: new Map() }),
@@ -149,6 +152,7 @@ function makeHost(patch: Partial<CompanionAskHost> = {}) {
     skipEpisode: vi.fn((): CompanionReply => ({ ok: true })),
     seekState: vi.fn((): SeekState | 'loading' | null => null),
     seekTo: vi.fn((): CompanionReply => ({ ok: true })),
+    setWatchlist: vi.fn((): CompanionReply & { full?: true; same?: true } => ({ ok: true })),
     volume: vi.fn(async (): Promise<VolumeStatus> => ({ available: true, volume: 12, muted: false })),
     program: vi.fn((key: string, start: number) => {
       state.reminders.push({ channelKey: key, startMs: start });
@@ -185,7 +189,9 @@ beforeEach(() => {
   state.reminders = [];
   state.recent = [];
   state.favorites = [];
+  state.watchlist = [];
   state.movies = [];
+  state.series = [];
 });
 
 describe('CompanionAsk', () => {
@@ -736,7 +742,7 @@ describe('CompanionAsk TV actions', () => {
     // A loose name is listed, not taken, though it finds one channel, and says so.
     run.mockResolvedValueOnce(reply({ action: 'favorite_add', keywords: ['news'] }));
     const loose = await ask.ask('favorite news', 'en', signal());
-    expect(loose.done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+    expect(loose.done).toEqual({ kind: 'pick', title: '', detail: '' });
     expect(loose.results!.channels.map(row => row.name)).toEqual(['News Two', 'News Three']);
     run.mockResolvedValueOnce(reply({ action: 'favorite_add', keywords: ['Sports'] }));
     expect((await ask.ask('favorite the sports channel', 'en', signal())).results!.channels.map(row => row.name))
@@ -847,6 +853,102 @@ describe('CompanionAsk TV actions', () => {
     state.guarded = ['ch1'];
     run.mockResolvedValueOnce(reply({ action: 'record' }));
     expect((await ask.ask('record this', 'en', signal())).results!.programs).toEqual([]);
+  });
+});
+
+describe('CompanionAsk watchlist', () => {
+  const show = (id: string, name: string): SeriesItem => ({
+    accountId: 'a1', seriesId: id, name, poster: '', rating: '8', categoryId: 'c2',
+  } as SeriesItem);
+
+  it('adds the title a request names exactly, with an undo, and lists one named loosely', async () => {
+    state.movies = [
+      movie('m1', 'Alpha Movie'), movie('m2', 'Alpha Movie Two'), movie('m3', 'Delta'),
+      movie('m4', '|EN| Echo (2010) 4K'), movie('m5', 'Foxtrot 4K'), movie('m6', 'Foxtrot HD'),
+    ];
+    state.series = [show('s1', 'Bravo Show'), show('s2', 'Delta')];
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add', keywords: ['alpha movie'] }));
+    expect((await ask.ask('watch Alpha Movie later', 'en', signal())).done).toEqual({
+      kind: 'watchlist', title: 'Alpha Movie', detail: '', on: true,
+      undo: { type: 'watchlist', kind: 'movie', id: 'm1', on: false },
+    });
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_remove', keywords: ['Bravo Show'] }));
+    vi.mocked(host.setWatchlist).mockReturnValueOnce({ ok: true, same: true });
+    expect((await ask.ask('remove Bravo Show from my list', 'en', signal())).done)
+      .toEqual({ kind: 'watchlist', title: 'Bravo Show', detail: '', on: false, already: true });
+    expect(calls(host.setWatchlist)).toEqual([['movie', 'm1', true], ['series', 's1', false]]);
+    // Found only loosely: listed, with the note that nothing changed.
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add', keywords: ['Alpha'] }));
+    const loose = await ask.ask('add alpha to watch later', 'en', signal());
+    expect(loose.done).toEqual({ kind: 'pick', title: '', detail: '' });
+    expect(loose.results!.titles.map(row => row.id)).toEqual(['m1', 'm2']);
+    // Named as it reads without a provider's tags, year, and quality.
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add', keywords: ['Echo'] }));
+    expect((await ask.ask('add Echo to watch later', 'en', signal())).done).toMatchObject({ kind: 'watchlist', title: '|EN| Echo (2010) 4K' });
+    // One per quality: the viewer's to pick.
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add', keywords: ['Foxtrot'] }));
+    expect((await ask.ask('add Foxtrot to watch later', 'en', signal())).results!.titles.map(row => row.id)).toEqual(['m5', 'm6']);
+    // A movie and a series of the same name: which one is the viewer's to pick.
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add', keywords: ['Delta'] }));
+    const both = await ask.ask('add Delta to watch later', 'en', signal());
+    expect(both.done).toEqual({ kind: 'pick', title: '', detail: '' });
+    expect(both.results!.titles.map(row => `${row.kind}:${row.id}`)).toEqual(['movie:m3', 'series:s2']);
+    // Removing, the one of them on the watchlist.
+    state.watchlist = ['series:s2'];
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_remove', keywords: ['Delta'] }));
+    expect((await ask.ask('remove Delta from watch later', 'en', signal())).done)
+      .toMatchObject({ kind: 'watchlist', on: false, undo: { kind: 'series', id: 's2' } });
+    // Two titles asked for: neither is taken on its own.
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add', keywords: ['Alpha Movie', 'Bravo Show'] }));
+    expect((await ask.ask('add Alpha Movie and Bravo Show', 'en', signal())).done).toEqual({ kind: 'pick', title: '', detail: '' });
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add', keywords: ['Charlie'] }));
+    expect(await ask.ask('add charlie to watch later', 'en', signal()))
+      .toEqual({ ok: true, results: { channels: [], programs: [], titles: [] } });
+    // A full list says so.
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add', keywords: ['Alpha Movie Two'] }));
+    vi.mocked(host.setWatchlist).mockReturnValueOnce({ ok: true, full: true });
+    expect((await ask.ask('add Alpha Movie Two', 'en', signal())).done).toEqual({ kind: 'watchlist-full', title: '', detail: '' });
+    expect(host.setWatchlist).toHaveBeenCalledTimes(5);
+  });
+
+  it('adds the movie playing, or the series of the episode playing, and nothing else', async () => {
+    state.movies = [movie('m1', 'Alpha Movie')];
+    state.series = [show('s1', 'Bravo Show')];
+    const playing = (vod: object | null): PlayingSummary => ({
+      kind: vod ? 'vod' : 'live', title: '', detail: '', channel: vod ? null : state.channels[0], catchupStart: null, paused: false,
+      ...(vod ? { vod: vod as never } : {}),
+    });
+    const film = makeHost({ playing: vi.fn(() => playing({ kind: 'vod', accountId: 'a1', itemId: 'm1' })) });
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add' }));
+    expect((await film.ask.ask('watch this later', 'en', signal())).done).toMatchObject({ kind: 'watchlist', title: 'Alpha Movie' });
+    const episode = makeHost({ playing: vi.fn(() => playing({
+      kind: 'episode', accountId: 'a1', itemId: 'e1', watchlistOwner: { kind: 'series', itemId: 's1' },
+    })) });
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add' }));
+    expect((await episode.ask.ask('watch this later', 'en', signal())).done).toMatchObject({ title: 'Bravo Show' });
+    expect(calls(episode.host.setWatchlist)).toEqual([['series', 's1', true]]);
+    // A kind of title is none to take, nor the one playing: those of it are listed.
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add', categories: ['Comedy'] }));
+    const kind = await film.ask.ask('add a comedy to watch later', 'en', signal());
+    expect(kind.done).toEqual({ kind: 'pick', title: '', detail: '' });
+    expect(kind.results!.titles.map(row => row.id)).toEqual(['m1']);
+    expect(film.host.setWatchlist).toHaveBeenCalledTimes(1);
+    // A list that didn't load finds nothing this time, though the other did.
+    state.movies = [];
+    const unloaded = makeHost({ playing: vi.fn(() => playing({ kind: 'vod', accountId: 'a1', itemId: 'm1' })) });
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add' }));
+    expect(await unloaded.ask.ask('watch this later', 'en', signal()))
+      .toEqual({ ok: true, results: { channels: [], programs: [], titles: [] } });
+    const live = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add' }));
+    expect((await live.ask.ask('watch this later', 'en', signal())).done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+    const noAccount = makeHost({ account: vi.fn(() => null) });
+    run.mockResolvedValueOnce(reply({ action: 'watchlist_add', keywords: ['Alpha Movie'] }));
+    expect((await noAccount.ask.ask('watch Alpha Movie later', 'en', signal())).done)
+      .toEqual({ kind: 'unsupported', title: '', detail: '' });
+    expect(live.host.setWatchlist).not.toHaveBeenCalled();
+    expect(noAccount.host.setWatchlist).not.toHaveBeenCalled();
   });
 });
 

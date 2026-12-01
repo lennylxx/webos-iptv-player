@@ -2122,6 +2122,53 @@ describe('phone remote tabs', () => {
     dom.window.close();
   });
 
+  it('shows a watchlist change with its Undo, and a full watchlist as a note', async () => {
+    const replies: Record<string, unknown> = {
+      add: { ok: true, done: { kind: 'watchlist', title: 'Movie One', detail: '', on: true, undo: { type: 'watchlist', kind: 'movie', id: 'm1', on: false } } },
+      again: { ok: true, done: { kind: 'watchlist', title: 'Movie One', detail: '', on: false, undo: { type: 'watchlist', kind: 'movie', id: 'm1', on: true } } },
+      full: { ok: true, done: { kind: 'watchlist-full', title: '', detail: '' } },
+      had: { ok: true, done: { kind: 'watchlist', title: 'Movie One', detail: '', on: true, already: true } },
+      lacked: { ok: true, done: { kind: 'watchlist', title: 'Movie Two', detail: '', on: false, already: true } },
+      loose: {
+        ok: true, done: { kind: 'pick', title: '', detail: '' },
+        results: { channels: [], programs: [], titles: [{ kind: 'movie', id: 'm3', name: 'Movie Three', year: 0, genre: '', rating: '', poster: '' }] },
+      },
+    };
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? replies[String(command.text)]
+      : command.type === 'watchlist' ? { ok: true, full: true } : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of Object.keys(replies)) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+    }
+    const turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
+    expect(turns.slice(0, 2).map(turn => turn.querySelector('.ai-reply-detail')!.textContent))
+      .toEqual(['Added to Watchlist · Movie One', 'Removed from Watchlist · Movie One']);
+    // The later removal replaced the addition's undo.
+    expect(turns.slice(0, 2).map(turn => !!turn.querySelector('.ai-reply .result-action'))).toEqual([false, true]);
+    expect(turns[2].querySelector('.search-note')!.textContent).toBe('Watchlist is full. Remove a title before adding another.');
+    // Already so: said, with nothing to undo.
+    expect(turns.slice(3, 5).map(turn => turn.querySelector('.ai-reply-detail')!.textContent))
+      .toEqual(['"Movie One" is already in Watchlist', '"Movie Two" isn\'t in Watchlist']);
+    expect(turns.slice(3, 5).map(turn => !!turn.querySelector('.ai-reply .result-action'))).toEqual([false, false]);
+    // Named loosely: listed, with how to name one.
+    expect(turns[5].querySelector('.search-note')!.textContent).toBe('Name one of these exactly to do that.');
+    expect(turns[5].textContent).toContain('Movie Three');
+    turns[1].querySelector<HTMLButtonElement>('.ai-reply .result-action')!.click();
+    await tick();
+    await tick();
+    expect(sent).toContainEqual({ type: 'watchlist', kind: 'movie', id: 'm1', on: true });
+    // The watchlist filled meanwhile: nothing was taken back.
+    expect(doc.querySelector('#phone-toast')!.textContent).toBe('Watchlist is full. Remove a title before adding another.');
+    expect(turns[1].querySelector('.ai-reply')!.classList.contains('undone')).toBe(false);
+    dom.window.close();
+  });
+
   it('drops an Undo the TV says no longer applies, saying so', async () => {
     const { dom, doc } = remotePage({ ...STATE, ai: true }, (command) => {
       if (command.type === 'ask') {

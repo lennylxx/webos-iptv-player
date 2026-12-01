@@ -73,6 +73,7 @@
   "movieLabel": "Filme",
   "mute": "Silenciar",
   "name": "Nome",
+  "nameOneExactly": "Informe o nome exato de um deles para fazer isso.",
   "navGuide": "Guia",
   "navLive": "Ao vivo",
   "navMovies": "Filmes",
@@ -157,6 +158,11 @@
   "volumeDown": "Diminuir volume",
   "volumeLevel": "Volume {level}",
   "volumeUp": "Aumentar volume",
+  "watchlistAdded": "Adicionado à Minha lista",
+  "watchlistAlreadyAdded": "“{name}” já está na Minha lista",
+  "watchlistFull": "Minha lista está cheia. Remova um título antes de adicionar outro.",
+  "watchlistNotAdded": "“{name}” não está na Minha lista",
+  "watchlistRemoved": "Removido da Minha lista",
   "xmltvUrl": "URL XMLTV",
   "xtreamAccount": "Conta Xtream"
 }

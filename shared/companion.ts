@@ -28,6 +28,8 @@ export type CompanionCommand =
   | { type: 'program'; key: string; start: number }
   | { type: 'unremind'; key: string; start: number }
   | { type: 'favorite'; key: string; on: boolean }
+  // Only a title that phone was shown, in the same account, and still unguarded.
+  | { type: 'watchlist'; kind: 'movie' | 'series'; id: string; on: boolean }
   // item: what played when the seek was offered; a seek is refused once another plays.
   | { type: 'seek'; position: number; item: string }
   | { type: 'open-title'; kind: 'movie' | 'series'; id: string }
@@ -103,9 +105,11 @@ export interface CompanionResults {
 export interface CompanionDone {
   // info: what plays now, told by the TV from its own lists.
   // unsupported: the AI read a request no action does.
+  // pick: what a favorite or watchlist request named only loosely, listed to name one exactly.
   // record: a recording was asked for, which the TV can't do; reminders are offered.
   kind: 'audio' | 'subtitles' | 'subtitles-off' | 'playback' | 'tune' | 'title' | 'reminder' | 'info' | 'volume'
-    | 'section' | 'favorite' | 'episode' | 'record' | 'seek' | 'unseekable' | 'at-start' | 'at-end' | 'unsupported';
+    | 'section' | 'favorite' | 'episode' | 'record' | 'seek' | 'unseekable' | 'at-start' | 'at-end'
+    | 'watchlist' | 'watchlist-full' | 'pick' | 'unsupported';
   title: string;
   detail: string;
   // A reminder's program start, or the airing program's for info.
@@ -117,8 +121,8 @@ export interface CompanionDone {
   playing?: 'live' | 'catchup' | 'movie' | 'episode' | 'none';
   // The section a section reply opened.
   section?: 'epg' | 'settings';
-  // Whether a favorite reply added the channel or removed it, and whether
-  // it already was so.
+  // Whether a favorite or watchlist reply added the channel or title or
+  // removed it, and whether it already was so.
   on?: boolean;
   already?: boolean;
   // Which way an episode reply stepped.
@@ -144,6 +148,8 @@ export interface CompanionReply {
   done?: CompanionDone;
   reminder?: boolean;
   volume?: VolumeStatus;
+  // A watchlist add that found the watchlist full, and so did nothing.
+  full?: boolean;
 }
 
 export interface StateSnapshot {

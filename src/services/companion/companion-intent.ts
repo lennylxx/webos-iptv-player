@@ -13,6 +13,7 @@ import { askChannels, interleave, namesByCount, rankNames, wantsType } from '../
 import { askWindows, type TimeWindow } from '../ask-search/time-window';
 import { foldSearchText, rankByName, rankChannels, rankPreparedNamesTopK } from '../../utils/channel-search';
 import { channelKey } from '../../utils/channel';
+import { cleanSearchTitle } from '../subtitle-search/title-cleanup';
 import { runInFrameSlices } from '../../utils/frame-slices';
 import { createLogger } from '../../utils/logger';
 import {
@@ -26,6 +27,7 @@ import {
   titleRow,
   visibleSeries,
   visibleVod,
+  type CompanionCatalog,
   type CompanionSearch,
 } from './companion-search';
 import type { CompanionChannelRow, CompanionProgramRow, CompanionReply, CompanionResults, CompanionTitleRow } from '../../../shared/companion';
@@ -41,7 +43,7 @@ export const ACTIONS = [
   'search', 'remind', 'play', 'recent', 'info', 'audio', 'subtitles', 'subtitles_off', 'pause', 'resume',
   'channel_up', 'channel_down', 'volume_up', 'volume_down', 'mute', 'unmute',
   'open_guide', 'open_settings', 'favorite_add', 'favorite_remove', 'next_episode', 'previous_episode', 'record',
-  'seek_forward', 'seek_back', 'start_over', 'go_live', 'unsupported',
+  'seek_forward', 'seek_back', 'start_over', 'go_live', 'watchlist_add', 'watchlist_remove', 'unsupported',
 ] as const;
 export type CompanionAction = typeof ACTIONS[number];
 const TRACK_LIMIT = 12;
@@ -64,6 +66,20 @@ const UP_NEXT = 2;
 const VOLUME_STEP: Record<'volume_up' | 'volume_down' | 'mute' | 'unmute', VolumeAction> = {
   volume_up: 'up', volume_down: 'down', mute: 'mute', unmute: 'unmute',
 };
+
+interface TitleEntry {
+  kind: 'movie' | 'series';
+  item: VodItem | SeriesItem;
+}
+
+// Each title by its compacted name as listed, and as it reads without a
+// provider's tags, year, and quality: built once per catalog, which is kept
+// until its account or rules change.
+interface TitleNames {
+  listed: Map<string, TitleEntry[]>;
+  cleaned: Map<string, TitleEntry[]>;
+}
+const TITLE_NAMES = new WeakMap<CompanionCatalog, TitleNames>();
 
 const LANGUAGES: Record<string, string> = {
   en: 'English', de: 'German', es: 'Spanish', fr: 'French', it: 'Italian', pl: 'Polish',
@@ -88,14 +104,17 @@ const SYSTEM_PROMPT = [
   '- "volume_up", "volume_down", "mute", and "unmute" change the TV\'s sound.',
   '- "open_guide" and "open_settings" open the TV guide or the app\'s settings.',
   '- "favorite_add" and "favorite_remove" add a channel to favorites or remove it, the channel named in keywords or '
-    + 'by its number in channel, with keywords [] for the one playing ("this channel").',
+    + 'by its number in channel, with keywords [] for the one playing ("this channel"); a movie or series to add to '
+    + 'favorites or remove from them is "watchlist_add" or "watchlist_remove" instead.',
   '- "next_episode" and "previous_episode" step through the series playing.',
   '- "record" asks to record a program, named in keywords and time, or on a channel named or numbered, with '
     + 'keywords [] for the one playing ("record this").',
   '- "seek_forward" and "seek_back" skip ahead or back in what plays, by seconds; "start_over" plays it from the '
     + 'start; "go_live" returns to the live broadcast ("back to live").',
-  '- "unsupported" is a request to the TV that none of these actions does, such as turning it off, adding to a '
-    + 'watchlist, watching an earlier program again, or switching the input.',
+  '- "watchlist_add" and "watchlist_remove" add a movie or series to the watchlist ("watch later") or remove it, the '
+    + 'title named in keywords, with keywords [] for the one playing.',
+  '- "unsupported" is a request to the TV that none of these actions does, such as turning it off, watching an '
+    + 'earlier program again, or switching the input.',
   '- "info" asks only what the TV itself plays now, how long it runs, or what comes next on it ("what\'s this", '
     + '"how long is left", "what\'s next"); a request that names a channel, program, genre, or time ("what\'s on '
     + 'Bravo 4", "what sports are on tonight") is "search" instead.',
@@ -174,6 +193,8 @@ export interface CompanionAskHost {
   // Null where what plays can't be sought; 'loading' before it can say.
   seekState(): SeekState | 'loading' | null;
   seekTo(position: number): CompanionReply;
+  // A title the phone was shown (`remember`ed); `full` where the list had no room, `same` where it already was so.
+  setWatchlist(kind: 'movie' | 'series', id: string, on: boolean): CompanionReply & { full?: true; same?: true };
   volume(action: VolumeAction | 'status'): Promise<VolumeStatus>;
   program(key: string, start: number): CompanionReply;
   openTitle(kind: 'movie' | 'series', id: string): CompanionReply;
@@ -425,6 +446,9 @@ export class CompanionAsk {
         return this.seek(action, context);
       case 'go_live':
         return this.goLive(filter, context);
+      case 'watchlist_add':
+      case 'watchlist_remove':
+        return this.watchlist(action === 'watchlist_add', filter, context);
       case 'unsupported': {
         const done: CompanionReply['done'] = { kind: 'unsupported', title: '', detail: '' };
         // Words that name something ("yesterday's news") still find it below the note.
@@ -485,10 +509,10 @@ export class CompanionAsk {
       const ranked = interleave(filter.keywords.map(keyword => rankByName(context.names.channels, keyword)),
         COMPANION_RESULT_LIMIT);
       if (!ranked.length) return { ok: true, results: empty() };
-      // Listed to tune, with the note that no favorite was set.
+      // Listed to tune, with the note to name one exactly.
       return {
         ok: true,
-        done: { kind: 'unsupported', title: '', detail: '' },
+        done: { kind: 'pick', title: '', detail: '' },
         results: { channels: ranked.map(item => channelRow(item)), programs: [], titles: [] },
       };
     }
@@ -560,6 +584,124 @@ export class CompanionAsk {
       .filter(programme => programme.start.getTime() > now)
       .slice(0, windows ? COMPANION_RESULT_LIMIT : UP_NEXT)
       .map(programme => programRow({ channel: on, channelIndex: PlaylistService.indexOf(on), programme }, now)));
+  }
+
+  // The title the request names exactly, else the movie or series playing.
+  // A watchlist entry stays, so a title found only loosely is listed, not
+  // taken. Never a guarded title.
+  private async watchlist(on: boolean, filter: AskFilter, context: ActContext): Promise<CompanionReply> {
+    const unsupported: CompanionReply = { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
+    const pick: CompanionReply = { ok: true, done: { kind: 'pick', title: '', detail: '' } };
+    const account = context.account;
+    if (!account) return unsupported;
+    const movies = wantsType(filter, 'movie', false);
+    const series = wantsType(filter, 'series', false);
+    let target: { kind: 'movie' | 'series'; item: VodItem | SeriesItem } | null = null;
+    // A kind of title ("a comedy") names none to take, nor the one playing.
+    if (!filter.keywords.length && (filter.categories.length || filter.groups.length || filter.genres.length)) {
+      const { rows } = await this.titles(account, filter, context, movies, series);
+      if (!context.current()) return { ok: false, error: 'cancelled' };
+      return rows.length
+        ? { ...pick, results: { channels: [], programs: [], titles: rows.slice(0, COMPANION_RESULT_LIMIT) } }
+        : { ok: true, results: empty() };
+    }
+    if (filter.keywords.length) {
+      const loaded = await this.search.loadCatalog(account);
+      if (!context.current()) return { ok: false, error: 'cancelled' };
+      if (!loaded) return { ok: true, results: empty() };
+      const names = await this.titleNames(loaded, context.current);
+      if (!names) return { ok: false, error: 'cancelled' };
+      // A title named as listed, else as it reads without the tags, year, and
+      // quality providers add ("|EN| Alpha (2010) 4K"). One only: several (a
+      // movie and a series, one per quality, or two titles asked for) are the
+      // viewer's to pick.
+      const lookup = (map: Map<string, TitleEntry[]>): TitleEntry[] => {
+        const seen: Record<string, TitleEntry> = {};
+        const found: TitleEntry[] = [];
+        for (const keyword of filter.keywords.map(compactName).filter(Boolean)) {
+          for (const entry of map.get(keyword) ?? []) {
+            const key = `${entry.kind}:${titleId(entry)}`;
+            if ((entry.kind === 'movie' ? movies : series) && !seen[key]) {
+              seen[key] = entry;
+              found.push(entry);
+            }
+          }
+        }
+        return found;
+      };
+      let found = lookup(names.listed);
+      if (!found.length) found = lookup(names.cleaned);
+      // Removing: of those, the one on the watchlist.
+      if (!on) {
+        const listed = found.filter(entry => StorageService.isWatchlisted(
+          account.id, entry.kind === 'movie' ? 'vod' : 'series', titleId(entry)));
+        if (listed.length) found = listed;
+      }
+      if (found.length === 1) target = found[0];
+      if (!target) {
+        const { rows } = await this.titles(account, filter, context, movies, series);
+        if (!context.current()) return { ok: false, error: 'cancelled' };
+        if (!rows.length) return { ok: true, results: empty() };
+        // Listed to open, with the note to name one exactly.
+        return { ...pick, results: { channels: [], programs: [], titles: rows.slice(0, COMPANION_RESULT_LIMIT) } };
+      }
+    } else {
+      const playing = this.host.playing();
+      if (!playing) return { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'none' } };
+      const vod = playing.vod;
+      const owner = vod && vod.kind === 'episode' ? vod.watchlistOwner : null;
+      const id = vod && vod.kind === 'vod' ? vod.itemId : owner && owner.kind === 'series' ? owner.itemId : '';
+      // A channel, or a guarded title, is none to add.
+      if (!id || guardedPlaying(playing) || (vod && vod.accountId !== account.id)) return unsupported;
+      const loaded = await this.search.loadCatalog(account);
+      if (!context.current()) return { ok: false, error: 'cancelled' };
+      const kind = vod && vod.kind === 'vod' ? 'movie' as const : 'series' as const;
+      const item = loaded ? (kind === 'movie'
+        ? loaded.movies.items.find(entry => entry.streamId === id)
+        : loaded.series.items.find(entry => entry.seriesId === id)) : undefined;
+      // A list that failed to load finds nothing this time.
+      if (!item && (!loaded || !(kind === 'movie' ? loaded.movies : loaded.series).items.length)) {
+        return { ok: true, results: empty() };
+      }
+      if (!item) return unsupported;
+      target = { kind, item };
+    }
+    if (!(await context.wanted()) || !context.current()) return { ok: false, error: 'cancelled' };
+    const row = this.titleRow(target.kind, target.item);
+    const set = this.host.setWatchlist(row.kind, row.id, on);
+    if (!set.ok) return set;
+    if (set.full) return { ok: true, done: { kind: 'watchlist-full', title: '', detail: '' } };
+    return { ok: true, done: {
+      kind: 'watchlist', title: row.name, detail: '', on,
+      ...(set.same ? { already: true } : { undo: { type: 'watchlist', kind: row.kind, id: row.id, on: !on } }),
+    } };
+  }
+
+  private async titleNames(catalog: CompanionCatalog, current: () => boolean): Promise<TitleNames | null> {
+    const held = TITLE_NAMES.get(catalog);
+    if (held) return held;
+    const names: TitleNames = { listed: new Map(), cleaned: new Map() };
+    const add = (map: Map<string, TitleEntry[]>, name: string, entry: TitleEntry): void => {
+      if (!name) return;
+      const list = map.get(name);
+      if (list) list.push(entry);
+      else map.set(name, [entry]);
+    };
+    const all: TitleEntry[] = [
+      ...catalog.movies.items.map(item => ({ kind: 'movie' as const, item: item as VodItem | SeriesItem })),
+      ...catalog.series.items.map(item => ({ kind: 'series' as const, item: item as VodItem | SeriesItem })),
+    ];
+    let index = 0;
+    const done = await runInFrameSlices(() => {
+      if (index >= all.length) return true;
+      const entry = all[index++];
+      add(names.listed, compactName(entry.item.name), entry);
+      add(names.cleaned, compactName(cleanSearchTitle(entry.item.name).title), entry);
+      return false;
+    }, { shouldContinue: current });
+    if (!done) return null;
+    TITLE_NAMES.set(catalog, names);
+    return names;
   }
 
   // A skip within what plays, or back to its start, with an undo to where it was.
@@ -1034,6 +1176,10 @@ function listNumber(number: number, filter: AskFilter, text: string): boolean {
     return !!name && named.some(keyword => name.indexOf(keyword) >= 0
       || (name.indexOf(written) >= 0 && keyword.indexOf(name) >= 0));
   }));
+}
+
+function titleId(entry: TitleEntry): string {
+  return entry.kind === 'movie' ? (entry.item as VodItem).streamId : (entry.item as SeriesItem).seriesId;
 }
 
 function exactChannel(wanted: string[], searched: CompanionChannelRow[]): CompanionChannelRow | undefined {

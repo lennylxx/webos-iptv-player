@@ -75,6 +75,7 @@
   "movieLabel": "Film",
   "mute": "Wycisz",
   "name": "Nazwa",
+  "nameOneExactly": "Podaj dokładną nazwę jednego z nich, aby to zrobić.",
   "navGuide": "Program TV",
   "navLive": "Na żywo",
   "navMovies": "Filmy",
@@ -159,6 +160,11 @@
   "volumeDown": "Ciszej",
   "volumeLevel": "Głośność {level}",
   "volumeUp": "Głośniej",
+  "watchlistAdded": "Dodano do listy",
+  "watchlistAlreadyAdded": "„{name}” jest już na liście do obejrzenia",
+  "watchlistFull": "Lista do obejrzenia jest pełna. Usuń tytuł, zanim dodasz kolejny.",
+  "watchlistNotAdded": "„{name}” nie ma na liście do obejrzenia",
+  "watchlistRemoved": "Usunięto z listy",
   "xmltvUrl": "URL XMLTV",
   "xtreamAccount": "Konto Xtream"
 }

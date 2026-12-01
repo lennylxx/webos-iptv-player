@@ -413,7 +413,8 @@ What a request can do:
 | Start over | Plays it from the start, or a timeshift from the start of the program on air as far back as it holds, with Undo. |
 | Back to live | A timeshift goes to its live edge, a catch-up to its channel live, a movie or an episode to the live channel watched last. |
 | Next or previous episode | Steps through the series playing; during the next episode's countdown, starts it at once. |
-| Add a channel to favorites, or remove it | The one it names or numbers, else the channel playing (live or catch-up), with Undo. Channels found only loosely are listed to tune, with the "can't be done" note. |
+| Add a channel to favorites, or remove it | The one it names or numbers, else the channel playing (live or catch-up), with Undo. Channels found only loosely are listed to tune, with a note to name one exactly. |
+| Add a movie or series to the watchlist, or remove it | The one it names, as listed or without a provider's tags, year, and quality, where only one matches (removing, the one on the watchlist); with no name, the movie playing or the series of the episode playing; with Undo. Otherwise titles are listed to open, with a note to name one exactly. A favorite of a movie or series means the watchlist. Needs an Xtream account. |
 | Record | Says the TV can't record, and lists programs to set a reminder for (see below). |
 | Anything else, such as turning the TV off | Says plainly that it can't be done from the phone yet. |
 
@@ -449,6 +450,7 @@ phone ◀──────── reply ──────────── ser
   | `program` | A future program toggles its reminder; one on air tunes in. |
   | `unremind` | Removes a reminder; never tunes in. |
   | `favorite` | Adds a channel to favorites or removes it. |
+  | `watchlist` | Adds a movie or series to the watchlist or removes it; only a title that phone was shown, in the same account, and still unguarded. |
   | `seek` | Seeks to a position: a seek's Undo, refused once something else plays, or a live stream was loaded again. |
   | `open-title` | A movie plays, a series opens; only a title that phone was shown, in the same account, and still unguarded. |
   | `search` | A plain search. |
@@ -456,8 +458,8 @@ phone ◀──────── reply ──────────── ser
   | `volume` | Volume and mute. |
 
 - While a prompt, a dropdown, or list editing owns the TV's keys, commands
-  that would change the view or a favorite are refused, and the phone says
-  so; remote keys still go through.
+  that would change the view, a favorite, or the watchlist are refused,
+  and the phone says so; remote keys still go through.
 - The service checks only the shape (`companion/bridge.ts`); the app
   decides everything.
 - A command waits 20 seconds for the TV's reply (60 for `ask`), and at

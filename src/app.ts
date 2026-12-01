@@ -65,6 +65,8 @@ import type {
   ChannelScope,
   EpgSource,
   PlaylistEntry,
+  SeriesItem,
+  VodItem,
 } from './types';
 import { getLocale, initLocale, resolveLocale, setLocale, t, tp } from './i18n';
 
@@ -1658,6 +1660,7 @@ class App {
       },
       skipEpisode: next => this.player.skipEpisode(next ? 1 : -1),
       seekState: () => this.player.seekState(),
+      setWatchlist: (account, kind, item, on) => this.setWatchlistFromPhone(account, kind, item, on),
       seekTo: position => this.player.seekFromPhone(position),
       account: () => this.activeXtreamAccount(),
       openMovie: (account, vod) => {
@@ -1695,6 +1698,34 @@ class App {
     const view = this.viewStack[this.viewStack.length - 1];
     if (view === 'player') return null;
     return sectionForView(view);
+  }
+
+  // As the title's own Watchlist button does, toast and all.
+  private setWatchlistFromPhone(
+    account: PlaylistEntry,
+    kind: 'movie' | 'series',
+    item: VodItem | SeriesItem,
+    on: boolean,
+  ): 'added' | 'removed' | 'full' | 'same' {
+    const listKind = kind === 'movie' ? 'vod' : 'series';
+    const id = kind === 'movie' ? (item as VodItem).streamId : (item as SeriesItem).seriesId;
+    if (StorageService.isWatchlisted(account.id, listKind, id) === on) return 'same';
+    const result = StorageService.toggleWatchlist({
+      accountId: account.id,
+      kind: listKind,
+      itemId: id,
+      name: item.name,
+      poster: item.poster,
+      rating: item.rating,
+      categoryId: item.categoryId,
+      ...(kind === 'movie' ? { containerExtension: (item as VodItem).containerExtension } : {}),
+      addedAt: Date.now(),
+    });
+    showToast(t(result === 'full' ? 'catalog.watchlistFull'
+      : result === 'added' ? 'catalog.watchlistAdded' : 'catalog.watchlistRemoved'));
+    const view = kind === 'movie' ? this.movies : this.series;
+    if (this.isCurrentView(kind === 'movie' ? 'movies' : 'series')) view.refreshPlaybackState();
+    return result;
   }
 
   private openCompanionSection(section: NavSection | 'settings'): void {

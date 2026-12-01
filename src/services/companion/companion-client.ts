@@ -53,6 +53,9 @@ export interface CompanionHost {
   setFavorite(channel: Channel, on: boolean): void;
   // The player's next or previous episode; false when there is none to go to.
   skipEpisode(next: boolean): boolean;
+  // Adds a movie or series to the watchlist or removes it; 'same' where it already was so.
+  setWatchlist(account: PlaylistEntry, kind: 'movie' | 'series', item: VodItem | SeriesItem, on: boolean):
+    'added' | 'removed' | 'full' | 'same';
   // Where what plays can be sought, and a seek there.
   seekState(): SeekState | 'loading' | null;
   seekTo(position: number): boolean;
@@ -147,6 +150,7 @@ export class CompanionClient {
       setFavorite: (key, on) => this.setFavorite(key, on),
       skipEpisode: next => this.skipEpisode(next),
       seekState: () => host.seekState(),
+      setWatchlist: (kind, id, on) => this.setWatchlist(kind, id, on),
       seekTo: position => this.seekTo(position, null),
       volume: action => appVolume(action),
       program: (key, start) => this.program(key, start),
@@ -344,6 +348,9 @@ export class CompanionClient {
       case 'favorite':
         if (typeof command.on !== 'boolean') return { ok: false, error: 'invalid' };
         return this.setFavorite(text(command.key), command.on);
+      case 'watchlist':
+        if (typeof command.on !== 'boolean') return { ok: false, error: 'invalid' };
+        return this.setWatchlist(command.kind === 'series' ? 'series' : 'movie', text(command.id), command.on);
       case 'seek': {
         const position = typeof command.position === 'number' && isFinite(command.position) ? command.position : null;
         if (position === null) return { ok: false, error: 'invalid' };
@@ -446,6 +453,17 @@ export class CompanionClient {
     if (!playing) return { ok: false, error: 'idle' };
     if (!playing.vod || playing.vod.kind !== 'episode') return { ok: false, error: 'unavailable' };
     return { ok: false, error: 'missing' };
+  }
+
+  // A title the phone was shown, as `openTitle` takes it. `full` where the
+  // watchlist had no room, `same` where it already was so.
+  setWatchlist(kind: 'movie' | 'series', id: string, on: boolean): CompanionReply & { full?: true; same?: true } {
+    const account = this.host.account();
+    const item = account ? this.search.findTitle(kind, id, account.id) : null;
+    if (!account || !item) return { ok: false, error: 'missing' };
+    if (this.host.busy()) return { ok: false, error: 'busy' };
+    const result = this.host.setWatchlist(account, kind, item, on);
+    return result === 'full' ? { ok: true, full: true } : result === 'same' ? { ok: true, same: true } : { ok: true };
   }
 
   // A seek within what plays; one offered for something else (`item`) is refused.

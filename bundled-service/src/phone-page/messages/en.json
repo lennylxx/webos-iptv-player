@@ -73,6 +73,7 @@
   "movieLabel": "Movie",
   "mute": "Mute",
   "name": "Name",
+  "nameOneExactly": "Name one of these exactly to do that.",
   "navGuide": "Guide",
   "navLive": "Live",
   "navMovies": "Movies",
@@ -157,6 +158,11 @@
   "volumeDown": "Volume down",
   "volumeLevel": "Volume {level}",
   "volumeUp": "Volume up",
+  "watchlistAdded": "Added to Watchlist",
+  "watchlistAlreadyAdded": "\"{name}\" is already in Watchlist",
+  "watchlistFull": "Watchlist is full. Remove a title before adding another.",
+  "watchlistNotAdded": "\"{name}\" isn't in Watchlist",
+  "watchlistRemoved": "Removed from Watchlist",
   "xmltvUrl": "XMLTV URL",
   "xtreamAccount": "Xtream account"
 }

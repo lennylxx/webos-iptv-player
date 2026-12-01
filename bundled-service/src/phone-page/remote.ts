@@ -947,7 +947,7 @@ function turnNote(key: MessageKey, isError = false): HTMLElement {
 // A reply that says what can't be done, as a note rather than a card.
 const DONE_NOTE: { [kind: string]: MessageKey } = {
   unsupported: 'aiUnsupported', record: 'recordUnavailable', unseekable: 'cannotSeek',
-  'at-start': 'seekAtStart', 'at-end': 'seekAtEnd',
+  'at-start': 'seekAtStart', 'at-end': 'seekAtEnd', 'watchlist-full': 'watchlistFull', pick: 'nameOneExactly',
 };
 
 // A seek's length in hours, minutes, and seconds, the parts it has.
@@ -1002,6 +1002,11 @@ function doneCard(turn: Turn, done: NonNullable<CompanionReply['done']>): HTMLEl
           }
           return;
         }
+        // A watchlist with no room took nothing back.
+        if (data.full) {
+          flash('watchlistFull');
+          return;
+        }
         turn.undone = true;
         renderTurn(turn);
       }).catch(() => { undo.disabled = false; });
@@ -1017,6 +1022,9 @@ function doneCard(turn: Turn, done: NonNullable<CompanionReply['done']>): HTMLEl
             : done.on ? 'favoriteAdded' : 'favoriteRemoved', { name: done.title })]
             : done.kind === 'episode' ? [tr(done.step === 'previous' ? 'previousEpisode' : 'nextEpisode'), done.title, done.detail]
               : done.kind === 'seek' ? [seekLabel(done), done.title]
+                : done.kind === 'watchlist' ? (done.already
+                  ? [tr(done.on ? 'watchlistAlreadyAdded' : 'watchlistNotAdded', { name: done.title })]
+                  : [tr(done.on ? 'watchlistAdded' : 'watchlistRemoved'), done.title])
               : [done.title, done.detail];
   let detail = parts.filter(Boolean).join(' · ');
   if (done.kind === 'info') {
@@ -1274,10 +1282,13 @@ function dropStaleUndo(turn: Turn, done: NonNullable<CompanionReply['done']>): v
     // Back to live from a catch-up tunes the channel anew.
     || (kind === 'seek' && done.seek === 'live' && done.playing === 'live');
   const favorite = kind === 'favorite' && done.undo && done.undo.type === 'favorite' ? done.undo.key : null;
+  const listed = kind === 'watchlist' && done.undo && done.undo.type === 'watchlist'
+    ? `${done.undo.kind}:${done.undo.id}` : null;
   const stale = (undo: NonNullable<CompanionReply['done']>['undo'] & object): boolean =>
     (undo.type === 'audio-track' && (playing || kind === 'audio'))
     || (undo.type === 'subtitle-track' && (playing || kind === 'subtitles' || kind === 'subtitles-off'))
     || (undo.type === 'favorite' && undo.key === favorite)
+    || (undo.type === 'watchlist' && `${undo.kind}:${undo.id}` === listed)
     // A seek undo returns to where the latest seek started; older ones to points since left.
     || (undo.type === 'seek' && (playing || (kind === 'seek' && !!done.undo)));
   turns.forEach((other) => {
