@@ -132,6 +132,12 @@ beforeEach(() => {
   document.body.appendChild(container);
 });
 
+// A leftover container keeps its views in the document, and every later key
+// would walk their nodes too.
+afterEach(() => {
+  container.remove();
+});
+
 async function openWith(cats = [{ id: '1', name: 'Cat A' }], streams = [vod('10', 'Movie One')]) {
   catalogMock.loadVodCategories.mockResolvedValue(cats);
   catalogMock.loadVodStreams.mockResolvedValue(streams);

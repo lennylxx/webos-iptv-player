@@ -73,6 +73,9 @@ export default defineConfig<E2EOptions>({
         viewport: { width: 1920, height: 1080 },
         extraHTTPHeaders: { [LEGACY_HEADER]: '1' },
       },
+      // Filtered here rather than skipped at run time, so a shard never
+      // counts a test that will not run.
+      grepInvert: /@walk/,
     },
   ],
   // A fresh build every run: a server already on the port, such as one an
