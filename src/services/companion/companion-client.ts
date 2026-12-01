@@ -15,7 +15,7 @@ import {
   volumeRequest,
 } from '../../../shared/volume';
 import { channelKey } from '../../utils/channel';
-import { buildCompanionState, type PlayingSummary } from './companion-state';
+import { buildCompanionState, playingItem, type PlayingSummary, type SeekState } from './companion-state';
 import { CompanionSearch, companionChannels, guardedChannel } from './companion-search';
 import { CompanionAsk } from './companion-intent';
 import { companionRequestPath, ROUTES } from '../../../shared/routes';
@@ -53,6 +53,9 @@ export interface CompanionHost {
   setFavorite(channel: Channel, on: boolean): void;
   // The player's next or previous episode; false when there is none to go to.
   skipEpisode(next: boolean): boolean;
+  // Where what plays can be sought, and a seek there.
+  seekState(): SeekState | 'loading' | null;
+  seekTo(position: number): boolean;
   account(): PlaylistEntry | null;
   openMovie(account: PlaylistEntry, item: VodItem): void;
   openSeries(account: PlaylistEntry, item: SeriesItem): void;
@@ -143,6 +146,8 @@ export class CompanionClient {
       openSection: section => this.openSection(section),
       setFavorite: (key, on) => this.setFavorite(key, on),
       skipEpisode: next => this.skipEpisode(next),
+      seekState: () => host.seekState(),
+      seekTo: position => this.seekTo(position, null),
       volume: action => appVolume(action),
       program: (key, start) => this.program(key, start),
       openTitle: (kind, id) => this.openTitle(kind, id),
@@ -339,6 +344,11 @@ export class CompanionClient {
       case 'favorite':
         if (typeof command.on !== 'boolean') return { ok: false, error: 'invalid' };
         return this.setFavorite(text(command.key), command.on);
+      case 'seek': {
+        const position = typeof command.position === 'number' && isFinite(command.position) ? command.position : null;
+        if (position === null) return { ok: false, error: 'invalid' };
+        return this.seekTo(position, text(command.item));
+      }
       case 'open-title':
         return this.openTitle(command.kind === 'series' ? 'series' : 'movie', text(command.id));
       case 'search': {
@@ -436,6 +446,15 @@ export class CompanionClient {
     if (!playing) return { ok: false, error: 'idle' };
     if (!playing.vod || playing.vod.kind !== 'episode') return { ok: false, error: 'unavailable' };
     return { ok: false, error: 'missing' };
+  }
+
+  // A seek within what plays; one offered for something else (`item`) is refused.
+  seekTo(position: number, item: string | null): CompanionReply {
+    if (this.host.busy()) return { ok: false, error: 'busy' };
+    const playing = this.host.playing();
+    if (!playing) return { ok: false, error: 'idle' };
+    if (item !== null && playingItem(playing) !== item) return { ok: false, error: 'ended' };
+    return this.host.seekTo(position) ? { ok: true } : { ok: false, error: 'unavailable' };
   }
 
   /** Removes a reminder; unlike `program`, never tunes in, even once the program started. */

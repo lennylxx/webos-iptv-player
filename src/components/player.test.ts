@@ -1136,6 +1136,31 @@ describe('Player playlist movie files', () => {
     expect(video.paused).toBe(true);
   });
 
+  it('seeks from the phone with the OSD down, inside what plays', () => {
+    player.play(0);
+    player.hideOSD();
+    expect(player.canSeek()).toBe(false);
+    const state = player.seekState() as { end: number };
+    expect(state).toMatchObject({ position: 0, start: 0, live: false });
+    expect(state.end).toBeGreaterThan(1700);
+    expect(player.seekFromPhone(600)).toBe(true);
+    expect(video.currentTime).toBe(600);
+    // The seek shows on the TV.
+    expect(container.querySelector('#player-osd')!.classList.contains('hidden')).toBe(false);
+    player.stop();
+    expect(player.seekState()).toBeNull();
+    expect(player.seekFromPhone(10)).toBe(false);
+  });
+
+  it('tells the phone a file still loading from one it can never seek', () => {
+    let duration = NaN;
+    Object.defineProperty(video, 'duration', { get: () => duration, configurable: true });
+    player.play(0);
+    expect(player.seekState()).toBe('loading');
+    duration = Infinity;
+    expect(player.seekState()).toBeNull();
+  });
+
   it.each([
     ['a live-format URL', 'http://host/live/c1.ts', 1800],
     ['an extensionless URL', 'http://host/play/c1', 1800],
@@ -2676,6 +2701,22 @@ describe('Player live DVR', () => {
   it('is seekable within the window and shows a seek bar', () => {
     expect(player.canSeek()).toBe(true);
     expect(container.querySelector('[data-seekbar]')).not.toBeNull();
+  });
+
+  it('tells the phone its window ends at the live edge, and which load it is', () => {
+    player.hideOSD();
+    expect(player.seekState()).toEqual({ position: 60, start: OLDEST_PAD, end: 60 - PAD, live: true, atLive: true });
+    expect(player.seekFromPhone(30)).toBe(true);
+    expect(live.currentTime).toBe(30);
+    expect(player.seekState()).toMatchObject({ position: 30, atLive: false });
+    // A seek the stream hasn't finished counts where it goes, as the LIVE badge does.
+    live.currentTime = 60;
+    (player as unknown as { pendingSeekTarget: number | null }).pendingSeekTarget = 30;
+    expect(player.seekState()).toMatchObject({ position: 30, atLive: false });
+    // Each load is its own timeline: a seek's undo from one means nothing in the next.
+    const session = player.playingSummary()!.session!;
+    player.play(0);
+    expect(player.playingSummary()!.session).toBeGreaterThan(session);
   });
 
   it('resyncAV is a no-op on live (no finite decode to re-lock)', () => {

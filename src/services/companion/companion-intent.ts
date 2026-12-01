@@ -30,7 +30,7 @@ import {
 } from './companion-search';
 import type { CompanionChannelRow, CompanionProgramRow, CompanionReply, CompanionResults, CompanionTitleRow } from '../../../shared/companion';
 import type { VolumeAction, VolumeStatus } from '../../../shared/volume';
-import { guardedPlaying, type PlayingSummary } from './companion-state';
+import { guardedPlaying, playingItem, type PlayingSummary, type SeekState } from './companion-state';
 
 const log = createLogger('CompanionAsk');
 
@@ -41,11 +41,19 @@ export const ACTIONS = [
   'search', 'remind', 'play', 'recent', 'info', 'audio', 'subtitles', 'subtitles_off', 'pause', 'resume',
   'channel_up', 'channel_down', 'volume_up', 'volume_down', 'mute', 'unmute',
   'open_guide', 'open_settings', 'favorite_add', 'favorite_remove', 'next_episode', 'previous_episode', 'record',
-  'unsupported',
+  'seek_forward', 'seek_back', 'start_over', 'go_live', 'unsupported',
 ] as const;
 export type CompanionAction = typeof ACTIONS[number];
 const TRACK_LIMIT = 12;
 const CHANNEL_NUMBER_LIMIT = 99999;
+// A seek that says no length moves this far; none moves further than the limit.
+const SEEK_STEP_SECONDS = 30;
+const SEEK_LIMIT_SECONDS = 6 * 60 * 60;
+// A movie or a catch-up just started has its length this soon, usually.
+const SEEK_LOAD_WAIT_MS = 3000;
+const SEEK_LOAD_POLL_MS = 250;
+// Past any live edge: a seek there lands on the edge.
+const LIVE_EDGE = Number.MAX_SAFE_INTEGER;
 const PICK_CANDIDATES = 24;
 const REASON_LENGTH = 140;
 // Program searches without a time look this far ahead: the remote is about what's on soon.
@@ -74,7 +82,7 @@ const SYSTEM_PROMPT = [
     + 'the matching entry; "subtitles_off" turns subtitles off.',
   '- "pause" and "resume" control what plays.',
   '- "recent" goes back to the channel watched before or one watched recently, described by keywords and groups '
-    + '("previous channel", "go back", "back to live").',
+    + '("previous channel", "go back").',
   '- "channel_up" and "channel_down" step to the next or the earlier channel in the list ("next channel", '
     + '"channel up", "channel down").',
   '- "volume_up", "volume_down", "mute", and "unmute" change the TV\'s sound.',
@@ -84,8 +92,10 @@ const SYSTEM_PROMPT = [
   '- "next_episode" and "previous_episode" step through the series playing.',
   '- "record" asks to record a program, named in keywords and time, or on a channel named or numbered, with '
     + 'keywords [] for the one playing ("record this").',
-  '- "unsupported" is a request to the TV that none of these actions does, such as turning it off, seeking, adding '
-    + 'to a watchlist, watching an earlier program again, or switching the input.',
+  '- "seek_forward" and "seek_back" skip ahead or back in what plays, by seconds; "start_over" plays it from the '
+    + 'start; "go_live" returns to the live broadcast ("back to live").',
+  '- "unsupported" is a request to the TV that none of these actions does, such as turning it off, adding to a '
+    + 'watchlist, watching an earlier program again, or switching the input.',
   '- "info" asks only what the TV itself plays now, how long it runs, or what comes next on it ("what\'s this", '
     + '"how long is left", "what\'s next"); a request that names a channel, program, genre, or time ("what\'s on '
     + 'Bravo 4", "what sports are on tonight") is "search" instead.',
@@ -93,6 +103,8 @@ const SYSTEM_PROMPT = [
   '- "play" finds a channel, program, movie, or series and starts it now.',
   '- "search" is any other request to find something.',
   'track: -1 unless action is audio or subtitles.',
+  'seconds: for seek_forward and seek_back, how far the request says, in seconds ("30 seconds" 30, "5 minutes" '
+    + '300); 0 when it does not say, and for any other action.',
   'channel: the number when the request switches to a channel by its place in the list, as in "channel 5", '
     + '"go to 5", "number 5", "5 台", or an ordinal such as "the first channel" (1); a request that only switches to '
     + 'it is action "play", one that favorites or records it keeps that action. -1 when the number is part of a '
@@ -127,6 +139,7 @@ const PICK_PROMPT = [
 interface Reply {
   action: CompanionAction;
   track: number;
+  seconds: number;
   channel: number;
   types: AskType[];
   keywords: string[];
@@ -158,6 +171,9 @@ export interface CompanionAskHost {
   openSection(section: 'epg' | 'settings'): CompanionReply;
   setFavorite(key: string, on: boolean): CompanionReply;
   skipEpisode(next: boolean): CompanionReply;
+  // Null where what plays can't be sought; 'loading' before it can say.
+  seekState(): SeekState | 'loading' | null;
+  seekTo(position: number): CompanionReply;
   volume(action: VolumeAction | 'status'): Promise<VolumeStatus>;
   program(key: string, start: number): CompanionReply;
   openTitle(kind: 'movie' | 'series', id: string): CompanionReply;
@@ -168,6 +184,7 @@ export function intentSchema(types: AskType[], vocabulary: { groups: string[]; c
   const properties: Record<string, JsonSchema> = {
     action: { type: 'string', enum: ACTIONS.slice() },
     track: { type: 'integer', minimum: -1, maximum: TRACK_LIMIT },
+    seconds: { type: 'integer', minimum: 0, maximum: SEEK_LIMIT_SECONDS },
     channel: { type: 'integer', minimum: -1, maximum: CHANNEL_NUMBER_LIMIT },
     ...search.properties,
   };
@@ -293,7 +310,7 @@ export class CompanionAsk {
       const placed = reply.action === 'favorite_add' || reply.action === 'favorite_remove' || reply.action === 'record'
         ? this.placed(reply.channel, filter, text) : undefined;
       return await this.act(reply.action, reply.track, filter, {
-        text, locale, account, catalog, names, current, wanted, signal, placed,
+        text, locale, account, catalog, names, current, wanted, signal, placed, seconds: reply.seconds,
       });
     } catch (error) {
       if (!current()) return { ok: false, error: 'cancelled' };
@@ -402,6 +419,12 @@ export class CompanionAsk {
       }
       case 'record':
         return this.record(filter, context);
+      case 'seek_forward':
+      case 'seek_back':
+      case 'start_over':
+        return this.seek(action, context);
+      case 'go_live':
+        return this.goLive(filter, context);
       case 'unsupported': {
         const done: CompanionReply['done'] = { kind: 'unsupported', title: '', detail: '' };
         // Words that name something ("yesterday's news") still find it below the note.
@@ -537,6 +560,94 @@ export class CompanionAsk {
       .filter(programme => programme.start.getTime() > now)
       .slice(0, windows ? COMPANION_RESULT_LIMIT : UP_NEXT)
       .map(programme => programRow({ channel: on, channelIndex: PlaylistService.indexOf(on), programme }, now)));
+  }
+
+  // A skip within what plays, or back to its start, with an undo to where it was.
+  private async seek(action: 'seek_forward' | 'seek_back' | 'start_over', context: ActContext): Promise<CompanionReply> {
+    const state = await this.loadedSeekState(context);
+    if (state === 'cancelled') return { ok: false, error: 'cancelled' };
+    const playing = this.host.playing();
+    if (!playing) return { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'none' } };
+    // Still loading after a wait: the phone may ask again.
+    if (state === 'loading') return { ok: false, error: 'unavailable' };
+    if (!state) return { ok: true, done: { kind: 'unseekable', title: '', detail: '' } };
+    const asked = Math.min(SEEK_LIMIT_SECONDS, Math.max(0, Math.round(context.seconds ?? 0))) || SEEK_STEP_SECONDS;
+    if (action === 'seek_forward' && state.atLive) return { ok: true, done: { kind: 'seek', title: '', detail: '', seek: 'live' } };
+    // A timeshift starts over at the start of the program on air, as far back
+    // as it holds; its media times are its own, but how far behind live is not.
+    let start = state.start;
+    if (action === 'start_over' && state.live) {
+      const airing = playing.channel ? nowAiring(playing.channel, Date.now()) : null;
+      if (!airing) return { ok: true, done: { kind: 'unseekable', title: '', detail: '' } };
+      start = Math.max(state.start, state.end - (Date.now() - airing.start.getTime()) / 1000);
+    }
+    // Clamped inside what plays, never the other way: at a live edge the
+    // position may sit past the latest point a seek lands on.
+    const target = action === 'start_over' ? start : action === 'seek_forward'
+      ? Math.max(state.position, Math.min(state.end, state.position + asked))
+      : Math.min(state.position, Math.max(state.start, state.position - asked));
+    const moved = Math.round(target - state.position);
+    // Already at the end it was sent to: a timeshift at its live edge is live.
+    if (action !== 'start_over' && !moved) {
+      return { ok: true, done: action === 'seek_forward' && state.live
+        ? { kind: 'seek', title: '', detail: '', seek: 'live' }
+        : { kind: action === 'seek_forward' ? 'at-end' : 'at-start', title: '', detail: '' } };
+    }
+    const sought = this.host.seekTo(target);
+    if (!sought.ok) return sought;
+    return { ok: true, done: {
+      kind: 'seek', title: '', detail: '',
+      ...(action === 'start_over' ? { seek: 'start' as const } : { seek: 'by' as const, seconds: moved }),
+      // From live, the undo goes back to live, wherever the edge has moved by then.
+      undo: { type: 'seek', position: state.atLive ? LIVE_EDGE : state.position, item: playingItem(playing) },
+    } };
+  }
+
+  // Back to the live broadcast: a timeshift to its edge, a catch-up to its
+  // channel live, and anything else to the live channel watched last.
+  private async goLive(filter: AskFilter, context: ActContext): Promise<CompanionReply> {
+    const playing = this.host.playing();
+    if (playing && playing.kind === 'catchup' && playing.channel) {
+      const row = channelRow(playing.channel);
+      const tuned = this.host.playChannel(row.key);
+      // A guarded channel is no channel the phone may tune.
+      if (!tuned.ok && tuned.error === 'missing') return { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
+      if (!tuned.ok) return tuned;
+      const named = !guardedPlaying(playing);
+      return { ok: true, done: { kind: 'seek', title: named ? row.name : '', detail: '', seek: 'live', playing: 'live' } };
+    }
+    if (playing && playing.kind === 'live') {
+      // A channel that plays a movie file may still be loading it.
+      const state = await this.loadedSeekState(context);
+      if (state === 'cancelled') return { ok: false, error: 'cancelled' };
+      if (state === 'loading') return { ok: false, error: 'unavailable' };
+      // A channel that plays a movie file has no live broadcast to return to.
+      if (state && !state.live) return { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
+      if (state && !state.atLive && state.end - state.position >= 1) {
+        const sought = this.host.seekTo(state.end);
+        if (!sought.ok) return sought;
+        return { ok: true, done: {
+          kind: 'seek', title: '', detail: '', seek: 'live',
+          undo: { type: 'seek', position: state.position, item: playingItem(playing) },
+        } };
+      }
+      return { ok: true, done: { kind: 'seek', title: '', detail: '', seek: 'live' } };
+    }
+    return this.recent({ ...filter, keywords: [], groups: [] });
+  }
+
+  // Where what plays can be sought, once a movie or a catch-up just started
+  // has its length, waiting a little for it; 'cancelled' once the phone that
+  // asked has gone meanwhile.
+  private async loadedSeekState(context: ActContext): Promise<SeekState | 'loading' | 'cancelled' | null> {
+    let state = this.host.seekState();
+    if (state !== 'loading') return state;
+    for (let waited = 0; state === 'loading' && waited < SEEK_LOAD_WAIT_MS; waited += SEEK_LOAD_POLL_MS) {
+      await new Promise(resolve => setTimeout(resolve, SEEK_LOAD_POLL_MS));
+      if (!context.current()) return 'cancelled';
+      state = this.host.seekState();
+    }
+    return await context.wanted() && context.current() ? state : 'cancelled';
   }
 
   // A channel watched before, picked here from what the request describes.
@@ -889,6 +1000,8 @@ export class CompanionAsk {
 
 interface ActContext {
   text: string;
+  // How far a seek goes, as the AI read it; 0 where the request didn't say.
+  seconds?: number;
   // The channel a number in the request places, null where none may be
   // named there, undefined where the request gave no number.
   placed?: Channel | null;

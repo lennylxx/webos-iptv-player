@@ -409,6 +409,9 @@ What a request can do:
 | Audio track, subtitles | Switches them on what plays, with Undo. |
 | Pause, resume | Controls what plays. |
 | Open the guide or Settings | Opens that section. |
+| Skip ahead or back ("back 30 seconds") | Moves what plays by the length asked, or 30 seconds, within it, with Undo (back to live for a timeshift that was live); waits a moment for one just started to load; says so where it can't be skipped through, or is already at its start or end. |
+| Start over | Plays it from the start, or a timeshift from the start of the program on air as far back as it holds, with Undo. |
+| Back to live | A timeshift goes to its live edge, a catch-up to its channel live, a movie or an episode to the live channel watched last. |
 | Next or previous episode | Steps through the series playing; during the next episode's countdown, starts it at once. |
 | Add a channel to favorites, or remove it | The one it names or numbers, else the channel playing (live or catch-up), with Undo. Channels found only loosely are listed to tune, with the "can't be done" note. |
 | Record | Says the TV can't record, and lists programs to set a reminder for (see below). |
@@ -446,6 +449,7 @@ phone ◀──────── reply ──────────── ser
   | `program` | A future program toggles its reminder; one on air tunes in. |
   | `unremind` | Removes a reminder; never tunes in. |
   | `favorite` | Adds a channel to favorites or removes it. |
+  | `seek` | Seeks to a position: a seek's Undo, refused once something else plays, or a live stream was loaded again. |
   | `open-title` | A movie plays, a series opens; only a title that phone was shown, in the same account, and still unguarded. |
   | `search` | A plain search. |
   | `ask` | An AI request. |

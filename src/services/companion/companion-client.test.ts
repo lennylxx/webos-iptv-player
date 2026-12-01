@@ -125,6 +125,8 @@ function makeHost(patch: Partial<CompanionHost> = {}): Mocked<CompanionHost> {
     stepChannel: vi.fn(),
     setFavorite: vi.fn(),
     skipEpisode: vi.fn(() => true),
+    seekState: vi.fn(() => null),
+    seekTo: vi.fn(() => true),
     account: vi.fn(() => account),
     openMovie: vi.fn(),
     openSeries: vi.fn(),
@@ -262,6 +264,23 @@ describe('CompanionClient commands', () => {
     host.busy.mockReturnValue(false);
     expect(client.openSection('settings')).toEqual({ ok: true });
     expect(host.openSection).toHaveBeenCalledWith('settings');
+  });
+
+  it('seeks only within what the undo was offered for, and only while the TV is free', async () => {
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'seek', position: 10, item: 'live:ch1' })).toEqual({ ok: false, error: 'idle' });
+    host.playing.mockReturnValue({ kind: 'live', title: '', detail: '', channel: state.channels[0], catchupStart: null, paused: false } as never);
+    expect(await client.execute({ type: 'seek', position: 10, item: 'live:ch1' })).toEqual({ ok: true });
+    expect(host.seekTo).toHaveBeenLastCalledWith(10);
+    // Another channel now: the undo means nothing here.
+    expect(await client.execute({ type: 'seek', position: 10, item: 'live:ch2' })).toEqual({ ok: false, error: 'ended' });
+    expect(await client.execute({ type: 'seek', position: 'x', item: 'live:ch1' })).toEqual({ ok: false, error: 'invalid' });
+    host.seekTo.mockReturnValueOnce(false);
+    expect(await client.execute({ type: 'seek', position: 10, item: 'live:ch1' })).toEqual({ ok: false, error: 'unavailable' });
+    host.busy.mockReturnValue(true);
+    expect(await client.execute({ type: 'seek', position: 10, item: 'live:ch1' })).toEqual({ ok: false, error: 'busy' });
+    expect(host.seekTo).toHaveBeenCalledTimes(2);
   });
 
   it('steps episodes only while a series plays, or counts down to its next', () => {

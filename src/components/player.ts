@@ -149,6 +149,9 @@ export class Player {
   private catchupCheckpointAt = 0;
   // The playing channel's URL names a movie file (see isMovieFile()).
   private movieFile = false;
+  // Each load of a live stream starts a new timeshift timeline, whose media
+  // times mean nothing in another.
+  private liveSession = 0;
   // That file reached its end; its element's pipeline is terminal on webOS.
   private movieEnded = false;
   // Position (seconds) saved from the video element before suspend() destroys it.
@@ -1136,6 +1139,7 @@ export class Player {
       channel,
       catchupStart: this.getCurrentCatchupStart(),
       paused,
+      ...(this.catchupInfo || this.movieFile ? {} : { session: this.liveSession }),
     };
   }
 
@@ -1693,6 +1697,7 @@ export class Player {
   }
 
   private loadStream(url: string, extras: Record<string, string> | null, opts?: PipelineLoadOptions): void {
+    if (!this.vod && !this.catchupInfo && !this.movieFile) this.liveSession += 1;
     this.resetAspect();
     if (!this.livePreviewMode) {
       this.aspectTarget = 'full';
@@ -2108,8 +2113,43 @@ export class Player {
 
   /** Seekable while the OSD (the seek UI) shows: catch-up VOD, or live DVR. */
   canSeek(): boolean {
+    return this.osd.isVisible() && this.seekable();
+  }
+
+  /** Where a seek from the phone may land: the position now, the earliest
+   *  point, the latest, whether the latest is the live edge, and whether it
+   *  plays there, as the OSD's LIVE says. Null when what plays can't be
+   *  sought; 'loading' while a movie, an episode, or a catch-up has no
+   *  length yet. One whose length never ends, or that failed, can't be. */
+  seekState(): { position: number; start: number; end: number; live: boolean; atLive: boolean } | 'loading' | null {
+    if (!this.playbackActive || this.upNextTimer) return null;
     const v = this.videoEl;
-    if (!this.osd.isVisible() || !v) return false;
+    if (!this.seekable()) {
+      const pending = (this.vod || this.catchupInfo || this.movieFile) && !this.liveFailure && !!v
+        && (Number.isNaN(v.duration) || v.readyState < HTMLMediaElement.HAVE_METADATA);
+      return pending ? 'loading' : null;
+    }
+    const range = this.seekRange();
+    if (!range) return null;
+    const win = this.liveDvrWindow();
+    // A seek still pending counts where it goes, as the OSD's LIVE badge reads it.
+    const position = this.playbackPosition();
+    return {
+      position, start: range.min, end: range.max, live: !!win,
+      atLive: !!win && dvrState(win, position, CONFIG.PLAYER.DVR_LIVE_EDGE).atLiveEdge,
+    };
+  }
+
+  /** A seek from the phone: the OSD shows it full screen, not over a preview. */
+  seekFromPhone(position: number): boolean {
+    const state = this.seekState();
+    if (!state || state === 'loading') return false;
+    return this.seekTo(position, !this.livePreviewMode) !== null;
+  }
+
+  private seekable(): boolean {
+    const v = this.videoEl;
+    if (!v) return false;
     if (this.vod) return Number.isFinite(v.duration) && v.duration > 0;
     if (this.catchupInfo && this.catchupUnbounded) return this.catchupDuration() > 0;
     if (this.catchupInfo) return Number.isFinite(v.duration) && v.duration > 0;

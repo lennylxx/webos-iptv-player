@@ -589,7 +589,8 @@ function act(command: CompanionCommand): Promise<CompanionReply> {
   return companionCommand(command).then((data) => {
     if (!data || !data.ok) {
       const error = data && data.error;
-      flash(error === 'busy' ? 'tvBusy' : error === 'missing' || error === 'unavailable' ? 'unavailable' : 'tvNoReply');
+      flash(error === 'busy' ? 'tvBusy' : error === 'missing' || error === 'unavailable' || error === 'ended'
+        || error === 'idle' ? 'unavailable' : 'tvNoReply');
     }
     return data;
   }, (error: unknown) => {
@@ -944,7 +945,30 @@ function turnNote(key: MessageKey, isError = false): HTMLElement {
 }
 
 // A reply that says what can't be done, as a note rather than a card.
-const DONE_NOTE: { [kind: string]: MessageKey } = { unsupported: 'aiUnsupported', record: 'recordUnavailable' };
+const DONE_NOTE: { [kind: string]: MessageKey } = {
+  unsupported: 'aiUnsupported', record: 'recordUnavailable', unseekable: 'cannotSeek',
+  'at-start': 'seekAtStart', 'at-end': 'seekAtEnd',
+};
+
+// A seek's length in hours, minutes, and seconds, the parts it has.
+function seekLength(seconds: number): string {
+  const total = Math.abs(Math.round(seconds));
+  const parts: string[] = [];
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  if (hours) parts.push(tr('durationHours', { count: hours }));
+  if (minutes) parts.push(tr('durationMinutes', { count: minutes }));
+  if (rest || !parts.length) parts.push(tr('durationSeconds', { count: rest }));
+  return parts.join(' ');
+}
+
+function seekLabel(done: NonNullable<CompanionReply['done']>): string {
+  if (done.seek === 'start') return tr('startOver');
+  if (done.seek === 'live') return tr('goLive');
+  const seconds = done.seconds || 0;
+  return tr(seconds < 0 ? 'seekBack' : 'seekForward', { time: seekLength(seconds) });
+}
 
 function doneHeading(done: NonNullable<CompanionReply['done']>): MessageKey {
   if (DONE_NOTE[done.kind]) return DONE_NOTE[done.kind];
@@ -970,7 +994,14 @@ function doneCard(turn: Turn, done: NonNullable<CompanionReply['done']>): HTMLEl
       undo.disabled = true;
       act(undoCommand).then((data) => {
         undo.disabled = false;
-        if (!data || !data.ok) return;
+        if (!data || !data.ok) {
+          // What it undid is gone: the button would fail the same way again.
+          if (data && (data.error === 'ended' || data.error === 'idle' || data.error === 'missing') && turn.done) {
+            delete turn.done.undo;
+            renderTurn(turn);
+          }
+          return;
+        }
         turn.undone = true;
         renderTurn(turn);
       }).catch(() => { undo.disabled = false; });
@@ -985,6 +1016,7 @@ function doneCard(turn: Turn, done: NonNullable<CompanionReply['done']>): HTMLEl
           : done.kind === 'favorite' ? [tr(done.already ? (done.on ? 'favoriteAlreadyAdded' : 'favoriteNotAdded')
             : done.on ? 'favoriteAdded' : 'favoriteRemoved', { name: done.title })]
             : done.kind === 'episode' ? [tr(done.step === 'previous' ? 'previousEpisode' : 'nextEpisode'), done.title, done.detail]
+              : done.kind === 'seek' ? [seekLabel(done), done.title]
               : [done.title, done.detail];
   let detail = parts.filter(Boolean).join(' · ');
   if (done.kind === 'info') {
@@ -1238,12 +1270,16 @@ function runAsk(query: string): void {
 // restoring the wrong state. A reminder's undo names its program and stays good.
 function dropStaleUndo(turn: Turn, done: NonNullable<CompanionReply['done']>): void {
   const kind = done.kind;
-  const playing = kind === 'tune' || kind === 'title' || kind === 'episode' || kind === 'section';
+  const playing = kind === 'tune' || kind === 'title' || kind === 'episode' || kind === 'section'
+    // Back to live from a catch-up tunes the channel anew.
+    || (kind === 'seek' && done.seek === 'live' && done.playing === 'live');
   const favorite = kind === 'favorite' && done.undo && done.undo.type === 'favorite' ? done.undo.key : null;
   const stale = (undo: NonNullable<CompanionReply['done']>['undo'] & object): boolean =>
     (undo.type === 'audio-track' && (playing || kind === 'audio'))
     || (undo.type === 'subtitle-track' && (playing || kind === 'subtitles' || kind === 'subtitles-off'))
-    || (undo.type === 'favorite' && undo.key === favorite);
+    || (undo.type === 'favorite' && undo.key === favorite)
+    // A seek undo returns to where the latest seek started; older ones to points since left.
+    || (undo.type === 'seek' && (playing || (kind === 'seek' && !!done.undo)));
   turns.forEach((other) => {
     if (other === turn || !other.done || !other.done.undo || !stale(other.done.undo)) return;
     delete other.done.undo;

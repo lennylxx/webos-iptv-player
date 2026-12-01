@@ -1657,6 +1657,8 @@ class App {
         if (StorageService.getFavorites().includes(channelKey(channel)) !== on) this.toggleChannelFavorite(channel);
       },
       skipEpisode: next => this.player.skipEpisode(next ? 1 : -1),
+      seekState: () => this.player.seekState(),
+      seekTo: position => this.player.seekFromPhone(position),
       account: () => this.activeXtreamAccount(),
       openMovie: (account, vod) => {
         this.showCatalogFromPhone('movies');

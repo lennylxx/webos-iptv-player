@@ -28,6 +28,8 @@ export type CompanionCommand =
   | { type: 'program'; key: string; start: number }
   | { type: 'unremind'; key: string; start: number }
   | { type: 'favorite'; key: string; on: boolean }
+  // item: what played when the seek was offered; a seek is refused once another plays.
+  | { type: 'seek'; position: number; item: string }
   | { type: 'open-title'; kind: 'movie' | 'series'; id: string }
   | { type: 'search'; query: string }
   | { type: 'ask'; text: string; locale: string }
@@ -103,14 +105,15 @@ export interface CompanionDone {
   // unsupported: the AI read a request no action does.
   // record: a recording was asked for, which the TV can't do; reminders are offered.
   kind: 'audio' | 'subtitles' | 'subtitles-off' | 'playback' | 'tune' | 'title' | 'reminder' | 'info' | 'volume'
-    | 'section' | 'favorite' | 'episode' | 'record' | 'unsupported';
+    | 'section' | 'favorite' | 'episode' | 'record' | 'seek' | 'unseekable' | 'at-start' | 'at-end' | 'unsupported';
   title: string;
   detail: string;
   // A reminder's program start, or the airing program's for info.
   start?: number;
   // The airing program's end, for info.
   stop?: number;
-  // For info, what kind of thing plays, said even where its name is not.
+  // For info, what kind of thing plays, said even where its name is not; for
+  // a seek back to live from a catch-up, that it now plays live.
   playing?: 'live' | 'catchup' | 'movie' | 'episode' | 'none';
   // The section a section reply opened.
   section?: 'epg' | 'settings';
@@ -120,6 +123,9 @@ export interface CompanionDone {
   already?: boolean;
   // Which way an episode reply stepped.
   step?: 'next' | 'previous';
+  // Where a seek reply went: by `seconds` (negative is back), to the start, or to live.
+  seek?: 'by' | 'start' | 'live';
+  seconds?: number;
   undo?: CompanionCommand;
 }
 

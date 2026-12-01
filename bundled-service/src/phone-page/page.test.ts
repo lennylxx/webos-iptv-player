@@ -2064,12 +2064,96 @@ describe('phone remote tabs', () => {
     dom.window.close();
   });
 
+  it('says how far a seek went, and keeps only the latest seek\'s Undo', async () => {
+    const seek = (seconds: number) => ({
+      ok: true, done: { kind: 'seek', title: '', detail: '', seek: 'by', seconds, undo: { type: 'seek', position: 1, item: 'vod:m1' } },
+    });
+    const replies: Record<string, unknown> = {
+      ahead: seek(30),
+      back: seek(-5430),
+      start: { ok: true, done: { kind: 'seek', title: '', detail: '', seek: 'start', undo: { type: 'seek', position: 2, item: 'vod:m1' } } },
+      live: { ok: true, done: { kind: 'seek', title: 'News', detail: '', seek: 'live' } },
+      fixed: { ok: true, done: { kind: 'unseekable', title: '', detail: '' } },
+      first: { ok: true, done: { kind: 'at-start', title: '', detail: '' } },
+      last: { ok: true, done: { kind: 'at-end', title: '', detail: '' } },
+    };
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? replies[String(command.text)] : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of ['ahead', 'back', 'start']) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+    }
+    let turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
+    expect(turns.map(turn => turn.querySelector('.ai-reply-detail')!.textContent))
+      .toEqual(['Forward 30 s', 'Back 1 h 30 min 30 s', 'Start Over']);
+    expect(turns.map(turn => !!turn.querySelector('.ai-reply .result-action'))).toEqual([false, false, true]);
+    for (const text of ['live', 'fixed', 'first', 'last']) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+    }
+    turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
+    // Live already, nothing moved: the latest seek's Undo still means the same.
+    turns[2].querySelector<HTMLButtonElement>('.ai-reply .result-action')!.click();
+    await tick();
+    await tick();
+    expect(sent).toContainEqual({ type: 'seek', position: 2, item: 'vod:m1' });
+    expect(turns[3].querySelector('.ai-reply-detail')!.textContent).toBe('Go to live · News');
+    expect(turns[4].querySelector('.ai-reply')).toBeNull();
+    expect(turns[4].querySelector('.search-note')!.textContent).toBe("This can't be skipped through.");
+    expect([5, 6].map(index => turns[index].querySelector('.search-note')!.textContent))
+      .toEqual(['Already at the start.', 'Already at the end.']);
+    dom.window.close();
+  });
+
+  it('says play and pause have nothing to act on when nothing plays', async () => {
+    const { dom, doc } = remotePage(STATE, command => (command.type === 'play-pause' ? { ok: false, error: 'idle' } : { ok: true }));
+    await tick();
+    const press = doc.querySelector('[data-command="play-pause"]')!;
+    for (const type of ['pointerdown', 'mousedown']) press.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, button: 0 }));
+    await tick();
+    await tick();
+    expect(doc.querySelector('#phone-toast')!.textContent).toBe('This is no longer available.');
+    dom.window.close();
+  });
+
+  it('drops an Undo the TV says no longer applies, saying so', async () => {
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type === 'ask') {
+        return { ok: true, done: { kind: 'seek', title: '', detail: '', seek: 'by', seconds: -30, undo: { type: 'seek', position: 5, item: 'live:ch1:1' } } };
+      }
+      return command.type === 'seek' ? { ok: false, error: 'ended' } : { ok: true };
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'back 30 seconds';
+    doc.querySelector<HTMLFormElement>('#search-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 4; i += 1) await tick();
+    const turn = doc.querySelector('#ai-thread .ai-turn')!;
+    turn.querySelector<HTMLButtonElement>('.ai-reply .result-action')!.click();
+    await tick();
+    await tick();
+    expect(doc.querySelector('#phone-toast')!.textContent).toBe('This is no longer available.');
+    expect(turn.querySelector('.ai-reply .result-action')).toBeNull();
+    expect(turn.querySelector('.ai-reply')!.classList.contains('undone')).toBe(false);
+    dom.window.close();
+  });
+
   it('drops an Undo a newer section or favorite change leaves meaning something else', async () => {
     const replies: Record<string, unknown> = {
       subs: { ok: true, done: { kind: 'subtitles', title: 'Track 1', detail: '', undo: { type: 'subtitle-track', index: -1 } } },
       add: { ok: true, done: { kind: 'favorite', title: 'Alpha', detail: '', on: true, undo: { type: 'favorite', key: 'ch1', on: false } } },
       other: { ok: true, done: { kind: 'favorite', title: 'Bravo', detail: '', on: true, undo: { type: 'favorite', key: 'ch2', on: false } } },
       guide: { ok: true, done: { kind: 'section', title: '', detail: '', section: 'epg' } },
+      subs2: { ok: true, done: { kind: 'subtitles', title: 'Track 2', detail: '', undo: { type: 'subtitle-track', index: -1 } } },
+      live: { ok: true, done: { kind: 'seek', title: '', detail: '', seek: 'live', playing: 'live' } },
       remove: { ok: true, done: { kind: 'favorite', title: 'Alpha', detail: '', on: false, undo: { type: 'favorite', key: 'ch1', on: true } } },
     };
     const { dom, doc } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? replies[String(command.text)] : { ok: true }));
@@ -2085,8 +2169,9 @@ describe('phone remote tabs', () => {
     }
     const undos = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'))
       .map(turn => !!turn.querySelector('.ai-reply .result-action'));
-    // The guide stopped what played; the later removal of Alpha replaced its addition.
-    expect(undos).toEqual([false, false, true, false, true]);
+    // The guide stopped what played, back to live from a catch-up tuned anew,
+    // and the later removal of Alpha replaced its addition.
+    expect(undos).toEqual([false, false, true, false, false, false, true]);
     dom.window.close();
   });
 

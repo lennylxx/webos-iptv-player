@@ -91,7 +91,7 @@ vi.mock('../../utils/frame-slices', () => ({
 }));
 
 import { CompanionAsk, cleanReason, type CompanionAskHost } from './companion-intent';
-import type { PlayingSummary } from './companion-state';
+import type { PlayingSummary, SeekState } from './companion-state';
 import type { CompanionReply } from '../../../shared/companion';
 import type { VolumeStatus } from '../../../shared/volume';
 import { CompanionSearch } from './companion-search';
@@ -115,7 +115,7 @@ const movie = (id: string, name: string): VodItem => ({
 function reply(patch: Record<string, unknown>) {
   return {
     value: {
-      action: 'search', track: -1, channel: -1, types: [], keywords: [], groups: [], categories: [], genres: [],
+      action: 'search', track: -1, seconds: 0, channel: -1, types: [], keywords: [], groups: [], categories: [], genres: [],
       time: 'any', from_hour: -1, to_hour: -1, ...patch,
     },
     dropped: 0,
@@ -147,6 +147,8 @@ function makeHost(patch: Partial<CompanionAskHost> = {}) {
       return { ok: true };
     }),
     skipEpisode: vi.fn((): CompanionReply => ({ ok: true })),
+    seekState: vi.fn((): SeekState | 'loading' | null => null),
+    seekTo: vi.fn((): CompanionReply => ({ ok: true })),
     volume: vi.fn(async (): Promise<VolumeStatus> => ({ available: true, volume: 12, muted: false })),
     program: vi.fn((key: string, start: number) => {
       state.reminders.push({ channelKey: key, startMs: start });
@@ -845,6 +847,135 @@ describe('CompanionAsk TV actions', () => {
     state.guarded = ['ch1'];
     run.mockResolvedValueOnce(reply({ action: 'record' }));
     expect((await ask.ask('record this', 'en', signal())).results!.programs).toEqual([]);
+  });
+});
+
+describe('CompanionAsk seeking', () => {
+  const movie: PlayingSummary = {
+    kind: 'vod', title: 'Movie One', detail: '', channel: null, catchupStart: null, paused: false,
+    vod: { kind: 'vod', accountId: 'a1', itemId: 'm1' } as never,
+  };
+
+  it('skips by the length asked, or 30 seconds, kept inside what plays, with an undo back', async () => {
+    const { host, ask } = makeHost({
+      playing: vi.fn(() => movie),
+      seekState: vi.fn(() => ({ position: 600, start: 0, end: 1790, live: false, atLive: false })),
+    });
+    run.mockResolvedValueOnce(reply({ action: 'seek_forward', seconds: 300 }));
+    expect((await ask.ask('forward 5 minutes', 'en', signal())).done).toEqual({
+      kind: 'seek', title: '', detail: '', seek: 'by', seconds: 300,
+      undo: { type: 'seek', position: 600, item: 'vod:vod:a1:m1' },
+    });
+    run.mockResolvedValueOnce(reply({ action: 'seek_back' }));
+    expect((await ask.ask('back a bit', 'en', signal())).done).toMatchObject({ seek: 'by', seconds: -30 });
+    // Past the end lands at it, and says how far it went.
+    run.mockResolvedValueOnce(reply({ action: 'seek_forward', seconds: 3600 }));
+    expect((await ask.ask('forward an hour', 'en', signal())).done).toMatchObject({ seconds: 1190 });
+    run.mockResolvedValueOnce(reply({ action: 'start_over' }));
+    expect((await ask.ask('start over', 'en', signal())).done).toMatchObject({ seek: 'start', undo: { position: 600 } });
+    expect(calls(host.seekTo)).toEqual([[900], [570], [1790], [0]]);
+  });
+
+  it('says what plays can\'t be skipped through, or that nothing plays', async () => {
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'seek_forward' }));
+    expect((await ask.ask('skip ahead', 'en', signal())).done).toEqual({ kind: 'unseekable', title: '', detail: '' });
+    const idle = makeHost({ playing: vi.fn(() => null) });
+    run.mockResolvedValueOnce(reply({ action: 'start_over' }));
+    expect((await idle.ask.ask('start over', 'en', signal())).done).toMatchObject({ kind: 'info', playing: 'none' });
+    // At the start, back goes nowhere; at the end, forward.
+    vi.mocked(host.seekState).mockReturnValue({ position: 0, start: 0, end: 100, live: false, atLive: false });
+    run.mockResolvedValueOnce(reply({ action: 'seek_back' }));
+    expect((await ask.ask('back 10 seconds', 'en', signal())).done).toEqual({ kind: 'at-start', title: '', detail: '' });
+    vi.mocked(host.seekState).mockReturnValue({ position: 100, start: 0, end: 100, live: false, atLive: false });
+    run.mockResolvedValueOnce(reply({ action: 'seek_forward' }));
+    expect((await ask.ask('skip ahead', 'en', signal())).done).toEqual({ kind: 'at-end', title: '', detail: '' });
+    vi.mocked(host.seekState).mockReturnValue({ position: 50, start: 0, end: 100, live: false, atLive: false });
+    run.mockResolvedValueOnce(reply({ action: 'seek_forward' }));
+    vi.mocked(host.seekTo).mockReturnValueOnce({ ok: false, error: 'busy' });
+    expect(await ask.ask('skip ahead', 'en', signal())).toEqual({ ok: false, error: 'busy' });
+  });
+
+  it('goes back to live from a timeshift, a catch-up, or a movie', async () => {
+    const { host, ask } = makeHost({
+      playing: vi.fn(() => ({
+        kind: 'live' as const, title: 'Sports One', detail: '', channel: state.channels[0], catchupStart: null, paused: false, session: 7,
+      })),
+      seekState: vi.fn((): SeekState | 'loading' | null => ({ position: 100, start: 0, end: 400, live: true, atLive: false })),
+    });
+    run.mockResolvedValueOnce(reply({ action: 'go_live' }));
+    expect((await ask.ask('back to live', 'en', signal())).done).toEqual({
+      kind: 'seek', title: '', detail: '', seek: 'live', undo: { type: 'seek', position: 100, item: 'live:ch1:7' },
+    });
+    expect(host.seekTo).toHaveBeenLastCalledWith(400);
+    // Forward at the live edge, which sits past the latest seek point, is live already.
+    vi.mocked(host.seekState).mockReturnValue({ position: 400, start: 0, end: 398, live: true, atLive: false });
+    run.mockResolvedValueOnce(reply({ action: 'seek_forward' }));
+    expect((await ask.ask('skip ahead', 'en', signal())).done).toEqual({ kind: 'seek', title: '', detail: '', seek: 'live' });
+    // Behind the edge by less than the TV's LIVE badge allows is live too.
+    vi.mocked(host.seekState).mockReturnValue({ position: 393, start: 0, end: 398, live: true, atLive: true });
+    run.mockResolvedValueOnce(reply({ action: 'go_live' }));
+    expect((await ask.ask('back to live', 'en', signal())).done).toEqual({ kind: 'seek', title: '', detail: '', seek: 'live' });
+    run.mockResolvedValueOnce(reply({ action: 'seek_forward' }));
+    expect((await ask.ask('skip ahead', 'en', signal())).done).toEqual({ kind: 'seek', title: '', detail: '', seek: 'live' });
+    expect(host.seekTo).toHaveBeenCalledTimes(1);
+    // A timeshift starts over at the start of the program on air, an hour back here.
+    vi.mocked(host.seekState).mockReturnValue({ position: 4000, start: 0, end: 4000, live: true, atLive: true });
+    run.mockResolvedValueOnce(reply({ action: 'start_over' }));
+    // Its undo goes back to live, wherever the edge has moved by then.
+    expect((await ask.ask('start over', 'en', signal())).done)
+      .toMatchObject({ seek: 'start', undo: { position: Number.MAX_SAFE_INTEGER } });
+    expect(host.seekTo).toHaveBeenLastCalledWith(400);
+    // With no guide for it, nowhere to start over from.
+    state.guide.ch1 = [];
+    run.mockResolvedValueOnce(reply({ action: 'start_over' }));
+    expect((await ask.ask('start over', 'en', signal())).done).toEqual({ kind: 'unseekable', title: '', detail: '' });
+    // A catch-up: its channel live.
+    const catchup = makeHost({ playing: vi.fn(() => ({
+      kind: 'catchup' as const, title: '', detail: '', channel: state.channels[1], catchupStart: NOW - HOUR, paused: false,
+    })) });
+    run.mockResolvedValueOnce(reply({ action: 'go_live' }));
+    expect((await catchup.ask.ask('back to live', 'en', signal())).done)
+      .toEqual({ kind: 'seek', title: 'News Two', detail: '', seek: 'live', playing: 'live' });
+    expect(catchup.host.playChannel).toHaveBeenLastCalledWith('ch2');
+    // A guarded channel is none the phone tunes: said plainly.
+    vi.mocked(catchup.host.playChannel).mockReturnValueOnce({ ok: false, error: 'missing' });
+    run.mockResolvedValueOnce(reply({ action: 'go_live' }));
+    expect((await catchup.ask.ask('back to live', 'en', signal())).done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+    // A channel that plays a movie file has no broadcast to return to.
+    vi.mocked(host.seekState).mockReturnValue({ position: 10, start: 0, end: 1790, live: false, atLive: false });
+    run.mockResolvedValueOnce(reply({ action: 'go_live' }));
+    expect((await ask.ask('back to live', 'en', signal())).done).toEqual({ kind: 'unsupported', title: '', detail: '' });
+    // Just started, it waits for the length a moment, then seeks.
+    vi.mocked(host.seekState).mockReturnValueOnce('loading').mockReturnValueOnce('loading')
+      .mockReturnValue({ position: 50, start: 0, end: 400, live: false, atLive: false });
+    run.mockResolvedValueOnce(reply({ action: 'seek_back' }));
+    expect((await ask.ask('back 30 seconds', 'en', signal())).done).toMatchObject({ seek: 'by', seconds: -30 });
+    expect(host.seekTo).toHaveBeenLastCalledWith(20);
+  });
+
+  it('gives up on a length that does not come, and acts for no phone that left', async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date', 'setTimeout'] });
+    const { host, ask } = makeHost({ seekState: vi.fn((): SeekState | 'loading' | null => 'loading') });
+    for (const action of ['go_live', 'seek_back']) {
+      run.mockResolvedValueOnce(reply({ action }));
+      const pending = ask.ask('back', 'en', signal());
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(await pending).toEqual({ ok: false, error: 'unavailable' });
+    }
+    // The phone gone by the time the length came: nothing moves.
+    vi.mocked(host.seekState).mockReturnValueOnce('loading')
+      .mockReturnValue({ position: 50, start: 0, end: 400, live: false, atLive: false });
+    const wanted = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValue(false);
+    run.mockResolvedValueOnce(reply({ action: 'seek_back' }));
+    const left = ask.ask('back', 'en', signal(), wanted);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await left).toEqual({ ok: false, error: 'cancelled' });
+    expect(host.seekTo).not.toHaveBeenCalled();
+    // A movie: the live channel watched last.
+    const away = makeHost({ playing: vi.fn(() => movie), previousChannel: () => 'ch1' });
+    run.mockResolvedValueOnce(reply({ action: 'go_live', keywords: ['live'] }));
+    expect((await away.ask.ask('back to live', 'en', signal())).done).toMatchObject({ kind: 'tune', title: 'Sports One' });
   });
 });
 

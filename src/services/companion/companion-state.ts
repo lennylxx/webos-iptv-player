@@ -3,6 +3,7 @@ import { PlaylistService } from '../playlist-service';
 import { EpgService } from '../epg-service';
 import { StorageService } from '../storage-service';
 import { liveParentalRequest, ParentalControlService, vodParentalRequest } from '../parental-control';
+import { channelKey } from '../../utils/channel';
 import { channelRow, nowAiring } from './companion-search';
 import type {
   CompanionChannelRow,
@@ -22,6 +23,26 @@ export interface PlayingSummary {
   vod?: VodQueueItem | null;
   catchupStart: number | null;
   paused: boolean;
+  // Which load of a live stream plays: a timeshift's positions hold only within one.
+  session?: number;
+}
+
+export interface SeekState {
+  position: number;
+  start: number;
+  end: number;
+  // The end is the live edge of a timeshifted channel.
+  live: boolean;
+  // It plays at that edge, as the TV's LIVE badge says.
+  atLive: boolean;
+}
+
+// What plays, as a seek's undo names it: another channel, program, or title is not it.
+export function playingItem(playing: PlayingSummary): string {
+  if (playing.vod) return `vod:${playing.vod.kind}:${playing.vod.accountId}:${playing.vod.itemId}`;
+  const key = playing.channel ? channelKey(playing.channel) : '';
+  if (playing.kind === 'catchup') return `catchup:${key}:${String(playing.catchupStart)}`;
+  return playing.session === undefined ? `live:${key}` : `live:${key}:${String(playing.session)}`;
 }
 
 export interface CompanionStateSource {
