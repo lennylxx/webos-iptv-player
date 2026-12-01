@@ -46,9 +46,9 @@
 | --- | --- |
 | ![Theme picker](https://github.com/user-attachments/assets/80b0daa3-cdef-4335-bdcc-8689386b76fd) | ![Reminder manager](https://github.com/user-attachments/assets/76ed121f-61eb-4c36-93a9-9aa6abdb0132) |
 
-| Parental controls | LAN setup |
+| Parental controls | Phone remote |
 | --- | --- |
-| ![Parental controls](https://github.com/user-attachments/assets/4ad9c1fe-df4c-4820-b180-903b0c44f612) | ![LAN setup](https://github.com/user-attachments/assets/23f59103-d638-483e-a2c1-cc181f6118b9) |
+| ![Parental controls](https://github.com/user-attachments/assets/4ad9c1fe-df4c-4820-b180-903b0c44f612) | ![Phone remote](https://github.com/user-attachments/assets/11c38098-d1b9-468f-999f-87463c3727f3) |
 
 ## Features
 
@@ -56,8 +56,8 @@
 
 - **M3U playlists** — load multiple M3U/M3U8 lists, auto-deduplicated, and temporarily disable a source without deleting its setup
 - **Xtream Codes accounts** — add or temporarily disable accounts, or switch between accounts from the top-bar avatar; playlists and EPG data are derived from their credentials
-- **LAN setup** — configure sources and online subtitle settings or upload `.m3u` files from a phone on the same network by scanning a QR code ([LAN service](docs/lan-service.md))
-- **Phone remote** — the same QR code turns the phone into a remote: D-pad, volume and mute, channels, audio and subtitle tracks, and a search whose results play on the TV; with AI features on, describe what to watch in your own words ([phone remote](docs/lan-service.md#phone-remote))
+- **LAN setup** — scan a QR code to configure playlists, Xtream accounts, XMLTV guides, online subtitles, and the AI server, or upload `.m3u` files, from a phone or computer on the same network ([LAN service](docs/lan-service.md))
+- **Phone remote** — the same QR code turns the phone into a remote: D-pad, section shortcuts, volume and mute, channels, audio and subtitle tracks, recent and favorite channels, and a search whose results play, replay, or set reminders on the TV ([phone remote](docs/lan-service.md#phone-remote))
 - **Scheduled refresh** — refresh channel lists, program guides, and Xtream Movies/Series catalogs on separate schedules, turn channel-list or guide refresh off, or reload everything on demand with Refresh All Data
 
 **Live TV & on-demand**
@@ -115,6 +115,7 @@ Off by default: turn on **Use AI features** and enter an OpenAI-compatible serve
 - **Translation** — subtitles (SRT, WebVTT, and ASS, keeping their styling), program info in the Guide, Live, Search, and the player, and movie and series descriptions
 - **AI search** — find channels, programs, movies, and series from a request such as "football tonight", with AI-enhanced multilingual search and AI program genres
 - **AI suggestions** — for EPG mapping and parental controls, and cleaner titles for online subtitle search
+- **Phone remote requests** — ask in your own words to find and play something, set a reminder, replay an aired program, seek or start over, switch episodes, or add favorites and Watchlist titles; most actions can be undone ([phone remote](docs/lan-service.md#phone-remote))
 - **Privacy** — each feature sends only the text it needs, never viewing history, login details, stream URLs, or hidden or locked items; daily limits cap usage
 
 **Development**

@@ -16,7 +16,8 @@
 //   reminder-manager.png  date-grouped upcoming reminders with removal controls
 //   parental-controls.png  lock manager — Live groups on Xtream accounts, Suggested
 //                      adult groups, and a locked group with one channel set separately
-//   setup-page.png     authorized LAN setup page for a phone or laptop
+//   phone-remote.png   the phone page: remote, an AI conversation in Search,
+//                      and the Setup tab
 //   player.png         playback overlays: channel switcher + action menu
 //   channel-info.png   channel info bar (the OSD) — live DVR (timeshift) view,
 //                      scrubbing back with a seek-bar preview frame
@@ -1249,90 +1250,120 @@ try {
     await context.close();
   }
 
-  // 3d) LAN setup page — two views of the real authorized phone/laptop UI.
-  // Side-by-side 480x540 CSS panels at 2x DPR produce one 1920x1080 image.
+  // 3d) Phone page — three phones of the real paired UI: the remote, an AI
+  // conversation in Search, and the Setup tab. Each panel is its own host, so
+  // each keeps its own saved tab, at the page's widest (480 CSS px), tall
+  // enough for the whole remote. 1536x864 CSS at 1.25x DPR gives one
+  // 1920x1080 image.
   {
     const context = await browser.newContext({
-      viewport: { width: 960, height: 540 },
-      deviceScaleFactor: 2,
+      viewport: { width: 1536, height: 864 },
+      deviceScaleFactor: 1.25,
+      timezoneId: TZ,
     });
+    await context.clock.setFixedTime(NOW);
+    const panels = [
+      ['remote', 'remote'],
+      ['search', 'search'],
+      ['setup', 'setup'],
+    ];
+    await context.addCookies(panels.map(([host, tab]) => ({
+      name: 'iptv_setup_tab', value: tab, domain: `${host}.demo.local`, path: '/', sameSite: 'Lax',
+    })));
+    const hour = 60 * 60_000;
+    const tonight = (h, m = 0) => new Date(new Date(NOW).setHours(h, m, 0, 0)).getTime();
+    const tomorrow = (h) => tonight(h) + 24 * hour;
+    const row = (key, name, detail) => ({ key, name, detail });
+    const program = (key, channel, title, start) => ({
+      key, channel, title, start, stop: start + 2 * hour, live: start <= NOW, reminder: false,
+    });
+    const PHONE_STATE = {
+      section: 'live',
+      playing: { kind: 'live', title: 'Apex Sports 1', detail: 'Weekend Matchday', paused: false },
+      audio: [
+        { index: 0, label: 'English', active: true, available: true },
+        { index: 1, label: 'Spanish', active: false, available: true },
+      ],
+      subtitles: [{ index: 0, label: 'English', active: false, available: true }],
+      recent: [row('ch24', 'Apex Sports 1', 'Weekend Matchday'), row('ch0', 'Metro One', 'The Late Edition')],
+      favorites: [row('ch1', 'Metro Two', 'The Night Desk')],
+      catalog: true,
+      ai: true,
+    };
+    const ASKS = {
+      'Switch to channel 12': { ok: true, done: { kind: 'tune', title: 'Apex Sports 1', detail: 'Weekend Matchday' } },
+      'Remind me about the next match': {
+        ok: true,
+        done: {
+          kind: 'reminder', title: 'Harbor City vs Northgate', detail: 'Stadium TV', start: tomorrow(17),
+          undo: { type: 'unremind', key: 'ch27', start: tomorrow(17) },
+        },
+        results: {
+          channels: [],
+          programs: [
+            program('ch25', 'Apex Sports 2', 'Riverside vs Eastport', tomorrow(19) + 30 * 60_000),
+            program('ch30', 'Pitchside', 'Lakeshore vs Westfield', tomorrow(19) + 24 * hour),
+          ],
+          titles: [],
+        },
+      },
+    };
     const page = await context.newPage();
-    await page.route('http://setup.demo.local/**', (route) => {
+    await page.route(/^http:\/\/\w+\.demo\.local\//, (route) => {
       const url = new URL(route.request().url());
-      if (url.pathname === '/collage') {
+      if (url.hostname === 'collage.demo.local') {
+        const frames = panels.map(([host]) => `<iframe src="http://${host}.demo.local/?token=0123456789ab" title="${host}"></iframe>`).join('');
         return route.fulfill({
           status: 200,
           contentType: 'text/html',
-          body: `<!DOCTYPE html>
-            <html>
-              <head>
-                <style>
-                  * { box-sizing: border-box; }
-                  html, body { width: 100%; height: 100%; margin: 0; }
-                  body {
-                    display: grid;
-                    grid-template-columns: 1fr 1fr;
-                    gap: 12px;
-                    padding: 12px;
-                    background: linear-gradient(180deg, #f6f7fb 0%, #eef0f7 100%);
-                  }
-                  iframe {
-                    width: 100%;
-                    height: 100%;
-                    background: transparent;
-                    border: 0;
-                  }
-                </style>
-              </head>
-              <body>
-                <iframe src="/?token=0123456789ab&amp;panel=sources"
-                        title="Source setup"></iframe>
-                <iframe src="/?token=0123456789ab&amp;panel=uploads"
-                        title="Playlist upload"></iframe>
-              </body>
-            </html>`,
+          body: `<!DOCTYPE html><html><head><style>
+            * { box-sizing: border-box; }
+            html, body { width: 100%; height: 100%; margin: 0; }
+            body {
+              display: grid;
+              grid-template-columns: repeat(3, 480px);
+              column-gap: 24px;
+              justify-content: center;
+              background: linear-gradient(180deg, #f6f7fb 0%, #eef0f7 100%);
+            }
+            iframe { width: 100%; height: 100%; background: transparent; border: 0; }
+          </style></head><body>${frames}</body></html>`,
         });
       }
-      if (url.pathname === '/') {
-        return route.fulfill({
-          status: 200,
-          contentType: 'text/html',
-          body: SETUP_PAGE_HTML,
-        });
+      const json = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+      if (url.pathname === '/') return route.fulfill({ status: 200, contentType: 'text/html', body: SETUP_PAGE_HTML });
+      if (url.pathname === '/setup-state') return json(SETUP_PAGE_STATE);
+      if (url.pathname === '/uploads') return json(UPLOADS);
+      if (url.pathname === '/companion/state') {
+        // The first read answers; the long-poll after it stays open.
+        if (url.searchParams.has('since')) return;
+        return json({ version: 1, state: PHONE_STATE });
       }
-      if (url.pathname === '/setup-state') {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(SETUP_PAGE_STATE),
-        });
-      }
-      if (url.pathname === '/uploads') {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(UPLOADS),
-        });
+      if (url.pathname === '/companion/command') {
+        const command = route.request().postDataJSON();
+        if (command.type === 'volume') return json({ ok: true, volume: { available: true, volume: 18, muted: false } });
+        if (command.type === 'ask') return json(ASKS[command.text] || { ok: true, results: { channels: [], programs: [], titles: [] } });
+        return json({ ok: true });
       }
       return route.fulfill({ status: 404, body: '' });
     });
-    await page.goto('http://setup.demo.local/collage');
-    const sources = page.frameLocator('iframe[title="Source setup"]');
-    const uploads = page.frameLocator('iframe[title="Playlist upload"]');
-    await sources.locator('.configured-item').nth(1).waitFor({ state: 'visible' });
-    await sources.locator('.epg-source-row').first().waitFor({ state: 'attached' });
-    await uploads.locator('.item').nth(1).waitFor({ state: 'visible' });
-    await Promise.all([
-      sources.locator('body').evaluate(element => { element.style.background = 'transparent'; }),
-      uploads.locator('body').evaluate(element => { element.style.background = 'transparent'; }),
-    ]);
-    await uploads.locator('.upload-heading').evaluate((element) => {
-      element.scrollIntoView({ block: 'start' });
-      element.ownerDocument.defaultView?.scrollBy(0, -32);
-    });
-    await page.waitForTimeout(300);
-    await shoot(page, 'setup-page.png');
-    console.log('  setup-page.png');
+    await page.goto('http://collage.demo.local/');
+    const frame = host => page.frameLocator(`iframe[title="${host}"]`);
+    await frame('remote').locator('#now-card').getByText('Weekend Matchday').waitFor({ state: 'visible' });
+    const search = frame('search');
+    await search.locator('.ask-example').first().waitFor({ state: 'visible' });
+    for (const text of Object.keys(ASKS)) {
+      await search.locator('#search-input').fill(text);
+      await search.locator('#search-input').press('Enter');
+      await search.locator('.ai-turn').last().locator('.ai-reply, .result-section').first().waitFor({ state: 'visible' });
+    }
+    await search.locator('#search-input').evaluate(element => element.blur());
+    await frame('setup').locator('.configured-item').nth(1).waitFor({ state: 'visible' });
+    await Promise.all(panels.map(([host]) => frame(host).locator('body')
+      .evaluate((element) => { element.style.background = 'transparent'; })));
+    await page.waitForTimeout(400);
+    await shoot(page, 'phone-remote.png');
+    console.log('  phone-remote.png');
     await context.close();
   }
 
