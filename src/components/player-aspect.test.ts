@@ -50,6 +50,7 @@ vi.mock('../services/storage-service', () => ({
     getLastChannel: vi.fn(() => null), setLastChannel: vi.fn(),
     setCatchupProgress: vi.fn(), setResume: vi.fn(), getResume: vi.fn(() => null),
     touchRecentlyWatchedLive: vi.fn(),
+    getDvrChannels: vi.fn(() => []), setDvrChannels: vi.fn(),
     getChannelCycleMode: vi.fn(() => 'global'),
     getLiveReconnectAttempts: vi.fn(() => 3),
     getHeaderPlayback: vi.fn(() => 'off'),

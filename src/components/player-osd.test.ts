@@ -246,6 +246,65 @@ describe('PlayerOsd', () => {
     expect(container.querySelector('.osd-dvr-behind')?.textContent).toBe('-0:15');
   });
 
+  it('keeps the program row on a live channel without DVR', () => {
+    vi.setSystemTime(new Date('2026-01-01T10:15:00Z'));
+    state = snapshot({ playback: playback(Infinity, 30), nowPlaying: PROGRAMME });
+    osd.show();
+    const row = container.querySelector('.osd-progress-row')!;
+    expect(row.classList.contains('osd-dvr-row')).toBe(false);
+    expect(row.querySelector('.osd-time-end')?.textContent).not.toContain('LIVE');
+    expect(container.querySelector<HTMLElement>('.osd-progress-bar')?.style.width).toBe('25%');
+    expect(container.querySelector('.osd-programme-progress')).toBeNull();
+
+    osd.refreshProgress();
+    expect(container.querySelector('.osd-progress-row')).toBe(row);
+    expect(container.querySelector('.osd-programme-progress')).toBeNull();
+  });
+
+  it('lays out a known DVR channel before its window fills in, then arms it in place', () => {
+    vi.setSystemTime(new Date('2026-01-01T10:15:00Z'));
+    state = snapshot({ playback: playback(NaN, 0), nowPlaying: PROGRAMME, dvrExpected: true });
+    osd.show();
+    const programBar = () => container.querySelector<HTMLElement>('.osd-programme-progress-bar');
+    expect(programBar()?.style.width).toBe('25%');
+    const row = container.querySelector('.osd-progress-row')!;
+    expect(row.classList.contains('osd-dvr-row')).toBe(true);
+    expect(row.querySelector('[data-seekbar]')).toBeNull();
+    expect(row.querySelector('[data-golive]')).toBeNull();
+    expect(row.textContent).toContain('LIVE');
+    expect(container.querySelector<HTMLElement>('.osd-progress-bar')?.style.width).toBe('100%');
+
+    vi.setSystemTime(new Date('2026-01-01T10:30:00Z'));
+    state = {
+      ...state,
+      playback: playback(Infinity, 59),
+      dvrExpected: false,
+      dvr: { start: 0, end: 60, length: 60, position: 59, fraction: 59 / 60, behindLive: 1, atLiveEdge: true },
+    };
+    osd.refreshProgress();
+    expect(container.querySelector('.osd-progress-row')).toBe(row);
+    expect(row.querySelector('[data-seekbar]')).not.toBeNull();
+    expect(row.querySelector('[data-golive]')).not.toBeNull();
+    expect(programBar()?.style.width).toBe('50%');
+
+    vi.setSystemTime(new Date('2026-01-01T10:45:00Z'));
+    osd.refreshProgress();
+    expect(programBar()?.style.width).toBe('75%');
+  });
+
+  it('falls back to the program row when a known DVR channel opens without a window', () => {
+    vi.setSystemTime(new Date('2026-01-01T10:15:00Z'));
+    state = snapshot({ playback: playback(NaN, 0), nowPlaying: PROGRAMME, dvrExpected: true });
+    osd.show();
+    expect(container.querySelector('.osd-dvr-btn-slot')).not.toBeNull();
+
+    state = { ...state, playback: playback(Infinity, 5), dvrExpected: false };
+    osd.refreshProgress();
+    expect(container.querySelector('.osd-dvr-row')).toBeNull();
+    expect(container.querySelector('.osd-programme-progress')).toBeNull();
+    expect(container.querySelector<HTMLElement>('.osd-progress-bar')?.style.width).toBe('25%');
+  });
+
   it('switches an open Live OSD to a movie file\'s seek bar once its length is known', () => {
     state = snapshot({ playback: playback(NaN, 0) });
     osd.show();

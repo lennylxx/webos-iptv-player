@@ -145,6 +145,12 @@ export class Player {
   // can pick the copy a refresh put in its place.
   private rebinds = 0;
   private dvrPauseTick: ReturnType<typeof setInterval> | null = null;
+  // Live channels last seen with a timeshift window, so the OSD can lay out
+  // their DVR row before the next tune-in's window fills in.
+  private dvrChannels = new Set<string>(StorageService.getDvrChannels());
+  // The current live load reached loadedmetadata; until then the element can
+  // still report the previous channel's seekable window.
+  private liveMetadataLoaded = false;
   // Catch-up progress checkpointing. Wall-clock time of the last periodic save;
   // reset to Date.now() on every new catch-up session so the first checkpoint
   // fires CHECKPOINT_INTERVAL after tune-in, not immediately.
@@ -461,6 +467,7 @@ export class Player {
       this.liveStartPending = true;
     });
     onCurrent('loadedmetadata', () => {
+      this.liveMetadataLoaded = true;
       this.scheduleAspect(true);
       update();
       log.info('loadedmetadata', this.videoLabel(el), el.videoWidth + 'x' + el.videoHeight,
@@ -1087,6 +1094,7 @@ export class Player {
     this.liveSessionActive = !catchup;
     this.livePlaybackStatus = 'loading';
     this.liveFailure = null;
+    this.liveMetadataLoaded = false;
     this.onTvPlaybackChanged(channelIndex, catchup ? catchup.start * 1000 : null);
     this.catchupSourceIndex = 0;
     this.catchupVariantConfirmed = false;
@@ -2150,6 +2158,31 @@ export class Player {
     return dvrWindow(v.seekable, v.duration, CONFIG.PLAYER.DVR_MIN_WINDOW);
   }
 
+  // A live channel last seen with a timeshift window, while this load's
+  // seekable range is still unsettled. Each settled load updates it.
+  private dvrExpected(win: DvrWindow | null): boolean {
+    const v = this.videoEl;
+    const channel = this.currentChannel;
+    if (!v || !channel || this.catchupInfo || this.vod || this.movieFile) return false;
+    const key = channelKey(channel);
+    if (this.liveMetadataLoaded && win) {
+      this.rememberDvr(key, true);
+      return false;
+    }
+    if (this.liveMetadataLoaded && v.duration === Infinity && v.seekable.length > 0) {
+      this.rememberDvr(key, false);
+      return false;
+    }
+    return !win && this.dvrChannels.has(key);
+  }
+
+  private rememberDvr(key: string, dvr: boolean): void {
+    if (this.dvrChannels.has(key) === dvr) return;
+    if (dvr) this.dvrChannels.add(key);
+    else this.dvrChannels.delete(key);
+    StorageService.setDvrChannels(Array.from(this.dvrChannels));
+  }
+
   isLiveDvr(): boolean {
     return !!this.liveDvrWindow();
   }
@@ -2504,6 +2537,8 @@ export class Player {
         this.saveChannelResume();
       }
     }
+    // Learns the channel's timeshift even while the OSD is hidden.
+    this.dvrExpected(this.liveDvrWindow());
     this.osd.refreshProgress();
   }
 
@@ -2577,6 +2612,7 @@ export class Player {
       dvr: win && video
         ? dvrState(win, position, CONFIG.PLAYER.DVR_LIVE_EDGE)
         : null,
+      dvrExpected: this.dvrExpected(win),
       nowPlaying: epgId ? EpgService.getNowPlaying(epgId) : null,
       upcoming: upcoming[0] ?? null,
       streamInfo: this.streamInfo(),

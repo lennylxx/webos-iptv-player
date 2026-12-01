@@ -656,6 +656,7 @@ function remove(key: string): void {
 function evictCache(): void {
   remove('cached_playlist');
   remove('stream_mimes');
+  remove('dvr_channels');
   void clearCachedPlaylist().catch(err => log.warn(
     'Playlist cache eviction failed',
     'event=persistence.cache.eviction.failed',
@@ -1895,6 +1896,17 @@ export const StorageService = {
       );
       return false;
     }
+  },
+
+  // Live channels last seen with a timeshift window, so the OSD
+  // can lay out their DVR row before the window fills in.
+  getDvrChannels(): string[] {
+    const stored = get<unknown>('dvr_channels', []);
+    return Array.isArray(stored) ? stored.filter((k): k is string => typeof k === 'string') : [];
+  },
+
+  setDvrChannels(keys: string[]): void {
+    set('dvr_channels', keys);
   },
 
   clearRecentlyWatched(): void {

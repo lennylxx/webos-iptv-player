@@ -46,6 +46,8 @@ export interface PlayerOsdSnapshot {
   /** Which episode skips are open; null when the VOD isn't an episode. */
   episodeNav: { previous: boolean; next: boolean } | null;
   dvr: DvrState | null;
+  /** A live channel known for a timeshift window that hasn't filled in yet. */
+  dvrExpected?: boolean;
   nowPlaying: Programme | null;
   upcoming: Programme | null;
   streamInfo: PlayerOsdStreamInfo | null;
@@ -330,6 +332,9 @@ export class PlayerOsd {
       // stream exposes a usable seekable window.
       const nowPlaying = state.nowPlaying;
       const view = nowPlaying ? this.translated(state.channel, nowPlaying) : null;
+      // A timeshift row takes the program row's place, so the program's
+      // progress moves under its times.
+      const dvrLayout = !!state.dvr || !!state.dvrExpected;
       const next = state.upcoming ? html`
         <div class="osd-next">
           <span class="osd-next-label">${t('player.next')}</span>
@@ -347,7 +352,12 @@ export class PlayerOsd {
               ${this.translateHint(state.channel, nowPlaying)}
             </div>
             <div class="osd-programme-time">
-              <span>${formatTime(nowPlaying.start)} - ${formatTime(nowPlaying.stop)}</span>
+              ${dvrLayout ? html`
+                <span class="osd-programme-span">${formatTime(nowPlaying.start)} - ${formatTime(nowPlaying.stop)}
+                  <span class="osd-programme-progress"><span class="osd-programme-progress-bar"
+                    style="width: ${getProgress(nowPlaying.start, nowPlaying.stop) * 100}%"></span></span>
+                </span>
+              ` : html`<span>${formatTime(nowPlaying.start)} - ${formatTime(nowPlaying.stop)}</span>`}
               <span class="osd-remaining">${t('player.remaining', {
                 duration: formatDuration(nowPlaying.stop.getTime() - Date.now()),
               })}</span>
@@ -357,6 +367,7 @@ export class PlayerOsd {
       ` : '';
       const progressRow = state.dvr
         ? this.dvrProgressRow(state.dvr, state.playback?.paused ?? false, state.scrub)
+        : dvrLayout ? this.pendingDvrRow()
         : nowPlaying ? html`
           <div class="osd-progress-row">
             <span class="osd-time-current">${formatTime(new Date())}</span>
@@ -427,11 +438,14 @@ export class PlayerOsd {
       this.updateScrub(state.scrub);
       return;
     }
-    const hasDvrBar = !!$('[data-golive]', this.container);
+    const shownRow = $('[data-golive]', this.container) ? 'dvr'
+      : $('.osd-dvr-btn-slot', this.container) ? 'pending' : 'other';
+    const wantedRow = state.dvr ? 'dvr'
+      : state.dvrExpected && state.nowPlaying ? 'pending' : 'other';
     // DVR availability can flip after the OSD is already open (the seekable
     // window fills in a beat after tune-in). When the current layout no longer
     // matches, do a full render so the DVR bar appears/disappears on its own.
-    if (!!state.dvr !== hasDvrBar) {
+    if (shownRow !== wantedRow) {
       this.render();
       return;
     }
@@ -441,6 +455,10 @@ export class PlayerOsd {
         && state.movieFile !== !!$('[data-seekbar]', this.container)) {
       this.render();
       return;
+    }
+    const programBar = $('.osd-programme-progress-bar', this.container) as HTMLElement | null;
+    if (programBar && state.nowPlaying) {
+      programBar.style.width = `${getProgress(state.nowPlaying.start, state.nowPlaying.stop) * 100}%`;
     }
     if (state.dvr) {
       this.setProgress(state.dvr.fraction);
@@ -671,6 +689,21 @@ export class PlayerOsd {
         </div>
         <button class="osd-time-end osd-dvr-live ${state.atLiveEdge ? 'is-live' : ''}"
           data-golive aria-label="${t('player.goLive')}">${t('common.live')}</button>
+      </div>
+    `;
+  }
+
+  // The DVR row at the live edge without its controls, while a known DVR
+  // channel's window fills in, so the window arms it in place.
+  private pendingDvrRow(): Safe {
+    return html`
+      <div class="osd-progress-row osd-dvr-row">
+        <span class="osd-dvr-btn osd-dvr-btn-slot" aria-hidden="true"></span>
+        <span class="osd-time-current osd-dvr-behind">${t('common.live')}</span>
+        <div class="osd-progress">
+          <div class="osd-progress-bar" style="width: 100%"></div>
+        </div>
+        <span class="osd-time-end osd-dvr-live is-live">${t('common.live')}</span>
       </div>
     `;
   }

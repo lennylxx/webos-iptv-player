@@ -549,6 +549,16 @@ describe('StorageService', () => {
       expect(localStorage.getItem('iptv_quality_picks')).not.toContain('ch1');
     });
   });
+
+  describe('DVR channels', () => {
+    it('keeps every key and ignores a malformed value', () => {
+      const keys = Array.from({ length: 1000 }, (_, i) => `ch${i}`);
+      StorageService.setDvrChannels(keys);
+      expect(StorageService.getDvrChannels()).toEqual(keys);
+      localStorage.setItem('iptv_dvr_channels', JSON.stringify({ ch1: true }));
+      expect(StorageService.getDvrChannels()).toEqual([]);
+    });
+  });
 });
 
 import type { CatchupProgressEntry, ChannelResumeEntry, ResumeEntry, WatchlistEntry } from '../types';

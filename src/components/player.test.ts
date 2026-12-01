@@ -32,6 +32,13 @@ vi.mock('../services/storage-service', () => ({
     setCatchupProgress: vi.fn(), getCatchupProgress: vi.fn(), clearCatchupProgress: vi.fn(),
     getChannelResume: vi.fn(() => null), setChannelResume: vi.fn(),
     touchRecentlyWatchedLive: vi.fn(),
+    ...(() => {
+      let dvrKeys: string[] = [];
+      return {
+        getDvrChannels: vi.fn(() => dvrKeys.slice()),
+        setDvrChannels: vi.fn((keys: string[]) => { dvrKeys = keys.slice(); }),
+      };
+    })(),
     getSubtitleOffset: vi.fn(() => 0), setSubtitleOffset: vi.fn(),
     getAspectRatio: vi.fn(() => 'auto'), setAspectRatio: vi.fn(),
     getChannelCycleMode: vi.fn(() => 'global'),
@@ -3561,6 +3568,44 @@ describe('Player live DVR', () => {
 
     expect(container.querySelector('[data-seekbar]')).not.toBeNull();
     expect(container.querySelector('[data-playpause]')).not.toBeNull();
+  });
+
+  it('expects a window on a channel that showed one, across restarts, until a load settles', () => {
+    StorageService.setDvrChannels([]);
+    const { video: v2, setWindow } = fakeLiveVideo(0, 60, 60);
+    const media = v2 as unknown as { duration: number };
+    const expected = () => (player as unknown as {
+      osdSnapshot: () => { dvrExpected?: boolean };
+    }).osdSnapshot().dvrExpected;
+    player.init(v2);
+    player.play(0);
+    // A window the element still holds from the previous load teaches nothing.
+    v2.dispatchEvent(new Event('timeupdate'));
+    player.play(0);
+    expect(expected()).toBe(false);
+    expect(StorageService.getDvrChannels()).toEqual([]);
+
+    v2.dispatchEvent(new Event('loadedmetadata'));
+    v2.dispatchEvent(new Event('timeupdate'));
+    expect(expected()).toBe(false);
+    expect(StorageService.getDvrChannels()).toEqual([channelKey(CHANNEL)]);
+
+    // After a restart, tuning back in: the window is unknown until loadedmetadata.
+    player = new Player(container, vi.fn());
+    player.init(v2);
+    player.play(0);
+    media.duration = NaN;
+    expect(expected()).toBe(true);
+
+    // This load settles without a usable window: the channel is forgotten.
+    media.duration = Infinity;
+    setWindow(0, 3);
+    v2.dispatchEvent(new Event('loadedmetadata'));
+    expect(expected()).toBe(false);
+    expect(StorageService.getDvrChannels()).toEqual([]);
+    player.play(0);
+    media.duration = NaN;
+    expect(expected()).toBe(false);
   });
 });
 
