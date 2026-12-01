@@ -27,6 +27,27 @@ describe('askWindows', () => {
     expect(askWindows('yesterday', -1, -1, NOW)).toEqual([[at(6, 0), at(7, 0)]]);
   });
 
+  it('looks back for a replay: the latest weekday, weekend, week, or hours so far', () => {
+    expect(askWindows('monday', -1, -1, NOW, true)).toEqual([[at(5, 0), at(6, 0)]]);
+    expect(askWindows('wednesday', -1, -1, NOW, true)).toEqual([[at(7, 0), at(8, 0)]]);
+    // Today's weekday whose hours are still to come is a week ago.
+    expect(askWindows('wednesday', 22, 23, NOW, true)).toEqual([[at(0, 22), at(0, 23)]]);
+    expect(askWindows('weekend', -1, -1, NOW, true)).toEqual([[at(3, 0), at(4, 0)], [at(4, 0), at(5, 0)]]);
+    expect(askWindows('this_week', -1, -1, NOW, true)![0]).toEqual([at(1, 0), at(2, 0)]);
+    // A weekend only at its Saturday, with the hours still to come, is the last one.
+    const saturday = new Date(2026, 0, 10, 10).getTime();
+    expect(askWindows('weekend', 18, 24, saturday, true)).toEqual([[at(3, 18), at(4, 0)], [at(4, 18), at(5, 0)]]);
+    // In the small hours, tonight's named hours still to come were last night's.
+    const small = new Date(2026, 0, 8, 0, 30).getTime();
+    expect(askWindows('tonight', 21, 22, small, true)).toEqual([[at(7, 21), at(7, 22)]]);
+    expect(askWindows('tonight', 21, 22, small)).toEqual([[at(8, 21), at(8, 22)]]);
+    // Tonight's hours still to come are last night's.
+    expect(askWindows('tonight', 22, 23, NOW, true)).toEqual([[at(6, 22), at(6, 23)]]);
+    // Hours with no day: today's once begun, else yesterday's.
+    expect(askWindows('any', 18, 19, NOW, true)).toEqual([[at(7, 18), at(7, 19)]]);
+    expect(askWindows('any', 22, 23, NOW, true)).toEqual([[at(6, 22), at(6, 23)]]);
+  });
+
   it('keeps only today when the weekend has reached Sunday', () => {
     const sunday = new Date(2026, 0, 11, 9).getTime();
     expect(askWindows('weekend', -1, -1, sunday)).toEqual([[at(11, 0), at(12, 0)]]);

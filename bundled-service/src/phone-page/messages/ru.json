@@ -33,6 +33,8 @@
   "browse": "Выбрать файлы",
   "builtInAccess": "Встроенный доступ",
   "cannotSeek": "Здесь нельзя перематывать.",
+  "catchupPlaying": "Воспроизведение из архива",
+  "catchupUnavailable": "Эта передача недоступна в архиве.",
   "chShort": "CH",
   "channelCount": {
     "one": "{count} канал",
@@ -101,6 +103,7 @@
   "password": "Пароль",
   "pause": "Пауза",
   "play": "Воспроизвести",
+  "playCatchup": "Смотреть из архива",
   "playChannel": "Смотреть",
   "playOnTv": "Смотреть на телевизоре",
   "playlistNamePlaceholder": "Мой плейлист",

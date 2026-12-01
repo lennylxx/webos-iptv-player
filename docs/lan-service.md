@@ -402,7 +402,7 @@ What a request can do:
 | Switch by number ("channel 5") | Tunes the channel at that place in the list. |
 | What's on now, how long is left, what's next | Answers from its own guide; the AI only recognizes the question, and nothing about what plays goes to it. |
 | Remind me of a program | Sets a reminder for the next airing found, with Undo. |
-| Search | Lists channels, programs, movies, and series. |
+| Search | Lists channels, programs, movies, and series. Programs of the channels it names by their whole name come from those channels ("what's on Alpha tonight"), ranked as any search, and a reminder is set only for a program it names there; for a past time, aired programs are listed too, with catch-up where they have it. |
 | Next or previous channel | Steps as the remote's channel keys do. |
 | Go back | Tunes the channel on before the latest switch. |
 | Volume up or down, mute, unmute | Changes the TV's sound. |
@@ -415,6 +415,7 @@ What a request can do:
 | Next or previous episode | Steps through the series playing; during the next episode's countdown, starts it at once. |
 | Add a channel to favorites, or remove it | The one it names or numbers, else the channel playing (live or catch-up), with Undo. Channels found only loosely are listed to tune, with a note to name one exactly. |
 | Add a movie or series to the watchlist, or remove it | The one it names, as listed or without a provider's tags, year, and quality, where only one matches (removing, the one on the watchlist); with no name, the movie playing or the series of the episode playing; with Undo. Otherwise titles are listed to open, with a note to name one exactly. A favorite of a movie or series means the watchlist. Needs an Xtream account. |
+| Replay an aired program ("yesterday's news") | Plays the latest aired program it names that catch-up has, from where it was left, trying the next where the archive refuses one; the others are listed, aired ones with their own catch-up button. A weekday or an hour means the latest one so far (the day or week before's, while the one named holds nothing aired yet), and playing something that has aired is a replay. A channel alone plays only a program titled with its name, and a time alone only lists. A few channels' archives are tried before the rest are listed. Says so where catch-up has none of them. |
 | Record | Says the TV can't record, and lists programs to set a reminder for (see below). |
 | Anything else, such as turning the TV off | Says plainly that it can't be done from the phone yet. |
 
@@ -449,6 +450,7 @@ phone ◀──────── reply ──────────── ser
   | `play-channel` | Tunes a channel by key; a row offered for a list place carries its `index`, which wins while that stream is still there. |
   | `program` | A future program toggles its reminder; one on air tunes in. |
   | `unremind` | Removes a reminder; never tunes in. |
+  | `replay` | Plays an aired program as catch-up, once the archive confirms it, from where it was left. |
   | `favorite` | Adds a channel to favorites or removes it. |
   | `watchlist` | Adds a movie or series to the watchlist or removes it; only a title that phone was shown, in the same account, and still unguarded. |
   | `seek` | Seeks to a position: a seek's Undo, refused once something else plays, or a live stream was loaded again. |

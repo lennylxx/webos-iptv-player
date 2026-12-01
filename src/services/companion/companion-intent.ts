@@ -9,8 +9,8 @@ import { ProgramGenres, programGenreName } from '../program-genres';
 import { ParentalControlService } from '../parental-control';
 import { askSchema, capVocabulary, filterFromReply, SEARCH_ASK_FEATURE, type AskFilter, type AskType } from '../ask-search/ask-query';
 import { askCatalogCategories, askMovies, askSeries, type AskCatalogCategories } from '../ask-search/catalog-source';
-import { askChannels, interleave, namesByCount, rankNames, wantsType } from '../ask-search/execute';
-import { askWindows, type TimeWindow } from '../ask-search/time-window';
+import { askChannels, interleave, namesByCount, rankNames, wantsType, type AskProgram } from '../ask-search/execute';
+import { askWeekday, askWindows, type TimeWindow } from '../ask-search/time-window';
 import { foldSearchText, rankByName, rankChannels, rankPreparedNamesTopK } from '../../utils/channel-search';
 import { channelKey } from '../../utils/channel';
 import { cleanSearchTitle } from '../subtitle-search/title-cleanup';
@@ -43,7 +43,7 @@ export const ACTIONS = [
   'search', 'remind', 'play', 'recent', 'info', 'audio', 'subtitles', 'subtitles_off', 'pause', 'resume',
   'channel_up', 'channel_down', 'volume_up', 'volume_down', 'mute', 'unmute',
   'open_guide', 'open_settings', 'favorite_add', 'favorite_remove', 'next_episode', 'previous_episode', 'record',
-  'seek_forward', 'seek_back', 'start_over', 'go_live', 'watchlist_add', 'watchlist_remove', 'unsupported',
+  'seek_forward', 'seek_back', 'start_over', 'go_live', 'watchlist_add', 'watchlist_remove', 'replay', 'unsupported',
 ] as const;
 export type CompanionAction = typeof ACTIONS[number];
 const TRACK_LIMIT = 12;
@@ -61,6 +61,10 @@ const REASON_LENGTH = 140;
 // Program searches without a time look this far ahead: the remote is about what's on soon.
 const DEFAULT_PROGRAM_HOURS = 48;
 const REMIND_DAYS = 7;
+// Catch-up archives rarely reach further back.
+const REPLAY_DAYS = 7;
+const REPLAY_CHANNELS = 5;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_LIMIT = 20;
 const UP_NEXT = 2;
 const VOLUME_STEP: Record<'volume_up' | 'volume_down' | 'mute' | 'unmute', VolumeAction> = {
@@ -113,8 +117,9 @@ const SYSTEM_PROMPT = [
     + 'start; "go_live" returns to the live broadcast ("back to live").',
   '- "watchlist_add" and "watchlist_remove" add a movie or series to the watchlist ("watch later") or remove it, the '
     + 'title named in keywords, with keywords [] for the one playing.',
-  '- "unsupported" is a request to the TV that none of these actions does, such as turning it off, watching an '
-    + 'earlier program again, or switching the input.',
+  '- "replay" plays a program that already aired, as catch-up, named in keywords and time ("yesterday\'s news").',
+  '- "unsupported" is a request to the TV that none of these actions does, such as turning it off or switching the '
+    + 'input.',
   '- "info" asks only what the TV itself plays now, how long it runs, or what comes next on it ("what\'s this", '
     + '"how long is left", "what\'s next"); a request that names a channel, program, genre, or time ("what\'s on '
     + 'Bravo 4", "what sports are on tonight") is "search" instead.',
@@ -197,6 +202,9 @@ export interface CompanionAskHost {
   setWatchlist(kind: 'movie' | 'series', id: string, on: boolean): CompanionReply & { full?: true; same?: true };
   volume(action: VolumeAction | 'status'): Promise<VolumeStatus>;
   program(key: string, start: number): CompanionReply;
+  // An aired program as catch-up, once the archive confirms it.
+  // `wanted`: whether the phone still waits, asked again after the archive loads.
+  replay(key: string, start: number, wanted?: () => Promise<boolean>): Promise<CompanionReply>;
   openTitle(kind: 'movie' | 'series', id: string): CompanionReply;
 }
 
@@ -867,13 +875,28 @@ export class CompanionAsk {
     return { ok: true, done: { kind: 'tune', title: row.name, detail: row.detail } };
   }
 
-  private async find(action: CompanionAction, filter: AskFilter, context: ActContext): Promise<CompanionReply> {
+  private async find(requested: CompanionAction, filter: AskFilter, context: ActContext): Promise<CompanionReply> {
     const now = Date.now();
-    const asked = askWindows(filter.time, filter.fromHour, filter.toHour, now);
+    const ahead = askWindows(filter.time, filter.fromHour, filter.toHour, now);
+    // Playing what has aired ("play yesterday's news") is a replay.
+    const action: CompanionAction = requested === 'play' && ahead && ahead.length && ahead.every(([, to]) => to <= now)
+      ? 'replay' : requested;
+    // A replay reads a weekday or hours as the latest so far.
+    const asked = action === 'replay' ? askWindows(filter.time, filter.fromHour, filter.toHour, now, true) : ahead;
     const timed = !!asked;
     const wants = (type: AskType): boolean => wantsType(filter, type, timed);
     const channels = context.names.channels;
     const results = empty();
+    // The words a program's title is to have: not a channel's name the request gives.
+    let titleWords = filter.keywords;
+    // Channels named exactly, whose programs alone are searched.
+    let onChannels: Channel[] = [];
+    // No program had the title words, so the channel's are listed, not acted on.
+    let unnamed = false;
+    let windows: TimeWindow[] = [];
+    // Every aired candidate a replay may pick from, before the list is cut.
+    let aired: CompanionProgramRow[] = [];
+    const limit = COMPANION_RESULT_LIMIT * (action === 'record' || action === 'replay' ? 4 : 1);
 
     if (wants('channel')) {
       const named = askChannels(channels, filter, COMPANION_RESULT_LIMIT);
@@ -885,18 +908,74 @@ export class CompanionAsk {
     if (wants('program') && (filter.keywords.length || filter.groups.length || filter.genres.length || timed)) {
       // A recording lists only what a reminder can still be set for, so those
       // on air, which rank first, are dropped before the limit.
-      const ahead = action === 'remind' || action === 'record' ? REMIND_DAYS * 24 : DEFAULT_PROGRAM_HOURS;
-      const windows: TimeWindow[] = (asked ?? [[now, now + ahead * 60 * 60 * 1000]])
-        .map(([from, to]): TimeWindow => [action === 'remind' || action === 'record' ? Math.max(from, now) : from, to])
+      const days = action === 'remind' || action === 'record' ? REMIND_DAYS * 24 : DEFAULT_PROGRAM_HOURS;
+      // A replay looks back, as far as archives reach, and only at what aired.
+      windows = (asked ?? [action === 'replay'
+        ? [now - REPLAY_DAYS * 24 * 60 * 60 * 1000, now] : [now, now + days * 60 * 60 * 1000]])
+        .map(([from, to]): TimeWindow => action === 'replay' ? [from, Math.min(to, now)]
+          : [action === 'remind' || action === 'record' ? Math.max(from, now) : from, to])
         .filter(([from, to]) => to > from);
-      const programs = windows.length ? await findPrograms(
-        channels, filter, windows, COMPANION_RESULT_LIMIT * (action === 'record' ? 4 : 1), context.current, programGenreName,
-      ) : [];
+      // Channels named exactly ("what's on Alpha and Beta tonight") are where their programs are.
+      // Only a channel's whole name: a word that is a name only once a tag or
+      // a quality is taken off ("News" for "XX: News HD") stays a title word.
+      const named = filter.keywords.map((keyword) => {
+        const row = exactChannel([compactName(keyword)].filter(Boolean), []);
+        return { keyword, row: row && compactName(row.name) === compactName(keyword) ? row : undefined };
+      });
+      const placed = context.placed ? [channelKey(context.placed)] : [];
+      const keys = named.map(entry => entry.row?.key).filter((key): key is string => !!key).concat(placed);
+      onChannels = keys.filter((key, index) => keys.indexOf(key) === index)
+        .map(key => PlaylistService.getByIndex(PlaylistService.indexOfKey(key)))
+        .filter((channel): channel is Channel => !!channel);
+      if (onChannels.length) titleWords = named.filter(entry => !entry.row).map(entry => entry.keyword);
+      const collect = async (spans: TimeWindow[]): Promise<AskProgram[] | null> => {
+        if (!spans.length) return [];
+        if (!onChannels.length) return findPrograms(channels, filter, spans, limit, context.current, programGenreName);
+        // Ranked as any search, on those channels alone; their groups are no question.
+        const scoped: AskFilter = { ...filter, keywords: titleWords, groups: [] };
+        const found = await findPrograms(onChannels, scoped, spans, limit, context.current, programGenreName);
+        if (!found || !titleWords.length) return found;
+        // A program the request names has a title word, also inside a title
+        // that runs words together ("国际足球赛场"), which is no word start; a
+        // genre alone fills the list with others, so the titles decide.
+        const words = titleWords.map(foldSearchText);
+        const titled = (list: AskProgram[]): AskProgram[] => list.filter(({ programme }) =>
+          words.some(word => foldSearchText(programme.title).indexOf(word) >= 0));
+        if (titled(found).length) return found;
+        const all = await findPrograms(onChannels, { ...scoped, keywords: [] }, spans, limit,
+          context.current, programGenreName);
+        if (!all) return null;
+        const hits = titled(all);
+        unnamed = !hits.length;
+        return hits.length ? hits : all;
+      };
+      let programs = await collect(windows);
       if (!programs) return { ok: false, error: 'cancelled' };
-      // One that already aired is nothing the phone can play or be reminded of.
-      results.programs = programs.map(result => programRow(result, now))
-        .filter(row => row.stop > now && (action !== 'record' || row.start > now))
-        .slice(0, COMPANION_RESULT_LIMIT);
+      // One that already aired is nothing the phone can be reminded of, so a
+      // search lists it only for a time asked, with catch-up where it has
+      // one; a replay takes only those, which the rank lists latest first.
+      const keep = (list: AskProgram[]): CompanionProgramRow[] => {
+        const rows = list.map(result => programRow(result, now));
+        return action === 'replay'
+          ? rows.filter(row => row.stop <= now)
+          : rows.filter(row => (row.stop > now || (action === 'search' && timed))
+            && (action !== 'record' || row.start > now));
+      };
+      let kept = keep(programs);
+      // A day that has reached today with nothing aired yet ("the 8pm news" at
+      // 20:30, "Monday's news" on a Monday morning) is the one before: the day
+      // before for today or hours, the week before for a weekday or weekend.
+      const back = filter.time === 'today' || filter.time === 'tonight' || filter.time === 'yesterday'
+        || filter.time === 'any' ? 1 : askWeekday(filter.time) >= 0 || filter.time === 'weekend' ? 7 : 0;
+      if (action === 'replay' && back && !kept.length && asked && windows.some(([, to]) => to >= now)) {
+        unnamed = false;
+        programs = await collect(asked.map(([from, to]): TimeWindow => [from - back * DAY_MS, Math.min(to - back * DAY_MS, now)])
+          .filter(([from, to]) => to > from));
+        if (!programs) return { ok: false, error: 'cancelled' };
+        kept = keep(programs);
+      }
+      if (action === 'replay') aired = kept;
+      results.programs = kept.slice(0, COMPANION_RESULT_LIMIT);
     }
 
     let reasons: Record<string, string> | null = null;
@@ -919,11 +998,11 @@ export class CompanionAsk {
 
     // Finding may have taken a while (a catalog, a second model call); act
     // only for a phone that still waits.
-    if ((action === 'remind' || action === 'play') && !(await context.wanted())) {
+    if ((action === 'remind' || action === 'play' || action === 'replay') && !(await context.wanted())) {
       return { ok: false, error: 'cancelled' };
     }
 
-    if (action === 'remind') {
+    if (action === 'remind' && !unnamed) {
       const next = results.programs.find(program => !program.live && program.start > now);
       if (next) {
         const set = next.reminder ? { ok: true, reminder: true } : this.host.program(next.key, next.start);
@@ -939,6 +1018,53 @@ export class CompanionAsk {
           };
         }
       }
+    }
+
+    if (action === 'replay') {
+      // Only a program the request names plays at once; a time or a channel alone lists.
+      const titled = (words: string[]) => (program: CompanionProgramRow): boolean => program.stop <= now
+        && !!program.replay && words.some(word => foldSearchText(program.title).indexOf(foldSearchText(word)) >= 0);
+      let candidates = unnamed ? [] : aired.filter(titled(titleWords));
+      // A channel's name may also be a title's word ("News"): any channel's program titled so.
+      if (!candidates.length && onChannels.length && !titleWords.length && filter.keywords.length && windows.length) {
+        const any = await findPrograms(channels, filter, windows, limit, context.current, programGenreName);
+        if (!any) return { ok: false, error: 'cancelled' };
+        candidates = any.map(result => programRow(result, now)).filter(titled(filter.keywords));
+      }
+      const still = async (): Promise<boolean> => context.current() && await context.wanted() && context.current();
+      // Each channel tried may load its archive: a few, then the phone hears.
+      const tried: string[] = [];
+      let untried = false;
+      for (const chosen of candidates) {
+        if (tried.indexOf(chosen.key) < 0) {
+          if (tried.length >= REPLAY_CHANNELS) {
+            untried = true;
+            break;
+          }
+          tried.push(chosen.key);
+        }
+        const played = await this.host.replay(chosen.key, chosen.start, still);
+        const same = (program: CompanionProgramRow): boolean => program.key === chosen.key && program.start === chosen.start;
+        if (played.ok) {
+          return {
+            ok: true,
+            done: { kind: 'replay', title: chosen.title, detail: chosen.channel, start: chosen.start },
+            results: { ...results, programs: results.programs.filter(program => !same(program)) },
+          };
+        }
+        if (played.error === 'busy' || played.error === 'cancelled') return played;
+        // The archive has it not: the next one named.
+        results.programs.forEach((program) => { if (same(program)) program.replay = false; });
+      }
+      // What the request names aired, but catch-up plays none of it, or none
+      // aired catch-up plays at all: said so, with what was found.
+      const words = titleWords.map(foldSearchText);
+      const named = candidates.length > 0 || (!unnamed && words.length > 0 && aired.some(program =>
+        words.some(word => foldSearchText(program.title).indexOf(word) >= 0)));
+      if (results.programs.length && !untried && (named || !results.programs.some(program => program.replay))) {
+        return { ok: true, done: { kind: 'no-replay', title: '', detail: '' }, results };
+      }
+      return { ok: true, results };
     }
 
     if (action === 'play') {

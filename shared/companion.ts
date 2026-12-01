@@ -27,6 +27,8 @@ export type CompanionCommand =
   // A future program toggles its reminder; one on air tunes in.
   | { type: 'program'; key: string; start: number }
   | { type: 'unremind'; key: string; start: number }
+  // An aired program plays as catch-up, from where it was left.
+  | { type: 'replay'; key: string; start: number }
   | { type: 'favorite'; key: string; on: boolean }
   // Only a title that phone was shown, in the same account, and still unguarded.
   | { type: 'watchlist'; kind: 'movie' | 'series'; id: string; on: boolean }
@@ -82,6 +84,9 @@ export interface CompanionProgramRow {
   channel: string;
   live: boolean;
   reminder: boolean;
+  // It has aired, as the TV's clock says, and whether catch-up plays it.
+  aired?: boolean;
+  replay?: boolean;
 }
 
 export interface CompanionTitleRow {
@@ -109,7 +114,7 @@ export interface CompanionDone {
   // record: a recording was asked for, which the TV can't do; reminders are offered.
   kind: 'audio' | 'subtitles' | 'subtitles-off' | 'playback' | 'tune' | 'title' | 'reminder' | 'info' | 'volume'
     | 'section' | 'favorite' | 'episode' | 'record' | 'seek' | 'unseekable' | 'at-start' | 'at-end'
-    | 'watchlist' | 'watchlist-full' | 'pick' | 'unsupported';
+    | 'watchlist' | 'watchlist-full' | 'pick' | 'replay' | 'no-replay' | 'unsupported';
   title: string;
   detail: string;
   // A reminder's program start, or the airing program's for info.

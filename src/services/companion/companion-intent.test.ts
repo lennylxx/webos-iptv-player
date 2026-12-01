@@ -11,6 +11,8 @@ const { state, run } = vi.hoisted(() => ({
     recent: [] as string[],
     favorites: [] as string[],
     watchlist: [] as string[],
+    // Channels whose aired programs catch-up plays.
+    archive: [] as string[],
     movies: [] as VodItem[],
     series: [] as SeriesItem[],
   },
@@ -64,6 +66,12 @@ vi.mock('../parental-control', () => ({
     ({ target: { kind: 'vod-item', itemId: item.parentalItemId ?? item.itemId }, parents: [] }),
   isVodConcealed: () => false,
   isSeriesConcealed: () => false,
+}));
+vi.mock('../xtream-archive', () => ({
+  XtreamArchiveService: {
+    isAvailable: (channel: Channel) => state.archive.includes(channel.id),
+    load: async () => null,
+  },
 }));
 vi.mock('../reminder-service', () => ({
   ReminderService: {
@@ -154,6 +162,7 @@ function makeHost(patch: Partial<CompanionAskHost> = {}) {
     seekTo: vi.fn((): CompanionReply => ({ ok: true })),
     setWatchlist: vi.fn((): CompanionReply & { full?: true; same?: true } => ({ ok: true })),
     volume: vi.fn(async (): Promise<VolumeStatus> => ({ available: true, volume: 12, muted: false })),
+    replay: vi.fn(async (): Promise<CompanionReply> => ({ ok: true })),
     program: vi.fn((key: string, start: number) => {
       state.reminders.push({ channelKey: key, startMs: start });
       return { ok: true, reminder: true };
@@ -190,6 +199,7 @@ beforeEach(() => {
   state.recent = [];
   state.favorites = [];
   state.watchlist = [];
+  state.archive = [];
   state.movies = [];
   state.series = [];
 });
@@ -663,14 +673,19 @@ describe('CompanionAsk', () => {
     expect(JSON.parse(run.mock.calls[1][0].user as string).names_language).toBe('Chinese');
   });
 
-  it('never takes a program that already aired for one on air', async () => {
+  it('never takes a program that already aired for one on air, but replays it where it can', async () => {
     state.guide.ch2 = [programme('Delta Report', NOW - 26 * HOUR, NOW - 25 * HOUR)];
     run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Delta Report'], time: 'yesterday' }));
     const { host, ask } = makeHost({ account: vi.fn(() => null) });
     const result = await ask.ask('play yesterday\'s Delta Report', 'en', signal());
     expect(host.playChannel).not.toHaveBeenCalled();
-    // Aired, it is nothing the phone can play or be reminded of: left out.
-    expect(result.results!.programs).toEqual([]);
+    // Aired, playing it is a replay; with no catch-up, said so.
+    expect(result.done).toEqual({ kind: 'no-replay', title: '', detail: '' });
+    expect(result.results!.programs.map(row => [row.title, row.aired, row.replay])).toEqual([['Delta Report', true, false]]);
+    state.archive = ['ch2'];
+    run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Delta Report'], time: 'yesterday' }));
+    expect((await ask.ask('play yesterday\'s Delta Report', 'en', signal())).done).toMatchObject({ kind: 'replay', title: 'Delta Report' });
+    expect(host.replay).toHaveBeenCalledWith('ch2', NOW - 26 * HOUR, expect.any(Function));
   });
 
   it('still tunes a channel the request names exactly', async () => {
@@ -853,6 +868,202 @@ describe('CompanionAsk TV actions', () => {
     state.guarded = ['ch1'];
     run.mockResolvedValueOnce(reply({ action: 'record' }));
     expect((await ask.ask('record this', 'en', signal())).results!.programs).toEqual([]);
+  });
+});
+
+describe('CompanionAsk replay', () => {
+  it('replays the latest aired program the request names that catch-up plays, listing the rest', async () => {
+    state.guide.ch1.unshift(
+      programme('Alpha vs Delta', NOW - 26 * HOUR, NOW - 24 * HOUR, 'Sports'),
+      programme('Alpha vs Echo', NOW - 3 * HOUR, NOW - HOUR, 'Sports'),
+    );
+    state.guide.ch2.unshift(
+      programme('Morning news', NOW - 5 * HOUR, NOW - 4 * HOUR, 'News'),
+      programme('Alpha recap', NOW - 2 * HOUR, NOW - 90 * 60 * 1000, 'News'),
+    );
+    state.archive = ['ch1'];
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Alpha'] }));
+    const result = await ask.ask('replay the Alpha match', 'en', signal());
+    expect(result.done).toEqual({ kind: 'replay', title: 'Alpha vs Echo', detail: 'Sports One', start: NOW - 3 * HOUR });
+    expect(host.replay).toHaveBeenCalledWith('ch1', NOW - 3 * HOUR, expect.any(Function));
+    // Only what aired, latest first; nothing on air or to come. A later one
+    // catch-up doesn't have stays listed.
+    expect(result.results!.programs.map(row => [row.title, !!row.replay]))
+      .toEqual([['Alpha recap', false], ['Alpha vs Delta', true]]);
+    // Aired, but catch-up plays none of it: said so, with what was found.
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['news'] }));
+    const none = await ask.ask('replay the news', 'en', signal());
+    expect(none.done).toEqual({ kind: 'no-replay', title: '', detail: '' });
+    expect(none.results!.programs.map(row => row.title)).toEqual(['Alpha recap', 'Morning news']);
+    expect(host.replay).toHaveBeenCalledTimes(1);
+    // The archive refused it after all: the next one named plays.
+    vi.mocked(host.replay).mockResolvedValueOnce({ ok: false, error: 'unavailable' });
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Alpha'] }));
+    expect((await ask.ask('replay the Alpha match', 'en', signal())).done).toMatchObject({ kind: 'replay', title: 'Alpha vs Delta' });
+    // Refused for all: said so, each marked.
+    vi.mocked(host.replay).mockResolvedValueOnce({ ok: false, error: 'unavailable' })
+      .mockResolvedValueOnce({ ok: false, error: 'unavailable' });
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Alpha vs'] }));
+    const refused = await ask.ask('replay the Alpha match', 'en', signal());
+    expect(refused.done).toEqual({ kind: 'no-replay', title: '', detail: '' });
+    expect(refused.results!.programs.filter(row => row.title.startsWith('Alpha vs')).map(row => row.replay)).toEqual([false, false]);
+    vi.mocked(host.replay).mockResolvedValueOnce({ ok: false, error: 'busy' });
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Alpha'] }));
+    expect(await ask.ask('replay the Alpha match', 'en', signal())).toEqual({ ok: false, error: 'busy' });
+  });
+
+  it('keeps to the channel a request names, and plays only a program it names', async () => {
+    state.guide.ch1.unshift(programme('Alpha vs Echo', NOW - 3 * HOUR, NOW - HOUR, 'Sports'));
+    state.guide.ch2.unshift(programme('Alpha recap', NOW - 2 * HOUR, NOW - 90 * 60 * 1000, 'News'));
+    state.archive = ['ch1', 'ch2'];
+    const { host, ask } = makeHost();
+    // A channel alone: its aired programs, listed, none played.
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Sports One'] }));
+    const listed = await ask.ask('replay something on Sports One', 'en', signal());
+    expect(listed.done).toBeUndefined();
+    expect(listed.results!.programs.map(row => row.title)).toEqual(['Alpha vs Echo']);
+    // A time alone lists too.
+    run.mockResolvedValueOnce(reply({ action: 'replay', time: 'today' }));
+    expect((await ask.ask('replay something from today', 'en', signal())).done).toBeUndefined();
+    expect(host.replay).not.toHaveBeenCalled();
+    // A search of a channel and a time: that channel's programs then, coming
+    // ones first, then aired ones with catch-up.
+    run.mockResolvedValueOnce(reply({ action: 'search', keywords: ['News Two'], time: 'today' }));
+    const today = await ask.ask("what's on News Two today", 'en', signal());
+    expect(today.results!.programs.map(row => [row.title, !!row.replay])).toEqual([['Evening news', false], ['Alpha recap', true]]);
+  });
+
+  it('keeps a named channel\'s programs to the genre asked, and reminds of none it lacks', async () => {
+    state.guide.ch1.push(programme('Alpha talk', NOW + 9 * HOUR, NOW + 10 * HOUR, 'News'));
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'search', keywords: ['Sports One'], genres: ['Sports'], time: 'today' }));
+    const sports = await ask.ask('what sports are on Sports One today', 'en', signal());
+    expect(sports.results!.programs.map(row => row.title)).not.toContain('Alpha talk');
+    // A word inside a title run together counts, as no word start would.
+    state.guide.ch1.push(programme('Bigfootball cup', NOW + 30 * HOUR, NOW + 32 * HOUR, 'Sports'));
+    run.mockResolvedValueOnce(reply({ action: 'remind', keywords: ['Sports One', 'football'] }));
+    expect((await ask.ask('remind me of football on Sports One', 'en', signal())).done)
+      .toMatchObject({ kind: 'reminder', title: 'Bigfootball cup' });
+    // A genre fills the list with others, but no title named means no reminder.
+    run.mockResolvedValueOnce(reply({ action: 'remind', keywords: ['Sports One', 'Hockey'], genres: ['Sports'] }));
+    expect((await ask.ask('remind me of hockey on Sports One', 'en', signal())).done).toBeUndefined();
+    // Two channels named: both searched.
+    run.mockResolvedValueOnce(reply({ action: 'search', keywords: ['Sports One', 'News Two'], time: 'today' }));
+    const both = await ask.ask("what's on Sports One and News Two today", 'en', signal());
+    expect(new Set(both.results!.programs.map(row => row.channel))).toEqual(new Set(['Sports One', 'News Two']));
+    // No program by that name there: its programs are listed, none reminded of.
+    run.mockResolvedValueOnce(reply({ action: 'remind', keywords: ['Sports One', 'Hockey'] }));
+    const listed = await ask.ask('remind me of hockey on Sports One', 'en', signal());
+    expect(listed.done).toBeUndefined();
+    expect(listed.results!.programs.length).toBeGreaterThan(0);
+    expect(host.program).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays a program titled as a channel is named, and one past the first page', async () => {
+    state.channels.push(channel('ch6', 'Late', 'News'));
+    state.guide.ch2.unshift(programme('Late edition', NOW - 30 * HOUR, NOW - 29 * HOUR, 'News'));
+    // Newer matches catch-up lacks fill the first page.
+    for (let n = 0; n < 9; n += 1) {
+      state.guide.ch1.unshift(programme(`Late show ${String(n)}`, NOW - (20 - n) * HOUR, NOW - (19.5 - n) * HOUR, 'Sports'));
+    }
+    state.archive = ['ch2'];
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Late'] }));
+    expect((await ask.ask('replay late', 'en', signal())).done).toMatchObject({ kind: 'replay', title: 'Late edition' });
+    expect(host.replay).toHaveBeenCalledWith('ch2', NOW - 30 * HOUR, expect.any(Function));
+  });
+
+  it('replays the latest match past the first page, and the last weekday named', async () => {
+    // Newer matches catch-up lacks fill the first page.
+    for (let n = 0; n < 9; n += 1) {
+      state.guide.ch1.unshift(programme(`Final ${String(n)}`, NOW - (20 - n) * HOUR, NOW - (19.5 - n) * HOUR, 'Sports'));
+    }
+    state.guide.ch2.unshift(programme('Final cut', NOW - 30 * HOUR, NOW - 29 * HOUR, 'News'));
+    state.archive = ['ch2'];
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Final'] }));
+    expect((await ask.ask('replay the final', 'en', signal())).done).toMatchObject({ kind: 'replay', title: 'Final cut' });
+    // A weekday is the last one so far, not the next.
+    const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Final cut'], time: days[new Date(NOW - 30 * HOUR).getDay()] }));
+    expect((await ask.ask('replay the final cut from that day', 'en', signal())).done).toMatchObject({ kind: 'replay', title: 'Final cut' });
+    expect(host.replay).toHaveBeenCalledTimes(2);
+  });
+
+  it('tries a few channels\' archives, then lists the rest to try', async () => {
+    for (let n = 4; n <= 9; n += 1) {
+      const id = `ch${String(n)}`;
+      state.channels.push(channel(id, `Channel ${String(n)}`, 'Misc'));
+      state.guide[id] = [programme(`Finale ${String(n)}`, NOW - (n + 1) * HOUR, NOW - n * HOUR, 'Misc')];
+      state.archive.push(id);
+    }
+    const { host, ask } = makeHost({ replay: vi.fn(async (): Promise<CompanionReply> => ({ ok: false, error: 'unavailable' })) });
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Finale'] }));
+    const result = await ask.ask('replay the finale', 'en', signal());
+    expect(host.replay).toHaveBeenCalledTimes(5);
+    // The one not tried keeps its catch-up button.
+    expect(result.done).toBeUndefined();
+    expect(result.results!.programs.filter(row => row.replay).map(row => row.title)).toEqual(['Finale 9']);
+  });
+
+  it('replays the hours asked from the day before while today\'s have not ended', async () => {
+    const hour = new Date(NOW).getHours();
+    const start = new Date(NOW).setMinutes(0, 0, 0) - 24 * HOUR;
+    state.guide.ch2.unshift(programme('Hourly bulletin', start, start + 30 * 60 * 1000, 'News'));
+    state.archive = ['ch2'];
+    const { ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Hourly bulletin'], from_hour: Math.max(0, hour - 1), to_hour: hour + 1 }));
+    expect((await ask.ask('replay the hourly bulletin', 'en', signal())).done).toMatchObject({ kind: 'replay', title: 'Hourly bulletin' });
+  });
+
+  it('replays a weekday named that has nothing aired yet from the week before, not the day before', async () => {
+    const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    state.guide.ch2.unshift(
+      programme('Weekly digest', NOW - 7 * 24 * HOUR - 2 * HOUR, NOW - 7 * 24 * HOUR - HOUR, 'News'),
+      programme('Weekly digest', NOW - 24 * HOUR - 2 * HOUR, NOW - 24 * HOUR - HOUR, 'News'),
+    );
+    state.archive = ['ch2'];
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Weekly digest'], time: days[new Date(NOW).getDay()] }));
+    await ask.ask('replay the weekly digest from today\'s weekday', 'en', signal());
+    expect(host.replay).toHaveBeenCalledWith('ch2', NOW - 7 * 24 * HOUR - 2 * HOUR, expect.any(Function));
+  });
+
+  it('says catch-up lacks the program named, though others there have it', async () => {
+    state.guide.ch1.unshift(
+      programme('Recap show', NOW - 5 * HOUR, NOW - 4 * HOUR, 'Sports'),
+      programme('Alpha vs Echo', NOW - 3 * HOUR, NOW - HOUR, 'Sports'),
+    );
+    state.archive = ['ch1'];
+    const { ask } = makeHost({ replay: vi.fn(async (): Promise<CompanionReply> => ({ ok: false, error: 'unavailable' })) });
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Sports One', 'Recap'], genres: ['Sports'] }));
+    const result = await ask.ask('replay the recap on Sports One', 'en', signal());
+    expect(result.done).toEqual({ kind: 'no-replay', title: '', detail: '' });
+    // Others on the channel catch-up has keep their button.
+    expect(result.results!.programs.some(row => row.replay)).toBe(true);
+  });
+
+  it('keeps a word a channel is named only without its tags a title word', async () => {
+    state.channels.push(channel('ch7', 'XX: Late HD', 'News'));
+    state.guide.ch2.unshift(programme('Late edition', NOW + 2 * HOUR, NOW + 3 * HOUR, 'News'));
+    const { ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'search', keywords: ['Late'], time: 'today' }));
+    expect((await ask.ask('late programs today', 'en', signal())).results!.programs.map(row => row.title)).toContain('Late edition');
+  });
+
+  it('replays nothing for a phone that left, nor on a guarded channel', async () => {
+    state.guide.ch3.unshift(programme('Alpha locked old', NOW - 3 * HOUR, NOW - 2 * HOUR, 'Sports'));
+    state.archive = ['ch3'];
+    state.guarded = ['ch3'];
+    const { host, ask } = makeHost();
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Alpha locked'] }));
+    expect((await ask.ask('replay Alpha locked', 'en', signal())).results!.programs).toEqual([]);
+    state.guarded = [];
+    const wanted = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValue(false);
+    run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Alpha locked'] }));
+    expect(await ask.ask('replay Alpha locked', 'en', signal(), wanted)).toEqual({ ok: false, error: 'cancelled' });
+    expect(host.replay).not.toHaveBeenCalled();
   });
 });
 

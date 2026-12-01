@@ -33,6 +33,8 @@
   "browse": "Dosya seç",
   "builtInAccess": "Yerleşik erişim",
   "cannotSeek": "Burada ileri veya geri sarılamaz.",
+  "catchupPlaying": "Geri İzle oynatılıyor",
+  "catchupUnavailable": "Bu program Geri İzle ile izlenemiyor.",
   "chShort": "CH",
   "channelCount": {
     "other": "{count} kanal"
@@ -98,6 +100,7 @@
   "password": "Parola",
   "pause": "Duraklat",
   "play": "Oynat",
+  "playCatchup": "Geri izle",
   "playChannel": "Oynat",
   "playOnTv": "TV’de oynat",
   "playlistNamePlaceholder": "Oynatma Listem",

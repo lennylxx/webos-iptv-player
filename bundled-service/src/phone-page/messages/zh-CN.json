@@ -33,6 +33,8 @@
   "browse": "选择文件",
   "builtInAccess": "内置访问",
   "cannotSeek": "这个节目不能快进或快退。",
+  "catchupPlaying": "正在播放回看",
+  "catchupUnavailable": "此节目暂不支持回看。",
   "chShort": "频道",
   "channelCount": {
     "other": "{count} 个频道"
@@ -98,6 +100,7 @@
   "password": "密码",
   "pause": "暂停",
   "play": "播放",
+  "playCatchup": "播放回看",
   "playChannel": "播放",
   "playOnTv": "在电视上播放",
   "playlistNamePlaceholder": "我的播放列表",

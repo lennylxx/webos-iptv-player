@@ -33,6 +33,8 @@
   "browse": "Escolher arquivos",
   "builtInAccess": "Acesso integrado",
   "cannotSeek": "Não é possível avançar ou voltar aqui.",
+  "catchupPlaying": "Reproduzindo o replay",
+  "catchupUnavailable": "Este programa não está disponível no replay.",
   "chShort": "CH",
   "channelCount": {
     "one": "{count} canal",
@@ -99,6 +101,7 @@
   "password": "Senha",
   "pause": "Pausar",
   "play": "Reproduzir",
+  "playCatchup": "Assistir ao replay",
   "playChannel": "Assistir",
   "playOnTv": "Reproduzir na TV",
   "playlistNamePlaceholder": "Minha lista",

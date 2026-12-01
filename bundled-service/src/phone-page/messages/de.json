@@ -33,6 +33,8 @@
   "browse": "Dateien auswählen",
   "builtInAccess": "Integrierter Zugriff",
   "cannotSeek": "Hier kann nicht vor- oder zurückgespult werden.",
+  "catchupPlaying": "Replay läuft",
+  "catchupUnavailable": "Diese Sendung ist nicht als Replay verfügbar.",
   "chShort": "CH",
   "channelCount": {
     "one": "{count} Sender",
@@ -99,6 +101,7 @@
   "password": "Passwort",
   "pause": "Pause",
   "play": "Wiedergabe",
+  "playCatchup": "Replay abspielen",
   "playChannel": "Abspielen",
   "playOnTv": "Auf dem Fernseher abspielen",
   "playlistNamePlaceholder": "Meine Wiedergabeliste",

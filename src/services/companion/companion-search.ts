@@ -10,6 +10,8 @@ import {
   ParentalControlService,
 } from '../parental-control';
 import { loadAllSeries, loadAllVodStreams } from '../xtream-catalog';
+import { XtreamArchiveService } from '../xtream-archive';
+import { catchupNeedsId, hasCatchup } from '../../utils/catchup-url';
 import {
   prepareNameSearchItems,
   rankChannels,
@@ -63,7 +65,15 @@ export function programRow(result: AskProgram, now = Date.now()): CompanionProgr
     // On air now: one that already ended is no longer live.
     live: start <= now && programme.stop.getTime() > now,
     reminder: ReminderService.has(key, start),
+    ...(programme.stop.getTime() <= now
+      ? { aired: true, replay: XtreamArchiveService.isAvailable(channel, start, now, programme.catchupId) } : {}),
   };
+}
+
+// An aired program whose catch-up the archive must confirm, once loaded.
+export function archiveDecides(channel: Channel, programme: Programme): boolean {
+  return !!channel.catchupAccountId && !!channel.catchupStreamId && hasCatchup(channel)
+    && (!!programme.catchupId || !catchupNeedsId(channel));
 }
 
 export function titleRow(kind: 'movie' | 'series', item: VodItem | SeriesItem): CompanionTitleRow {

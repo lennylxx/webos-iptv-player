@@ -1650,6 +1650,10 @@ class App {
         this.tabBar.blur();
         this.playChannel(index);
       },
+      playCatchup: (index, catchup) => {
+        this.tabBar.blur();
+        this.playChannel(index, catchup);
+      },
       stepChannel: (up) => {
         this.tabBar.blur();
         if (up) this.player.channelUp();

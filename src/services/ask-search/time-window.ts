@@ -18,8 +18,10 @@ export function askWeekday(time: AskTime): number {
   return WEEKDAYS.indexOf(time);
 }
 
-// [first day, day count] a time names, in display days from today.
-function days(time: AskTime, weekday: number): [number, number] | null {
+// [first day, day count] a time names, in display days from today. Looking
+// back, a weekday or the weekend is the latest one so far, and this week the
+// last seven days.
+function days(time: AskTime, weekday: number, past: boolean): [number, number] | null {
   switch (time) {
     case 'today':
     case 'tonight':
@@ -29,12 +31,14 @@ function days(time: AskTime, weekday: number): [number, number] | null {
     case 'yesterday':
       return [-1, 1];
     case 'this_week':
-      return [0, 7];
+      return past ? [-6, 7] : [0, 7];
     case 'weekend':
+      if (past) return weekday === 0 ? [-1, 2] : weekday === 6 ? [0, 1] : [-(weekday + 1), 2];
       return weekday === 0 ? [0, 1] : [6 - weekday, 2];
     default: {
       const target = askWeekday(time);
-      return target < 0 ? null : [(target - weekday + 7) % 7, 1];
+      if (target < 0) return null;
+      return [past ? -((weekday - target + 7) % 7) : (target - weekday + 7) % 7, 1];
     }
   }
 }
@@ -65,23 +69,36 @@ export interface AskPlan {
   hours: [number, number];
 }
 
-/** The days and hours a reply names as of `now`, or null for no time filter. */
-export function askPlan(time: AskTime, fromHour: number, toHour: number, now: number): AskPlan | null {
+/** The days and hours a reply names as of `now`, or null for no time filter;
+ *  `past` reads them as the latest that has begun, for a replay. */
+export function askPlan(time: AskTime, fromHour: number, toHour: number, now: number, past = false): AskPlan | null {
   const today = startOfDisplayDay(new Date(now));
   const yesterday = addDisplayDays(today, -1);
   const named = askHours(time, fromHour, toHour);
   const hours = named ?? [0, 24];
-  const span = days(time, displayWeekday(today));
+  let span = days(time, displayWeekday(today), past);
+  const ahead = atDisplayHour(today, hours[0]).getTime() > now;
+  // Today's weekday whose hours are still to come: a week ago; a weekend
+  // that has only reached its Saturday, the last one.
+  if (past && span && span[0] === 0 && ahead) {
+    if (askWeekday(time) >= 0) span = [-7, 1];
+    else if (time === 'weekend') span = [-7, 2];
+  }
   if (time === 'tonight' && now < atDisplayHour(today, TONIGHT_LATE_HOUR).getTime()) {
     // Before the small hours end, tonight is the night under way, as long as
     // the hours it names have not passed.
     const late: [number, number] = validHour(toHour) ? hours : [hours[0], 24 + TONIGHT_LATE_HOUR];
     const open = !validHour(fromHour) && !validHour(toHour);
     if (open || atDisplayHour(yesterday, late[1]).getTime() > now) return { span: [-1, 1], hours: late };
-    return { span: [0, 1], hours };
+    // Looking back, tonight's hours still to come were last night's.
+    return { span: [past ? -1 : 0, 1], hours };
   }
+  // Looking back, today's hours still to come are yesterday's.
+  if (past && ahead && (time === 'today' || time === 'tonight')) return { span: [-1, 1], hours };
   if (span) return { span, hours };
   if (!named) return null;
+  // Hours without a day, looking back: today's once they have begun, else yesterday's.
+  if (past) return { span: [atDisplayHour(today, hours[0]).getTime() <= now ? 0 : -1, 1], hours };
   // Hours without a day are the next time they come round, or the night
   // under way when they run past midnight.
   const underWay = atDisplayHour(yesterday, hours[0]).getTime() <= now
@@ -95,9 +112,11 @@ export function askPlan(time: AskTime, fromHour: number, toHour: number, now: nu
  * time filter. Hours narrow each day; a range that ends before it starts runs
  * past midnight. A range a clock change skips has no window.
  */
-export function askWindows(time: AskTime, fromHour: number, toHour: number, now: number): TimeWindow[] | null {
+export function askWindows(
+  time: AskTime, fromHour: number, toHour: number, now: number, past = false,
+): TimeWindow[] | null {
   if (time === 'now') return [[now, now + 1]];
-  const plan = askPlan(time, fromHour, toHour, now);
+  const plan = askPlan(time, fromHour, toHour, now, past);
   if (!plan) return null;
   const today = startOfDisplayDay(new Date(now));
   const windows: TimeWindow[] = [];

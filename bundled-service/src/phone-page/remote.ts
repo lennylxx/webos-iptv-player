@@ -585,12 +585,13 @@ function flash(key: MessageKey): void {
 }
 
 // A command whose refusal the phone explains; a dropped connection shows in the notice.
-function act(command: CompanionCommand): Promise<CompanionReply> {
+// `unavailable`: what to say where the TV has it no more, as a catch-up the archive lacks.
+function act(command: CompanionCommand, unavailable: MessageKey = 'unavailable'): Promise<CompanionReply> {
   return companionCommand(command).then((data) => {
     if (!data || !data.ok) {
       const error = data && data.error;
-      flash(error === 'busy' ? 'tvBusy' : error === 'missing' || error === 'unavailable' || error === 'ended'
-        || error === 'idle' ? 'unavailable' : 'tvNoReply');
+      flash(error === 'busy' ? 'tvBusy' : error === 'unavailable' ? unavailable
+        : error === 'missing' || error === 'ended' || error === 'idle' ? 'unavailable' : 'tvNoReply');
     }
     return data;
   }, (error: unknown) => {
@@ -889,6 +890,18 @@ function channelRows(list: CompanionChannelRow[]): HTMLElement[] {
 function programRows(list: CompanionProgramRow[]): HTMLElement[] {
   return list.map((program) => {
     const detail = `${program.live ? tr('liveNow') : timeLabel(program.start)} · ${program.channel}`;
+    // Aired: catch-up plays it, or else its channel plays live.
+    if (program.aired) {
+      return resultRow(program.title, detail, tr(program.replay ? 'playCatchup' : 'playChannel'), false, (button) => {
+        act(program.replay ? { type: 'replay', key: program.key, start: program.start }
+          : { type: 'play-channel', key: program.key }, 'catchupUnavailable').then((data) => {
+          // The archive lacks it: the row plays the channel live from now on.
+          if (!program.replay || !data || data.ok || data.error !== 'unavailable') return;
+          program.replay = false;
+          button.textContent = tr('playChannel');
+        }).catch(ignore);
+      });
+    }
     const actionText = program.live ? tr('playChannel') : tr(program.reminder ? 'reminderSet' : 'setReminder');
     return resultRow(program.title, detail, actionText, !program.live && program.reminder, (button) => {
       // A set reminder is only ever removed, even if its program has started since.
@@ -948,6 +961,7 @@ function turnNote(key: MessageKey, isError = false): HTMLElement {
 const DONE_NOTE: { [kind: string]: MessageKey } = {
   unsupported: 'aiUnsupported', record: 'recordUnavailable', unseekable: 'cannotSeek',
   'at-start': 'seekAtStart', 'at-end': 'seekAtEnd', 'watchlist-full': 'watchlistFull', pick: 'nameOneExactly',
+  'no-replay': 'catchupUnavailable',
 };
 
 // A seek's length in hours, minutes, and seconds, the parts it has.
@@ -1022,6 +1036,7 @@ function doneCard(turn: Turn, done: NonNullable<CompanionReply['done']>): HTMLEl
             : done.on ? 'favoriteAdded' : 'favoriteRemoved', { name: done.title })]
             : done.kind === 'episode' ? [tr(done.step === 'previous' ? 'previousEpisode' : 'nextEpisode'), done.title, done.detail]
               : done.kind === 'seek' ? [seekLabel(done), done.title]
+                : done.kind === 'replay' ? [tr('catchupPlaying'), done.title, done.detail]
                 : done.kind === 'watchlist' ? (done.already
                   ? [tr(done.on ? 'watchlistAlreadyAdded' : 'watchlistNotAdded', { name: done.title })]
                   : [tr(done.on ? 'watchlistAdded' : 'watchlistRemoved'), done.title])

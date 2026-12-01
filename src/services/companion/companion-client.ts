@@ -1,4 +1,4 @@
-import type { Action, AudioTrackOption, Channel, PlaylistEntry, SeriesItem, SubtitleTrackOption, VodItem } from '../../types';
+import type { Action, AudioTrackOption, CatchupInfo, Channel, PlaylistEntry, SeriesItem, SubtitleTrackOption, VodItem } from '../../types';
 import type { CompanionReply, CompanionSection, NavSection, RemoteAction, VolumeStatus } from '../../../shared/companion';
 import { FetchTextError, fetchWithTimeout } from '../../utils/fetch-helper';
 import { createLogger } from '../../utils/logger';
@@ -16,7 +16,9 @@ import {
 } from '../../../shared/volume';
 import { channelKey } from '../../utils/channel';
 import { buildCompanionState, playingItem, type PlayingSummary, type SeekState } from './companion-state';
-import { CompanionSearch, companionChannels, guardedChannel } from './companion-search';
+import { archiveDecides, CompanionSearch, companionChannels, guardedChannel } from './companion-search';
+import { XtreamArchiveService } from '../xtream-archive';
+import { StorageService } from '../storage-service';
 import { CompanionAsk } from './companion-intent';
 import { companionRequestPath, ROUTES } from '../../../shared/routes';
 
@@ -47,6 +49,8 @@ export interface CompanionHost {
   section(): CompanionSection | null;
   openSection(section: NavSection | 'settings'): void;
   playChannel(index: number): void;
+  // An aired program as catch-up.
+  playCatchup(index: number, catchup: CatchupInfo): void;
   // The player's own channel up or down, wherever the keys are.
   stepChannel(up: boolean): void;
   // Adds the channel to favorites or removes it, as the TV's own key does.
@@ -154,6 +158,7 @@ export class CompanionClient {
       seekTo: position => this.seekTo(position, null),
       volume: action => appVolume(action),
       program: (key, start) => this.program(key, start),
+      replay: (key, start, wanted) => this.replay(key, start, wanted),
       openTitle: (kind, id) => this.openTitle(kind, id),
     }, this.search);
   }
@@ -343,6 +348,8 @@ export class CompanionClient {
       }
       case 'program':
         return this.program(text(command.key), integer(command.start));
+      case 'replay':
+        return this.replay(text(command.key), integer(command.start));
       case 'unremind':
         return this.unremind(text(command.key), integer(command.start));
       case 'favorite':
@@ -473,6 +480,43 @@ export class CompanionClient {
     if (!playing) return { ok: false, error: 'idle' };
     if (item !== null && playingItem(playing) !== item) return { ok: false, error: 'ended' };
     return this.host.seekTo(position) ? { ok: true } : { ok: false, error: 'unavailable' };
+  }
+
+  /** An aired program as catch-up, once the archive confirms it, from where it was left. */
+  async replay(key: string, start: number | null, wanted?: () => Promise<boolean>): Promise<CompanionReply> {
+    const channel = companionChannels().find(item => channelKey(item) === key);
+    if (!channel || start === null) return { ok: false, error: 'missing' };
+    const id = EpgService.findChannelId(channel);
+    const programme = id ? EpgService.getProgrammeAtStart(id, start) : null;
+    if (!programme) return { ok: false, error: 'missing' };
+    if (programme.stop.getTime() > Date.now()) return { ok: false, error: 'invalid' };
+    if (archiveDecides(channel, programme)) {
+      try {
+        await XtreamArchiveService.load(channel);
+      } catch (e) {
+        log.debug('Archive load failed:', e);
+      }
+      // The load may have taken a while: act only for a phone that still waits.
+      if (wanted && !(await wanted())) return { ok: false, error: 'cancelled' };
+    }
+    if (!XtreamArchiveService.isAvailable(channel, start, Date.now(), programme.catchupId)) {
+      return { ok: false, error: 'unavailable' };
+    }
+    const index = PlaylistService.indexOf(channel);
+    if (index < 0 || !companionChannels().some(item => item === channel)) return { ok: false, error: 'missing' };
+    if (this.host.busy()) return { ok: false, error: 'busy' };
+    const progress = StorageService.getCatchupProgressList(key).find(entry => entry.progStart === start && !entry.completed);
+    this.host.playCatchup(index, {
+      start: Math.floor(start / 1000),
+      end: Math.floor(programme.stop.getTime() / 1000),
+      title: programme.title,
+      description: programme.description,
+      icon: programme.icon,
+      ...(programme.catchupId ? { catchupId: programme.catchupId } : {}),
+      epgSourceUrl: EpgService.getSourceUrl(channel) ?? undefined,
+      ...(progress ? { resumeSecs: progress.position } : {}),
+    });
+    return { ok: true };
   }
 
   /** Removes a reminder; unlike `program`, never tunes in, even once the program started. */

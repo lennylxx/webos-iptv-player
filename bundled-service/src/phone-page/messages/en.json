@@ -33,6 +33,8 @@
   "browse": "Browse Files",
   "builtInAccess": "Built-in access",
   "cannotSeek": "This can't be skipped through.",
+  "catchupPlaying": "Playing catch-up",
+  "catchupUnavailable": "This program isn't available for catch-up.",
   "chShort": "CH",
   "channelCount": {
     "one": "{count} channel",
@@ -99,6 +101,7 @@
   "password": "Password",
   "pause": "Pause",
   "play": "Play",
+  "playCatchup": "Play catch-up",
   "playChannel": "Play",
   "playOnTv": "Play on TV",
   "playlistNamePlaceholder": "My Playlist",

@@ -16,6 +16,8 @@ const { state } = vi.hoisted(() => ({
     series: [] as SeriesItem[],
     recent: [] as string[],
     favorites: [] as string[],
+    archive: [] as string[],
+    progress: [] as Array<{ progStart: number; position: number; completed: boolean }>,
   },
 }));
 
@@ -63,6 +65,12 @@ vi.mock('../reminder-service', () => ({
     },
   },
 }));
+vi.mock('../xtream-archive', () => ({
+  XtreamArchiveService: {
+    isAvailable: (channel: Channel) => state.archive.includes(channel.id),
+    load: vi.fn(async () => null),
+  },
+}));
 vi.mock('../xtream-catalog', () => ({
   loadAllVodStreams: async () => state.movies,
   loadAllSeries: async () => state.series,
@@ -71,6 +79,7 @@ vi.mock('../storage-service', () => ({
   StorageService: {
     getRecentlyWatchedLive: () => state.recent.map(channelKey => ({ channelKey, updatedAt: 1 })),
     getFavorites: () => state.favorites,
+    getCatchupProgressList: () => state.progress,
   },
 }));
 vi.mock('../../utils/frame-slices', () => ({
@@ -122,6 +131,7 @@ function makeHost(patch: Partial<CompanionHost> = {}): Mocked<CompanionHost> {
     section: vi.fn(() => 'live' as const),
     openSection: vi.fn(),
     playChannel: vi.fn(),
+    playCatchup: vi.fn(),
     stepChannel: vi.fn(),
     setFavorite: vi.fn(),
     skipEpisode: vi.fn(() => true),
@@ -157,6 +167,8 @@ beforeEach(() => {
   state.series = [];
   state.recent = [];
   state.favorites = [];
+  state.archive = [];
+  state.progress = [];
 });
 
 afterEach(() => {
@@ -320,6 +332,43 @@ describe('CompanionClient commands', () => {
     host.busy.mockReturnValue(true);
     expect(client.skipEpisode(true)).toEqual({ ok: false, error: 'busy' });
     expect(host.skipEpisode).toHaveBeenCalledTimes(5);
+  });
+
+  it('replays an aired program the archive has, from where it was left', async () => {
+    const aired = NOW - 3 * HOUR;
+    state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired })).toEqual({ ok: false, error: 'unavailable' });
+    state.archive = ['ch1', 'ch3'];
+    state.progress = [{ progStart: aired, position: 600, completed: false }];
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired })).toEqual({ ok: true });
+    expect(host.playCatchup).toHaveBeenCalledWith(0, expect.objectContaining({
+      start: aired / 1000, end: (NOW - 2 * HOUR) / 1000, title: 'Match before', resumeSecs: 600,
+    }));
+    // On air, or never aired, or guarded: nothing to replay.
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: NOW - HOUR })).toEqual({ ok: false, error: 'invalid' });
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired + 1 })).toEqual({ ok: false, error: 'missing' });
+    state.guarded = ['ch3'];
+    expect(await client.execute({ type: 'replay', key: 'ch3', start: aired })).toEqual({ ok: false, error: 'missing' });
+    host.busy.mockReturnValue(true);
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired })).toEqual({ ok: false, error: 'busy' });
+    expect(host.playCatchup).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays for no phone that left while the archive loaded', async () => {
+    const aired = NOW - 3 * HOUR;
+    Object.assign(state.channels[0], {
+      catchup: 'default', catchupSource: 'http://host/c1?start={utc}', catchupDays: 7, catchupAccountId: 'a1', catchupStreamId: '1',
+    });
+    state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
+    state.archive = ['ch1'];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    const wanted = vi.fn(async () => false);
+    expect(await client.replay('ch1', aired, wanted)).toEqual({ ok: false, error: 'cancelled' });
+    expect(wanted).toHaveBeenCalled();
+    expect(host.playCatchup).not.toHaveBeenCalled();
   });
 
   it('toggles a future program reminder and tunes one on air', async () => {

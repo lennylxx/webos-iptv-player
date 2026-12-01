@@ -33,6 +33,8 @@
   "browse": "Elegir archivos",
   "builtInAccess": "Acceso integrado",
   "cannotSeek": "Aquí no se puede adelantar ni retroceder.",
+  "catchupPlaying": "Reproduciendo catch-up",
+  "catchupUnavailable": "Este programa no está disponible en catch-up.",
   "chShort": "CH",
   "channelCount": {
     "one": "{count} canal",
@@ -99,6 +101,7 @@
   "password": "Contraseña",
   "pause": "Pausa",
   "play": "Reproducir",
+  "playCatchup": "Reproducir catch-up",
   "playChannel": "Reproducir",
   "playOnTv": "Reproducir en la TV",
   "playlistNamePlaceholder": "Mi lista",

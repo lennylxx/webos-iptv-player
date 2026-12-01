@@ -33,6 +33,8 @@
   "browse": "Wybierz pliki",
   "builtInAccess": "Wbudowany dostęp",
   "cannotSeek": "Tutaj nie można przewijać.",
+  "catchupPlaying": "Odtwarzanie wstecz",
+  "catchupUnavailable": "Tego programu nie można odtworzyć wstecz.",
   "chShort": "CH",
   "channelCount": {
     "one": "{count} kanał",
@@ -101,6 +103,7 @@
   "password": "Hasło",
   "pause": "Pauza",
   "play": "Odtwórz",
+  "playCatchup": "Oglądaj wstecz",
   "playChannel": "Odtwórz",
   "playOnTv": "Odtwórz na telewizorze",
   "playlistNamePlaceholder": "Moja playlista",

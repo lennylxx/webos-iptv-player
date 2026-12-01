@@ -2169,6 +2169,53 @@ describe('phone remote tabs', () => {
     dom.window.close();
   });
 
+  it('replays an aired program from its row, and says what a replay request did', async () => {
+    const start = Date.now() - 7200000;
+    const aired = (key: string, title: string, replay: boolean) => ({
+      key, start, stop: start + 3600000, title, channel: 'Alpha', live: false, reminder: false, aired: true, replay,
+    });
+    const replies: Record<string, unknown> = {
+      replay: {
+        ok: true, done: { kind: 'replay', title: 'Charlie', detail: 'Alpha', start },
+        results: { channels: [], programs: [
+          aired('ch1', 'Delta', true), aired('ch2', 'Echo', false),
+          // Ended by the phone's clock, but not by the TV's.
+          { key: 'ch3', start, stop: start + 3600000, title: 'Foxtrot', channel: 'Alpha', live: false, reminder: false },
+        ], titles: [] },
+      },
+      none: { ok: true, done: { kind: 'no-replay', title: '', detail: '' }, results: { channels: [], programs: [aired('ch2', 'Echo', false)], titles: [] } },
+    };
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? replies[String(command.text)]
+      : command.type === 'replay' ? { ok: false, error: 'unavailable' } : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    const form = doc.querySelector<HTMLFormElement>('#search-form')!;
+    for (const text of Object.keys(replies)) {
+      input.value = text;
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 4; i += 1) await tick();
+    }
+    const turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
+    expect(turns[0].querySelector('.ai-reply-detail')!.textContent).toContain('Playing catch-up · Charlie · Alpha');
+    const actions = Array.from(turns[0].querySelectorAll<HTMLButtonElement>('.result-action'));
+    expect(actions.map(button => button.textContent)).toEqual(['Play catch-up', 'Play', 'Set reminder']);
+    actions[0].click();
+    await tick();
+    await tick();
+    // The archive lacks it after all: the row plays the channel from now on.
+    expect(doc.querySelector('#phone-toast')!.textContent).toBe("This program isn't available for catch-up.");
+    expect(actions[0].textContent).toBe('Play');
+    actions[1].click();
+    await tick();
+    await tick();
+    expect(sent).toContainEqual({ type: 'replay', key: 'ch1', start });
+    expect(sent).toContainEqual({ type: 'play-channel', key: 'ch2' });
+    expect(turns[1].querySelector('.search-note')!.textContent).toBe("This program isn't available for catch-up.");
+    dom.window.close();
+  });
+
   it('drops an Undo the TV says no longer applies, saying so', async () => {
     const { dom, doc } = remotePage({ ...STATE, ai: true }, (command) => {
       if (command.type === 'ask') {
