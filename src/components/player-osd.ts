@@ -33,6 +33,8 @@ export interface PlayerOsdSnapshot {
   channelNumber: number;
   /** A live channel that failed to play, shown until OK retries it. */
   failure: string | null;
+  /** A VOD waiting out its reconnect backoff, which keeps the message up. */
+  reconnecting?: boolean;
   catchup: CatchupInfo | null;
   /** A playlist channel playing a movie file of known length. */
   movieFile: boolean;
@@ -256,7 +258,7 @@ export class PlayerOsd {
     this.timer = null;
     // Keep the OSD up while paused (live DVR or catch-up): nothing to fall behind.
     const state = this.callbacks.getSnapshot();
-    if (state.playback?.paused || state.failure) return;
+    if (state.playback?.paused || state.failure || state.reconnecting) return;
     this.timer = setTimeout(() => this.hide(), StorageService.getPlayerOsdTimeoutMs());
   }
 

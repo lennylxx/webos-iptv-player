@@ -127,6 +127,7 @@ export const CONFIG = {
     LIVE_RECONNECT_BASE_DELAY_MS: 2000, // initial delay before a live error reconnect
     LIVE_RECONNECT_MAX_DELAY_MS: 15000, // backoff cap for repeated live error reconnects
     LIVE_RECONNECT_STABLE_MS: 10000, // sustained forward playback before resetting the reconnect budget
+    VOD_RECONNECT_WINDOW_MS: 300000, // how long a movie or episode that played keeps reconnecting after an error
     STARTUP_POLL_MS: 500,       // startup watchdog: readyState/networkState poll interval
     STARTUP_TIMEOUT: 15000,     // ms a stream may load without a frame before it counts as failed
     DVR_MIN_WINDOW: 10,         // live DVR: a seekable window must exceed this (s) to offer timeshift

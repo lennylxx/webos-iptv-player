@@ -52,6 +52,8 @@ import { StartupWatchdog, type StartupFailure, type StartupProbe } from '../util
 import { resolutionBadge, hdrLabel, frameRateLabel, pickVariant, codecName, audioSummary, subtitleSummary, type StreamVariant, type MediaInfo } from '../utils/stream-info';
 import { extFromUrl, diagnosticStreamUrl, isMovieFileUrl, streamUrlMime } from '../utils/url';
 import { isWebOS } from '../utils/platform';
+import { VodReconnect, type VodOutage } from './vod-reconnect';
+import { reconnectDelayMs } from './reconnect-backoff';
 import { InputMode } from '../navigation/input-mode';
 import { KeyHandler } from '../navigation/key-handler';
 import { probeMedia } from '../services/media-probe';
@@ -172,6 +174,7 @@ export class Player {
   private liveHistoryTimer: ReturnType<typeof setTimeout> | null = null;
   private errorAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
   private errorRetryPending = false;
+  private readonly vodRetry = new VodReconnect();
   // Set while a live channel's recovery has failed: it stays until OK retries.
   private liveFailure: LiveFailureKey | null = null;
   // Manual A/V resync (catch-up / VOD): true from the resync seek until playback
@@ -329,7 +332,9 @@ export class Player {
       canSeek: () => this.canSeek(),
       onSeekFraction: fraction => this.seekToFraction(fraction),
       onHoverFraction: fraction => this.onHoverFraction(fraction),
-      onPauseToggle: () => this.pauseToggle(),
+      onPauseToggle: () => {
+        if (!this.holdVodReconnect(!!this.videoEl?.paused)) this.pauseToggle();
+      },
       onGoLive: () => this.goToLive(),
       onResync: () => this.resyncAV(),
       onPlayNext: () => this.playNextItem(),
@@ -507,13 +512,18 @@ export class Player {
       this.startupPending = false;
       this.notePlayed();
       this.pipeline.notePlaying();
-      const recovered = this.errorRetryPending;
-      if (recovered) {
+      const recovered = this.errorRetryPending || (!!this.vod && this.vodRetry.inOutage);
+      if (this.errorRetryPending) {
         this.cancelErrorAdvance();
         if (isWebOS()) this.stallWatchdog.resume();
       }
+      const vodRecovered = !!this.vod && this.vodRetry.notePlaying(Date.now());
+      if (vodRecovered) {
+        log.info('VOD reconnected', 'event=playback.vod.reconnect.recovered', this.playbackLabel(),
+          `attempts=${String(this.vodRetry.attempts)}`);
+      }
       update('playing');
-      if (recovered) this.osd.render();
+      if (recovered || vodRecovered) this.osd.render();
       log.info('playing', this.videoLabel(el), this.mediaState(el));
       this.playbackRate.reapply();
       if (this.catchupInfo) this.catchupVariantConfirmed = true;
@@ -531,6 +541,7 @@ export class Player {
       }
     });
     onCurrent('waiting', () => {
+      this.vodRetry.noteWaiting();
       update('buffering');
       log.debug('waiting', this.videoLabel(el), this.mediaState(el));
       this.cancelLiveHistoryTimer();
@@ -539,6 +550,7 @@ export class Player {
       log.debug('stalled event', this.videoLabel(el), this.mediaState(el));
     });
     onCurrent('timeupdate', () => {
+      if (this.vod && !el.paused && !el.seeking) this.vodRetry.observeProgress(el.currentTime, Date.now());
       if (this.liveSessionActive && !this.catchupInfo && !el.paused && !el.seeking) {
         const recovered = this.stallWatchdog.observeProgress(el.currentTime);
         if (recovered && this.errorRetryPending) {
@@ -623,11 +635,7 @@ export class Player {
   // Shares StallWatchdog's reload counter across stalls and errors.
   private liveReconnectDelayMs(): number {
     if (!this.stallWatchdog.hasReloadBudget()) return CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS;
-    const attempt = Math.min(this.stallWatchdog.currentReloadCount(), 10);
-    return Math.min(
-      CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS * Math.pow(2, attempt),
-      CONFIG.PLAYER.LIVE_RECONNECT_MAX_DELAY_MS,
-    );
+    return reconnectDelayMs(this.stallWatchdog.currentReloadCount());
   }
 
   // A reload would restart Luna before its deadline could fall back to the
@@ -772,9 +780,13 @@ export class Player {
     // readyState below HAVE_CURRENT_DATA.
     if (this.startupPending && this.videoEl.readyState < 2) this.startupWatchdog.start();
     if (this.vod) {
-      const skipped = this.skipOrigin !== null;
+      const outage = this.vodRetry.outage();
+      const reload = this.vodRetry.takeResumeReload();
+      // A fresh element, as after any VOD reconnect; it resumes at pendingResumeSecs.
+      if (reload) this.recreateVideoEl();
+      const skipped = this.skipOrigin !== null || reload;
       this.clearSkipTimer();
-      this.reauthorizeVod(this.vod, this.videoEl, skipped);
+      this.reauthorizeVod(this.vod, this.videoEl, skipped, outage);
       return;
     }
     if (!this.currentChannel) return;
@@ -805,12 +817,15 @@ export class Player {
     }
   }
 
-  // A skip still pending when the app hid starts its target here.
-  private reauthorizeVod(v: VodPlayback, el: HTMLVideoElement, skipped = false): void {
-    const resumeSecs = this.pendingSeekTarget ?? (el.currentTime || v.resumeSecs);
+  // A skip still pending when the app hid starts its target here. A reconnect
+  // deferred while hidden keeps the movie counted as played, so it retries.
+  private reauthorizeVod(
+    v: VodPlayback, el: HTMLVideoElement, skipped = false, outage: VodOutage | null = null,
+  ): void {
+    const resumeSecs = this.pendingSeekTarget ?? (el.currentTime || this.pendingResumeSecs || v.resumeSecs);
     const resumed: VodPlayback = { ...v, resumeSecs };
     if (this.authorizeVod(resumed, () => {
-      if (skipped || this.vod !== v) this.playVodResolved(resumed);
+      if (skipped || this.vod !== v) this.playVodResolved(resumed, outage);
     })) return;
     log.info('Resume waits for the parental PIN', 'event=parental.playback.relocked',
       `kind=${v.kind}`);
@@ -944,6 +959,7 @@ export class Player {
     this.hoverFraction = null;
     this.cancelLiveHistoryTimer();
     this.cancelErrorAdvance();
+    this.vodRetry.reset();
     this.playbackGeneration++;
     this.healthStartedAt = Date.now();
     this.liveHistoryGeneration = -1;
@@ -1186,7 +1202,7 @@ export class Player {
     this.authorizeVod(v, () => this.playVodResolved(v));
   }
 
-  private playVodResolved(v: VodPlayback): void {
+  private playVodResolved(v: VodPlayback, outage: VodOutage | null = null): void {
     this.saveChannelResume();
     this.clearSkipTimer();
     if (this.liveSessionActive) this.rememberLiveAudio();
@@ -1214,6 +1230,11 @@ export class Player {
     this.osd.clearFailedIcons();
     this.videoEl.classList.add('active');
     this.loadStream(v.url, null, { direct: true });
+    // A reconnect the app was hidden for continues its outage.
+    if (outage) {
+      this.channelPlayed = true;
+      this.vodRetry.restore(outage, Date.now());
+    }
     this.tracks.attachVod(v);
     // Read codec/fps/HDR from the container header — the video element can't
     // expose them on webOS. Fires once, off the playback path; re-renders the OSD
@@ -1328,6 +1349,7 @@ export class Player {
           const pointer = this.osd.pointerPosition();
           if (this.osd.seekAtPointer(pointer.x, pointer.y)) break;
         }
+        if (this.holdVodReconnect()) break;
         if (this.canSeek()) this.pauseToggle();
         else this.osd.toggle();
         break;
@@ -1338,9 +1360,11 @@ export class Player {
         this.scrubBy(1);
         break;
       case 'play':
+        if (this.holdVodReconnect()) break;
         if (this.videoEl?.paused) this.pauseToggle();
         break;
       case 'pause':
+        if (this.holdVodReconnect(false)) break;
         if (this.videoEl && !this.videoEl.paused) this.pauseToggle();
         break;
       case 'yellow':
@@ -1659,6 +1683,7 @@ export class Player {
       this.pendingResumeSecs = 0;
       this.pendingSeekTarget = null;
       this.vodInfo = null;
+      this.vodRetry.reset();
       this.recreateVideoEl();
       this.skipOrigin = v;
     }
@@ -1764,8 +1789,12 @@ export class Player {
       this.escalateStartup();
       return;
     }
-    log.error('Stream never started', 'event=playback.startup.failed',
-      this.playbackLabel(), ...detail);
+    // On webOS a VOD reconnect reload the server still refuses ends here, not
+    // in an error event; the reconnect's own events report that attempt.
+    if (!this.vod || !this.vodRetry.reloading) {
+      log.error('Stream never started', 'event=playback.startup.failed',
+        this.playbackLabel(), ...detail);
+    }
     if (this.escalateStartup()) return;
     this.startupPending = false;
     // A live source that already played on this channel failed its reload:
@@ -1828,7 +1857,7 @@ export class Player {
       this.suspendCurrentChannel();
       return;
     }
-    if (this.errorAdvanceTimer !== null) return;
+    if (this.errorAdvanceTimer !== null || this.vodRetry.pending) return;
     if (this.escalateStartup()) return;
     if (this.reopenProxy()) return;
     if (this.liveSessionActive) {
@@ -1837,6 +1866,7 @@ export class Player {
     }
     this.cancelLiveHistoryTimer();
     if (this.vod) {
+      if (this.retryVod(this.vod)) return;
       const v = this.vod;
       this.vod = null;            // so stop() won't overwrite/wipe the resume point on error
       log.warn('VOD playback error', 'event=playback.vod.error',
@@ -2498,6 +2528,7 @@ export class Player {
       channel,
       channelNumber: this.currentIndexAnchor + 1,
       failure: this.liveFailure ? t(this.liveFailure) : null,
+      reconnecting: this.vodReconnecting(),
       catchup: this.catchupInfo,
       movieFile: this.isMovieFile(),
       vodTitle: this.vod ? vodHeading(this.vod).title : null,
@@ -2858,14 +2889,108 @@ export class Player {
     else this.reloadCurrentStream(false);
   }
 
-  private reloadVod(v: VodPlayback): void {
-    const position = this.pendingSeekTarget ?? this.videoEl?.currentTime ?? 0;
-    if (position > 0) this.pendingResumeSecs = Math.max(this.pendingResumeSecs, position);
+  private reloadVod(v: VodPlayback, retry = false): void {
+    // A quality pick mid-reconnect replaces the pending retry and stays one.
+    const reload = retry || this.vodRetry.inOutage || this.vodRetry.waitsForPlay;
+    this.vodRetry.noteLoad(reload);
+    if (reload) this.holdVodPosition();
+    else {
+      const position = this.pendingSeekTarget ?? this.videoEl?.currentTime ?? 0;
+      if (position > 0) this.pendingResumeSecs = Math.max(this.pendingResumeSecs, position);
+    }
     this.pendingSeekTarget = null;
     this.recreateVideoEl();
     this.videoEl?.classList.add('active');
-    this.loadStream(v.url, null, { direct: true });
+    this.loadStream(v.url, null, reload ? { direct: true, reload } : { direct: true });
     this.tracks.attachVod(v);
+  }
+
+  // A movie that played is a format the TV plays, so a later error, such as
+  // a single-connection server's 403/458 kick, is the server away for a
+  // while: reload where it was, with backoff, for a bounded window.
+  private retryVod(v: VodPlayback): boolean {
+    const el = this.videoEl;
+    if (!this.channelPlayed || !this.vodRetry.advanced || !el) return false;
+    // An aborted fetch or a decode error fails again at the same spot.
+    const code = el.error?.code;
+    if (code === 1 || code === 3) return false;
+    if (this.userPaused && el.paused) {
+      this.holdVodRetry();
+      this.vodRetry.waitForPlay();
+      log.warn('VOD reconnect waits for play', 'event=playback.vod.reconnect', this.playbackLabel(),
+        `kind=${v.kind}`, 'paused=1', `atS=${secondsBucket(this.pendingResumeSecs)}`);
+      return true;
+    }
+    const at = this.pendingSeekTarget ?? el.currentTime;
+    // A server that closes at the end of the file instead of ending it.
+    if (Number.isFinite(el.duration) && el.duration > 0
+        && at >= el.duration - CONFIG.XTREAM.RESUME_FINISH_PAD) {
+      this.onEnded();
+      return true;
+    }
+    if (!this.vodRetry.beginAttempt(Date.now())) {
+      log.warn('VOD reconnect window exhausted', 'event=playback.vod.reconnect.exhausted',
+        this.playbackLabel(), `attempts=${String(this.vodRetry.attempts)}`);
+      return false;
+    }
+    this.holdVodRetry();
+    if (this.vodRetry.attempts === 0) {
+      log.warn('Reconnecting VOD', 'event=playback.vod.reconnect', this.playbackLabel(),
+        `kind=${v.kind}`, `atS=${secondsBucket(this.pendingResumeSecs)}`);
+    }
+    this.vodRetry.schedule(() => {
+      if (this.vod !== v) return;
+      if (this.hidden) {
+        this.vodRetry.waitsForResume = true;
+        return;
+      }
+      this.reloadVod(v, true);
+    });
+    // After scheduling, so the OSD sees the retry and stays up.
+    this.osd.updateMessage(t('player.reconnecting'));
+    return true;
+  }
+
+  // The failed load is the retry's to replace: its startup watchdog would
+  // only report the source the error already removed.
+  private holdVodRetry(): void {
+    this.startupWatchdog.stop();
+    this.holdVodPosition();
+    this.saveVodResume();
+  }
+
+  // A scrub made while it reconnects wins, then where the element is; one
+  // that cannot say keeps the position held so far, or the last one played.
+  private holdVodPosition(): void {
+    const seek = this.pendingSeekTarget;
+    const el = this.videoEl;
+    if (seek !== null) this.pendingResumeSecs = seek;
+    else if (el && el.currentTime > 0 && Number.isFinite(el.duration) && el.duration > 0) {
+      this.pendingResumeSecs = el.currentTime;
+    } else if (this.pendingResumeSecs <= 0) {
+      this.pendingResumeSecs = this.vodRetry.position;
+    }
+  }
+
+  // OK, Play, and Pause while a VOD reconnects: a paused one reconnects now;
+  // one waiting on its backoff keeps showing that it is reconnecting.
+  private holdVodReconnect(play = true): boolean {
+    const v = this.vod;
+    if (!v) return false;
+    if (this.vodRetry.waitsForPlay) {
+      if (!play) return true;
+      this.osd.updateMessage(t('player.reconnecting'));
+      this.reloadVod(v, true);
+      return true;
+    }
+    if (!this.vodReconnecting()) return false;
+    this.osd.updateMessage(t('player.reconnecting'));
+    return true;
+  }
+
+  // Waiting out a backoff, or loading the reload that follows it.
+  private vodReconnecting(): boolean {
+    return !!this.vod && (this.vodRetry.pending || (this.vodRetry.reloading && this.startupPending));
   }
 
   getAspectRatio(): AspectRatio {

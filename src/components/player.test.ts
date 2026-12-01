@@ -2103,32 +2103,632 @@ describe('Player live playback', () => {
     expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
   });
 
-  it('still surfaces a VOD error when a paused VOD errors while hidden', async () => {
-    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
-    HTMLMediaElement.prototype.pause = vi.fn();
-    HTMLMediaElement.prototype.load = vi.fn();
-    video = document.createElement('video');
-    container.appendChild(video);
-    player.init(video);
+  describe('VOD reconnect', () => {
     const vodBack = vi.fn();
-    player.playVod({
-      kind: 'vod',
-      accountId: 'acc1',
-      itemId: 'm1',
-      title: 'Movie 1',
-      poster: '',
-      url: 'http://host/movie.mp4',
-      subtitles: [],
-      resumeSecs: 0,
-      onBack: vodBack,
-    });
-    await flush();
+    const startVod = async () => {
+      HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+      HTMLMediaElement.prototype.pause = vi.fn();
+      HTMLMediaElement.prototype.load = vi.fn();
+      vodBack.mockClear();
+      vi.mocked(showToast).mockClear();
+      const v = document.createElement('video');
+      container.appendChild(v);
+      player.init(v);
+      player.playVod({
+        kind: 'vod', accountId: 'acc1', itemId: 'm1', title: 'Movie 1', poster: '',
+        url: 'http://host/movie.mp4', subtitles: [], resumeSecs: 0, onBack: vodBack,
+      });
+      await flush();
+      return v;
+    };
+    const at = (el: HTMLVideoElement, seconds: number) => {
+      let time = seconds;
+      Object.defineProperty(el, 'duration', { configurable: true, value: 3600 });
+      Object.defineProperty(el, 'currentTime', {
+        configurable: true, get: () => time, set: (s: number) => { time = s; },
+      });
+    };
+    const current = () => container.querySelector('video')!;
+    // Plays for real: the picture moves forward and lands where it was.
+    const played = (el: HTMLVideoElement) => {
+      if (!Object.getOwnPropertyDescriptor(el, 'currentTime')) at(el, 600);
+      const paused = Object.getOwnPropertyDescriptor(el, 'paused');
+      Object.defineProperty(el, 'paused', { configurable: true, value: false });
+      el.dispatchEvent(new Event('playing'));
+      const t = el.currentTime;
+      el.currentTime = t - 1;
+      el.dispatchEvent(new Event('timeupdate'));
+      el.currentTime = t;
+      el.dispatchEvent(new Event('timeupdate'));
+      if (paused) Object.defineProperty(el, 'paused', paused);
+      else delete (el as unknown as { paused?: boolean }).paused;
+    };
 
-    video.dispatchEvent(new Event('playing'));
-    Object.defineProperty(video, 'paused', { configurable: true, value: true });
-    player.suspend();
-    video.dispatchEvent(new Event('error'));
-    expect(vodBack).toHaveBeenCalledOnce();
+    it('fails at once when the movie never played', async () => {
+      const v = await startVod();
+      v.dispatchEvent(new Event('error'));
+      expect(vodBack).toHaveBeenCalledOnce();
+      expect(showToast).toHaveBeenCalledWith(t('player.unableToPlay'));
+    });
+
+    it('reloads a played movie where it was, with backoff, until the window runs out', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      const startedAt = Date.now();
+      v.dispatchEvent(new Event('error'));
+
+      expect(vodBack).not.toHaveBeenCalled();
+      expect(container.querySelector('#player-osd')?.textContent).toContain(t('player.reconnecting'));
+      expect(vi.mocked(StorageService.setResume)).toHaveBeenLastCalledWith(
+        expect.objectContaining({ itemId: 'm1', position: 600 }), expect.anything());
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS - 1);
+      expect(current()).toBe(v);
+      vi.advanceTimersByTime(1);
+      await flush();
+      const reloaded = current();
+      expect(reloaded).not.toBe(v);
+      at(reloaded, 0);
+      reloaded.dispatchEvent(new Event('loadedmetadata'));
+      expect(reloaded.currentTime).toBe(600);
+
+      // The server still refuses: each retry waits longer, up to the cap.
+      reloaded.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS * 2 - 1);
+      expect(current()).toBe(reloaded);
+      vi.advanceTimersByTime(1);
+      await flush();
+      for (let i = 0; i < 100 && !vodBack.mock.calls.length; i++) {
+        current().dispatchEvent(new Event('error'));
+        vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_MAX_DELAY_MS);
+        await flush();
+      }
+      expect(vodBack).toHaveBeenCalledOnce();
+      expect(showToast).toHaveBeenCalledWith(t('player.unableToPlay'));
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(CONFIG.PLAYER.VOD_RECONNECT_WINDOW_MS);
+      expect(Date.now() - startedAt)
+        .toBeLessThan(CONFIG.PLAYER.VOD_RECONNECT_WINDOW_MS + CONFIG.PLAYER.LIVE_RECONNECT_MAX_DELAY_MS * 2);
+    });
+
+    it('starts a new window once the reconnected movie plays steadily', async () => {
+      const v = await startVod();
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.VOD_RECONNECT_WINDOW_MS - 5000);
+      await flush();
+      const reloaded = current();
+      reloaded.dispatchEvent(new Event('playing'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_STABLE_MS);
+      reloaded.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(10000);
+      await flush();
+      expect(vodBack).not.toHaveBeenCalled();
+      expect(current()).not.toBe(reloaded);
+    });
+
+    it('waits for the app to return before reconnecting a movie that failed while hidden', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      player.suspend();
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      expect(vodBack).not.toHaveBeenCalled();
+      expect(current()).toBe(v);
+
+      player.resume();
+      await flush();
+      const reloaded = current();
+      expect(reloaded).not.toBe(v);
+      at(reloaded, 0);
+      reloaded.dispatchEvent(new Event('loadedmetadata'));
+      expect(reloaded.currentTime).toBe(600);
+      expect(player.isVod()).toBe(true);
+
+      // The server still refuses after the app returns: it keeps retrying,
+      // with the outage's backoff, not a fresh one.
+      reloaded.dispatchEvent(new Event('error'));
+      expect(vodBack).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      expect(current()).toBe(reloaded);
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      expect(current()).not.toBe(reloaded);
+    });
+
+    it('fails at once when the TV rejects a movie after its first frame', async () => {
+      const v = await startVod();
+      at(v, 0);
+      v.dispatchEvent(new Event('loadeddata'));
+      v.dispatchEvent(new Event('playing'));
+      Object.defineProperty(v, 'error', { configurable: true, value: { code: 4, message: '' } });
+      v.dispatchEvent(new Event('error'));
+      expect(vodBack).toHaveBeenCalledOnce();
+    });
+
+    it('reloads where a scrub during a paused wait landed', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      Object.defineProperty(v, 'paused', { configurable: true, value: false });
+      player.handleAction('pause');
+      Object.defineProperty(v, 'paused', { configurable: true, value: true });
+      v.dispatchEvent(new Event('error'));
+      // The seek completes on the failed element, clearing the pending target.
+      player.handleAction('left');
+      vi.advanceTimersByTime(CONFIG.PLAYER.SEEK_COMMIT_DELAY);
+      v.dispatchEvent(new Event('timeupdate'));
+      const target = v.currentTime;
+      expect(target).toBeLessThan(600);
+      player.handleAction('play');
+      await flush();
+      const reloaded = current();
+      expect(reloaded).not.toBe(v);
+      at(reloaded, 0);
+      reloaded.dispatchEvent(new Event('loadedmetadata'));
+      expect(reloaded.currentTime).toBe(target);
+    });
+
+    it('keeps retrying, without a failed-startup error, when a refused reload fires no error event', async () => {
+      const errors: string[] = [];
+      vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.join(' ')); });
+      const v = await startVod();
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      const refused = current();
+      refused.setAttribute('src', 'http://host/movie.mp4');
+      refused.dispatchEvent(new Event('loadstart'));
+      Object.defineProperty(refused, 'networkState', { configurable: true, value: 3 });
+      vi.advanceTimersByTime(CONFIG.PLAYER.STARTUP_POLL_MS * 2);
+      expect(errors.join('\n')).not.toContain('event=playback.startup.failed');
+      expect(vodBack).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS * 2);
+      await flush();
+      expect(current()).not.toBe(refused);
+    });
+
+    it('logs no failed startup for a reconnect reload the server refuses', async () => {
+      const errors: string[] = [];
+      vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.join(' ')); });
+      const v = await startVod();
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      const refused = current();
+      refused.setAttribute('src', 'http://host/movie.mp4');
+      refused.dispatchEvent(new Event('loadstart'));
+      Object.defineProperty(refused, 'networkState', { configurable: true, value: 3 });
+      refused.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.STARTUP_POLL_MS * 4);
+      expect(errors.join('\n')).not.toContain('event=playback.startup.failed');
+    });
+
+    it('gives a movie kicked while hidden a full window once the app returns', async () => {
+      const v = await startVod();
+      played(v);
+      player.suspend();
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      vi.advanceTimersByTime(CONFIG.PLAYER.VOD_RECONNECT_WINDOW_MS + 60000);
+      player.resume();
+      await flush();
+      current().dispatchEvent(new Event('error'));
+      expect(vodBack).not.toHaveBeenCalled();
+      expect(container.querySelector('#player-osd')?.textContent).toContain(t('player.reconnecting'));
+    });
+
+    it('reloads at the last played position when the failed element cannot say', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      Object.defineProperty(v, 'duration', { configurable: true, value: NaN });
+      v.currentTime = 0;
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      const reloaded = current();
+      expect(reloaded).not.toBe(v);
+      at(reloaded, 0);
+      reloaded.dispatchEvent(new Event('loadedmetadata'));
+      expect(reloaded.currentTime).toBe(600);
+    });
+
+    it('keeps Reconnecting up from the first error while the reload loads', async () => {
+      const v = await startVod();
+      played(v);
+      Object.defineProperty(v, 'paused', { configurable: true, value: false });
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      Object.defineProperty(current(), 'paused', { configurable: true, value: false });
+      vi.advanceTimersByTime(StorageService.getPlayerOsdTimeoutMs());
+      const osd = container.querySelector('#player-osd')!;
+      expect(osd.classList.contains('hidden')).toBe(false);
+      expect(osd.textContent).toContain(t('player.reconnecting'));
+    });
+
+    it('clears Reconnecting once Play has reconnected a paused movie', async () => {
+      const v = await startVod();
+      played(v);
+      Object.defineProperty(v, 'paused', { configurable: true, value: false });
+      player.handleAction('pause');
+      Object.defineProperty(v, 'paused', { configurable: true, value: true });
+      v.dispatchEvent(new Event('error'));
+      player.handleAction('play');
+      await flush();
+      expect(container.querySelector('#player-osd')?.textContent).toContain(t('player.reconnecting'));
+      current().dispatchEvent(new Event('playing'));
+      expect(container.querySelector('#player-osd')?.textContent).not.toContain(t('player.reconnecting'));
+    });
+
+    it('keeps reconnecting after the PIN when the app returns during a backoff', async () => {
+      let allowed = true;
+      let deferred: (() => void) | null = null;
+      const authorize = vi.fn((_item, action: () => void) => {
+        if (allowed) { action(); return true; }
+        deferred = action;
+        return false;
+      });
+      player = new Player(
+        container, vi.fn(), undefined, undefined, undefined, undefined, undefined, undefined, authorize,
+      );
+      const v = await startVod();
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      player.suspend();
+      allowed = false;
+      player.resume();
+      expect(vodBack).toHaveBeenCalledOnce();
+      (deferred as unknown as () => void)();
+      await flush();
+      current().dispatchEvent(new Event('error'));
+      expect(vodBack).toHaveBeenCalledOnce();
+      expect(container.querySelector('#player-osd')?.textContent).toContain(t('player.reconnecting'));
+    });
+
+    it('keeps reconnecting after the PIN when the app returns while a reload loads', async () => {
+      let allowed = true;
+      let deferred: (() => void) | null = null;
+      const authorize = vi.fn((_item, action: () => void) => {
+        if (allowed) { action(); return true; }
+        deferred = action;
+        return false;
+      });
+      player = new Player(
+        container, vi.fn(), undefined, undefined, undefined, undefined, undefined, undefined, authorize,
+      );
+      const v = await startVod();
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      expect(current()).not.toBe(v);
+      player.suspend();
+      allowed = false;
+      player.resume();
+      expect(vodBack).toHaveBeenCalledOnce();
+      (deferred as unknown as () => void)();
+      await flush();
+      current().dispatchEvent(new Event('error'));
+      expect(vodBack).toHaveBeenCalledOnce();
+      expect(container.querySelector('#player-osd')?.textContent).toContain(t('player.reconnecting'));
+    });
+
+    it('keeps the last played position through a reconnect from resume', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      player.suspend();
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      player.resume();
+      await flush();
+      const resumed = current();
+      at(resumed, 0);
+      resumed.dispatchEvent(new Event('loadedmetadata'));
+      Object.defineProperty(resumed, 'duration', { configurable: true, value: NaN });
+      resumed.currentTime = 0;
+      resumed.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_MAX_DELAY_MS);
+      await flush();
+      const reloaded = current();
+      expect(reloaded).not.toBe(resumed);
+      at(reloaded, 0);
+      reloaded.dispatchEvent(new Event('loadedmetadata'));
+      expect(reloaded.currentTime).toBe(600);
+    });
+
+    it('treats keys as reconnecting while the reload after a backoff loads', async () => {
+      const v = await startVod();
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      const loading = current();
+      expect(loading).not.toBe(v);
+      Object.defineProperty(loading, 'paused', { configurable: true, value: false });
+      vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+      player.handleAction('pause');
+      expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+      expect(container.querySelector('#player-osd')?.textContent).toContain(t('player.reconnecting'));
+    });
+
+    it('gives a full window to a kick soon after a seek once playback had been steady', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      const reloaded = current();
+      at(reloaded, 600);
+      Object.defineProperty(reloaded, 'paused', { configurable: true, value: false });
+      reloaded.dispatchEvent(new Event('playing'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_STABLE_MS);
+      reloaded.dispatchEvent(new Event('timeupdate'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.VOD_RECONNECT_WINDOW_MS);
+      // A seek replays `playing`, and the server kicks the new request.
+      reloaded.dispatchEvent(new Event('playing'));
+      reloaded.dispatchEvent(new Event('error'));
+      expect(vodBack).not.toHaveBeenCalled();
+      expect(container.querySelector('#player-osd')?.textContent).toContain(t('player.reconnecting'));
+    });
+
+    it('keeps a paused movie paused until the user plays, then reconnects where it was', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      Object.defineProperty(v, 'paused', { configurable: true, value: false });
+      player.handleAction('pause');
+      Object.defineProperty(v, 'paused', { configurable: true, value: true });
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.VOD_RECONNECT_WINDOW_MS * 2);
+      await flush();
+      expect(current()).toBe(v);
+      expect(vodBack).not.toHaveBeenCalled();
+
+      player.handleAction('pause');
+      expect(current()).toBe(v);
+      player.handleAction('play');
+      await flush();
+      const reloaded = current();
+      expect(reloaded).not.toBe(v);
+      at(reloaded, 0);
+      reloaded.dispatchEvent(new Event('loadedmetadata'));
+      expect(reloaded.currentTime).toBe(600);
+    });
+
+    it('fails at once on a decode error, which recurs at the same spot', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      Object.defineProperty(v, 'error', { configurable: true, value: { code: 3, message: '' } });
+      v.dispatchEvent(new Event('error'));
+      expect(vodBack).toHaveBeenCalledOnce();
+    });
+
+    it('finishes a movie whose connection drops in its last seconds', async () => {
+      const v = await startVod();
+      at(v, 3600 - 5);
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      expect(vodBack).toHaveBeenCalledOnce();
+      expect(showToast).not.toHaveBeenCalled();
+      expect(StorageService.setCatalogMark).toHaveBeenCalledWith('acc1', 'vod', 'm1', { watched: true });
+    });
+
+    it('reloads at a scrub made while it waits to reconnect', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      player.handleAction('left');
+      vi.advanceTimersByTime(CONFIG.PLAYER.SEEK_COMMIT_DELAY);
+      const target = v.currentTime;
+      expect(target).toBeLessThan(600);
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      const reloaded = current();
+      expect(reloaded).not.toBe(v);
+      at(reloaded, 0);
+      reloaded.dispatchEvent(new Event('loadedmetadata'));
+      expect(reloaded.currentTime).toBe(target);
+    });
+
+    it('keeps showing Reconnecting when OK is pressed during the wait', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+      player.handleAction('select');
+      expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+      expect(container.querySelector('#player-osd')?.textContent).toContain(t('player.reconnecting'));
+    });
+
+    it('leaves the live stall watchdog off when a VOD recovers during its wait', async () => {
+      const v = await startVod();
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Web0S; Linux) Chrome/53');
+      const watchdog = (player as unknown as { stallWatchdog: { resume(): void } }).stallWatchdog;
+      const resume = vi.spyOn(watchdog, 'resume');
+      try {
+        v.dispatchEvent(new Event('playing'));
+      } finally {
+        ua.mockRestore();
+      }
+      expect(resume).not.toHaveBeenCalled();
+    });
+
+    const osdCallbacks = () =>
+      (player as unknown as { osd: { callbacks: { onPauseToggle(): void } } }).osd.callbacks;
+
+    it('reconnects a paused movie from the on-screen Play button', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      Object.defineProperty(v, 'paused', { configurable: true, value: false });
+      player.handleAction('pause');
+      Object.defineProperty(v, 'paused', { configurable: true, value: true });
+      v.dispatchEvent(new Event('error'));
+      osdCallbacks().onPauseToggle();
+      await flush();
+      expect(current()).not.toBe(v);
+    });
+
+    it('ignores the on-screen Pause button while it waits to reconnect', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      Object.defineProperty(v, 'paused', { configurable: true, value: false });
+      v.dispatchEvent(new Event('error'));
+      vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+      osdCallbacks().onPauseToggle();
+      expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+      expect(container.querySelector('#player-osd')?.textContent).toContain(t('player.reconnecting'));
+    });
+
+    it('lets a quality pick replace the pending retry and keep reconnecting', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      player.setQualityOverride({ height: 720, bandwidth: 3000000 });
+      await flush();
+      const picked = current();
+      expect(picked).not.toBe(v);
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      expect(current()).toBe(picked);
+      picked.dispatchEvent(new Event('error'));
+      expect(vodBack).not.toHaveBeenCalled();
+      expect(container.querySelector('#player-osd')?.textContent).toContain(t('player.reconnecting'));
+    });
+
+    it('lets Pause work again after a quality pick ends a paused wait', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      Object.defineProperty(v, 'paused', { configurable: true, value: false });
+      player.handleAction('pause');
+      Object.defineProperty(v, 'paused', { configurable: true, value: true });
+      v.dispatchEvent(new Event('error'));
+      player.setQualityOverride({ height: 720, bandwidth: 3000000 });
+      await flush();
+      const picked = current();
+      Object.defineProperty(picked, 'paused', { configurable: true, value: false });
+      picked.dispatchEvent(new Event('playing'));
+      vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+      player.handleAction('pause');
+      expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    });
+
+    it('does not count a reconnect stuck buffering as steady playback', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      let el = current();
+      // Each reconnect plays a moment, buffers, and fails later than 10 s.
+      for (let i = 0; i < 40 && !vodBack.mock.calls.length; i++) {
+        el.dispatchEvent(new Event('playing'));
+        el.dispatchEvent(new Event('waiting'));
+        vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_STABLE_MS);
+        el.dispatchEvent(new Event('error'));
+        vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_MAX_DELAY_MS);
+        await flush();
+        el = current();
+      }
+      expect(vodBack).toHaveBeenCalledOnce();
+    });
+
+    it('keeps a paused movie in its credits paused instead of finishing it', async () => {
+      const v = await startVod();
+      at(v, 3600 - 20);
+      played(v);
+      Object.defineProperty(v, 'paused', { configurable: true, value: false });
+      player.handleAction('pause');
+      Object.defineProperty(v, 'paused', { configurable: true, value: true });
+      v.dispatchEvent(new Event('error'));
+      expect(vodBack).not.toHaveBeenCalled();
+      expect(StorageService.setCatalogMark).not.toHaveBeenCalledWith('acc1', 'vod', 'm1', { watched: true });
+      expect(player.isVod()).toBe(true);
+    });
+
+    it('keeps Reconnecting on screen through a backoff longer than the OSD timeout', async () => {
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      const playingEl = () => {
+        Object.defineProperty(current(), 'paused', { configurable: true, value: false });
+        return current();
+      };
+      for (let i = 0; i < 3; i++) {
+        playingEl().dispatchEvent(new Event('error'));
+        vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS * 2 ** i);
+        await flush();
+      }
+      playingEl().dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(StorageService.getPlayerOsdTimeoutMs() + 1);
+      const osd = container.querySelector('#player-osd')!;
+      expect(osd.classList.contains('hidden')).toBe(false);
+      expect(osd.textContent).toContain(t('player.reconnecting'));
+    });
+
+    it('logs the recovery once the reconnected movie plays', async () => {
+      const logs: string[] = [];
+      const capture = (...args: unknown[]) => { logs.push(args.join(' ')); };
+      vi.spyOn(console, 'log').mockImplementation(capture);
+      vi.spyOn(console, 'info').mockImplementation(capture);
+      const v = await startVod();
+      at(v, 600);
+      played(v);
+      expect(logs.join('\n')).not.toContain('event=playback.vod.reconnect.recovered');
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      const reloaded = current();
+      reloaded.dispatchEvent(new Event('playing'));
+      reloaded.dispatchEvent(new Event('playing'));
+      const recovered = logs.filter(line => line.includes('event=playback.vod.reconnect.recovered'));
+      expect(recovered).toHaveLength(1);
+      expect(recovered[0]).toContain('attempts=1');
+    });
+
+    it('drops a paused wait to reconnect when CH+ moves to the next episode', async () => {
+      HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+      HTMLMediaElement.prototype.pause = vi.fn();
+      HTMLMediaElement.prototype.load = vi.fn();
+      vodBack.mockClear();
+      const v = document.createElement('video');
+      container.appendChild(v);
+      player.init(v);
+      const episode = (n: number) => ({
+        kind: 'episode' as const, accountId: 'acc1', itemId: `e${String(n)}`, title: 'Show',
+        poster: '', url: `http://host/e${String(n)}.mp4`, subtitles: [],
+      });
+      player.playVod({ ...episode(1), resumeSecs: 0, episodeQueue: [episode(2)], onBack: vodBack });
+      await flush();
+      at(v, 600);
+      played(v);
+      Object.defineProperty(v, 'paused', { configurable: true, value: false });
+      player.handleAction('pause');
+      Object.defineProperty(v, 'paused', { configurable: true, value: true });
+      v.dispatchEvent(new Event('error'));
+
+      player.handleAction('channel_up');
+      const skipped = current();
+      player.handleAction('play');
+      expect(current()).toBe(skipped);
+    });
   });
 
   it('retries repeated code 4 kicks indefinitely under Unlimited with backoff and resets after 10s', async () => {
