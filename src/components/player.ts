@@ -189,6 +189,9 @@ export class Player {
   private stallWatchdog: StallWatchdog;
   private startupWatchdog: StartupWatchdog;
   private startupPending = false;
+  // A fresh element sits at media time 0, below a live DVR window, until
+  // the first position inside the window or a seek.
+  private liveStartPending = false;
   private proxyReopened = false;
   // A frame came from the current load, or from any load since the user's.
   private loadPlayed = false;
@@ -295,6 +298,8 @@ export class Player {
         // until its resource selection runs: a tick due now would call that
         // source refused.
         if (this.startupPending) this.startupWatchdog.start();
+        // The new path's clock starts at 0 again, below a live DVR window.
+        this.liveStartPending = true;
         // Frozen ticks counted against Luna would reload the fallback source
         // in the same instant it starts.
         this.stallWatchdog.restartFreeze();
@@ -305,6 +310,7 @@ export class Player {
         this.loadPlayed = false;
         this.channelPlayed = false;
         this.startupPending = true;
+        this.liveStartPending = true;
         this.startupWatchdog.start();
       },
       onProxyExpired: () => this.onError(),
@@ -451,6 +457,8 @@ export class Player {
       this.vodTracksLatePending = false;
       if (!el.currentSrc && !el.getAttribute('src') && !el.querySelector('source')) return;
       this.startupWatchdog.start();
+      // The previous stream's late ticks may have cleared it since play().
+      this.liveStartPending = true;
     });
     onCurrent('loadedmetadata', () => {
       this.scheduleAspect(true);
@@ -914,7 +922,11 @@ export class Player {
   private playbackPosition(): number {
     const v = this.videoEl;
     if (this.catchupUnbounded) return this.catchupOffset + (v?.currentTime || 0);
-    return this.pendingSeekTarget ?? v?.currentTime ?? 0;
+    if (this.pendingSeekTarget !== null) return this.pendingSeekTarget;
+    // Until the tune-in seek runs, a render must not paint the oldest point.
+    const win = this.liveStartPending ? this.liveDvrWindow() : null;
+    if (win && v && v.currentTime < win.start) return this.liveStartTarget(win);
+    return v?.currentTime ?? 0;
   }
 
   private playbackDuration(): number {
@@ -1742,6 +1754,7 @@ export class Player {
     this.keptQualityTiers = null;
     this.userPaused = false;
     this.startupPending = true;
+    this.liveStartPending = true;
     this.startupWatchdog.stop();
     this.streamUrl = url;
     this.preview.stop();
@@ -2309,6 +2322,7 @@ export class Player {
     const v = this.videoEl;
     if (!v) return null;
     this.dropScrub();
+    this.liveStartPending = false;
     if (this.movieEnded) {
       const target = Math.max(0, Math.min(v.duration - CONFIG.PLAYER.SEEK_END_PAD, time));
       this.restartMovieFile(target);
@@ -2363,10 +2377,28 @@ export class Player {
     ));
   }
 
+  private liveStartTarget(win: DvrWindow): number {
+    return win.end - CONFIG.PLAYER.DVR_GO_LIVE_PAD;
+  }
+
   private reconcileLiveDvrPosition(el: HTMLVideoElement): void {
     if (el !== this.videoEl || el.paused || el.seeking) return;
     const win = this.liveDvrWindow();
-    if (!win || el.currentTime >= win.start) return;
+    if (!win) return;
+    if (el.currentTime >= win.start) {
+      this.liveStartPending = false;
+      return;
+    }
+    if (this.liveStartPending) {
+      // No pending target: an MSE library's own start seek to the edge must
+      // not be pulled back by the seeked retry.
+      this.liveStartPending = false;
+      this.pendingSeekTarget = null;
+      el.currentTime = this.liveStartTarget(win);
+      log.info('Live DVR started at the live edge', 'event=playback.dvr.start',
+        this.playbackLabel(), `windowS=${Math.round(win.length)}`);
+      return;
+    }
     const target = this.oldestDvrTarget(win);
     this.pendingSeekTarget = target;
     el.currentTime = target;
@@ -2421,8 +2453,11 @@ export class Player {
     if (v.paused) {
       const win = this.liveDvrWindow();
       if (win && v.currentTime < win.start) {
-        v.currentTime = this.oldestDvrTarget(win);
+        // Paused before the tune-in seek ran: the element never played here.
+        v.currentTime = this.liveStartPending
+          ? this.liveStartTarget(win) : this.oldestDvrTarget(win);
       }
+      if (win) this.liveStartPending = false;
       this.userPaused = false;
       v.play?.().catch(() => {});
       this.stopDvrPauseTick();

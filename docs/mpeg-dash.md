@@ -160,6 +160,9 @@ and platform.
 Dynamic MPDs use the native seekable window. DVR seeks stay inside both moving
 boundaries:
 
+- Tune-in starts at the live edge. A new element sits at media time 0,
+  below the window, so the first clamp seeks to the edge, not the oldest
+  point, and logs `event=playback.dvr.start`.
 - Go-to-Live seeks slightly behind `seekable.end`, where media is ready.
 - Rewind stays inside `seekable.start` so the next MPD refresh does not move the
   retained window past the current position.

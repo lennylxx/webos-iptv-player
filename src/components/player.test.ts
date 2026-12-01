@@ -3447,6 +3447,106 @@ describe('Player live DVR', () => {
     expect(live.currentTime).toBe(60 - PAD);
   });
 
+  // The element starts at media time 0, below a live window's start; that
+  // is not a window that overtook playback, so tune-in lands on live.
+  it.each([
+    ['a 2-hour', 1000, 8200],
+    ['a 5-minute', 1000, 1300],
+  ])('tunes in at the live edge of %s window, not its oldest point', (_, start, end) => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { video: v2 } = fakeLiveVideo(start, end, 0);
+    player.init(v2);
+    player.play(0);
+    v2.dispatchEvent(new Event('durationchange'));
+    expect(v2.currentTime).toBe(end - PAD);
+    expect(info.mock.calls.map(call => call.join(' ')).filter(line => line.includes('event=playback.dvr.start'))).toEqual([
+      `[Player] Live DVR started at the live edge event=playback.dvr.start session=${player['playbackGeneration']} load=${player['pipeline'].currentLoadToken()} windowS=${end - start}`,
+    ]);
+    info.mockRestore();
+  });
+
+  it('paints the live edge, not the oldest point, in an OSD render before the tune-in seek', () => {
+    const { video: v2 } = fakeLiveVideo(1000, 8200, 0);
+    player.init(v2);
+    player.play(0);
+    player['refreshProgress'](); // a render that runs before durationchange's seek
+    expect(container.querySelector('.osd-progress-row')?.textContent).not.toContain('-');
+    const width = parseFloat((container.querySelector('.osd-progress-bar') as HTMLElement).style.width);
+    expect(width).toBeGreaterThan(99);
+  });
+
+  it('leaves the library at the live edge when it positions playback itself', () => {
+    const { video: v2 } = fakeLiveVideo(1000, 8200, 0);
+    player.init(v2);
+    player.play(0);
+    v2.dispatchEvent(new Event('durationchange'));
+    v2.currentTime = 8200; // the MSE library's own start seek
+    v2.dispatchEvent(new Event('seeked'));
+    v2.dispatchEvent(new Event('timeupdate'));
+    expect(v2.currentTime).toBe(8200);
+  });
+
+  it('resumes a stream paused before its tune-in seek at the live edge', () => {
+    const { video: v2 } = fakeLiveVideo(1000, 8200, 0);
+    player.init(v2);
+    player.play(0);
+    player.handleAction('pause');
+    v2.dispatchEvent(new Event('durationchange')); // paused: no clamp yet
+    expect(v2.currentTime).toBe(0);
+    player.handleAction('play');
+    expect(v2.currentTime).toBe(8200 - PAD);
+  });
+
+  it.each([
+    ['a stall reload', (p: Player) => {
+      vi.spyOn(p as unknown as { recreateVideoEl(): void }, 'recreateVideoEl').mockImplementation(() => {});
+      (p as unknown as { reloadCurrentStream(): void }).reloadCurrentStream();
+    }],
+    ['a restarted step', (p: Player) => {
+      (p['pipeline'] as unknown as { callbacks: { onStepRestarted(): void } }).callbacks.onStepRestarted();
+    }],
+    ['a playback path change', (p: Player) => {
+      (p['pipeline'] as unknown as { callbacks: { onPlaybackPathChange(): void } }).callbacks.onPlaybackPathChange();
+    }],
+  ])('starts again at the live edge after %s resets the clock', (_, restart) => {
+    const { video: v2 } = fakeLiveVideo(1000, 8200, 0);
+    player.init(v2);
+    player.play(0);
+    v2.dispatchEvent(new Event('durationchange'));
+    v2.dispatchEvent(new Event('timeupdate')); // inside the window: start done
+    restart(player);
+    v2.currentTime = 0; // the reloaded element's clock
+    v2.dispatchEvent(new Event('durationchange'));
+    expect(v2.currentTime).toBe(8200 - PAD);
+  });
+
+  it('starts the next channel at the live edge though the last one ticked after the switch', () => {
+    const { video: v2, setWindow: roll } = fakeLiveVideo(1000, 8200, 0);
+    player.init(v2);
+    player.play(0);
+    v2.dispatchEvent(new Event('durationchange'));
+    player.play(1);
+    v2.dispatchEvent(new Event('timeupdate')); // the old stream, still inside its window
+    v2.currentTime = 0; // the next stream's resource selection
+    v2.src = 'blob:next';
+    v2.dispatchEvent(new Event('loadstart'));
+    roll(2000, 9200);
+    v2.dispatchEvent(new Event('durationchange'));
+    expect(v2.currentTime).toBe(9200 - PAD);
+  });
+
+  it('still keeps playback inside the window once it has started', () => {
+    const { video: v2, setWindow: roll } = fakeLiveVideo(1000, 8200, 0);
+    player.init(v2);
+    player.play(0);
+    v2.dispatchEvent(new Event('durationchange'));
+    v2.currentTime = 1500; // watching well behind live
+    v2.dispatchEvent(new Event('timeupdate'));
+    roll(2000, 9200);
+    v2.dispatchEvent(new Event('progress'));
+    expect(v2.currentTime).toBe(2000 + OLDEST_PAD);
+  });
+
   it('reveals the DVR bar once the window becomes available, without reopening the OSD', () => {
     // Tune in to a live stream whose seekable window is not usable yet.
     const { video: v2, setWindow } = fakeLiveVideo(0, 3, 0); // 3s < DVR_MIN_WINDOW

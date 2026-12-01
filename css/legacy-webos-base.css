@@ -52,7 +52,6 @@ html.q-no-flex-gap .osd-stream-info > * + * { margin-left: 8px; }
 html.q-no-flex-gap .osd-programme-detail > * + * { margin-left: 16px; }
 html.q-no-flex-gap .osd-programme-time > * + * { margin-left: 16px; }
 html.q-no-flex-gap .osd-progress-row > * + * { margin-left: 12px; }
-html.q-no-flex-gap .osd-dvr-live > * + * { margin-left: 8px; }
 html.q-no-flex-gap .osd-next > * + * { margin-left: 12px; }
 html.q-no-flex-gap .osd-next-episode > * + * { margin-left: 24px; }
 html.q-no-flex-gap .osd-next-episode-actions > * + * { margin-left: 12px; }

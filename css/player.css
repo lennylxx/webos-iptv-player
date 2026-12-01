@@ -464,7 +464,6 @@
 .osd-dvr-live {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   padding: 0;
   border: none;
   background: none;
@@ -473,10 +472,13 @@
   cursor: pointer;
 }
 
+/* A margin, not flex gap: webOS 4's gap fallback spaces child elements only,
+   and the dot is a pseudo-element beside a text node. */
 .osd-dvr-live::before {
   content: '';
   width: 12px;
   height: 12px;
+  margin-right: 8px;
   border-radius: 50%;
   background: currentColor;
 }
