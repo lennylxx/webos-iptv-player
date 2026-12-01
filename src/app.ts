@@ -2176,6 +2176,13 @@ class App {
       void SetupClient.publishState();
     }
     if (action === 'reload') {
+      // A phone change can reload under the player or a pending unlock:
+      // a hidden player keeps its audio, and its panels or the unlock would
+      // come back over the reloaded list.
+      this.parentalPinPrompt.dismiss();
+      this.sidebar.hide();
+      this.menu.hide();
+      this.player.stop();
       this.search.invalidateCatalog();
       await Promise.all([clearCachedPlaylist(), clearCachedCatalog()]);
       this.showView('channels');

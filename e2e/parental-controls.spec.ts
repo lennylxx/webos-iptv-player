@@ -3,6 +3,7 @@ import {
   test,
   expect,
   enterTab,
+  fakePhoneSetup,
   isChromium53,
   neuterVideo,
   readUserDataStore,
@@ -161,6 +162,24 @@ test('protects a live group and unlocks deferred playback with the PIN', async (
   await prompt.locator('.parental-pin-input').fill('1234');
   await expect(prompt).toBeHidden();
   await expect(page.locator('#view-player')).toBeVisible();
+});
+
+test('a phone change that reloads the channels cancels a pending unlock', async ({ page }) => {
+  const phone = await fakePhoneSetup(page);
+  await openManagerWithNewPin(page);
+  const prompt = page.locator('.parental-pin-prompt');
+  const news = page.locator('[data-parental-group]').filter({ hasText: 'News' });
+  await news.click();
+  await expect(news).toContainText('Locked');
+  await leaveLocked(page);
+  await enterTab(page, 'live');
+  await page.locator('.channel-main .channel-item').first().click();
+  await expect(prompt).toBeVisible();
+
+  await phone([{ id: 1, type: 'manual-epg-sources', sources: [{ url: 'http://host/e.xml', playlistIds: ['p1'] }] }]);
+  await expect(prompt).toBeHidden();
+  await liveLoaded(page);
+  await expect(page.locator('#view-player')).toBeHidden();
 });
 
 test('a source added after turning on stays locked until the manager opens it', async ({ page }) => {

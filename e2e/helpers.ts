@@ -121,6 +121,49 @@ export async function stubUploadService(page: Page): Promise<void> {
   await page.route('http://127.0.0.1:8890/**', (route) => route.abort());
 }
 
+/** Stand in for the bundled service and the phone setup page: the returned
+ *  function queues phone setup actions and pushes the change to the app. */
+export async function fakePhoneSetup(page: Page): Promise<(actions: unknown[]) => Promise<void>> {
+  let pending: unknown[] = [];
+  await page.route('http://127.0.0.1:9999/uploads', (route) => route.fulfill({ json: [] }));
+  await page.route('http://127.0.0.1:9999/info', (route) => route.fulfill({ status: 404, body: '' }));
+  await page.route('http://127.0.0.1:9999/setup-state', (route) => route.fulfill({ json: { updated: true } }));
+  await page.route('http://127.0.0.1:9999/setup-actions', (route) => route.fulfill({ json: pending }));
+  await page.route('http://127.0.0.1:9999/setup-actions/*', (route) => {
+    pending = [];
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.addInitScript(() => {
+    type Cb = (data: unknown) => void;
+    const win = window as unknown as { PalmServiceBridge?: unknown; __phonePush__?: (data: unknown) => void };
+    const callbacks: Cb[] = [];
+    win.__phonePush__ = (data) => callbacks.forEach((cb) => cb(data));
+    class FakePalmServiceBridge {
+      onservicecallback: ((message: string) => void) | null = null;
+      private respond(response: unknown): void {
+        setTimeout(() => this.onservicecallback?.(JSON.stringify(response)), 0);
+      }
+      call(uri: string): void {
+        const method = uri.slice(uri.lastIndexOf('/') + 1);
+        if (method === 'start') this.respond({ running: true, port: 9999 });
+        else if (method === 'serviceEvents') {
+          this.respond({ subscribed: true });
+          callbacks.push((data) => this.onservicecallback?.(JSON.stringify(data)));
+        } else this.respond({ returnValue: true });
+      }
+      cancel(): void {
+        this.onservicecallback = null;
+      }
+    }
+    win.PalmServiceBridge = FakePalmServiceBridge;
+  });
+  return async (actions) => {
+    pending = actions;
+    await page.evaluate(() => (window as unknown as { __phonePush__: (d: unknown) => void })
+      .__phonePush__({ event: 'setup-changed' }));
+  };
+}
+
 /** Serve an M3U body for the configured playlist URL (glob-matched by filename). */
 export async function routePlaylist(page: Page, body = SAMPLE_M3U): Promise<void> {
   await page.route('**/playlist.m3u', (route) =>

@@ -2,10 +2,13 @@ import {
   liveLoaded,
   expect,
   enterTab,
+  fakePhoneSetup,
+  holdClock,
   routeLiveManifest,
   routePlaylist,
   SAMPLE_M3U,
   seedPlaylist,
+  startClock,
   test,
 } from './helpers';
 
@@ -131,4 +134,45 @@ test('disabling the only Xtream account hides its sections until re-enabled', as
   await expect(page.locator('[data-section="movies"]')).toBeVisible();
   await expect(page.locator('[data-section="series"]')).toBeVisible();
   await expect(page.locator('.account-avatar')).toBeVisible();
+});
+
+test('a phone turning off the playing source stops playback and closes its panels', async ({
+  page,
+}) => {
+  const phone = await fakePhoneSetup(page);
+  await startClock(page);
+  await routePlaylist(page);
+  await routeLiveManifest(page);
+  await seedPlaylist(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#view-player')).toBeVisible();
+  const loaded = (): Promise<boolean> => page.evaluate(() => {
+    const video = document.querySelector<HTMLVideoElement>('#video-player')!;
+    return video.hasAttribute('src') || !!video.querySelector('source');
+  });
+  await expect.poll(loaded).toBe(true);
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('#player-sidebar')).toBeVisible();
+  // Inside the sidebar's auto-hide, which would otherwise close it.
+  await holdClock(page);
+
+  await phone([{ id: 1, type: 'set-source-enabled', sourceId: 'p1', enabled: false }]);
+  await expect(page.locator('.empty-state'))
+    .toContainText('No sources are enabled. Enable one in Settings.');
+  await expect(page.locator('#view-player')).toBeHidden();
+  await expect.poll(loaded).toBe(false);
+
+  await phone([{ id: 2, type: 'set-source-enabled', sourceId: 'p1', enabled: true }]);
+  await expect(page.locator('.channel-main .channel-item')).toHaveCount(2);
+  await expect.poll(loaded).toBe(false);
+  // A sidebar left open in the stopped player must not keep the keys.
+  const focused = page.locator('.channel-main .channel-item.focused');
+  await expect(focused).toContainText('Channel One');
+  await page.keyboard.press('ArrowDown');
+  await expect(focused).toContainText('Channel Two');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#view-player')).toBeVisible();
+  await expect(page.locator('#player-sidebar')).not.toHaveClass(/(^|\s)visible(\s|$)/);
 });
