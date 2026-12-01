@@ -3520,6 +3520,21 @@ describe('Player live DVR', () => {
     expect(v2.currentTime).toBe(8200 - PAD);
   });
 
+  it('starts the next channel at the live edge though the last one ticked after the switch', () => {
+    const { video: v2, setWindow: roll } = fakeLiveVideo(1000, 8200, 0);
+    player.init(v2);
+    player.play(0);
+    v2.dispatchEvent(new Event('durationchange'));
+    player.play(1);
+    v2.dispatchEvent(new Event('timeupdate')); // the old stream, still inside its window
+    v2.currentTime = 0; // the next stream's resource selection
+    v2.src = 'blob:next';
+    v2.dispatchEvent(new Event('loadstart'));
+    roll(2000, 9200);
+    v2.dispatchEvent(new Event('durationchange'));
+    expect(v2.currentTime).toBe(9200 - PAD);
+  });
+
   it('still keeps playback inside the window once it has started', () => {
     const { video: v2, setWindow: roll } = fakeLiveVideo(1000, 8200, 0);
     player.init(v2);

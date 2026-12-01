@@ -246,30 +246,6 @@ describe('PlayerOsd', () => {
     expect(container.querySelector('.osd-dvr-behind')?.textContent).toBe('-0:15');
   });
 
-  it('shows the program progress under its times and keeps the live row in place for DVR', () => {
-    vi.setSystemTime(new Date('2026-01-01T10:15:00Z'));
-    state = snapshot({ playback: playback(Infinity, 0), nowPlaying: PROGRAMME });
-    osd.show();
-    const programBar = () => container.querySelector<HTMLElement>('.osd-programme-progress-bar');
-    expect(programBar()?.style.width).toBe('25%');
-    const row = container.querySelector('.osd-progress-row')!;
-    expect(row.querySelector('[data-seekbar]')).toBeNull();
-    expect(row.querySelector('[data-golive]')).toBeNull();
-    expect(container.querySelector<HTMLElement>('.osd-progress-bar')?.style.width).toBe('100%');
-    expect(row.textContent).toContain('LIVE');
-
-    vi.setSystemTime(new Date('2026-01-01T10:30:00Z'));
-    state = { ...state, dvr: { start: 0, end: 60, length: 60, position: 59, fraction: 59 / 60, behindLive: 1, atLiveEdge: true } };
-    osd.refreshProgress();
-    expect(container.querySelector('.osd-progress-row')).toBe(row);
-    expect(row.querySelector('[data-seekbar]')).not.toBeNull();
-    expect(programBar()?.style.width).toBe('50%');
-
-    vi.setSystemTime(new Date('2026-01-01T10:45:00Z'));
-    osd.refreshProgress();
-    expect(programBar()?.style.width).toBe('75%');
-  });
-
   it('switches an open Live OSD to a movie file\'s seek bar once its length is known', () => {
     state = snapshot({ playback: playback(NaN, 0) });
     osd.show();

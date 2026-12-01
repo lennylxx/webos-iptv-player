@@ -347,10 +347,7 @@ export class PlayerOsd {
               ${this.translateHint(state.channel, nowPlaying)}
             </div>
             <div class="osd-programme-time">
-              <span class="osd-programme-span">${formatTime(nowPlaying.start)} - ${formatTime(nowPlaying.stop)}
-                <span class="osd-programme-progress"><span class="osd-programme-progress-bar"
-                  style="width: ${getProgress(nowPlaying.start, nowPlaying.stop) * 100}%"></span></span>
-              </span>
+              <span>${formatTime(nowPlaying.start)} - ${formatTime(nowPlaying.stop)}</span>
               <span class="osd-remaining">${t('player.remaining', {
                 duration: formatDuration(nowPlaying.stop.getTime() - Date.now()),
               })}</span>
@@ -360,7 +357,16 @@ export class PlayerOsd {
       ` : '';
       const progressRow = state.dvr
         ? this.dvrProgressRow(state.dvr, state.playback?.paused ?? false, state.scrub)
-        : this.liveProgressRow();
+        : nowPlaying ? html`
+          <div class="osd-progress-row">
+            <span class="osd-time-current">${formatTime(new Date())}</span>
+            <div class="osd-progress">
+              <div class="osd-progress-bar"
+                style="width: ${getProgress(nowPlaying.start, nowPlaying.stop) * 100}%"></div>
+            </div>
+            <span class="osd-time-end">${formatTime(nowPlaying.stop)}</span>
+          </div>
+        ` : '';
       programmeHtml = html`
         <div class="osd-programme">
           <div class="osd-now-label">${t(state.dvr && !state.dvr.atLiveEdge
@@ -421,9 +427,6 @@ export class PlayerOsd {
       this.updateScrub(state.scrub);
       return;
     }
-    const nowPlaying = state.catchup ? null : state.nowPlaying;
-    const programBar = nowPlaying && $('.osd-programme-progress-bar', this.container) as HTMLElement | null;
-    if (programBar) programBar.style.width = `${getProgress(nowPlaying.start, nowPlaying.stop) * 100}%`;
     const hasDvrBar = !!$('[data-golive]', this.container);
     // DVR availability can flip after the OSD is already open (the seekable
     // window fills in a beat after tune-in). When the current layout no longer
@@ -668,22 +671,6 @@ export class PlayerOsd {
         </div>
         <button class="osd-time-end osd-dvr-live ${state.atLiveEdge ? 'is-live' : ''}"
           data-golive aria-label="${t('player.goLive')}">${t('common.live')}</button>
-      </div>
-    `;
-  }
-
-  // The DVR row's shape at the live edge, without its controls: the row stays
-  // put while a timeshift window is unknown or absent, so one filling in a
-  // beat after tune-in arms it in place instead of swapping layouts.
-  private liveProgressRow(): Safe {
-    return html`
-      <div class="osd-progress-row osd-dvr-row">
-        <span class="osd-dvr-btn osd-dvr-btn-slot" aria-hidden="true"></span>
-        <span class="osd-time-current osd-dvr-behind">${t('common.live')}</span>
-        <div class="osd-progress">
-          <div class="osd-progress-bar" style="width: 100%"></div>
-        </div>
-        <span class="osd-time-end osd-dvr-live is-live">${t('common.live')}</span>
       </div>
     `;
   }

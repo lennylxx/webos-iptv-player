@@ -457,6 +457,8 @@ export class Player {
       this.vodTracksLatePending = false;
       if (!el.currentSrc && !el.getAttribute('src') && !el.querySelector('source')) return;
       this.startupWatchdog.start();
+      // The previous stream's late ticks may have cleared it since play().
+      this.liveStartPending = true;
     });
     onCurrent('loadedmetadata', () => {
       this.scheduleAspect(true);
