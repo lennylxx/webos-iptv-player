@@ -2263,6 +2263,9 @@ export class Search {
       generation: appWorkerGeneration(),
       logged: retry?.sessionId === sessionId && retry.logged,
     };
+    // The rebuild settles the programmes it superseded only when it
+    // succeeds; the lost index answers from the page instead.
+    if (this.pendingIndex?.programmes) this.indexSettled(sessionId, 'programmes');
   }
 
   private async rebuildWorkerIndex(sessionId: number): Promise<boolean> {
