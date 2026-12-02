@@ -10,6 +10,7 @@ import {
 import { DE_MESSAGES } from './de';
 import { ES_MESSAGES } from './es';
 import { FR_MESSAGES } from './fr';
+import { HE_MESSAGES } from './he';
 import { IT_MESSAGES } from './it';
 import { PL_MESSAGES } from './pl';
 import { PT_BR_MESSAGES } from './pt-BR';
@@ -29,6 +30,7 @@ const MESSAGES = {
   de: DE_MESSAGES,
   es: ES_MESSAGES,
   fr: FR_MESSAGES,
+  he: HE_MESSAGES,
   it: IT_MESSAGES,
   pl: PL_MESSAGES,
   'pt-BR': PT_BR_MESSAGES,
