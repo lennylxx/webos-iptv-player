@@ -96,7 +96,7 @@
   "pairCode": "Code d’association",
   "pairFailed": "Le code d’association est incorrect.",
   "pairInstructions": "Saisissez le code à 4 chiffres affiché sur le téléviseur.",
-  "pairLocked": "Trop de tentatives. Réessayez dans une minute.",
+  "pairLocked": "Trop de tentatives. Réessayez plus tard ou scannez le code QR affiché sur le téléviseur.",
   "pairTitle": "Se connecter au téléviseur",
   "password": "Mot de passe",
   "pause": "Pause",

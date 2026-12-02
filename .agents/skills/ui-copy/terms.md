@@ -19,6 +19,7 @@ a new term after review, add a row here.
 | EPG time offset | EPG time correction | EPG 时间校正 |
 | Audio track | Audio track | 音轨 |
 | The phone page used to drive the TV | Phone remote; Settings section: Remote and setup from your phone or computer | 手机遥控器；设置分区：用手机或电脑遥控和设置 |
+| Revoke every paired phone and computer | Reset pairing (rejected: Forget paired devices, which implies a device list) | 重置配对（不用：取消所有设备的配对） |
 | Animation modes | Full / Reduced / Essential | 完整 / 均衡 / 基础 |
 | Parental feature toggle | Use parental controls | 开启家长控制 |
 | PIN re-ask timing | Ask for PIN again | 再次要求 PIN |

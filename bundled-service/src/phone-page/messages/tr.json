@@ -95,7 +95,7 @@
   "pairCode": "Eşleştirme kodu",
   "pairFailed": "Eşleştirme kodu yanlış.",
   "pairInstructions": "TV’de gösterilen 4 haneli kodu girin.",
-  "pairLocked": "Çok fazla deneme yapıldı. Bir dakika sonra yeniden deneyin.",
+  "pairLocked": "Çok fazla deneme yapıldı. Daha sonra yeniden deneyin veya TV’deki QR kodunu tarayın.",
   "pairTitle": "TV’ye bağlan",
   "password": "Parola",
   "pause": "Duraklat",

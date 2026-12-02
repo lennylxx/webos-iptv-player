@@ -23,7 +23,7 @@ on newer TVs and supplies focused fallbacks for Node 0.12.
 ```
 
 - **Luna bus** — in-process IPC between the app and the service.
-- **HTTP** — `0.0.0.0:<ephemeral>` for phones, `127.0.0.1:<same>` for the app's reconcile fetches.
+- **HTTP** — `0.0.0.0:<port>` for phones, `127.0.0.1:<same>` for the app's reconcile fetches. The port is the first free one of 16888, 13579, and 19999, else an ephemeral one (see [Setup authorization](#setup-authorization)).
 - **Loopback proxy** — a separate `127.0.0.1:<ephemeral>` server for
   Local proxy header playback; see [Loopback proxy](#loopback-proxy).
 
@@ -55,15 +55,16 @@ HTTP (called by phones, and by the app for reconcile):
 | `/` | GET | Public phone page (Remote, Search, and Setup tabs); asks for the TV pairing code. |
 | `/?token=…` | GET | QR entry that opens the same page already authorized. |
 | `/pair` | POST | Rate-limited exchange of the four-digit code for the setup token. |
+| `/pair/reset` | POST | Loopback-only: replace the setup token and pairing code, so every phone pairs again. |
 | `/setup-state` | PUT | Loopback-only sanitized source state, including enabled flags, published by the TV. |
 | `/setup-state?token=…` | GET | Sanitized source, online-subtitle, and AI state for the phone page's Setup tab. |
 | `/setup-actions?token=…` | POST | Validate and queue a source, online-subtitle, or AI change. |
 | `/setup-actions` | GET | Loopback-only list consumed by the TV app. |
 | `/setup-actions/:id` | DELETE | Loopback-only acknowledgement from the TV app. |
 | `/setup-actions/:id?token=…` | GET | Phone-facing application status. |
-| `/uploads` | GET | List all stored uploads with serve-back URLs. |
+| `/uploads[?token=…]` | GET | List all stored uploads with serve-back URLs; loopback callers need no token. |
 | `/uploads?name=foo.m3u&token=…` | POST | Save a playlist; fires `serviceEvents`. |
-| `/uploads/:id[.m3u]` | GET | Serve a stored playlist. |
+| `/uploads/:id[.m3u][?token=…]` | GET | Serve a stored playlist; loopback callers need no token. |
 | `/uploads/:id?token=…` | DELETE | Remove an upload; loopback callers do not need the token. |
 | `/companion/command?token=…` | POST | A phone remote command; held until the TV app replies (see [Phone remote](#phone-remote)). |
 | `/companion/state?token=…[&since=N]` | GET | The TV's remote state; with `since`, held until it changes. |
@@ -372,7 +373,7 @@ turns a phone into a remote for the TV.
 
 - **Remote**, **Search**, and **Setup**.
 - The page opens on the tab used last (a cookie), and on Setup the first
-  time, since the TV's QR code sits in its setup settings.
+  time.
 - A sideways swipe moves to the next or previous tab, except when it
   starts:
   - within 24px of the screen's side, where Safari's back and forward
@@ -500,8 +501,10 @@ phone ◀──────── reply ──────────── ser
 - When the app returns from the background, the service binds its previous
   port again with the same setup token, so an open phone page reconnects
   by itself and says hello again.
-- A new service process starts with a new token, and the phone must scan
-  the TV's QR code again.
+- A new service process keeps the saved setup token and binds the port it
+  had when that is free, so a bookmarked page opens paired.
+- The player menu's **Phone Remote** row shows the same QR code, address,
+  and pairing code as Settings; it closes a minute after the last key.
 
 ## Event-driven updates
 
@@ -547,21 +550,59 @@ bundled-service initialization consumes the queue after reconnecting.
 
 ## Setup authorization
 
-Each service process generates a random 12-character token and pairing
-code, kept across stop and start. `/info` is available
+The setup token is 128 random bits, saved as `.setup-token` in the data
+directory, so it survives service restarts. The four-digit pairing code is
+new for each service process, since a fixed one could be guessed across
+many lockouts. `/info` is available
 only over loopback, so only the TV app can obtain the tokenized setup URL for
 the QR code. It also returns a random four-digit code for computers that open
 the short root URL manually. The public page exchanges that code for the full
-token; five failures from one client lock pairing for one minute.
+token. Each attempt counts before its code is read, so guesses sent together
+all count: five from one client lock it out for one minute, and the 21st
+from any clients closes `/pair` for a minute that doubles each time, up to
+an hour (`event=pairing.locked`); Reset pairing reopens it. A right code
+does not count, ten quiet minutes clear the count, a lock-free hour brings
+the cooldown back to a minute, a client quiet for a minute starts over, and
+a clock set back never lengthens a lock. The code itself stays
+what the TV shows, and the QR code never needs it. `/pair` refuses a
+request whose `Origin` is another site, and only loopback answers carry
+`Access-Control-Allow-Origin: *` (the app's own reads), so no other page a
+phone or computer on the LAN opens can read the phone routes. Every request
+must name the TV by its address, `localhost`, a single-label name, or a
+local suffix (`.local`, `.lan`, `.home`, `.home.arpa`, `.internal`,
+`.localdomain`), so a
+public domain re-pointed at the TV (DNS rebinding) is refused. A page in the
+TV's own browser could read the loopback routes, but the server listens only
+while the app is in the foreground, when no such page runs.
+
+The phone page keeps the token in `localStorage` and drops it from the
+address bar, so a bookmark or a screenshot of the page never carries it. A
+`403` for the token in use switches to another saved one (a newer tab's, or
+the one saved before an old QR link) and otherwise asks for the pairing code;
+a `403` for a token the page has already replaced just resends or polls again.
 
 The token is required to submit source changes, query their status, upload M3U
-files, read the sanitized setup state, or remotely delete uploads. Publishing
+files, read the sanitized setup state, or remotely read or delete uploads,
+since a playlist can carry account credentials. Publishing
 state and reading or acknowledging queued actions is loopback-only, which
 prevents another LAN client from injecting state or reading Xtream
 credentials. Upload identifiers are validated before file access so requests
-cannot escape the upload directory. A new service process creates a new
-token, pairing code, and URL, invalidating the old values; the process exits
-once it idles after the app leaves the foreground.
+cannot escape the upload directory. **Reset pairing** in Settings asks
+first, then calls `/pair/reset`, which replaces the token and pairing code, invalidates
+every paired phone, and answers its held requests with `403`. When the new
+token cannot be saved it removes the old one, so the next run starts with a
+new token; if that fails too it answers `500` and the TV says the service is
+unavailable. The process exits once it idles after the app leaves
+the foreground.
+
+The phone page binds the port it had last (saved as `.lan-port` in the data
+directory, so it survives service restarts) first, then
+the first free port of 16888, 13579, and 19999, so its address stays put;
+a phone keeps its token per origin, port included, so a new port means
+pairing again; all sit below Linux's ephemeral range (32768 and
+up), so the TV's own outgoing connections never hold them. When all are
+refused, for any reason, it falls back to an ephemeral port
+(`event=lan.port_taken` names each refused port and its error code).
 
 ## Foreground / background lifecycle
 
@@ -571,8 +612,8 @@ HTTP listener and releases the `keepAlive` activity — neither the LAN
 port nor the service process lingers while other webOS apps are in use.
 
 When the app is foregrounded (`visibilitychange → visible`) it calls
-Luna `start` again, which re-binds the HTTP server, on its previous port
-when that is free and else on a new ephemeral one, and resubscribes to
+Luna `start` again, which re-binds the HTTP server on its previous port,
+then the first free preferred port, then a new ephemeral one, and resubscribes to
 `serviceEvents`. `Settings.refreshSetupInfo()` and
 `Settings.refreshUploads()` run so the QR code and upload list reflect the
 new port and current state.

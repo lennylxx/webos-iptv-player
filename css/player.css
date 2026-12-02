@@ -1191,6 +1191,7 @@
 .menu-icon.speed { color: #f5b041; }
 .menu-icon.aspect { color: #f06292; }
 .menu-icon.quality { color: #5dade2; }
+.menu-icon.phone { color: #58d68d; }
 .menu-icon svg { display: block; width: 22px; height: 22px; }
 /* Deeper shades for the light Frosted panel; the row label carries the meaning. */
 [data-overlay="frosted"] .menu-icon.audio { color: #8e44ad; }
@@ -1198,6 +1199,50 @@
 [data-overlay="frosted"] .menu-icon.speed { color: #d35400; }
 [data-overlay="frosted"] .menu-icon.aspect { color: #c2185b; }
 [data-overlay="frosted"] .menu-icon.quality { color: #1f6fa8; }
+[data-overlay="frosted"] .menu-icon.phone { color: #1e8449; }
+
+/* Phone Remote: the setup QR code and how to connect, under the Back row.
+   The QR code and address set the panel's width; the instructions wrap. */
+.player-menu .menu-phone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 16px;
+  text-align: center;
+}
+
+/* Shrinks as the text grows, so the pairing code stays on screen at 150%. */
+.player-menu .menu-phone-qr {
+  width: calc(280px / var(--font-scale));
+  height: calc(280px / var(--font-scale));
+  margin-bottom: 16px;
+}
+
+/* Zero intrinsic width: the text fills the width the QR code and address set. */
+.player-menu .menu-phone-text,
+.player-menu .menu-phone-status {
+  align-self: stretch;
+  width: 0;
+  min-width: 100%;
+  font-size: 20px;
+  color: var(--text-secondary);
+}
+
+.player-menu .menu-phone-text + .menu-phone-text {
+  margin-top: 12px;
+}
+
+.player-menu .menu-phone-value {
+  margin-bottom: 12px;
+  font-size: 28px;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.player-menu .menu-phone-code {
+  font-size: 32px;
+}
 
 /* Current audio track shown on the "Audio Track" row */
 .player-menu .menu-item-value {

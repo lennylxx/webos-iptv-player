@@ -2076,7 +2076,7 @@ test.describe('Settings phone setup card', () => {
         call(uri: string): void {
           const method = uri.slice(uri.lastIndexOf('/') + 1);
           const response = method === 'start'
-            ? { returnValue: true, port: 8890 }
+            ? { returnValue: true, running: true, port: 8890 }
             : { returnValue: true };
           this.onservicecallback?.(JSON.stringify(response));
         }

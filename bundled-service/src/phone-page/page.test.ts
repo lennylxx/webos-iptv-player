@@ -55,7 +55,7 @@ describe('phone page setup', () => {
   it('relabels the sources list at once when the language changes', async () => {
     let stateReads = 0;
     const fetchMock = vi.fn((url: string) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url.indexOf('/setup-state?token=abc123') === 0) {
         stateReads += 1;
         // The TV is busy after the first read; the page relabels without it.
@@ -88,7 +88,7 @@ describe('phone page setup', () => {
   it('keeps what was just saved when the language changes before the TV answers again', async () => {
     let stateReads = 0;
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([{ id: 'u1', name: 'One', count: 2, createdAt: 1, url: 'http://host/uploads/u1.m3u' }]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([{ id: 'u1', name: 'One', count: 2, createdAt: 1, url: 'http://host/uploads/u1.m3u' }]));
       if (url.indexOf('/setup-state?token=abc123') === 0) {
         stateReads += 1;
         // After the save the TV is busy and doesn't answer.
@@ -132,7 +132,7 @@ describe('phone page setup', () => {
 
   it('relabels uploads on a language change before the TV has sent its setup', async () => {
     const fetchMock = vi.fn((url: string) => {
-      if (url === '/uploads') return Promise.resolve(response([{ id: 'u1', name: 'One', count: 2, createdAt: 1, url: 'http://host/uploads/u1.m3u' }]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([{ id: 'u1', name: 'One', count: 2, createdAt: 1, url: 'http://host/uploads/u1.m3u' }]));
       // The TV app isn't answering.
       if (url.indexOf('/setup-state') === 0) return Promise.resolve(response({ error: 'busy' }, 503));
       return Promise.resolve(response({ error: 'unexpected request' }, 500));
@@ -159,7 +159,7 @@ describe('phone page setup', () => {
 
   it('relabels save and upload results when the language changes', async () => {
     const fetchMock = vi.fn((url: string, options?: { method?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url.indexOf('/setup-state?token=abc123') === 0) {
         return Promise.resolve(response({ playlists: [], xtreamAccounts: [], uploadedPlaylists: [], manualEpgSources: [], onlineSubtitles: {} }));
       }
@@ -259,7 +259,7 @@ describe('phone page setup', () => {
           manualEpgSources: [],
         }));
       }
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       return Promise.resolve(response({ error: 'unexpected request' }, 500));
     });
     const dom = new JSDOM(PAGE_HTML, {
@@ -292,7 +292,7 @@ describe('phone page setup', () => {
 
   it('submits a playlist with the QR token and waits for TV acknowledgement', async () => {
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url === '/setup-state?token=abc123') {
         return Promise.resolve(response({
           playlists: [],
@@ -346,7 +346,7 @@ describe('phone page setup', () => {
   it('renders synchronized sources and removes an Xtream account by id', async () => {
     let removed = false;
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url === '/setup-state?token=abc123') {
         return Promise.resolve(response({
           playlists: [{ id: 'p1', name: 'Alpha', url: 'http://host/a.m3u' }],
@@ -403,7 +403,7 @@ describe('phone page setup', () => {
   it('submits ordered EPG sources with playlist scopes', async () => {
     const posts: unknown[] = [];
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url === '/setup-state?token=abc123') {
         return Promise.resolve(response({
           playlists: [
@@ -464,7 +464,7 @@ describe('phone page setup', () => {
   it('rejects duplicate EPG URLs before submitting', async () => {
     const posts: unknown[] = [];
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url === '/setup-state?token=abc123') {
         return Promise.resolve(response({
           playlists: [{ id: 'p1', name: 'Alpha', url: 'http://host/a.m3u' }],
@@ -508,7 +508,7 @@ describe('phone page setup', () => {
   it('does not overwrite unsaved EPG scope changes during state refresh', async () => {
     let stateRequests = 0;
     const fetchMock = vi.fn((url: string) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url === '/setup-state?token=abc123') {
         stateRequests += 1;
         return Promise.resolve(response({
@@ -554,7 +554,7 @@ describe('phone page setup', () => {
   it('reconciles dirty EPG scopes when playlists change', async () => {
     let stateRequests = 0;
     const fetchMock = vi.fn((url: string) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url === '/setup-state?token=abc123') {
         stateRequests += 1;
         return Promise.resolve(response({
@@ -611,7 +611,7 @@ describe('phone page setup', () => {
     let nextId = 20;
     const posts: unknown[] = [];
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') {
+      if (url.indexOf('/uploads?token=') === 0) {
         return Promise.resolve(response([
           { id: 'upload-1', name: 'Uploaded', count: 2, createdAt: 1 },
         ]));
@@ -674,7 +674,7 @@ describe('phone page setup', () => {
 
   it('masks saved subtitle credentials and clears one on a single delete', async () => {
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url === '/setup-state?token=abc123') {
         return Promise.resolve(response({
           playlists: [],
@@ -747,7 +747,7 @@ describe('phone page setup', () => {
 
   it('shows the TV\'s AI endpoint with masked secrets and sends only what changed', async () => {
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url === '/setup-state?token=abc123') {
         return Promise.resolve(response({
           playlists: [],
@@ -826,7 +826,7 @@ describe('phone page setup', () => {
       extraHeadersConfigured: false,
     };
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url === '/setup-state?token=abc123') {
         return Promise.resolve(response({
           playlists: [], xtreamAccounts: [], manualEpgSources: [], onlineSubtitles: {}, ai: state,
@@ -876,7 +876,7 @@ describe('phone page setup', () => {
     let state = { baseUrl: 'http://host:8080/v1', model: 'm1', apiKeyConfigured: true, extraHeadersConfigured: false };
     const posts: unknown[] = [];
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url === '/setup-state?token=abc123') {
         return Promise.resolve(response({ playlists: [], xtreamAccounts: [], manualEpgSources: [], onlineSubtitles: {}, ai: state }));
       }
@@ -945,7 +945,7 @@ describe('phone remote tabs', () => {
       if (answer) answer(response({ version: ++version, state: next }));
     };
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
-      if (url === '/uploads') return Promise.resolve(response([]));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
       if (url.indexOf('/setup-state?token=abc123') === 0) {
         return Promise.resolve(response({ playlists: [], xtreamAccounts: [], manualEpgSources: [], ...setup }));
       }
@@ -2516,6 +2516,184 @@ describe('phone remote tabs', () => {
     expect(results.textContent).toContain('Delta');
     expect(doc.querySelectorAll('#ai-thread .ai-turn')).toHaveLength(2);
     expect(start.textContent).toContain('Charlie');
+    dom.window.close();
+  });
+});
+
+describe('phone page pairing memory', () => {
+  const emptyState = { playlists: [], xtreamAccounts: [], manualEpgSources: [] };
+
+  function open(url: string, fetchMock: (url: string) => Promise<unknown>, storedToken = ''): JSDOM {
+    return new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url,
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        if (storedToken) window.localStorage.setItem('iptv_setup_token', storedToken);
+        window.fetch = vi.fn(fetchMock) as unknown as typeof window.fetch;
+      },
+    });
+  }
+
+  it('keeps the QR token out of the address bar and remembers it', async () => {
+    const dom = open('http://host/?token=abc123', (url) => {
+      if (url === '/setup-state?token=abc123') return Promise.resolve(response(emptyState));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
+      return new Promise(() => {});
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(dom.window.location.href).toBe('http://host/');
+    expect(dom.window.localStorage.getItem('iptv_setup_token')).toBe('abc123');
+    expect(dom.window.document.querySelector<HTMLElement>('#pair-card')!.hidden).toBe(true);
+    dom.window.close();
+  });
+
+  it('opens paired from an earlier visit without a token in the address', async () => {
+    const dom = open('http://host/', (url) => {
+      if (url === '/setup-state?token=kept') return Promise.resolve(response(emptyState));
+      if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
+      return new Promise(() => {});
+    }, 'kept');
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(dom.window.document.querySelector<HTMLElement>('#pair-card')!.hidden).toBe(true);
+    expect(dom.window.document.querySelector<HTMLElement>('#app-tabs')!.hidden).toBe(false);
+    dom.window.close();
+  });
+
+  it('asks for the pairing code again once the TV rejects a remembered token', async () => {
+    const dom = open('http://host/', (url) => {
+      if (url.indexOf('token=stale') >= 0) return Promise.resolve(response({ error: 'Invalid setup token' }, 403));
+      return new Promise(() => {});
+    }, 'stale');
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const doc = dom.window.document;
+    expect(doc.querySelector<HTMLElement>('#pair-card')!.hidden).toBe(false);
+    expect(doc.querySelector<HTMLElement>('#app-tabs')!.hidden).toBe(true);
+    expect(doc.querySelector<HTMLElement>('#setup-card')!.hidden).toBe(true);
+    expect(dom.window.localStorage.getItem('iptv_setup_token')).toBeNull();
+    dom.window.close();
+  });
+});
+
+describe('phone page pairing across tabs', () => {
+  const emptyState = { playlists: [], xtreamAccounts: [], manualEpgSources: [] };
+
+  function open(url: string, fetchMock: (url: string) => Promise<unknown>, storedToken: string): JSDOM {
+    return new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url,
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.localStorage.setItem('iptv_setup_token', storedToken);
+        window.fetch = vi.fn(fetchMock) as unknown as typeof window.fetch;
+      },
+    });
+  }
+
+  const answer = (good: string) => (url: string): Promise<unknown> => {
+    if (url.indexOf(`token=${good}`) < 0) return Promise.resolve(response({ error: 'Invalid setup token' }, 403));
+    if (url.indexOf('/setup-state?') === 0) return Promise.resolve(response(emptyState));
+    if (url.indexOf('/uploads?') === 0) return Promise.resolve(response([]));
+    return new Promise(() => {});
+  };
+
+  it('keeps a token another tab saved when its own old one is refused', async () => {
+    const dom = open('http://host/', answer('fresh'), 'stale');
+    dom.window.localStorage.setItem('iptv_setup_token', 'fresh');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(dom.window.localStorage.getItem('iptv_setup_token')).toBe('fresh');
+    expect(dom.window.document.querySelector<HTMLElement>('#pair-card')!.hidden).toBe(true);
+    dom.window.close();
+  });
+
+  it('falls back to the saved token when an old QR link is refused', async () => {
+    const dom = open('http://host/?token=old', answer('kept'), 'kept');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(dom.window.localStorage.getItem('iptv_setup_token')).toBe('kept');
+    expect(dom.window.document.querySelector<HTMLElement>('#pair-card')!.hidden).toBe(true);
+    dom.window.close();
+  });
+});
+
+describe('phone page refused for an older token', () => {
+  it('resends a command refused for the token the page has since replaced, staying connected', async () => {
+    let refuseHello: () => void = () => {};
+    let polls = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (url.indexOf('token=stale') >= 0) {
+        if (url.indexOf('/companion/command') === 0) {
+          return new Promise((resolve) => { refuseHello = () => resolve(response({ error: 'Invalid setup token' }, 403)); });
+        }
+        return Promise.resolve(response({ error: 'Invalid setup token' }, 403));
+      }
+      if (url.indexOf('/companion/state') === 0) {
+        if (polls++ > 0) return new Promise(() => {});
+        return Promise.resolve(response({ version: 1, state: { section: 'live', playing: null } }));
+      }
+      if (url.indexOf('/companion/command') === 0) return Promise.resolve(response({ ok: true }));
+      if (url.indexOf('/setup-state?') === 0) return Promise.resolve(response({ playlists: [], xtreamAccounts: [], manualEpgSources: [] }));
+      if (url.indexOf('/uploads?') === 0) return Promise.resolve(response([]));
+      return new Promise(() => {});
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.document.cookie = 'iptv_setup_tab=remote; Path=/';
+        window.localStorage.setItem('iptv_setup_token', 'stale');
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+      },
+    });
+    // Another tab paired again.
+    dom.window.localStorage.setItem('iptv_setup_token', 'fresh');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    refuseHello();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const hellos = fetchMock.mock.calls.filter(call => call[0] === '/companion/command?token=fresh');
+    expect(hellos.length).toBeGreaterThanOrEqual(2);
+    expect(dom.window.document.querySelector<HTMLElement>('#remote-notice')!.hidden).toBe(true);
+    dom.window.close();
+  });
+
+  it('polls again at once when a poll is refused for the token the page has since replaced', async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url.indexOf('/companion/command') === 0) return new Promise(() => {});
+      if (url.indexOf('/companion/state?token=stale') === 0) return Promise.resolve(response({ error: 'Invalid setup token' }, 403));
+      if (url.indexOf('/companion/state?token=fresh') === 0) {
+        return Promise.resolve(response({ version: 1, state: { section: 'live', playing: null } }));
+      }
+      if (url.indexOf('/setup-state?') === 0) return Promise.resolve(response({ playlists: [], xtreamAccounts: [], manualEpgSources: [] }));
+      if (url.indexOf('/uploads?') === 0) return Promise.resolve(response([]));
+      return new Promise(() => {});
+    });
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['en'] });
+        window.document.cookie = 'iptv_setup_tab=remote; Path=/';
+        window.localStorage.setItem('iptv_setup_token', 'stale');
+        window.fetch = fetchMock as unknown as typeof window.fetch;
+      },
+    });
+    dom.window.localStorage.setItem('iptv_setup_token', 'fresh');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(fetchMock.mock.calls.some(call => String(call[0]).indexOf('/companion/state?token=fresh') === 0)).toBe(true);
+    expect(dom.window.document.querySelector<HTMLElement>('#remote-notice')!.hidden).toBe(true);
     dom.window.close();
   });
 });

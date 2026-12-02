@@ -23,7 +23,7 @@ export const SCOPES = {
   'search.history': [],
   'parental.account_menu': [],
   'player.menu': [
-    'main', 'audio', 'subtitles', 'translate', 'speed', 'aspect', 'quality',
+    'main', 'audio', 'subtitles', 'translate', 'speed', 'aspect', 'quality', 'phone',
   ],
   'player.sidebar': [],
   'player.subtitle_offset': [],

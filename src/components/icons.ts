@@ -73,6 +73,9 @@ export const QUALITY_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fil
 
 export const ASPECT_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M4 4.5h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2zM4 6.5v11h16v-11zM6 8.5h5v2H8v3H6zM18 15.5h-5v-2h3v-3h2z"/></svg>';
 
+// Smartphone (player menu phone remote row).
+export const PHONE_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 1.5h8a2.5 2.5 0 0 1 2.5 2.5v16a2.5 2.5 0 0 1-2.5 2.5H8A2.5 2.5 0 0 1 5.5 20V4A2.5 2.5 0 0 1 8 1.5zM7.5 4v16a.5.5 0 0 0 .5.5h8a.5.5 0 0 0 .5-.5V4a.5.5 0 0 0-.5-.5H8a.5.5 0 0 0-.5.5zM10 17.5h4v1.5h-4z"/></svg>';
+
 // Replay arrow marking an aired (catch-up) programme in the EPG.
 export const REPLAY_PATH = 'M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z';
 export const REPLAY_ICON = `<svg class="epg-replay-glyph" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="${REPLAY_PATH}"/></svg>`;

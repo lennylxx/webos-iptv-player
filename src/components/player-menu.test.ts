@@ -1004,4 +1004,135 @@ describe('PlayerMenu', () => {
       expect(onAction).toHaveBeenCalledWith('blue');
     });
   });
+  describe('phone remote', () => {
+    const INFO = {
+      ip: '192.0.2.10', port: 16888, pairingCode: '1234',
+      setupUrl: 'http://192.0.2.10:16888/?token=t1', manualUrl: 'http://192.0.2.10:16888',
+    };
+
+    function withPhone(available: boolean, info: typeof INFO | null = INFO): void {
+      const fresh = el.cloneNode(false) as HTMLElement;
+      el.replaceWith(fresh);
+      el = fresh;
+      menu = new PlayerMenu(
+        container, getCurrentChannel, onAction,
+        getAudioTracks, selectAudioTrack,
+        getSubtitleTracks, selectSubtitleTrack,
+        getSubtitleOffsetState, openSubtitleOffset,
+        getPlaybackRateState, selectPlaybackRate,
+        subtitleSearchAvailable, openSubtitleSearch,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        () => available, () => Promise.resolve(info),
+      );
+    }
+
+    const row = (): HTMLElement | null => el.querySelector('[data-menu-action="__phone_open__"]');
+
+    it('hides the Phone Remote row while the setup service is away', () => {
+      withPhone(false);
+      menu.show();
+      expect(row()).toBeNull();
+    });
+
+    it('shows the QR code, address, and pairing code, and stays up while a phone scans it', async () => {
+      withPhone(true);
+      menu.show();
+      expect(row()!.textContent).toContain('Phone Remote');
+      row()!.click();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(el.querySelector<HTMLImageElement>('.menu-phone-qr')!.src).toMatch(/^data:image\//);
+      expect(Array.from(el.querySelectorAll('.menu-phone-value')).map(node => node.textContent))
+        .toEqual(['http://192.0.2.10:16888', '1234']);
+      vi.advanceTimersByTime(59000);
+      expect(menu.visible).toBe(true);
+      menu.handleAction('down');
+      vi.advanceTimersByTime(59000);
+      expect(menu.visible).toBe(true);
+
+      menu.handleBack();
+      expect(row()).not.toBeNull();
+      vi.advanceTimersByTime(5000);
+      expect(menu.visible).toBe(false);
+    });
+
+    it('shows the last QR code at once when reopened, then updates a changed code', async () => {
+      const fresh = el.cloneNode(false) as HTMLElement;
+      el.replaceWith(fresh);
+      el = fresh;
+      let answer: (info: typeof INFO) => void = () => {};
+      const getInfo = vi.fn<() => Promise<typeof INFO | null>>()
+        .mockResolvedValueOnce(INFO)
+        .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      menu = new PlayerMenu(
+        container, getCurrentChannel, onAction,
+        getAudioTracks, selectAudioTrack,
+        getSubtitleTracks, selectSubtitleTrack,
+        getSubtitleOffsetState, openSubtitleOffset,
+        getPlaybackRateState, selectPlaybackRate,
+        subtitleSearchAvailable, openSubtitleSearch,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        () => true, getInfo,
+      );
+      menu.show();
+      row()!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      const qr = el.querySelector<HTMLImageElement>('.menu-phone-qr')!.src;
+      menu.handleBack();
+      row()!.click();
+
+      expect(el.querySelector<HTMLImageElement>('.menu-phone-qr')!.src).toBe(qr);
+      answer({ ...INFO, pairingCode: '5678' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(el.querySelector('.menu-phone-code')!.textContent).toBe('5678');
+    });
+
+    it('keeps the newest code when an earlier answer arrives last', async () => {
+      const fresh = el.cloneNode(false) as HTMLElement;
+      el.replaceWith(fresh);
+      el = fresh;
+      let answerOld: (info: typeof INFO) => void = () => {};
+      const getInfo = vi.fn<() => Promise<typeof INFO | null>>()
+        .mockImplementationOnce(() => new Promise((resolve) => { answerOld = resolve; }))
+        .mockResolvedValueOnce({ ...INFO, pairingCode: '5678' });
+      menu = new PlayerMenu(
+        container, getCurrentChannel, onAction,
+        getAudioTracks, selectAudioTrack,
+        getSubtitleTracks, selectSubtitleTrack,
+        getSubtitleOffsetState, openSubtitleOffset,
+        getPlaybackRateState, selectPlaybackRate,
+        subtitleSearchAvailable, openSubtitleSearch,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        () => true, getInfo,
+      );
+      menu.show();
+      row()!.click();
+      menu.handleBack();
+      row()!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      answerOld(INFO);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(el.querySelector('.menu-phone-code')!.textContent).toBe('5678');
+    });
+
+    it('closes the QR code a minute after the last key', async () => {
+      withPhone(true);
+      menu.show();
+      row()!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.advanceTimersByTime(60000);
+      expect(menu.visible).toBe(false);
+    });
+
+    it('says so when the setup service does not answer', async () => {
+      withPhone(true, null);
+      menu.show();
+      row()!.click();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(el.querySelector('.menu-phone-qr')).toBeNull();
+      expect(el.querySelector('.menu-phone-status')!.textContent).toBe('The setup service is currently unavailable.');
+    });
+  });
 });

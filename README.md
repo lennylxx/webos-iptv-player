@@ -277,7 +277,7 @@ Opens at http://localhost:3000. Video playback uses HLS.js, mpegts.js, and Shaka
 Open with the **Blue** key or the **Settings** tab in the top bar. Sections:
 
 - **Language** — follow the TV's system language when supported, or choose a language explicitly.
-- **Remote and setup from your phone or computer** — scan the QR code to use a phone as a remote or set up sources, or open the shown URL on a computer and enter the pairing code.
+- **Remote and setup from your phone or computer** — scan the QR code to use a phone as a remote or set up sources, or open the shown URL on a computer and enter the pairing code. A phone stays paired, so a bookmark of the page keeps working; **Reset pairing** makes every phone and computer pair again. The player menu's **Phone Remote** row shows the same QR code during playback.
 - **Parental controls** — set a PIN; lock Live TV groups, movie and series categories, or individual titles; show locked content with a lock or hide it; and choose when the PIN is asked again.
 - **Xtream Accounts** — add, edit, remove, or temporarily disable accounts; check credentials, connection usage, and expiry; choose TS, HLS, or Auto for live streams; and pick the **Live categories** to load, optionally showing new ones automatically. The playlist and EPG are derived from the account credentials on Save.
 - **Playlists** — add, edit, remove, or temporarily disable M3U URLs. Re-applied on Save.

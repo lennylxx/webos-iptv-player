@@ -67,7 +67,7 @@ import {
   dropdown,
   toggleDropdown,
 } from './dropdown';
-import qrcode from 'qrcode-generator';
+import { qrDataUrl } from '../utils/qr';
 import { createLogger } from '../utils/logger';
 import { SUBTITLE_LANGUAGES } from '../utils/subtitle-tracks';
 import { ParentalControlService, isResumeConcealed, isWatchlistConcealed } from '../services/parental-control';
@@ -113,14 +113,6 @@ const CATEGORY_SCROLL_MAX_FRAMES = 120;
 const SETTINGS_RING_MARGIN = 24;
 
 type EpgScopePlaylist = Pick<PlaylistEntry, 'id' | 'name' | 'url'>;
-
-/** Generate a PNG data URL containing a QR code for the given text. */
-function qrDataUrl(text: string): string {
-  const qr = qrcode(0, 'M');
-  qr.addData(text);
-  qr.make();
-  return qr.createDataURL(6, 4);
-}
 
 /** "UTC+08:00" / "UTC-05:00" / "UTC" for a feed offset in minutes. */
 function formatOffset(min: number): string {
@@ -963,6 +955,10 @@ export class Settings {
                   <h3 class="settings-section-title">${t('settings.deviceSetup')}</h3>
                   <div class="source-box setup-box-info device-setup-card"
                        id="setup-info" data-morph-preserve>${t('settings.checkingSetup')}</div>
+                  <div class="settings-item settings-item--action device-setup-actions">
+                    <button class="btn btn-secondary" data-focusable
+                      data-key="reset-pairing" id="reset-pairing">${t('settings.resetPairing')}</button>
+                  </div>
                 </div>
               </div>
               <div class="settings-section">
@@ -1829,6 +1825,15 @@ export class Settings {
       this.onManageReminders();
     } else if (el.id === 'manage-parental-controls') {
       this.onManageParentalControls();
+    } else if (el.id === 'reset-pairing') {
+      this.confirmationPrompt.show({
+        title: t('settings.resetPairingTitle'),
+        message: t('settings.pairingReset'),
+        confirmLabel: t('common.reset'),
+        cancelLabel: t('common.cancel'),
+        onConfirm: () => { void this.resetPairing(); },
+        onCancel: () => {},
+      });
     } else if (el.id === 'reset-customization') {
       this.authorizeLiveEditing(t('settings.resetCustomization'), () => this.confirmResetCustomization());
     } else if (el.id === 'clear-recently-watched') {
@@ -3643,6 +3648,8 @@ export class Settings {
     this.onSave(dataChanged ? 'reload' : 'apply');
   }
 
+  private setupInfoRequest = 0;
+
   /**
    * Replace the placeholder text in #setup-info with QR + instructions (or
    * an error when the service is unreachable). Built through `html` so the
@@ -3654,7 +3661,10 @@ export class Settings {
   async refreshSetupInfo(): Promise<void> {
     const el = $('#setup-info', this.container);
     if (!el) return;
+    // A slower earlier answer would show the token a pairing reset replaced.
+    const request = ++this.setupInfoRequest;
     const info = await SetupClient.getInfo();
+    if (request !== this.setupInfoRequest) return;
     // Re-resolve in case the user navigated away or settings re-rendered.
     const target = $('#setup-info', this.container);
     if (!target) return;
@@ -3673,6 +3683,13 @@ export class Settings {
     } else {
       morph(target, html`<span>${t('settings.setupUnavailable')}</span>`);
     }
+  }
+
+  private async resetPairing(): Promise<void> {
+    const reset = await SetupClient.resetPairing();
+    showToast(t(reset ? 'settings.pairingReset' : 'settings.setupUnavailable'));
+    // Even a failed reset may have replaced the code the card shows.
+    await this.refreshSetupInfo();
   }
 
   private async removeUpload(url: string): Promise<void> {

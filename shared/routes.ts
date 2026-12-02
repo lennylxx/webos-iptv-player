@@ -3,6 +3,7 @@
 export const ROUTES = {
   info: '/info',
   pair: '/pair',
+  pairReset: '/pair/reset',
   setupState: '/setup-state',
   setupActions: '/setup-actions',
   uploads: '/uploads',

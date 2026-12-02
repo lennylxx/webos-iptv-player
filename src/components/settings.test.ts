@@ -200,6 +200,7 @@ const {
       // Default to "service unreachable" so render's async refreshSetupInfo is a
       // no-op for existing tests. Tests can override via mockResolvedValueOnce.
       getInfo: vi.fn(async (): Promise<ServiceInfo | null> => null),
+      resetPairing: vi.fn(async (): Promise<boolean> => true),
     },
     uploadMock: {
       remove: vi.fn(async () => true),
@@ -3262,6 +3263,45 @@ describe('Settings uploads section', () => {
     expect(container.querySelector('#setup-info .setup-url')?.textContent)
       .toBe('http://192.168.1.2:8890');
     expect(container.querySelector('#setup-info .setup-qr')).not.toBeNull();
+  });
+
+  it('shows the current code after a reset the service could not save', async () => {
+    settings.render();
+    await new Promise((r) => setTimeout(r, 0));
+    setupMock.resetPairing.mockResolvedValueOnce(false);
+    setupMock.getInfo.mockResolvedValueOnce({
+      ip: '192.0.2.10', port: 16888, pairingCode: '5678',
+      setupUrl: 'http://192.0.2.10:16888/?token=t2', manualUrl: 'http://192.0.2.10:16888',
+    });
+
+    click('#reset-pairing');
+    document.querySelector<HTMLElement>('.confirmation-btn[data-confirm-action="confirm"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(toastMock.showToast).toHaveBeenCalledWith('The setup service is currently unavailable.');
+    expect(container.querySelector('#setup-info .setup-pairing-code')?.textContent).toBe('5678');
+  });
+
+  it('keeps the newest pairing code when an earlier answer arrives last', async () => {
+    settings.render();
+    await new Promise((r) => setTimeout(r, 0));
+    const info = (pairingCode: string): ServiceInfo => ({
+      ip: '192.0.2.10', port: 16888, pairingCode,
+      setupUrl: `http://192.0.2.10:16888/?token=t${pairingCode}`, manualUrl: 'http://192.0.2.10:16888',
+    });
+    let answerOld: (value: ServiceInfo) => void = () => {};
+    setupMock.getInfo
+      .mockImplementationOnce(() => new Promise((resolve) => { answerOld = resolve; }))
+      .mockResolvedValueOnce(info('5678'));
+
+    const older = settings.refreshSetupInfo();
+    await settings.refreshSetupInfo();
+    answerOld(info('1234'));
+    await older;
+
+    expect(container.querySelector('#setup-info .setup-pairing-code')?.textContent).toBe('5678');
   });
 });
 

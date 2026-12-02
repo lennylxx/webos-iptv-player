@@ -7,8 +7,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as net from 'net';
-import type * as http from 'http';
-import { startServer } from './server';
+import * as http from 'http';
+import { isLocalHostName, startServer } from './server';
 import { CompanionBridge } from '../companion/bridge';
 import { uploadPath } from '../shared/upload';
 
@@ -78,7 +78,7 @@ describe('GET /info', () => {
     };
     expect(info.ip).toBeTruthy();
     expect(info.port).toBeGreaterThan(0);
-    expect(info.setupUrl).toMatch(/^http:\/\/.+:\d+\/\?token=[a-f0-9]{12}$/);
+    expect(info.setupUrl).toMatch(/^http:\/\/.+:\d+\/\?token=[a-f0-9]{32}$/);
     expect(info.manualUrl).toMatch(/^http:\/\/.+:\d+$/);
     expect(info.pairingCode).toMatch(/^\d{4}$/);
   });
@@ -121,6 +121,70 @@ describe('POST /pair', () => {
     const res = await pair(pairingCode);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ token: setupToken });
+  });
+
+  it('answers only the setup page, so no other site on the LAN can guess the code', async () => {
+    const from = (origin: string) => fetch(`${baseUrl}/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain', Origin: origin },
+      body: JSON.stringify({ code: pairingCode }),
+    });
+    expect((await from('http://host')).status).toBe(403);
+    const res = await from(baseUrl);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('access-control-allow-origin')).toBe('*');
+    const lan = lanAddress();
+    if (lan) {
+      const lanBase = baseUrl.replace('127.0.0.1', lan);
+      const fromLan = await fetch(`${lanBase}/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain', Origin: lanBase },
+        body: JSON.stringify({ code: pairingCode }),
+      });
+      expect(fromLan.status).toBe(200);
+      expect(fromLan.headers.get('access-control-allow-origin')).toBeNull();
+    }
+  });
+
+  it('counts guesses sent together, so firing many at once gains nothing', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pair-burst-test-'));
+    const started = await startServer(0, dir);
+    try {
+      const guesses = Array.from({ length: 30 }, (_, i) => fetch(`http://127.0.0.1:${started.port}/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'x' + i }),
+      }).then(res => res.status));
+      const statuses = await Promise.all(guesses);
+      expect(statuses.filter(status => status === 401).length).toBeLessThanOrEqual(4);
+      expect(statuses.filter(status => status === 429).length).toBeGreaterThanOrEqual(26);
+    } finally {
+      await new Promise<void>((resolve) => started.server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('forgets wrong codes from a client after a quiet minute, and a clock set back never lengthens its lock', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pair-quiet-test-'));
+    const started = await startServer(0, dir);
+    const guess = () => fetch(`http://127.0.0.1:${started.port}/pair`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: 'x' }),
+    }).then(res => res.status);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      for (let i = 0; i < 4; i++) expect(await guess()).toBe(401);
+      clock.mockReturnValue(now + 60_001);
+      expect(await guess()).toBe(401);
+      for (let i = 0; i < 3; i++) expect(await guess()).toBe(401);
+      expect(await guess()).toBe(429);
+      clock.mockReturnValue(now - 24 * 60 * 60_000);
+      expect(await guess()).toBe(401);
+    } finally {
+      clock.mockRestore();
+      await new Promise<void>((resolve) => started.server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('resets failures after an expired lockout', async () => {
@@ -514,6 +578,84 @@ describe('GET /uploads/:id.m3u', () => {
       expect(fs.readFileSync(outside, 'utf-8')).toBe(VALID_M3U);
     } finally {
       fs.unlinkSync(outside);
+    }
+  });
+});
+
+// The test machine's own LAN address: a request to it arrives from it, not loopback.
+function lanAddress(): string | null {
+  const ifaces = os.networkInterfaces();
+  for (const name of Object.keys(ifaces)) {
+    for (const ni of ifaces[name] || []) {
+      if (ni.family === 'IPv4' && !ni.internal) return ni.address;
+    }
+  }
+  return null;
+}
+
+describe.skipIf(!lanAddress())('uploads read from the LAN', () => {
+  it('needs the setup token, since a playlist can carry account credentials', async () => {
+    await postUpload('mine.m3u', VALID_M3U);
+    const lanBase = baseUrl.replace('127.0.0.1', lanAddress()!);
+    for (const route of ['/uploads', '/uploads/mine.m3u']) {
+      expect((await fetch(`${lanBase}${route}`)).status).toBe(403);
+      expect((await fetch(`${lanBase}${route}?token=${setupToken}`)).status).toBe(200);
+    }
+  });
+});
+
+describe('Host check', () => {
+  it('accepts the TV by address or local name and refuses a public name pointed at it', () => {
+    for (const host of ['192.0.2.10:16888', 'localhost:16888', 'tv:16888', 'tv.local', 'tv.lan:16888',
+      'tv.home.arpa', 'tv.internal', 'TV.LOCAL.', 'tv.localdomain']) {
+      expect(isLocalHostName(host), host).toBe(true);
+    }
+    for (const host of ['example.com:16888', 'tv.example.net', '.local', 'a b', 'tv.local.example.com']) {
+      expect(isLocalHostName(host), host).toBe(false);
+    }
+  });
+
+  it('refuses a request whose Host is a public name', async () => {
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1', port: Number(new URL(baseUrl).port), path: '/', headers: { Host: 'example.com' },
+      }, (res) => { res.resume(); resolve(res.statusCode || 0); });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(status).toBe(403);
+  });
+});
+
+describe('POST /pair/reset', () => {
+  it('replaces the token and pairing code for loopback callers only', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pair-reset-test-'));
+    const started = await startServer(0, dir);
+    const base = `http://127.0.0.1:${started.port}`;
+    const info = async () => (await (await fetch(`${base}/info`)).json()) as { setupUrl: string };
+    const tokenOf = (url: string) => new URL(url).searchParams.get('token')!;
+    try {
+      const before = tokenOf((await info()).setupUrl);
+      const lan = lanAddress();
+      if (lan) {
+        const res = await fetch(`http://${lan}:${started.port}/pair/reset`, { method: 'POST' });
+        expect(res.status).toBe(403);
+        expect(tokenOf((await info()).setupUrl)).toBe(before);
+      }
+
+      const first = (await (await fetch(`${base}/companion/state?token=${before}`)).json()) as { version: number };
+      const held = fetch(`${base}/companion/state?token=${before}&since=${first.version}`);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect((await fetch(`${base}/pair/reset`, { method: 'POST' })).status).toBe(200);
+      expect((await held).status).toBe(403);
+      const after = tokenOf((await info()).setupUrl);
+      expect(after).not.toBe(before);
+      expect((await fetch(`${base}/setup-state?token=${before}`)).status).toBe(403);
+      expect((await fetch(`${base}/setup-state?token=${after}`)).status).toBe(200);
+      expect(fs.readFileSync(path.join(dir, '.setup-token'), 'utf-8')).toBe(after);
+    } finally {
+      await new Promise<void>((resolve) => started.server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

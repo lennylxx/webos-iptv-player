@@ -4,7 +4,8 @@ import { registerLanService } from './lan/service';
 
 const startServer = vi.hoisted(() => vi.fn(() =>
   Promise.resolve({ server: { close: (cb: (e?: Error) => void) => cb() }, port: 1234 })));
-vi.mock('./lan/server', () => ({ startServer, newSetupCredentials: () => ({ token: 'abc', pairingCode: '1234' }) }));
+vi.mock('./lan/server', () => ({ startServer }));
+vi.mock('./lan/credentials', () => ({ loadSetupCredentials: () => ({ token: 'abc', pairingCode: '1234' }) }));
 
 // Shaped like webos-service's ActivityManager: create answers asynchronously
 // with the activity object, and complete releases only that object.

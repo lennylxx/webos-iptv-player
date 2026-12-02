@@ -95,7 +95,7 @@
   "pairCode": "配对码",
   "pairFailed": "配对码不正确。",
   "pairInstructions": "输入电视上显示的 4 位配对码。",
-  "pairLocked": "尝试次数过多，请一分钟后重试。",
+  "pairLocked": "尝试次数过多，请稍后重试，或扫描电视上的二维码。",
   "pairTitle": "连接电视",
   "password": "密码",
   "pause": "暂停",

@@ -2,7 +2,7 @@
 // M3U uploads; also the language menu and the page's static strings.
 import { uploadPath, type UploadListItem } from '../shared/upload';
 import type { AiState, ManualEpgSource, OnlineSubtitleState, SetupActionPayload, SetupState } from '../shared/setup';
-import { authenticatedUrl, setSetupToken, setupToken } from './auth';
+import { authenticatedUrl, onTokenRejected, onTokenReplaced, rejectSetupToken, setSetupToken, setupToken } from './auth';
 import { isLocale, locale, LOCALE_CODES, localeName, setLocale, tr, trPlural, type Locale, type MessageKey } from './i18n';
 import * as remote from './remote';
 import { byId, clear, query } from './dom';
@@ -634,7 +634,9 @@ function renderAiState(state: AiState): void {
 }
 
 export function refreshSetupState(): Promise<void> {
+  const sent = setupToken();
   return fetch(authenticatedUrl(ROUTES.setupState)).then((response) => {
+    if (response.status === 403) rejectSetupToken(sent);
     if (!response.ok) throw new Error('state');
     return response.json() as Promise<Partial<SetupState>>;
   }).then(renderSetupState).catch(() => {
@@ -792,7 +794,7 @@ function makeRow(opts: RowOptions): HTMLLIElement {
 // Refresh persisted rows from /uploads. Leaves in-progress and just-finished
 // rows (data-id set after success) alone so a stale fetch doesn't wipe them.
 function refresh(): void {
-  fetch(ROUTES.uploads).then(response => response.json() as Promise<UploadListItem[]>).then((items) => {
+  fetch(authenticatedUrl(ROUTES.uploads)).then(response => response.json() as Promise<UploadListItem[]>).then((items) => {
     const existingIds: Record<string, HTMLElement> = {};
     list.querySelectorAll<HTMLElement>('li[data-id]').forEach((node) => {
       existingIds[node.dataset.id as string] = node;
@@ -896,14 +898,25 @@ function upload(file: File): void {
   xhr.send(file);
 }
 
-/** Shows the page: paired already from the QR code, else the pairing code. */
+function showPairing(): void {
+  remote.hide();
+  pairCode.value = '';
+  pairCode.disabled = false;
+  pairStatus.textContent = '';
+  updatePairSlots();
+  pairCard.hidden = false;
+  pairCode.focus();
+}
+
+/** Shows the page: paired already from the QR code or an earlier visit, else the pairing code. */
 export function start(): void {
   setStaticMessages();
+  onTokenRejected(showPairing);
+  onTokenReplaced(showSetup);
   if (setupToken()) {
     showSetup();
   } else {
-    pairCard.hidden = false;
-    pairCode.focus();
+    showPairing();
   }
   setInterval(() => {
     if (!setupCard.hidden) void refreshSetupState();

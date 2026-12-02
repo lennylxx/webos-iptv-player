@@ -47,15 +47,15 @@ async function installStartupHarness(
 
     const win = window as unknown as {
       __startupProbe__?: StartupProbe;
-      __releaseServiceStart__?: () => void;
+      __releaseServiceStart__?: (response?: unknown) => void;
       __showApp__?: () => void;
       __hideApp__?: () => void;
       PalmServiceBridge?: unknown;
     };
     win.__startupProbe__ = probe;
-    win.__releaseServiceStart__ = () => {
+    win.__releaseServiceStart__ = (response?: unknown) => {
       for (const callback of pendingStarts.splice(0)) {
-        callback({ running: true, port: 9999 });
+        callback(response ?? { running: true, port: 9999 });
       }
     };
     win.__showApp__ = () => {
@@ -193,6 +193,32 @@ test('service event subscription is replaced across background restarts', async 
   expect(await startupProbe(page)).toMatchObject({
     subscriptionCancellations: 1,
   });
+});
+
+test('a quick trip to the background during service startup starts the service again', async ({ page }) => {
+  await page.route('http://127.0.0.1:9999/uploads', route =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
+  await routePlaylist(page);
+  await seedPlaylist(page);
+  await installStartupHarness(page);
+
+  await page.goto('/');
+  await expect.poll(async () => (await startupProbe(page)).starts).toBe(1);
+  await page.evaluate(() => {
+    const win = window as unknown as { __hideApp__: () => void; __showApp__: () => void };
+    win.__hideApp__();
+    win.__showApp__();
+  });
+  expect((await startupProbe(page)).starts).toBe(1);
+
+  // The stop closed the server the first start was binding.
+  await page.evaluate(() => {
+    (window as unknown as { __releaseServiceStart__: (r?: unknown) => void })
+      .__releaseServiceStart__({ running: false, error: 'stopped' });
+  });
+  await expect.poll(async () => (await startupProbe(page)).starts).toBe(2);
+  await releaseServiceStart(page);
+  await expect.poll(async () => (await startupProbe(page)).subscriptions).toBe(1);
 });
 
 test('uploaded-only startup enters channels after background reconciliation', async ({ page }) => {

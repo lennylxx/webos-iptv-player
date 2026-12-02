@@ -98,7 +98,7 @@
   "pairCode": "Kod parowania",
   "pairFailed": "Nieprawidłowy kod parowania.",
   "pairInstructions": "Wpisz 4-cyfrowy kod wyświetlany na telewizorze.",
-  "pairLocked": "Zbyt wiele prób. Spróbuj ponownie za minutę.",
+  "pairLocked": "Zbyt wiele prób. Spróbuj ponownie później lub zeskanuj kod QR na telewizorze.",
   "pairTitle": "Połącz z telewizorem",
   "password": "Hasło",
   "pause": "Pauza",

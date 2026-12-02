@@ -56,6 +56,7 @@ const KNOWN_FAILING: Record<string, string> = {};
 // `elsewhere`.
 const FUZZ_GAPS: Partial<Record<SurfaceId, Gap>> = {
   'tabbar:tabs': { elsewhere: 'e2e/tab-bar.spec.ts walks it' },
+  'player.menu:phone': { elsewhere: 'needs a faked bundled service; e2e/phone-remote.spec.ts walks its one row and Back' },
 };
 
 type SurfaceName = string;

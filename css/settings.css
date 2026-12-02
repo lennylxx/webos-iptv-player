@@ -185,6 +185,17 @@
   padding-left: 44px;
 }
 
+/* Lines up with the QR code above it. */
+.device-setup-actions {
+  margin-top: 20px;
+  padding-left: 44px;
+}
+
+/* As wide as the QR code; a longer label widens it rather than wrap. */
+.settings-item--action.device-setup-actions .btn {
+  min-width: 234px;
+}
+
 .settings-row {
   display: flex;
   align-items: flex-end;

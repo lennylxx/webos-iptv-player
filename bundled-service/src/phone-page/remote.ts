@@ -16,7 +16,7 @@ import type {
   VolumeAction,
   VolumeStatus,
 } from '../shared/companion';
-import { authenticatedUrl, setupToken } from './auth';
+import { authenticatedUrl, rejectSetupToken, setupToken } from './auth';
 import { byId, clear, el } from './dom';
 import { ASK_TIMEOUT_MS, COMMAND_TIMEOUT_MS, STATE_WAIT_MS } from '../shared/companion';
 import { ROUTES } from '../shared/routes';
@@ -140,14 +140,19 @@ function fetchWithin(url: string, init: RequestInit, ms: number): Promise<Respon
 }
 
 function companionCommand(command: CompanionCommand, waitMs = COMMAND_WAIT_MS): Promise<CompanionReply> {
+  const sent = setupToken();
   return fetchWithin(authenticatedUrl(ROUTES.companionCommand), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(command),
   }, waitMs).then((response) => {
     if (response.status === 403) {
-      tokenRejected = true;
+      rejectSetupToken(sent);
+      const current = setupToken();
+      // Refused an older token than the page holds now: send it again.
+      if (current && current !== sent) return companionCommand(command, waitMs);
       setConnection('disconnected');
+      tokenRejected = !current;
       throw new Error('forbidden');
     }
     return response.json().then((data: CompanionReply) => {
@@ -163,6 +168,8 @@ function companionCommand(command: CompanionCommand, waitMs = COMMAND_WAIT_MS): 
 
 // The error of a request that never reached the TV or never came back.
 const UNREACHABLE = 'unreachable';
+// A poll refused for an older token than the page holds now.
+const STALE = 'stale';
 
 function setConnection(state: Connection): void {
   if (connection === state) return;
@@ -216,8 +223,7 @@ function selectTab(tab: Tab): void {
   if (tab === 'search') renderSearch();
 }
 
-// The page opens on the tab used last; the TV's QR code sits in its
-// setup settings, so a first visit opens on Setup.
+// The page opens on the tab used last, and on Setup the first time.
 function savedTab(): Tab {
   const match = new RegExp(`(?:^|;\\s*)${TAB_COOKIE}=(remote|search|setup)(?:;|$)`).exec(document.cookie || '');
   return match ? match[1] as Tab : 'setup';
@@ -248,10 +254,13 @@ function pollState(): void {
       return;
     }
     const path = ROUTES.companionState + (stateVersion >= 0 ? `?since=${stateVersion}` : '');
+    const sent = setupToken();
     fetchWithin(authenticatedUrl(path), {}, POLL_WAIT_MS).then((response) => {
       if (response.status === 403) {
-        tokenRejected = true;
-        throw new Error('forbidden');
+        rejectSetupToken(sent);
+        const current = setupToken();
+        tokenRejected = !current;
+        throw new Error(current && current !== sent ? STALE : 'forbidden');
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response.json() as Promise<StateSnapshot>;
@@ -272,9 +281,13 @@ function pollState(): void {
         if (currentTab === 'search' && (searchState.phase === 'idle' || aiTurned)) renderSearch();
       }
       next();
-    }).catch(() => {
+    }).catch((error: Error) => {
       if (generation !== pollGeneration) return;
       polling = false;
+      if (error.message === STALE) {
+        pollState();
+        return;
+      }
       setConnection('disconnected');
       failQueuedTurns();
       if (!tokenRejected) setTimeout(pollState, RETRY_MS);
@@ -1393,6 +1406,7 @@ function renderCompanion(): void {
 export function show(onSetupTab: () => void, hasAiServer: () => boolean | null): Tab {
   refreshSetup = onSetupTab;
   aiConfigured = hasAiServer;
+  tokenRejected = false;
   appTabs.hidden = false;
   // The highlight starts on its tab rather than sliding in from the left.
   tabList.classList.add('dragging');
@@ -1400,6 +1414,15 @@ export function show(onSetupTab: () => void, hasAiServer: () => boolean | null):
   void tabIndicator.offsetWidth;
   tabList.classList.remove('dragging');
   return currentTab;
+}
+
+// Hides the tabs until the page pairs again.
+export function hide(): void {
+  appTabs.hidden = true;
+  remoteCard.hidden = true;
+  searchCard.hidden = true;
+  setupCard.hidden = true;
+  closeTracks();
 }
 
 // Redraws the Remote and Search tabs' text, as after a language change.

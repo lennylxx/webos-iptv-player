@@ -96,7 +96,7 @@
   "pairCode": "Código de pareamento",
   "pairFailed": "O código de pareamento está incorreto.",
   "pairInstructions": "Digite o código de 4 dígitos exibido na TV.",
-  "pairLocked": "Muitas tentativas. Tente novamente em um minuto.",
+  "pairLocked": "Muitas tentativas. Tente novamente mais tarde ou escaneie o código QR na TV.",
   "pairTitle": "Conectar à TV",
   "password": "Senha",
   "pause": "Pausar",

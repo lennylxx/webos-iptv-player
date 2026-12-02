@@ -47,6 +47,20 @@ class SetupClientImpl {
     }
   }
 
+  // A new setup token and pairing code: every paired phone must pair again.
+  async resetPairing(): Promise<boolean> {
+    const base = serviceBase();
+    if (!base) return false;
+    try {
+      const res = await fetchWithTimeout(`${base}${ROUTES.pairReset}`, { method: 'POST' }, TIMEOUT);
+      if (!res.ok) log.warn('event=pairing.reset_failed', `status=${res.status}`);
+      return res.ok;
+    } catch {
+      log.warn('event=pairing.reset_failed', 'status=0');
+      return false;
+    }
+  }
+
   private async acknowledgeAction(id: number): Promise<void> {
     const base = serviceBase();
     if (!base) return;

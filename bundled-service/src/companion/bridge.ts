@@ -165,6 +165,20 @@ export class CompanionBridge {
   }
 
   /** Ends every held request; the HTTP server is going away. */
+  // Pairing was reset: every held phone request answers as unpaired, and its
+  // queued commands go unrun; the TV's state stays for the next phone.
+  unpair(): void {
+    const ids = Object.keys(this.waiting);
+    for (let i = 0; i < ids.length; i++) this.settle(Number(ids[i]), 403, { ok: false, error: 'Invalid setup token' });
+    this.queue = [];
+    const waiters = this.stateWaiters;
+    this.stateWaiters = [];
+    for (let i = 0; i < waiters.length; i++) {
+      clearTimeout(waiters[i].timer);
+      waiters[i].reply(403, { error: 'Invalid setup token' });
+    }
+  }
+
   reset(): void {
     const ids = Object.keys(this.waiting);
     for (let i = 0; i < ids.length; i++) this.settle(Number(ids[i]), 503, { ok: false, error: 'stopped' });

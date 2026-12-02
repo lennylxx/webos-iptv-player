@@ -62,6 +62,13 @@ describe('SetupClient over an unreliable service', () => {
     expect(storage.setPlaylists).not.toHaveBeenCalled();
   });
 
+  it.each(FAULTS)('reports a failed pairing reset when the service %s', async (_name, fault) => {
+    vi.stubGlobal('fetch', faultFetch(() => fault));
+
+    expect(await settle(SetupClient.resetPairing(), 4000)).toBe(false);
+    expect(vi.mocked(console.warn).mock.calls.some(args => args.join(' ').includes('event=pairing.reset_failed'))).toBe(true);
+  });
+
   it.each(FAULTS)('reports no setup info or published state when the service %s', async (_name, fault) => {
     vi.stubGlobal('fetch', faultFetch(() => fault));
 

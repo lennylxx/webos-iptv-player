@@ -9,14 +9,7 @@ import type * as net from 'net';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { randomBytes } from 'crypto';
-import {
-  bufferFrom,
-  isSafeInteger,
-  padStart,
-  parseUrl,
-  secureRandomInt,
-} from '../compat';
+import { bufferFrom, isSafeInteger, parseUrl } from '../compat';
 import {
   parseSetupAction,
   SetupActionStore,
@@ -35,6 +28,13 @@ import {
 import { createVolumeControl, type VolumeControl } from '../companion/audio';
 import { isVolumeAction } from '../shared/volume';
 import { createLogger } from '../logger';
+import {
+  newSetupCredentials,
+  pairingSucceeded,
+  resetSetupCredentials,
+  startPairingAttempt,
+  type SetupCredentials,
+} from './credentials';
 
 const log = createLogger('lan');
 const uploadLog = createLogger('upload');
@@ -63,13 +63,28 @@ function send(res: http.ServerResponse, status: number, contentType: string, bod
   res.writeHead(status, {
     'Content-Type': contentType,
     'Content-Length': buf.length,
-    'Access-Control-Allow-Origin': '*',
   });
   res.end(buf);
 }
 
 function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
   send(res, status, 'application/json; charset=utf-8', JSON.stringify(data));
+}
+
+// The TV's address, a local name, or a single-label name: a page on a public
+// domain re-pointed at the TV (DNS rebinding) carries its own name instead.
+// Router DHCP domains too; none can be registered publicly.
+const LOCAL_SUFFIXES = ['.local', '.lan', '.home', '.home.arpa', '.internal', '.localdomain'];
+export function isLocalHostName(hostHeader: string): boolean {
+  const name = hostHeader.replace(/:\d+$/, '').toLowerCase().replace(/\.$/, '');
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(name) || name === 'localhost') return true;
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name)) return false;
+  if (name.indexOf('.') < 0) return true;
+  for (let i = 0; i < LOCAL_SUFFIXES.length; i++) {
+    const suffix = LOCAL_SUFFIXES[i];
+    if (name.length > suffix.length && name.slice(-suffix.length) === suffix) return true;
+  }
+  return false;
 }
 
 function isLoopback(req: http.IncomingMessage): boolean {
@@ -118,19 +133,6 @@ function phonePageHtml(): string {
  * (POST /setup-actions). Use it to fan out a push notification to subscribers
  * through the `serviceEvents` channel.
  */
-export interface SetupCredentials {
-  token: string;
-  pairingCode: string;
-}
-
-/** A setup token and pairing code, kept by the service for its life. */
-export function newSetupCredentials(): SetupCredentials {
-  return {
-    token: randomBytes(6).toString('hex'),
-    pairingCode: padStart(String(secureRandomInt(10000)), 4, '0'),
-  };
-}
-
 export function startServer(
   port: number,
   dataDir: string,
@@ -142,11 +144,13 @@ export function startServer(
   credentials: SetupCredentials = newSetupCredentials(),
 ): Promise<{ server: http.Server; port: number }> {
   let boundPort = port;
-  const setupToken = credentials.token;
-  const pairingCode = credentials.pairingCode;
   const pairingAttempts = Object.create(null) as {
-    [client: string]: { failures: number; blockedUntil: number } | undefined;
+    [client: string]: { failures: number; blockedUntil: number; last: number } | undefined;
   };
+  // A client quiet for a lock's length, or whose lock is over, starts over.
+  const expired = (entry: { blockedUntil: number; last: number }, now: number): boolean =>
+    entry.blockedUntil > 0 ? entry.blockedUntil <= now || entry.blockedUntil - now > PAIRING_LOCK_MS
+      : now - entry.last > PAIRING_LOCK_MS || now < entry.last;
   const uploads = new UploadStore(dataDir);
 
   // Queues a command for the TV app and answers the phone with the app's reply.
@@ -251,7 +255,7 @@ export function startServer(
     }
 
     // The phone's side: the setup token.
-    if (query('token') !== setupToken) {
+    if (query('token') !== credentials.token) {
       sendJson(res, 403, { error: 'Invalid setup token' });
       return;
     }
@@ -292,6 +296,13 @@ export function startServer(
     const pathname = urlObj.pathname;
     const query = urlObj.query;
     const host = req.headers.host || ('localhost:' + boundPort);
+    // The app reads loopback routes from its own origin; the phone page is
+    // same-origin, so no other page on the LAN may read a phone route.
+    if (isLoopback(req)) res.setHeader('Access-Control-Allow-Origin', '*');
+    if (!isLocalHostName(host)) {
+      sendJson(res, 403, { error: 'Open the phone page by the TV\'s address' });
+      return;
+    }
 
     try {
       if (pathname === ROUTES.info) {
@@ -304,29 +315,42 @@ export function startServer(
         const info: ServiceInfo = {
           ip,
           port: parseInt(hostPort, 10) || boundPort,
-          setupUrl: 'http://' + ip + ':' + hostPort + '/?token=' + setupToken,
+          setupUrl: 'http://' + ip + ':' + hostPort + '/?token=' + credentials.token,
           manualUrl: 'http://' + ip + ':' + hostPort,
-          pairingCode,
+          pairingCode: credentials.pairingCode,
           dataDir,
         };
         sendJson(res, 200, info);
       } else if (pathname === '/' && req.method === 'GET') {
         send(res, 200, 'text/html; charset=utf-8', phonePageHtml());
       } else if (pathname === ROUTES.pair && req.method === 'POST') {
-        const client = req.socket.remoteAddress || 'unknown';
-        const now = Date.now();
-        let current = pairingAttempts[client];
-        if (current && current.blockedUntil > now) {
-          sendJson(res, 429, {
-            error: 'Too many pairing attempts',
-            retryAfter: Math.ceil((current.blockedUntil - now) / 1000),
-          });
+        const origin = req.headers.origin;
+        if (origin && origin !== 'http://' + host) {
+          sendJson(res, 403, { error: 'Pairing only from the setup page' });
           return;
         }
-        if (current && current.blockedUntil > 0) {
-          delete pairingAttempts[client];
-          current = undefined;
+        const client = req.socket.remoteAddress || 'unknown';
+        const now = Date.now();
+        // Counted before the body is read, so requests in flight together all count.
+        let current = pairingAttempts[client];
+        if (current && expired(current, now)) current = undefined;
+        const blockedFor = current && current.blockedUntil > now
+          ? current.blockedUntil - now
+          : startPairingAttempt(credentials, now);
+        if (blockedFor > 0) {
+          sendJson(res, 429, { error: 'Too many pairing attempts', retryAfter: Math.ceil(blockedFor / 1000) });
+          return;
         }
+        if (!current) {
+          for (const key of Object.keys(pairingAttempts)) {
+            if (expired(pairingAttempts[key]!, now)) delete pairingAttempts[key];
+          }
+        }
+        const attempt = current || { failures: 0, blockedUntil: 0, last: now };
+        attempt.last = now;
+        attempt.failures++;
+        if (attempt.failures >= PAIRING_MAX_FAILURES) attempt.blockedUntil = now + PAIRING_LOCK_MS;
+        pairingAttempts[client] = attempt;
         let submitted = '';
         try {
           const body = JSON.parse(await readBody(req, 1024)) as { code?: unknown };
@@ -335,18 +359,24 @@ export function startServer(
           sendJson(res, 400, { error: 'Invalid pairing request' });
           return;
         }
-        if (submitted !== pairingCode) {
-          const failures = (current?.failures || 0) + 1;
-          const blockedUntil = failures >= PAIRING_MAX_FAILURES ? now + PAIRING_LOCK_MS : 0;
-          pairingAttempts[client] = { failures, blockedUntil };
-          sendJson(res, blockedUntil ? 429 : 401, {
-            error: blockedUntil ? 'Too many pairing attempts' : 'Invalid pairing code',
-            retryAfter: blockedUntil ? Math.ceil(PAIRING_LOCK_MS / 1000) : undefined,
+        if (submitted !== credentials.pairingCode) {
+          sendJson(res, attempt.blockedUntil ? 429 : 401, {
+            error: attempt.blockedUntil ? 'Too many pairing attempts' : 'Invalid pairing code',
+            retryAfter: attempt.blockedUntil ? Math.ceil(PAIRING_LOCK_MS / 1000) : undefined,
           });
           return;
         }
         delete pairingAttempts[client];
-        sendJson(res, 200, { token: setupToken });
+        pairingSucceeded(credentials);
+        sendJson(res, 200, { token: credentials.token });
+      } else if (pathname === ROUTES.pairReset && req.method === 'POST') {
+        if (!isLoopback(req)) {
+          sendJson(res, 403, { error: 'Local access only' });
+          return;
+        }
+        const saved = resetSetupCredentials(credentials, dataDir);
+        companion.unpair();
+        sendJson(res, saved ? 200 : 500, { reset: saved });
       } else if (pathname === ROUTES.setupState && req.method === 'PUT') {
         if (!isLoopback(req)) {
           sendJson(res, 403, { error: 'Local access only' });
@@ -359,13 +389,13 @@ export function startServer(
           sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
         }
       } else if (pathname === ROUTES.setupState && req.method === 'GET') {
-        if (query('token') !== setupToken) {
+        if (query('token') !== credentials.token) {
           sendJson(res, 403, { error: 'Invalid setup token' });
           return;
         }
         sendJson(res, 200, setupState.get());
       } else if (pathname === ROUTES.setupActions && req.method === 'POST') {
-        if (query('token') !== setupToken) {
+        if (query('token') !== credentials.token) {
           sendJson(res, 403, { error: 'Invalid setup token' });
           return;
         }
@@ -385,7 +415,7 @@ export function startServer(
         }
         sendJson(res, 200, setupActions.list());
       } else if (pathname.indexOf(ROUTES.setupActions + '/') === 0 && req.method === 'GET') {
-        if (query('token') !== setupToken) {
+        if (query('token') !== credentials.token) {
           sendJson(res, 403, { error: 'Invalid setup token' });
           return;
         }
@@ -404,7 +434,7 @@ export function startServer(
       } else if (pathname.indexOf('/companion/') === 0) {
         await handleCompanion(req, res, pathname, query);
       } else if (pathname === ROUTES.uploads && req.method === 'POST') {
-        if (query('token') !== setupToken) {
+        if (query('token') !== credentials.token) {
           sendJson(res, 403, { error: 'Invalid setup token' });
           return;
         }
@@ -418,6 +448,10 @@ export function startServer(
           sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
         }
       } else if (pathname === ROUTES.uploads) {
+        if (!isLoopback(req) && query('token') !== credentials.token) {
+          sendJson(res, 403, { error: 'Invalid setup token' });
+          return;
+        }
         const base = 'http://' + host;
         const items: UploadListItem[] = uploads.list().map((m) => ({
           ...m,
@@ -436,11 +470,11 @@ export function startServer(
           sendJson(res, 400, { error: 'Invalid upload id' });
           return;
         }
+        if (!isLoopback(req) && query('token') !== credentials.token) {
+          sendJson(res, 403, { error: 'Invalid setup token' });
+          return;
+        }
         if (req.method === 'DELETE') {
-          if (!isLoopback(req) && query('token') !== setupToken) {
-            sendJson(res, 403, { error: 'Invalid setup token' });
-            return;
-          }
           const ok = uploads.delete(id);
           if (ok) { try { onChange?.('uploads-changed'); } catch (cbErr) { log.error('onChange callback threw:', cbErr); } }
           sendJson(res, ok ? 200 : 404, { deleted: ok, id });
