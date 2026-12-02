@@ -24,6 +24,12 @@ export function flipForRtl<T extends string>(direction: T): T {
   return direction;
 }
 
+// A pointer's distance from the edge reading starts at: the left edge, or the
+// right edge right to left, where the channel sidebar opens.
+export function readingX(clientX: number, width = window.innerWidth): number {
+  return rtl ? width - clientX : clientX;
+}
+
 export function applyDirection(next: boolean): void {
   rtl = next;
   const root = document.documentElement;

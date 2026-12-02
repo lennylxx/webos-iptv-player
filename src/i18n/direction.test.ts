@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { applyDirection, flipForRtl, isRtlLayout } from './direction';
+import { applyDirection, flipForRtl, isRtlLayout, readingX } from './direction';
 import { DEFAULT_LOCALE, setLocale } from './index';
 import { joinTimeRange } from '../utils/time';
 
@@ -48,6 +48,14 @@ describe('UI direction', () => {
     expect(flipForRtl('left')).toBe('right');
     expect(flipForRtl('right')).toBe('left');
     expect(flipForRtl('up')).toBe('up');
+  });
+
+  it('measures pointer positions from the edge reading starts at', () => {
+    expect(readingX(20, 1920)).toBe(20);
+    expect(readingX(1900, 1920)).toBe(1900);
+    applyDirection(true);
+    expect(readingX(1900, 1920)).toBe(20);
+    expect(readingX(20, 1920)).toBe(1900);
   });
 
   it('keeps a time range in left-to-right order inside right-to-left text', () => {

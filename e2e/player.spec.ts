@@ -638,6 +638,30 @@ test('the pointer at the left edge opens the live channel sidebar', async ({ pag
   await expect(page.locator('#player-sidebar')).toHaveClass(/visible/);
 });
 
+// Right to left, the channel sidebar sits at the right edge and the menu at the left.
+test('in Hebrew the pointer opens and dismisses the edge panels at the mirrored edges', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('iptv_locale', JSON.stringify('he')));
+  await gotoLivePlayer(page);
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+  const sidebar = page.locator('#player-sidebar');
+  const menu = page.locator('#player-menu');
+  await seedPointer(page);
+
+  await page.mouse.move(20, 300);
+  await expect(menu).toHaveClass(/visible/);
+  await expect(sidebar).not.toHaveClass(/visible/);
+  await expect.poll(() => menu.evaluate((el) => el.getBoundingClientRect().left)).toBe(0);
+  await page.mouse.move(960, 300);
+  await expect(menu).not.toHaveClass(/visible/);
+
+  await page.mouse.move(1900, 300);
+  await expect(sidebar).toHaveClass(/visible/);
+  await expect(menu).not.toHaveClass(/visible/);
+  await expect.poll(() => sidebar.evaluate((el) => el.getBoundingClientRect().right)).toBe(1920);
+  await page.mouse.move(200, 300);
+  await expect(sidebar).not.toHaveClass(/visible/);
+});
+
 test('the player menu reopens with one ring, on its first row', async ({ page }) => {
   await gotoLivePlayer(page);
   const menu = page.locator('#player-menu');
