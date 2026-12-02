@@ -1,13 +1,19 @@
 // Builds the phone page the bundled service serves: bundled-service/src/phone-page
 // as one self-contained HTML file. Each stylesheet link and script tag in
 // index.html is replaced by its file inlined: a .ts script bundled by
-// esbuild.
+// esbuild. A stylesheet is inlined twice, as written and mirrored for a
+// right-to-left language; the page turns on the set for its direction.
 //
 //   node scripts/build-phone-page.mjs <out.html>
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
+import { mirrorStylesheet } from './css-transforms.mjs';
+
+// The remote's D-pad, color keys, and volume and channel rockers keep the
+// layout of the TV's remote.
+const PHONE_LTR_ISLAND_RE = /\.(?:dpad|color-key|rocker)/;
 
 // Phone browsers, not the TV: no webOS 4 limits here.
 const TARGET = ['es2017', 'safari12', 'chrome70'];
@@ -49,7 +55,10 @@ function inline(dir, file) {
 /** The phone page as one HTML string. */
 export function buildPhonePage(dir = PHONE_PAGE_DIR) {
   const html = readFileSync(join(dir, 'index.html'), 'utf8')
-    .replace(/<link rel="stylesheet" href="([\w.-]+)">\n/g, (_tag, file) => `<style>\n${inline(dir, file)}</style>\n`)
+    .replace(/<link rel="stylesheet" href="([\w.-]+)">\n/g, (_tag, file) => {
+      const css = inline(dir, file);
+      return `<style data-dir="ltr">\n${css}</style>\n<style data-dir="rtl" media="not all">\n${mirrorStylesheet(css, PHONE_LTR_ISLAND_RE)}</style>\n`;
+    })
     .replace(/<script src="([\w.-]+)"><\/script>\n/g, (_tag, file) => `<script>\n${inline(dir, file)}</script>\n`);
   if (/<link rel="stylesheet"|<script src=/.test(html)) throw new Error('index.html has a resource the build does not inline');
   return html;

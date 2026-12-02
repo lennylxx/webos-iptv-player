@@ -11,6 +11,7 @@ import {
   convertLegacyColorSyntax,
   generateFlexGapFallback,
   linkedStylesheets,
+  mirrorStylesheet,
   scaleFontSizes,
 } from './scripts/css-transforms.mjs';
 
@@ -58,6 +59,13 @@ const sourceStylesheets = linkedStylesheets(indexHtml, readdirSync('css'), GENER
 writeFileSync(`css/${GENERATED_STYLESHEET}`, generateFlexGapFallback(sourceStylesheets));
 cpSync('css', 'dist/css', { recursive: true });
 transformStylesheets('dist/css');
+// Right-to-left UI languages link the mirrored copy (src/i18n/direction.ts).
+rmSync('dist/css-rtl', { recursive: true, force: true });
+mkdirSync('dist/css-rtl');
+for (const file of readdirSync('dist/css')) {
+  if (!file.endsWith('.css')) continue;
+  writeFileSync(`dist/css-rtl/${file}`, mirrorStylesheet(readFileSync(`dist/css/${file}`, 'utf8')));
+}
 cpSync('assets/icon80.png', 'dist/icon.png');
 cpSync('assets/icon130.png', 'dist/largeIcon.png');
 cpSync('assets/group-icons', 'dist/assets/group-icons', { recursive: true });
