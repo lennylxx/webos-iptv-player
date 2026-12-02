@@ -468,8 +468,29 @@
   display: block;
 }
 
-.osd-dvr-behind {
+.osd-dvr-behind,
+.osd-live-row .osd-time-current {
   min-width: 72px;
+}
+
+/* Live without a DVR window keeps the DVR row's box, so its bar stays put
+   when a window fills in. */
+.osd-live-row .osd-progress {
+  height: 36px;
+  padding: 15px 0;
+  background-clip: content-box;
+}
+
+/* Beside the playhead's clock time on the program bar: how far behind live. */
+.osd-dvr-offset {
+  color: var(--text-muted);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.osd-dvr-offset:empty {
+  display: none;
 }
 
 .osd-dvr-live {
@@ -481,6 +502,7 @@
   color: var(--text-muted);
   font: inherit;
   cursor: pointer;
+  will-change: transform;
 }
 
 /* A margin, not flex gap: webOS 4's gap fallback spaces child elements only,

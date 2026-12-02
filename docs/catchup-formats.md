@@ -160,7 +160,8 @@ it from the beginning.
 The request ends at now: an end or length variable gets the time aired so
 far, and an open-ended URL runs into live as above. The player keeps the
 program's timeline as for an open-ended archive, so each seek asks again
-from the target, and the bar marks how much of the program has aired. When a
+from the target, and the bar marks how much of the program has aired; its
+times read in clock time, as live does. When a
 part that ended at now finishes, the player asks for the next one from where
 it stopped once that part moved on at least 30 seconds and is still more
 than 30 seconds behind now; otherwise it plays live (saying the program is

@@ -156,6 +156,28 @@ test.describe('EPG catch-up resume prompt', () => {
     expect(Object.keys(stored ? JSON.parse(stored) : {})).toHaveLength(0);
   });
 
+  test('the program on air keeps its four actions on one line, each label unbroken', async ({ page }) => {
+    const onAir = Date.parse('2024-03-09T11:00:00Z');
+    await setup(page, { startMs: onAir, endMs: onAir + 7200_000, position: 1132, duration: 7200, completed: false });
+    await page.addInitScript(() => localStorage.setItem('iptv_locale', JSON.stringify('zh-CN')));
+    await openEpg(page);
+    await key(page, 39);
+    await key(page, 40); // the program on air
+    await key(page, 13);
+    const buttons = page.locator('.catchup-resume-prompt:not(.hidden) .catchup-resume-btn');
+    await expect(buttons).toHaveCount(4);
+    const boxes = await buttons.evaluateAll(els => els.map((el) => {
+      const line = parseFloat(getComputedStyle(el).fontSize) * 2; // one line, with room; two are ~3x
+      const r = el.getBoundingClientRect();
+      const pad = parseFloat(getComputedStyle(el).paddingTop) + parseFloat(getComputedStyle(el).paddingBottom);
+      return { top: r.top, text: r.height - pad, line };
+    }));
+    for (const box of boxes) {
+      expect(Math.abs(box.top - boxes[0].top)).toBeLessThanOrEqual(2);
+      expect(box.text).toBeLessThan(box.line);
+    }
+  });
+
   test('Cancel keeps the EPG open and does not start playback', async ({ page }) => {
     await setup(page, partial);
     await openEpg(page);

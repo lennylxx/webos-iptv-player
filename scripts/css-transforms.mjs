@@ -68,7 +68,7 @@ const lastCompound = (part) => part.split(/[\s>+~]+/).filter(Boolean).pop() || p
 // a base rule with the same selector, narrows one (`#id .base`), or rides a
 // companion class on the same element (`.setup-box-info.device-setup-card`).
 // Collect what each selector declares anywhere so those rules still resolve.
-const FLEX_CONTEXT_PROP_RE = /^(display|flex-direction|flex-wrap|margin|margin-right|margin-bottom)$/;
+const FLEX_CONTEXT_PROP_RE = /^(display|flex-direction|flex-wrap|justify-content|margin|margin-right|margin-bottom)$/;
 
 function collectFlexContext(stylesheets) {
   const context = new Map();
@@ -302,7 +302,8 @@ export function generateFlexGapFallback(stylesheets) {
       // with its neighbor's), and the row takes the last line's back with a
       // negative bottom margin. The last right margin stays: taking it back
       // would push the row's box past its parent, overflowing a scroller, so
-      // a line can break up to one gap earlier than with gap.
+      // a line can break up to one gap earlier than with gap. A centered row
+      // splits it across both sides instead, so each line stays centered.
       // A variant class (`.tags.wide`) wraps if its base class does.
       const looseInherited = (prop) => inherited(prop) || parts.reduce((found, part) => found
         || classesOf(lastCompound(part)).reduce((value, cls) => value || context.get(cls)?.[prop] || '', ''), '');
@@ -326,7 +327,11 @@ export function generateFlexGapFallback(stylesheets) {
         // Both axes always, so a zero one resets what a base row's fallback gave.
         const bottom = declared('margin-bottom', 2);
         const back = `margin-bottom: ${rowSpacing ? subtract(bottom, rowSpacing) : bottom};`;
-        const child = `margin-bottom: ${rowSpacing || '0'}; margin-right: ${columnSpacing || '0'};`;
+        const half = /^center$/.test((own['justify-content'] || looseInherited('justify-content')).trim())
+          && /^(\d*\.?\d+)px$/.exec(columnSpacing || '');
+        const child = half
+          ? `margin-bottom: ${rowSpacing || '0'}; margin-left: ${parseFloat(half[1]) / 2}px; margin-right: ${parseFloat(half[1]) / 2}px;`
+          : `margin-bottom: ${rowSpacing || '0'}; margin-right: ${columnSpacing || '0'};`;
         const rows = parts.map((part) => `${NO_FLEX_GAP_QUIRK} ${part}`).join(', ');
         const children = parts.map((part) => `${NO_FLEX_GAP_QUIRK} ${part} > *`).join(', ');
         rules.push(`${rows} { ${back} }`, `${children} { ${child} }`);

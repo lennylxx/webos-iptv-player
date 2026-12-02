@@ -3,6 +3,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { Focus } from '../navigation/focus-scope';
 import { CatchupResumePrompt } from './catchup-resume-prompt';
 import { scopeId } from '../test/scope-id';
+import { formatTime } from '../utils/time';
 
 let prompt: CatchupResumePrompt;
 beforeEach(() => {
@@ -27,6 +28,16 @@ describe('CatchupResumePrompt', () => {
     expect(msg.textContent).toContain('2:05');
     expect(buttons().map(b => b.textContent?.trim())).toEqual(['Resume', 'Start over', 'Cancel']);
     expect(focused()!.textContent?.trim()).toBe('Resume');
+  });
+
+  it('names the resume point of the program on air by its clock time', () => {
+    const start = Date.UTC(2026, 0, 1, 20, 35);
+    prompt.showLive('My Show', 1132, start, {
+      onLive: vi.fn(), onResume: vi.fn(), onStartOver: vi.fn(), onCancel: vi.fn(),
+    });
+    const msg = document.querySelector('.catchup-resume-message')!;
+    expect(msg.textContent).toContain(formatTime(new Date(start + 1132_000)));
+    expect(msg.textContent).not.toContain('18:52');
   });
 
   it('select on Resume invokes onResume and hides', () => {

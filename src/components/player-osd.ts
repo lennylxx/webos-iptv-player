@@ -46,9 +46,16 @@ export interface PlayerOsdSnapshot {
   /** Which episode skips are open; null when the VOD isn't an episode. */
   episodeNav: { previous: boolean; next: boolean } | null;
   dvr: DvrState | null;
+  /** The wall-clock time of the DVR window's live edge; now when unset. */
+  liveEdgeAt?: number;
   /** Live without a DVR window: a seek on the program bar starts the program
    *  on air over from its archive. */
   startOver?: boolean;
+  /** Live without a DVR window: how far behind live it plays, in ms, from
+   *  the time it spent paused. */
+  liveLag?: number;
+  /** A catch-up of the program on air when it began, read in clock time. */
+  catchupClock?: boolean;
   /** The catch-up is of the program still on air, which LIVE returns to. */
   catchupOnAir?: boolean;
   nowPlaying: Programme | null;
@@ -64,6 +71,7 @@ export interface PlayerOsdScrub {
   target: number;
   delta: number | null;     // seconds from the playback position (key scrubbing only)
   behindLive: number | null; // live DVR: the target's offset from the live edge
+  clock?: Date | null;       // live on a program bar: the target's wall-clock time
   thumbnail: SeekThumbnail | null;
 }
 
@@ -140,6 +148,44 @@ function audioTrackText(name: string): string {
   return name === label || name.startsWith(`${label} `) ? name : `${label}: ${name}`;
 }
 
+// A DVR window laid on the program's timeline: where the playhead, the
+// oldest reachable point, and now fall, plus the playhead's wall clock.
+function dvrTimeline(dvr: DvrState, programme: Programme, edgeAt = Date.now()): { pos: number; from: number; now: number; clock: Date } {
+  const now = edgeAt;
+  const start = programme.start.getTime();
+  const length = programme.stop.getTime() - start;
+  const at = (t: number) => now - (dvr.end - t) * 1000;
+  const f = (t: number) => length > 0 ? Math.max(0, Math.min(1, (at(t) - start) / length)) : 1;
+  const from = f(dvr.start);
+  return { pos: Math.max(from, f(dvr.position)), from, now: Math.max(from, f(dvr.end)), clock: new Date(at(dvr.position)) };
+}
+
+// Live without a DVR window, `lag` ms behind live: the time it plays, how far
+// behind (blank at live), and how far into the program.
+function plainLiveRow(programme: Programme, lag: number): { clock: Date; offset: string; fraction: number } {
+  const at = Date.now() - lag;
+  return {
+    clock: new Date(at),
+    offset: lag >= 1000 ? `-${formatPosition(lag / 1000)}` : '',
+    fraction: getProgress(programme.start, programme.stop, at),
+  };
+}
+
+// How far behind live a timeshift plays, blank at the live edge.
+function dvrOffset(dvr: DvrState): string {
+  return dvr.atLiveEdge ? '' : `-${formatPosition(dvr.behindLive)}`;
+}
+
+// A catch-up of the program on air reads in clock time, as live does, since
+// the OSD switches between them: when its program began, in seconds.
+function onAirClock(state: PlayerOsdSnapshot): number | null {
+  return state.catchup && state.catchupClock ? state.catchup.start : null;
+}
+
+function positionLabel(position: number, clockFrom: number | null): string {
+  return clockFrom === null ? formatPosition(position) : formatTime(new Date((clockFrom + position) * 1000));
+}
+
 // How much of a catch-up's program has aired, 0..1.
 function airedFraction(catchup: CatchupInfo): number {
   const length = catchup.end - catchup.start;
@@ -149,6 +195,9 @@ function airedFraction(catchup: CatchupInfo): number {
 
 export class PlayerOsd {
   private visible = false;
+  // The start of the program the live OSD shows; a timeshift that crosses
+  // into another program renders it again.
+  private shownProgramme: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private message = false;
   private pointerX: number | null = null;
@@ -287,6 +336,7 @@ export class PlayerOsd {
     if (!osd) return;
     this.message = false;
     const state = this.callbacks.getSnapshot();
+    this.shownProgramme = state.nowPlaying?.start.getTime() ?? null;
     if (state.failure) {
       this.renderMessage(osd, state.failure, state);
       return;
@@ -322,14 +372,17 @@ export class PlayerOsd {
               </div>
               <div class="osd-programme-time">
                 <span>${formatTime(start)} - ${formatTime(end)}</span>
-                <span class="osd-remaining">${formatDuration(end.getTime() - start.getTime())}</span>
+                <span class="osd-remaining">${!state.catchupClock ? formatDuration(end.getTime() - start.getTime())
+                  : end.getTime() > Date.now()
+                    ? t('player.remaining', { duration: formatDuration(end.getTime() - Date.now()) }) : ''}</span>
               </div>
             </div>
           </div>
           ${this.positionRow(pos, dur, state.playback?.paused ?? false, state.scrub,
-            state.catchupOnAir ? airedFraction(catchup) : null)}
+            state.catchupOnAir ? airedFraction(catchup) : null, onAirClock(state), end)}
           ${programDescription('osd-description', view)}
         </div>
+        ${state.catchupClock ? this.nextRow(state.upcoming) : ''}
       `;
     } else if (state.movieFile && state.playback) {
       const { position, duration, paused } = state.playback;
@@ -343,14 +396,7 @@ export class PlayerOsd {
       // stream exposes a usable seekable window.
       const nowPlaying = state.nowPlaying;
       const view = nowPlaying ? this.translated(state.channel, nowPlaying) : null;
-      const next = state.upcoming ? html`
-        <div class="osd-next">
-          <span class="osd-next-label">${t('player.next')}</span>
-          <span class="osd-next-title">${state.upcoming.title}
-            <span class="osd-next-time">${formatTime(state.upcoming.start)}</span>
-          </span>
-        </div>
-      ` : '';
+      const next = this.nextRow(state.upcoming);
       const detail = nowPlaying && view ? html`
         <div class="osd-programme-detail">
           ${this.programmeIcon(nowPlaying.icon)}
@@ -361,29 +407,34 @@ export class PlayerOsd {
             </div>
             <div class="osd-programme-time">
               <span>${formatTime(nowPlaying.start)} - ${formatTime(nowPlaying.stop)}</span>
-              <span class="osd-remaining">${t('player.remaining', {
+              ${nowPlaying.stop.getTime() > Date.now() ? html`<span class="osd-remaining">${t('player.remaining', {
                 duration: formatDuration(nowPlaying.stop.getTime() - Date.now()),
-              })}</span>
+              })}</span>` : ''}
             </div>
           </div>
         </div>
       ` : '';
+      const lag = state.liveLag ?? 0;
+      const plain = nowPlaying ? plainLiveRow(nowPlaying, lag) : null;
       const progressRow = state.dvr
-        ? this.dvrProgressRow(state.dvr, state.playback?.paused ?? false, state.scrub)
-        : nowPlaying ? html`
-          <div class="osd-progress-row">
-            <span class="osd-time-current">${formatTime(new Date())}</span>
+        ? this.dvrProgressRow(state.dvr, state.playback?.paused ?? false, state.scrub, nowPlaying, state.liveEdgeAt)
+        : nowPlaying && plain ? html`
+          <div class="osd-progress-row osd-live-row">
+            ${state.playback ? this.playPauseButton(state.playback.paused) : ''}
+            <span class="osd-time-current">${formatTime(plain.clock)}</span>
+            <span class="osd-dvr-offset">${plain.offset}</span>
             <div class="osd-progress" ${raw(state.startOver ? 'data-seekbar' : '')}>
-              <div class="osd-progress-bar"
-                style="width: ${getProgress(nowPlaying.start, nowPlaying.stop) * 100}%"></div>
+              <div class="osd-progress-bar" style="width: ${plain.fraction * 100}%"></div>
               ${state.startOver ? this.scrubHost(state.scrub) : ''}
             </div>
             <span class="osd-time-end">${formatTime(nowPlaying.stop)}</span>
+            ${state.playback ? html`<button class="osd-dvr-live ${lag ? '' : 'is-live'}"
+              data-golive aria-label="${t('player.goLive')}">${t('common.live')}</button>` : ''}
           </div>
         ` : '';
       programmeHtml = html`
         <div class="osd-programme">
-          <div class="osd-now-label">${t(state.dvr && !state.dvr.atLiveEdge
+          <div class="osd-now-label">${t((state.dvr && !state.dvr.atLiveEdge) || lag
             ? 'player.timeshift'
             : 'player.now')}</div>
           ${detail}
@@ -450,7 +501,8 @@ export class PlayerOsd {
     // DVR availability can flip after the OSD is already open (the seekable
     // window fills in a beat after tune-in). When the current layout no longer
     // matches, do a full render so the DVR bar appears/disappears on its own.
-    if (!!state.dvr !== hasDvrBar) {
+    if (!!state.dvr !== hasDvrBar
+        || (!this.message && (state.nowPlaying?.start.getTime() ?? null) !== this.shownProgramme)) {
       this.render();
       return;
     }
@@ -462,6 +514,29 @@ export class PlayerOsd {
       return;
     }
     if (state.startOver) {
+      this.updatePlainLive(state);
+      this.updateScrub(state.scrub);
+      return;
+    }
+    if (state.dvr && state.nowPlaying) {
+      const line = dvrTimeline(state.dvr, state.nowPlaying, state.liveEdgeAt);
+      const bar = $('.osd-progress-bar', this.container) as HTMLElement | null;
+      if (bar) {
+        bar.style.marginLeft = `${line.from * 100}%`;
+        bar.style.width = `${(line.pos - line.from) * 100}%`;
+      }
+      const aired = $('.osd-progress-aired', this.container) as HTMLElement | null;
+      if (aired) {
+        aired.style.left = `${line.from * 100}%`;
+        aired.style.width = `${(line.now - line.from) * 100}%`;
+      }
+      const behind = $('.osd-dvr-behind', this.container);
+      if (behind) behind.textContent = formatTime(line.clock);
+      const offset = $('.osd-dvr-offset', this.container);
+      if (offset) offset.textContent = dvrOffset(state.dvr);
+      const live = $('.osd-dvr-live', this.container) as HTMLElement | null;
+      if (live) live.classList.toggle('is-live', state.dvr.atLiveEdge);
+      this.setNowLabel(!state.dvr.atLiveEdge);
       this.updateScrub(state.scrub);
       return;
     }
@@ -475,17 +550,21 @@ export class PlayerOsd {
       }
       const live = $('.osd-dvr-live', this.container) as HTMLElement | null;
       if (live) live.classList.toggle('is-live', state.dvr.atLiveEdge);
+      this.setNowLabel(!state.dvr.atLiveEdge);
       this.updateScrub(state.scrub);
       return;
     }
-    if (!state.catchup && !state.movieFile) return;
+    if (!state.catchup && !state.movieFile) {
+      this.updatePlainLive(state);
+      return;
+    }
     this.updateScrub(state.scrub);
     const aired = $('.osd-progress-aired', this.container) as HTMLElement | null;
     if (aired && state.catchup) aired.style.width = `${airedFraction(state.catchup) * 100}%`;
     if (!Number.isFinite(playback.duration) || playback.duration <= 0) return;
     this.setProgress(Math.min(playback.position, playback.duration) / playback.duration);
     const current = $('.osd-time-current', this.container);
-    if (current) current.textContent = formatPosition(playback.position);
+    if (current) current.textContent = positionLabel(playback.position, onAirClock(state));
   }
 
   /** Seek to the bar position under (x, y) when it's over the seek bar; returns
@@ -538,9 +617,10 @@ export class PlayerOsd {
   private scrubMarker(scrub: PlayerOsdScrub | null): Safe {
     if (!scrub) return html``;
     const pct = Math.max(0, Math.min(1, scrub.fraction)) * 100;
-    const time = scrub.behindLive === null
-      ? formatPosition(scrub.target)
-      : scrub.behindLive < 1 ? t('common.live') : `-${formatPosition(scrub.behindLive)}`;
+    const behind = scrub.behindLive !== null && scrub.behindLive >= 1 ? `-${formatPosition(scrub.behindLive)}` : '';
+    const time = scrub.behindLive !== null && !behind ? t('common.live')
+      : scrub.clock ? formatTime(scrub.clock)
+      : scrub.behindLive === null ? formatPosition(scrub.target) : behind;
     const delta = scrub.delta === null || Math.abs(scrub.delta) < 1 ? ''
       : `${scrub.delta > 0 ? '+' : '-'}${formatPosition(Math.abs(scrub.delta))}`;
     return html`
@@ -670,17 +750,20 @@ export class PlayerOsd {
   // A catch-up seek bar: position, the bar, and the duration. While the
   // program is still on air, the bar marks how much of it has aired, and
   // LIVE follows.
-  private positionRow(pos: number, dur: number, paused: boolean, scrub: PlayerOsdScrub | null, aired: number | null = null): Safe {
+  private positionRow(
+    pos: number, dur: number, paused: boolean, scrub: PlayerOsdScrub | null,
+    aired: number | null = null, clockFrom: number | null = null, clockEnd: Date | null = null,
+  ): Safe {
     return html`
       <div class="osd-progress-row">
         ${this.playPauseButton(paused)}
-        <span class="osd-time-current">${formatPosition(pos)}</span>
+        <span class="osd-time-current">${positionLabel(pos, clockFrom)}</span>
         <div class="osd-progress" data-seekbar>
           ${aired !== null ? html`<div class="osd-progress-aired" style="width: ${aired * 100}%"></div>` : ''}
           <div class="osd-progress-bar" style="width: ${dur > 0 ? pos / dur * 100 : 0}%"></div>
           ${this.scrubHost(scrub)}
         </div>
-        <span class="osd-time-end">${formatPosition(dur)}</span>
+        <span class="osd-time-end">${clockFrom === null ? formatPosition(dur) : formatTime(clockEnd ?? new Date((clockFrom + dur) * 1000))}</span>
         ${aired !== null ? html`<button class="osd-dvr-live" data-golive
           aria-label="${t('player.goLive')}">${t('common.live')}</button>` : ''}
         ${this.resyncButton()}
@@ -688,7 +771,30 @@ export class PlayerOsd {
     `;
   }
 
-  private dvrProgressRow(state: DvrState, paused: boolean, scrub: PlayerOsdScrub | null): Safe {
+  private dvrProgressRow(
+    state: DvrState, paused: boolean, scrub: PlayerOsdScrub | null,
+    programme: Programme | null = null, edgeAt?: number,
+  ): Safe {
+    if (programme) {
+      const line = dvrTimeline(state, programme, edgeAt);
+      return html`
+        <div class="osd-progress-row osd-dvr-row">
+          ${this.playPauseButton(paused)}
+          <span class="osd-time-current osd-dvr-behind">${formatTime(line.clock)}</span>
+          <span class="osd-dvr-offset">${dvrOffset(state)}</span>
+          <div class="osd-progress" data-seekbar>
+            <div class="osd-progress-aired"
+              style="left: ${line.from * 100}%; width: ${(line.now - line.from) * 100}%"></div>
+            <div class="osd-progress-bar"
+              style="margin-left: ${line.from * 100}%; width: ${(line.pos - line.from) * 100}%"></div>
+            ${this.scrubHost(scrub)}
+          </div>
+          <span class="osd-time-end">${formatTime(programme.stop)}</span>
+          <button class="osd-dvr-live ${state.atLiveEdge ? 'is-live' : ''}"
+            data-golive aria-label="${t('player.goLive')}">${t('common.live')}</button>
+        </div>
+      `;
+    }
     return html`
       <div class="osd-progress-row osd-dvr-row">
         ${this.playPauseButton(paused)}
@@ -701,6 +807,20 @@ export class PlayerOsd {
         </div>
         <button class="osd-time-end osd-dvr-live ${state.atLiveEdge ? 'is-live' : ''}"
           data-golive aria-label="${t('player.goLive')}">${t('common.live')}</button>
+      </div>
+    `;
+  }
+
+  // What follows the program shown; a catch-up of the program on air keeps it
+  // as live does, so starting over doesn't change the OSD's height.
+  private nextRow(upcoming: Programme | null): Safe | string {
+    if (!upcoming) return '';
+    return html`
+      <div class="osd-next">
+        <span class="osd-next-label">${t('player.next')}</span>
+        <span class="osd-next-title">${upcoming.title}
+          <span class="osd-next-time">${formatTime(upcoming.start)}</span>
+        </span>
       </div>
     `;
   }
@@ -725,6 +845,26 @@ export class PlayerOsd {
         ${info.subtitle ? html`<span class="si-text">${t('player.subtitlesTrack', { name: info.subtitle })}</span>` : ''}
       </div>
     `;
+  }
+
+  // A paused live stream without a DVR window falls behind as it waits.
+  private updatePlainLive(state: PlayerOsdSnapshot): void {
+    if (!state.nowPlaying || state.dvr) return;
+    const lag = state.liveLag ?? 0;
+    const row = plainLiveRow(state.nowPlaying, lag);
+    this.setProgress(row.fraction);
+    const current = $('.osd-time-current', this.container);
+    if (current) current.textContent = formatTime(row.clock);
+    const offset = $('.osd-dvr-offset', this.container);
+    if (offset) offset.textContent = row.offset;
+    const live = $('.osd-dvr-live', this.container) as HTMLElement | null;
+    if (live) live.classList.toggle('is-live', !lag);
+    this.setNowLabel(!!lag);
+  }
+
+  private setNowLabel(behind: boolean): void {
+    const label = $('.osd-now-label', this.container);
+    if (label) label.textContent = t(behind ? 'player.timeshift' : 'player.now');
   }
 
   private setProgress(fraction: number): void {

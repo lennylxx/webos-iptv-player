@@ -15,12 +15,19 @@ const { healthMock, playlistMock } = vi.hoisted(() => ({
   },
 }));
 
+// The DVR tests drive the window mechanics with minute-long windows, which
+// the real five-minute floor would treat as a plain live buffer.
+vi.mock('../config', async (importOriginal) => {
+  const { CONFIG } = await importOriginal<typeof import('../config')>();
+  return { CONFIG: { ...CONFIG, PLAYER: { ...CONFIG.PLAYER, DVR_MIN_WINDOW: 10 } } };
+});
 vi.mock('../services/playlist-service', () => ({ PlaylistService: playlistMock }));
 vi.mock('../services/channel-health', () => ({ ChannelHealthService: healthMock }));
 vi.mock('../services/epg-service', () => ({
   EpgService: {
     findChannelId: vi.fn(() => null as string | null), getNowPlaying: vi.fn(() => null as unknown),
-    getUpcoming: () => [], getSourceUrl: () => null,
+    getProgrammeAt: vi.fn(() => null as unknown),
+    getUpcoming: vi.fn(() => [] as unknown[]), getSourceUrl: () => null,
   },
 }));
 vi.mock('../services/storage-service', () => ({
@@ -60,6 +67,7 @@ vi.mock('../services/subtitle-search/subtitle-search-service', () => ({
 }));
 
 import { Player } from './player';
+import { formatDuration, formatTime } from '../utils/time';
 import { Focus } from '../navigation/focus-scope';
 import { setCursorHidden, setInputMode } from '../navigation/input-mode';
 import {
@@ -1139,6 +1147,16 @@ describe('Player playlist movie files', () => {
 
     player.handleAction('select');
     expect(video.paused).toBe(true);
+  });
+
+  it('leaves Fast-forward alone on a paused file rather than jump to its end', () => {
+    Object.assign(video, { seekable: { length: 1, start: () => 0, end: () => 1800 } });
+    player.play(0);
+    player.handleAction('select');
+    expect(video.paused).toBe(true);
+    video.currentTime = 600;
+    player.handleAction('fast_forward');
+    expect(video.currentTime).toBe(600);
   });
 
   it('seeks from the phone with the OSD down, inside what plays', () => {
@@ -3054,6 +3072,17 @@ describe('Player Luna suspend and resume', () => {
     expect(pause).toHaveBeenCalledOnce();
   });
 
+  it('keeps counting a paused live stream as behind once a resume pauses it again', () => {
+    const luna = startOnLuna(Infinity, 30);
+    (player as unknown as { pauseToggle(): void }).pauseToggle();
+    player.suspend();
+    luna.unload();
+    player.resume();
+    const { fresh } = reloaded(Infinity);
+    fresh.dispatchEvent(new Event('playing'));
+    expect((player as unknown as { livePausedAt: number | null }).livePausedAt).not.toBeNull();
+  });
+
   function startProxied(duration: number, at: number) {
     HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
     HTMLMediaElement.prototype.load = vi.fn();
@@ -3593,6 +3622,47 @@ describe('Player start over', () => {
       expect(parseFloat(aired.style.width)).toBeCloseTo(960 / 3600 * 100, 3);
     });
 
+    it('reads the program on air in clock time, as live does', async () => {
+      player.play(0, ON_AIR);
+      await flush();
+      player.showOSD();
+      expect(container.querySelector('.osd-time-current')?.textContent).toBe(formatTime(PROGRAMME.start));
+      expect(container.querySelector('.osd-time-end')?.textContent).toBe(formatTime(PROGRAMME.stop));
+      expect(container.querySelector('.osd-remaining')?.textContent)
+        .toBe(t('player.remaining', { duration: formatDuration(3000_000) }));
+      player['onHoverFraction'](0.25);
+      expect(container.querySelector('.osd-scrub-time')?.textContent)
+        .toBe(formatTime(new Date((PROG_START + 900) * 1000)));
+    });
+
+    it('keeps clock time and what follows once the program it started over ends', async () => {
+      const after = { ...PROGRAMME, start: PROGRAMME.stop, stop: new Date(PROGRAMME.stop.getTime() + 3600_000), title: 'Next' };
+      vi.mocked(EpgService.getUpcoming).mockReturnValue([after]);
+      onTestFinished(() => { vi.mocked(EpgService.getUpcoming).mockReturnValue([]); });
+      airing();
+      player.play(0, ON_AIR);
+      await flush();
+      player.showOSD();
+      vi.setSystemTime(new Date((PROG_START + 3600 + 60) * 1000));
+      video.dispatchEvent(new Event('timeupdate'));
+      player.showOSD();
+      expect(container.querySelector('.osd-time-end')?.textContent).toBe(formatTime(PROGRAMME.stop));
+      expect(container.querySelector('.osd-next-title')?.textContent).toContain('Next');
+    });
+
+    it('keeps clock time when it resumes after the program it started over ended', async () => {
+      airing();
+      keepElement();
+      player.play(0, ON_AIR);
+      await flush();
+      player.suspend();
+      vi.setSystemTime(new Date((PROG_START + 3600 + 60) * 1000));
+      player.resume();
+      await flush();
+      player.showOSD();
+      expect(container.querySelector('.osd-time-end')?.textContent).toBe(formatTime(PROGRAMME.stop));
+    });
+
     it('a program that aired offers no LIVE', async () => {
       player.play(0, { ...ON_AIR, start: PROG_START - 3600, end: PROG_START });
       await flush();
@@ -3644,6 +3714,58 @@ describe('Player start over', () => {
       load.mockClear();
       expect(player.seekFromPhone(0)).toBe(true);
       expect(params(load.mock.calls[0][0])).toEqual({ start: PROG_START, end: NOW });
+    });
+
+    it('keeps what follows on the OSD once the program starts over', async () => {
+      const after = { ...PROGRAMME, start: PROGRAMME.stop, stop: new Date(PROGRAMME.stop.getTime() + 3600_000), title: 'Next' };
+      vi.mocked(EpgService.getUpcoming).mockReturnValue([after]);
+      onTestFinished(() => { vi.mocked(EpgService.getUpcoming).mockReturnValue([]); });
+      keepElement();
+      player.play(0);
+      await flush();
+      expect(container.querySelector('.osd-next-title')?.textContent).toContain('Next');
+      player.handleAction('rewind');
+      expect(player.getCurrentCatchupStart()).toBe(PROG_START * 1000);
+      expect(container.querySelector('.osd-next-title')?.textContent).toContain('Next');
+    });
+
+    it('tells the phone a paused live stream is behind, and a seek forward takes it live', async () => {
+      keepElement();
+      player.play(0);
+      await flush();
+      player.handleAction('pause');
+      vi.setSystemTime(new Date((NOW + 60) * 1000));
+      player.handleAction('play');
+      const state = player.seekState() as { end: number; atLive: boolean; position: number };
+      expect(state.atLive).toBe(false);
+      expect(state.position).toBeCloseTo(state.end - 60, 0);
+      const load = loads();
+      expect(player.seekFromPhone(state.end)).toBe(true);
+      expect(load.mock.calls.map(call => call[0])).toEqual(['http://host/play/c1']);
+    });
+
+    it('keeps the bar on the program a seek starts over after a pause past its end', async () => {
+      const next = { ...PROGRAMME, start: PROGRAMME.stop, stop: new Date(PROGRAMME.stop.getTime() + 3600_000), title: 'Next' };
+      const at = (ms: number) => ms < PROGRAMME.stop.getTime() ? PROGRAMME : next;
+      vi.mocked(EpgService.getNowPlaying).mockImplementation(() => at(Date.now()));
+      vi.mocked(EpgService.getProgrammeAt).mockImplementation((_, ms) => at(ms));
+      onTestFinished(() => { vi.mocked(EpgService.getProgrammeAt).mockReturnValue(null); });
+      vi.setSystemTime(new Date((PROG_START + 3300) * 1000)); // five minutes before it ends
+      keepElement();
+      player.play(0);
+      await flush();
+      player.handleAction('pause');
+      vi.setSystemTime(new Date((PROG_START + 3900) * 1000)); // ten minutes on: Next aired five
+      player.handleAction('play');
+      expect(container.querySelector('.osd-programme-title-text')?.textContent).toBe('Next');
+      expect((player.seekState() as { position: number }).position).toBe(0);
+    });
+
+    it('names the live edge LIVE when the pointer reaches it on the program bar', async () => {
+      player.play(0);
+      await flush();
+      player['onHoverFraction'](0.9); // past now, which plays live
+      expect(container.querySelector('.osd-scrub-time')?.textContent).toBe(t('common.live'));
     });
 
     it('leaves Left to the channel list where the archive cannot start the program over', async () => {
@@ -3729,6 +3851,18 @@ describe('Player start over', () => {
     expect(player.seekFromPhone(1)).toBe(true);
     expect(live.currentTime).toBe(CONFIG.PLAYER.DVR_OLDEST_PAD);
     expect(load).not.toHaveBeenCalled();
+  });
+
+  it('rewinds from before the program on to the oldest point, not forward to its start', async () => {
+    const { video: live } = fakeLiveVideo(0, 900, 900);
+    player.init(live);
+    airing();
+    keepElement();
+    player.play(0);
+    await flush();
+    expect(player.seekFromPhone(100)).toBe(true); // the program began at 300
+    player.handleAction('rewind');
+    expect(live.currentTime).toBe(CONFIG.PLAYER.DVR_OLDEST_PAD);
   });
 
   it('reaches back past a DVR window to the start of the program', async () => {
@@ -3840,6 +3974,277 @@ describe('Player live DVR', () => {
     expect(container.querySelector('.osd-scrub')).toBeNull();
     commitSeek();
     expect(live.currentTime).toBe(60);
+  });
+
+  it('lays the bar on the program at the playhead, and seeks on its timeline', () => {
+    const now = Date.UTC(2026, 0, 1, 12);
+    vi.setSystemTime(now);
+    const earlier = { start: new Date(now - 1800_000), stop: new Date(now - 600_000), title: 'Programme 1', description: '', category: '', icon: '' };
+    const onAir = { start: new Date(now - 600_000), stop: new Date(now + 1800_000), title: 'Programme 2', description: '', category: '', icon: '' };
+    vi.mocked(EpgService.findChannelId).mockReturnValue('c1');
+    vi.mocked(EpgService.getNowPlaying).mockReturnValue(onAir);
+    vi.mocked(EpgService.getProgrammeAt).mockImplementation((_, at) => at < onAir.start.getTime() ? earlier : onAir);
+    onTestFinished(() => {
+      vi.mocked(EpgService.findChannelId).mockReturnValue(null);
+      vi.mocked(EpgService.getNowPlaying).mockReturnValue(null);
+      vi.mocked(EpgService.getProgrammeAt).mockReturnValue(null);
+    });
+    const { video: hour } = fakeLiveVideo(0, 3600, 3600);
+    player.init(hour);
+    player.play(0);
+    // 15 minutes behind live is 11:45, 3/4 into the program that ended at 11:50.
+    expect(player.seekFromPhone(2700)).toBe(true);
+    const osd = container.querySelector('#player-osd') as HTMLElement;
+    expect(osd.querySelector('.osd-programme-title-text')?.textContent).toBe('Programme 1');
+    expect(osd.querySelector('.osd-remaining')).toBeNull();
+    expect((osd.querySelector('.osd-progress-bar') as HTMLElement).style.width).toBe('75%');
+    const seekbar = osd.querySelector('[data-seekbar]') as HTMLElement;
+    seekbar.getBoundingClientRect = () => ({ left: 0, right: 1000, width: 1000, top: 0, bottom: 36 }) as DOMRect;
+    expect(player['osd'].seekAtPointer(250, 18)).toBe(true); // a quarter of the 20-minute program
+    expect(hour.currentTime).toBe(1800 + 300);
+  });
+
+  const guide = (programme: { start: Date; stop: Date }) => {
+    const entry = { ...programme, title: 'Programme 1', description: '', category: '', icon: '' };
+    vi.mocked(EpgService.findChannelId).mockReturnValue('c1');
+    vi.mocked(EpgService.getNowPlaying).mockReturnValue(entry);
+    onTestFinished(() => {
+      vi.mocked(EpgService.findChannelId).mockReturnValue(null);
+      vi.mocked(EpgService.getNowPlaying).mockReturnValue(null);
+    });
+  };
+
+  it('points a hover before the window\'s oldest point at that point, where a click lands', () => {
+    const now = Date.UTC(2026, 0, 1, 12);
+    vi.setSystemTime(now);
+    // An hour-long program 40 minutes in, with a 10-minute window.
+    guide({ start: new Date(now - 2400_000), stop: new Date(now + 1200_000) });
+    playlistMock.getByIndex.mockReturnValue(CHANNEL_NO_CATCHUP); // no archive to start over from
+    const { video: tenMinutes } = fakeLiveVideo(0, 600, 600);
+    player.init(tenMinutes);
+    player.play(0);
+    player['onHoverFraction'](0.2);
+    const marker = container.querySelector('[data-scrub]') as HTMLElement;
+    expect(parseFloat(marker.style.left)).toBeCloseTo((1800 + OLDEST_PAD) / 36, 3);
+  });
+
+  it('keeps the playhead\'s clock while the window\'s live edge holds still', () => {
+    const now = Date.UTC(2026, 0, 1, 12, 0, 45);
+    vi.setSystemTime(now);
+    guide({ start: new Date(now - 1800_000), stop: new Date(now + 1800_000) });
+    const { video: tenMinutes } = fakeLiveVideo(0, 600, 600);
+    player.init(tenMinutes);
+    player.play(0);
+    const clock = () => container.querySelector('.osd-dvr-behind')?.textContent;
+    expect(clock()).toBe(formatTime(new Date(now)));
+    // The playlist hasn't moved its end, nor the playhead, 30 seconds later.
+    vi.setSystemTime(now + 30_000);
+    player.handleAction('yellow');
+    expect(clock()).toBe(formatTime(new Date(now)));
+  });
+
+  it('pauses plain live from the play/pause control on its program row', () => {
+    const now = Date.UTC(2026, 0, 1, 12);
+    vi.setSystemTime(now);
+    guide({ start: new Date(now - 600_000), stop: new Date(now + 600_000) });
+    const { video: buffer } = fakeLiveVideo(0, 8, 8); // too short to timeshift
+    player.init(buffer);
+    player.play(0);
+    expect(container.querySelector('.osd-dvr-row')).toBeNull();
+    const btn = container.querySelector('[data-playpause]') as HTMLElement;
+    btn.getBoundingClientRect = () => ({ left: 10, right: 42, width: 32, top: 0, bottom: 32 }) as DOMRect;
+    container.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 26, clientY: 16 }));
+    expect(buffer.paused).toBe(true);
+    expect(container.querySelector('[data-playpause]')?.getAttribute('aria-label')).toBe(t('player.play'));
+  });
+
+  it('greys plain live\'s LIVE once paused, and LIVE joins its newest point again', () => {
+    const now = Date.UTC(2026, 0, 1, 12);
+    vi.setSystemTime(now);
+    guide({ start: new Date(now - 600_000), stop: new Date(now + 600_000) });
+    const { video: buffer } = fakeLiveVideo(0, 8, 2); // too short to timeshift
+    player.init(buffer);
+    player.play(0);
+    const live = () => container.querySelector('[data-golive]') as HTMLElement;
+    expect(live().classList.contains('is-live')).toBe(true);
+    player.handleAction('pause');
+    expect(live().classList.contains('is-live')).toBe(false);
+    live().getBoundingClientRect = () => ({ left: 500, right: 560, width: 60, top: 0, bottom: 32 }) as DOMRect;
+    container.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 530, clientY: 16 }));
+    expect(buffer.paused).toBe(false);
+    expect(buffer.currentTime).toBe(8 - PAD);
+    expect(live().classList.contains('is-live')).toBe(true);
+  });
+
+  const liveButton = () => container.querySelector('[data-golive]') as HTMLElement;
+  const onRow = () => {
+    const now = Date.UTC(2026, 0, 1, 12);
+    vi.setSystemTime(now);
+    guide({ start: new Date(now - 600_000), stop: new Date(now + 600_000) });
+    return now;
+  };
+
+  it('turns LIVE red again once a resume jumps a rolled buffer to its edge', () => {
+    const now = onRow();
+    const { video: buffer, setWindow: roll } = fakeLiveVideo(0, 8, 8);
+    player.init(buffer);
+    player.play(0);
+    player.handleAction('pause');
+    vi.setSystemTime(now + 20_000);
+    roll(20, 28);
+    player.handleAction('play');
+    expect(liveButton().classList.contains('is-live')).toBe(true);
+  });
+
+  it('turns LIVE red again once a reload plays from the live edge', () => {
+    const now = onRow();
+    const { video: buffer } = fakeLiveVideo(0, 8, 8);
+    player.init(buffer);
+    player.play(0);
+    player.handleAction('pause');
+    vi.setSystemTime(now + 30_000);
+    player.handleAction('play');
+    expect(liveButton().classList.contains('is-live')).toBe(false);
+    vi.spyOn(player as unknown as { recreateVideoEl(): void }, 'recreateVideoEl').mockImplementation(() => {});
+    player['reloadCurrentStream'](false);
+    player.handleAction('yellow');
+    expect(liveButton().classList.contains('is-live')).toBe(true);
+  });
+
+  it('reloads plain live without a buffer to join live, as it cannot seek there', () => {
+    onRow();
+    const plain = fakeVideo(Infinity);
+    player.init(plain);
+    player.play(0);
+    player.handleAction('pause');
+    const load = vi.spyOn((player as unknown as { pipeline: { load(url: string): void } }).pipeline, 'load');
+    vi.spyOn(player as unknown as { recreateVideoEl(): void }, 'recreateVideoEl').mockImplementation(() => {});
+    player.handleAction('fast_forward');
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(liveButton().classList.contains('is-live')).toBe(true);
+  });
+
+  it('resumes paused plain live on OK, rather than hide its OSD over a frozen picture', () => {
+    onRow();
+    const { video: buffer } = fakeLiveVideo(0, 8, 8);
+    player.init(buffer);
+    player.play(0);
+    player.handleAction('pause');
+    player.handleAction('select');
+    expect(buffer.paused).toBe(false);
+  });
+
+  it('shows paused plain live at the time it plays, and how far behind', () => {
+    const now = onRow();
+    const { video: buffer } = fakeLiveVideo(0, 8, 8);
+    player.init(buffer);
+    player.play(0);
+    player.handleAction('pause');
+    vi.setSystemTime(now + 60_000);
+    player.handleAction('yellow');
+    expect(container.querySelector('.osd-time-current')?.textContent).toBe(formatTime(new Date(now)));
+    expect(container.querySelector('.osd-dvr-offset')?.textContent).toBe('-1:00');
+  });
+
+  it('lets the clock follow now once a playing window\'s live edge held still too long', () => {
+    const now = Date.UTC(2026, 0, 1, 12, 0, 45);
+    vi.setSystemTime(now);
+    guide({ start: new Date(now - 1800_000), stop: new Date(now + 1800_000) });
+    const { video: tenMinutes } = fakeLiveVideo(0, 600, 600);
+    player.init(tenMinutes);
+    player.play(0);
+    vi.setSystemTime(now + (CONFIG.PLAYER.DVR_EDGE_HOLD + 30) * 1000);
+    player.handleAction('yellow');
+    expect(container.querySelector('.osd-dvr-behind')?.textContent)
+      .toBe(formatTime(new Date(now + (CONFIG.PLAYER.DVR_EDGE_HOLD + 30) * 1000)));
+  });
+
+  it('shows the window bar where the guide has a gap at the playhead', () => {
+    const now = Date.UTC(2026, 0, 1, 12);
+    vi.setSystemTime(now);
+    guide({ start: new Date(now - 300_000), stop: new Date(now + 1800_000) });
+    const { video: hour } = fakeLiveVideo(0, 3600, 3600);
+    player.init(hour);
+    player.play(0);
+    expect(player.seekFromPhone(3600 - 900)).toBe(true); // 15 minutes back, before it began
+    expect(container.querySelector('.osd-programme-title-text')).toBeNull();
+    expect(container.querySelector('.osd-dvr-behind')?.textContent).toBe('-15:00');
+  });
+
+  it('lays the bar on the program a key scrub is headed into', () => {
+    const now = Date.UTC(2026, 0, 1, 12);
+    vi.setSystemTime(now);
+    const earlier = { start: new Date(now - 1800_000), stop: new Date(now - 25_000), title: 'Programme 0', description: '', category: '', icon: '' };
+    guide({ start: new Date(now - 25_000), stop: new Date(now + 1800_000) });
+    vi.mocked(EpgService.getProgrammeAt).mockImplementation((_, at) => at < now - 25_000 ? earlier : null);
+    onTestFinished(() => { vi.mocked(EpgService.getProgrammeAt).mockReturnValue(null); });
+    const { video: hour } = fakeLiveVideo(0, 3600, 3600);
+    player.init(hour);
+    player.play(0);
+    press('left', 3); // 30 seconds back, before the program on air began
+    expect(container.querySelector('.osd-programme-title-text')?.textContent).toBe('Programme 0');
+  });
+
+  it('counts paused plain live\'s offset up while it waits, without a key', () => {
+    onRow();
+    const { video: buffer } = fakeLiveVideo(0, 8, 8);
+    player.init(buffer);
+    player.play(0);
+    player.handleAction('pause');
+    vi.advanceTimersByTime(65_000);
+    expect(container.querySelector('.osd-dvr-offset')?.textContent).toBe('-1:05');
+  });
+
+  it('counts a pause shorter than the live edge\'s tolerance as live once playing', () => {
+    const now = onRow();
+    const { video: buffer } = fakeLiveVideo(0, 8, 8);
+    player.init(buffer);
+    player.play(0);
+    player.handleAction('pause');
+    vi.setSystemTime(now + 500);
+    player.handleAction('play');
+    expect(liveButton().classList.contains('is-live')).toBe(true);
+  });
+
+  it('keeps a DVR window that dips just under the floor a DVR window', () => {
+    expect(container.querySelector('.osd-dvr-row')).not.toBeNull();
+    setWindow(51, 60); // 9 s: under the 10 s floor, over its keep share
+    player.handleAction('yellow');
+    expect(container.querySelector('.osd-dvr-row')).not.toBeNull();
+    setWindow(55, 60);
+    player.handleAction('yellow');
+    expect(container.querySelector('.osd-dvr-row')).toBeNull();
+  });
+
+  it('says Timeshift once a paused window falls behind live, without a render', () => {
+    const label = () => container.querySelector('.osd-now-label')?.textContent;
+    expect(label()).toBe(t('player.now'));
+    player.handleAction('pause');
+    setWindow(12, 72); // the window rolls on past the paused point
+    vi.advanceTimersByTime(1000); // the pause tick
+    expect(label()).toBe(t('player.timeshift'));
+  });
+
+  it('says Timeshift on the program bar once a seek back lands', () => {
+    onRow();
+    const { video: hour } = fakeLiveVideo(0, 3600, 3600);
+    player.init(hour);
+    player.play(0);
+    expect(container.querySelector('.osd-now-label')?.textContent).toBe(t('player.now'));
+    press('left', 3);
+    commitSeek();
+    expect(container.querySelector('.osd-now-label')?.textContent).toBe(t('player.timeshift'));
+  });
+
+  it('resumes a live buffer at its edge once a long pause let it roll past', () => {
+    const { video: buffer, setWindow: roll } = fakeLiveVideo(0, 8, 8); // too short to timeshift
+    player.init(buffer);
+    player.play(0);
+    player.handleAction('pause');
+    expect(buffer.paused).toBe(true);
+    roll(20, 28);
+    player.handleAction('play');
+    expect(buffer.currentTime).toBe(28 - PAD);
   });
 
   it('rewind jumps to the oldest point, fast_forward to live', () => {

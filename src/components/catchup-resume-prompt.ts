@@ -4,7 +4,7 @@ import type { ScopeId } from '../navigation/scope-ids';
 import { html } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { t } from '../i18n';
-import { formatPosition } from '../utils/time';
+import { formatPosition, formatTime } from '../utils/time';
 
 type PromptKey = 'live' | 'resume' | 'start-over' | 'cancel';
 
@@ -37,6 +37,9 @@ export class CatchupResumePrompt {
   private focusIdx = 0;
   private title = '';
   private position = 0;
+  // The program on air's start: its resume point reads in clock time, as
+  // the player shows that program.
+  private startMs: number | null = null;
   private scope: FocusScope | null = null;
 
   // `id` names the focus scope, registered on the first show.
@@ -48,14 +51,14 @@ export class CatchupResumePrompt {
 
   /** Asks about a program on air: watch it live, resume it from `position`
    *  when `onResume` is given, or start it over. */
-  showLive(title: string, position: number, handlers: LiveHandlers): void {
+  showLive(title: string, position: number, startMs: number, handlers: LiveHandlers): void {
     const { onLive, onResume } = handlers;
     this.open(title, position, ['live', ...(onResume ? ['resume' as const] : []), 'start-over', 'cancel'],
-      { ...handlers, onResume: onResume ?? (() => {}) }, onLive);
+      { ...handlers, onResume: onResume ?? (() => {}) }, onLive, startMs);
   }
 
   show(title: string, position: number, handlers: ResumeHandlers): void {
-    this.open(title, position, ['resume', 'start-over', 'cancel'], handlers, null);
+    this.open(title, position, ['resume', 'start-over', 'cancel'], handlers, null, null);
   }
 
   private open(
@@ -64,6 +67,7 @@ export class CatchupResumePrompt {
     keys: PromptKey[],
     handlers: ResumeHandlers,
     onLive: (() => void) | null,
+    startMs: number | null,
   ): void {
     if (!this.scope) {
       this.scope = Focus.register({
@@ -80,6 +84,7 @@ export class CatchupResumePrompt {
     this.focusIdx = 0;
     this.title = title;
     this.position = position;
+    this.startMs = startMs;
     if (!this.el) {
       this.el = document.createElement('div');
       this.el.className = 'catchup-resume-prompt';
@@ -150,7 +155,8 @@ export class CatchupResumePrompt {
       <div class="catchup-resume-dialog">
         <p class="catchup-resume-message">${this.keys.indexOf('resume') < 0 ? this.title : t('prompt.resume', {
           title: this.title,
-          position: formatPosition(this.position),
+          position: this.startMs === null ? formatPosition(this.position)
+            : formatTime(new Date(this.startMs + this.position * 1000)),
         })}</p>
         <div class="catchup-resume-buttons">
           ${this.keys.map(key => html`<button class="catchup-resume-btn" data-focusable

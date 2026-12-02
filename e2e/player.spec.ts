@@ -1053,7 +1053,7 @@ test.describe('DVR', () => {
       Object.defineProperty(v, 'currentTime', { configurable: true, get: () => ct, set: (t: number) => { ct = t; } });
       Object.defineProperty(v, 'seekable', {
         configurable: true,
-        get: () => ({ length: 1, start: () => 0, end: () => 60 }),
+        get: () => ({ length: 1, start: () => 0, end: () => 600 }),
       });
       Object.defineProperty(v, 'paused', { configurable: true, get: () => paused });
       (v as unknown as { play: () => Promise<void> }).play = () => { paused = false; return Promise.resolve(); };
@@ -1116,7 +1116,92 @@ test.describe('DVR', () => {
 
     const state = await okAndReadVideo(page, '[data-golive]');
 
-    expect(state.currentTime).toBe(57);
+    expect(state.currentTime).toBe(597);
+  });
+
+  test('lays a timeshift on the guide program, its clock and offset spaced apart', async ({ page }) => {
+    // NOW is 12:00; an 11:00-13:00 program with a 30-minute window, 20 minutes behind.
+    const m3u = '#EXTM3U\n#EXTINF:-1 tvg-id="ch1",Channel 1\nhttp://host/ch1/index.m3u8\n';
+    const epg = '<?xml version="1.0" encoding="UTF-8"?><tv><channel id="ch1"><display-name>Channel 1</display-name></channel>'
+      + '<programme channel="ch1" start="20240309110000 +0000" stop="20240309130000 +0000"><title>Programme 1</title></programme></tv>';
+    await routePlaylist(page, m3u);
+    await routeLiveManifest(page);
+    await page.route('**/epg.xml', r => r.fulfill({ status: 200, contentType: 'application/xml', body: epg }));
+    await pinClock(page);
+    await seedPlaylist(page);
+    await page.addInitScript(() => {
+      localStorage.setItem('iptv_manual_epg_sources', JSON.stringify([{ url: 'http://host/epg.xml', playlistIds: [] }]));
+      localStorage.setItem('iptv_tz_mode', JSON.stringify('device'));
+    });
+    await page.goto('/');
+    await liveLoaded(page);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#view-player')).toBeVisible();
+    await page.evaluate(() => {
+      const v = document.getElementById('video-player') as HTMLVideoElement;
+      let ct = 7200 - 1200;
+      Object.defineProperty(v, 'duration', { configurable: true, get: () => Infinity });
+      Object.defineProperty(v, 'currentTime', { configurable: true, get: () => ct, set: (t: number) => { ct = t; } });
+      Object.defineProperty(v, 'paused', { configurable: true, get: () => false });
+      Object.defineProperty(v, 'seekable', { configurable: true, get: () => ({ length: 1, start: () => 5400, end: () => 7200 }) });
+      document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 405, bubbles: true }));
+    });
+    const osd = page.locator('#player-osd');
+    await expect(osd.locator('.osd-dvr-behind')).toHaveText('11:40');
+    await expect(osd.locator('.osd-dvr-offset')).toHaveText('-20:00');
+    await expect(osd.locator('.osd-time-end')).toHaveText('13:00');
+    const bar = await osd.locator('.osd-progress-bar').evaluate(el => [
+      parseFloat((el as HTMLElement).style.marginLeft), parseFloat((el as HTMLElement).style.width)]);
+    expect(bar[0]).toBeCloseTo(25, 0); // from 11:30
+    expect(bar[1]).toBeCloseTo(100 / 12, 0); // to 11:40
+    const box = (sel: string) => osd.locator(sel).boundingBox().then(b => b!);
+    const [clock, offset, track] = await Promise.all(['.osd-dvr-behind', '.osd-dvr-offset', '.osd-progress'].map(box));
+    expect(offset.x).toBeGreaterThanOrEqual(clock.x + clock.width + 8);
+    expect(track.x).toBeGreaterThanOrEqual(offset.x + offset.width + 8);
+  });
+
+  test('keeps the live bar in place when a DVR window fills in after tune-in', async ({ page }) => {
+    const m3u = '#EXTM3U\n#EXTINF:-1 tvg-id="ch1",Channel 1\nhttp://host/ch1/index.m3u8\n';
+    const epg = '<?xml version="1.0" encoding="UTF-8"?><tv><channel id="ch1"><display-name>Channel 1</display-name></channel>'
+      + '<programme channel="ch1" start="20240309110000 +0000" stop="20240309130000 +0000"><title>Programme 1</title></programme></tv>';
+    await routePlaylist(page, m3u);
+    await routeLiveManifest(page);
+    await page.route('**/epg.xml', r => r.fulfill({ status: 200, contentType: 'application/xml', body: epg }));
+    await pinClock(page);
+    await seedPlaylist(page);
+    await page.addInitScript(() => {
+      localStorage.setItem('iptv_manual_epg_sources', JSON.stringify([{ url: 'http://host/epg.xml', playlistIds: [] }]));
+    });
+    await page.goto('/');
+    await liveLoaded(page);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#view-player')).toBeVisible();
+    // The window: none at tune-in, then two hours, at the live edge.
+    const layout = async (win: number) => {
+      await page.evaluate((w) => {
+        const v = document.getElementById('video-player') as HTMLVideoElement;
+        Object.defineProperty(v, 'duration', { configurable: true, get: () => Infinity });
+        Object.defineProperty(v, 'currentTime', { configurable: true, get: () => 7200, set: () => {} });
+        Object.defineProperty(v, 'paused', { configurable: true, get: () => false });
+        Object.defineProperty(v, 'seekable', { configurable: true,
+          get: () => w ? { length: 1, start: () => 7200 - w, end: () => 7200 } : { length: 0 } });
+        document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 405, bubbles: true }));
+      }, win);
+      await expect(page.locator('#player-osd .osd-progress-row')).toBeVisible();
+      return page.evaluate(() => {
+        const box = (sel: string) => document.querySelector(`#player-osd ${sel}`)!.getBoundingClientRect();
+        const bar = box('.osd-progress');
+        return { left: bar.left, width: bar.width, row: box('.osd-progress-row').height, osd: box('').height };
+      });
+    };
+    const before = await layout(0);
+    await expect(page.locator('#player-osd .osd-dvr-row')).toHaveCount(0);
+    const after = await layout(7200);
+    await expect(page.locator('#player-osd .osd-dvr-row')).toHaveCount(1);
+    expect(after.left).toBeCloseTo(before.left, 0);
+    expect(after.width).toBeCloseTo(before.width, 0);
+    expect(after.row).toBeCloseTo(before.row, 0);
+    expect(after.osd).toBeCloseTo(before.osd, 0);
   });
 
   test('Back leaves a playing DVR stream even with the OSD up', async ({ page }) => {

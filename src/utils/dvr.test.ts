@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { dvrWindow, dvrState } from './dvr';
+import { CONFIG } from '../config';
 
 function ranges(...pairs: Array<[number, number]>) {
   return {
@@ -10,6 +11,11 @@ function ranges(...pairs: Array<[number, number]>) {
 }
 
 describe('dvrWindow', () => {
+  it('treats a window under five minutes as a live buffer, not a timeshift', () => {
+    expect(dvrWindow(ranges([0, 240]), Infinity, CONFIG.PLAYER.DVR_MIN_WINDOW)).toBeNull();
+    expect(dvrWindow(ranges([0, 600]), Infinity, CONFIG.PLAYER.DVR_MIN_WINDOW)).toEqual({ start: 0, end: 600, length: 600 });
+  });
+
   it('returns null for a finite duration (catch-up/VOD, not live)', () => {
     expect(dvrWindow(ranges([0, 120]), 120, 5)).toBeNull();
   });

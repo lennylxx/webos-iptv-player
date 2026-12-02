@@ -5,6 +5,7 @@ import { CONFIG } from '../config';
 import { StorageService } from '../services/storage-service';
 import type { Channel, Programme, VodQueueItem } from '../types';
 import type { DvrState } from '../utils/dvr';
+import { formatTime } from '../utils/time';
 import { PlayerOsd, upNextCard, vodHeading, type PlayerOsdOptions, type PlayerOsdSnapshot } from './player-osd';
 import { normalizeLlmConfig } from '../services/llm/config';
 import { ParentalControlService } from '../services/parental-control';
@@ -221,8 +222,8 @@ describe('PlayerOsd', () => {
     expect(container.textContent).not.toContain('Audio Track: Audio Track 1');
   });
 
-  it('refreshes progress and switches an open Live OSD to the DVR layout', () => {
-    state = snapshot({ playback: playback(Infinity, 30), nowPlaying: PROGRAMME });
+  it('refreshes progress and switches an open Live OSD to the DVR window bar without a guide', () => {
+    state = snapshot({ playback: playback(Infinity, 30) });
     osd.show();
     expect(container.querySelector('[data-golive]')).toBeNull();
 
@@ -244,6 +245,38 @@ describe('PlayerOsd', () => {
     osd.refreshProgress();
     expect(container.querySelector<HTMLElement>('.osd-progress-bar')?.style.width).toBe('75%');
     expect(container.querySelector('.osd-dvr-behind')?.textContent).toBe('-0:15');
+  });
+
+  it('lays a DVR window on the program timeline, with the playhead\'s time and how far behind', () => {
+    vi.setSystemTime(new Date('2026-01-01T10:30:00Z'));
+    // A 10-minute window, 5 minutes behind live: 10:20 to 10:30, playing 10:25.
+    const dvr: DvrState = {
+      start: 0, end: 600, length: 600, position: 300, fraction: 0.5, behindLive: 300, atLiveEdge: false,
+    };
+    state = snapshot({ playback: playback(Infinity, 300), nowPlaying: PROGRAMME, dvr });
+    osd.show();
+    const bar = container.querySelector<HTMLElement>('.osd-progress-bar')!;
+    expect(parseFloat(bar.style.marginLeft)).toBeCloseTo(100 / 3);
+    expect(parseFloat(bar.style.width)).toBeCloseTo(100 / 12);
+    expect(container.querySelector('.osd-dvr-behind')?.textContent).toBe(formatTime(new Date('2026-01-01T10:25:00Z')));
+    expect(container.querySelector('.osd-dvr-offset')?.textContent).toBe('-5:00');
+    expect(container.querySelector('.osd-time-end')?.textContent).toBe(formatTime(PROGRAMME.stop));
+
+    state = { ...state, dvr: { ...dvr, position: 600, behindLive: 0, atLiveEdge: true } };
+    osd.refreshProgress();
+    expect(parseFloat(bar.style.width)).toBeCloseTo(100 / 6);
+    expect(container.querySelector('.osd-dvr-behind')?.textContent).toBe(formatTime(new Date('2026-01-01T10:30:00Z')));
+    expect(container.querySelector('.osd-dvr-offset')?.textContent).toBe('');
+    expect(container.querySelector('.osd-dvr-live')?.classList.contains('is-live')).toBe(true);
+  });
+
+  it('keeps a message up when the program changes beneath it', () => {
+    state = snapshot({ playback: playback(Infinity, 0), nowPlaying: PROGRAMME });
+    osd.show();
+    osd.updateMessage('Reconnecting');
+    state = { ...state, nowPlaying: { ...PROGRAMME, start: PROGRAMME.stop, stop: new Date(PROGRAMME.stop.getTime() + 3600_000) } };
+    osd.refreshProgress();
+    expect(container.querySelector('#player-osd')?.textContent).toContain('Reconnecting');
   });
 
   it('switches an open Live OSD to a movie file\'s seek bar once its length is known', () => {
@@ -319,6 +352,19 @@ describe('PlayerOsd', () => {
     state = snapshot({ playback: playback(600, 60), dvr: state.dvr });
     osd.refreshProgress();
     expect(container.querySelector('[data-scrub]')).toBeNull();
+  });
+
+  it('names a live scrub target on the program bar by its clock time, as the bar\'s ends are', () => {
+    const clock = new Date('2026-01-01T10:18:00Z');
+    state = snapshot({
+      playback: playback(Infinity, 600),
+      dvr: { start: 0, end: 1800, length: 1800, position: 1800, fraction: 1, behindLive: 0, atLiveEdge: true },
+      nowPlaying: PROGRAMME,
+      liveEdgeAt: new Date('2026-01-01T10:30:00Z').getTime(),
+      scrub: { fraction: 0.3, target: 1080, delta: -720, behindLive: 720, clock, thumbnail: null },
+    });
+    osd.show();
+    expect(container.querySelector('.osd-scrub-time')?.textContent).toBe(formatTime(clock));
   });
 
   it('centers the bubble on the knob, pushed inward only at the ends', () => {

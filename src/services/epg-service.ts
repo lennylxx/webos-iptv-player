@@ -670,8 +670,12 @@ class EpgServiceImpl {
     return this.getTimeIndex(channelId)?.currentAt(Date.now()) ?? null;
   }
 
-  getUpcoming(channelId: string, count = 5): Programme[] {
-    return this.getTimeIndex(channelId)?.upcomingAfter(Date.now(), count) ?? [];
+  getProgrammeAt(channelId: string, timestamp: number): Programme | null {
+    return this.getTimeIndex(channelId)?.currentAt(timestamp) ?? null;
+  }
+
+  getUpcoming(channelId: string, count = 5, after = Date.now()): Programme[] {
+    return this.getTimeIndex(channelId)?.upcomingAfter(after, count) ?? [];
   }
 
   getProgrammesStartingInRange(channelId: string, from: number, to: number): Programme[] {

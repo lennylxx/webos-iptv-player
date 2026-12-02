@@ -89,6 +89,13 @@ describe('generateFlexGapFallback', () => {
     expect(out).not.toContain('.chips > * + *');
   });
 
+  it('splits a centered wrapping row\'s gap across both sides, so each line stays centered', () => {
+    const out = generateFlexGapFallback([`
+      .actions { display: flex; flex-wrap: wrap; gap: 24px; justify-content: center; }
+    `]);
+    expect(out).toContain('html.q-no-flex-gap .actions > * { margin-bottom: 24px; margin-left: 12px; margin-right: 12px; }');
+  });
+
   it('resets a wrapping row whose gap a variant zeroes', () => {
     const out = generateFlexGapFallback([`
       .chips { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -191,8 +191,7 @@ export function isNow(start: Date, stop: Date): boolean {
   return start.getTime() <= now && stop.getTime() > now;
 }
 
-export function getProgress(start: Date, stop: Date): number {
-  const now = Date.now();
+export function getProgress(start: Date, stop: Date, now = Date.now()): number {
   const total = stop.getTime() - start.getTime();
   if (total <= 0) return 0;
   return Math.max(0, Math.min(1, (now - start.getTime()) / total));

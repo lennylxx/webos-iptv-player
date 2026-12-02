@@ -2262,7 +2262,7 @@ export class EpgGrid {
       };
       const entry = StorageService.getCatchupProgressList(chKey)
         .find(e => e.progStart === startMs && !e.completed);
-      this.resumePrompt.showLive(prog.title, entry?.position ?? 0, {
+      this.resumePrompt.showLive(prog.title, entry?.position ?? 0, startMs, {
         // Not playProgramme: the program may have ended while this asked.
         onLive: () => this.onChannelSelect(channelIndex, undefined, this.currentScope()),
         ...(entry ? { onResume: () => fromArchive(entry.position) } : {}),

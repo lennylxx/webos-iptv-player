@@ -124,6 +124,7 @@ vi.mock('../workers/app-worker-client', async () => {
   };
 });
 
+import { formatTime } from '../utils/time';
 import { EpgGrid } from './epg-grid';
 import { TimelineView } from './epg-timeline-view';
 import { installCustomThemes } from '../services/theme-service';
@@ -771,7 +772,8 @@ describe('EpgGrid.handleAction', () => {
     grid.handleAction('select');
     const buttons = Array.from(document.querySelectorAll('.catchup-resume-btn')).map(b => b.textContent?.trim());
     expect(buttons).toEqual(['Watch live', 'Resume', 'Start over', 'Cancel']);
-    expect(document.querySelector('.catchup-resume-message')?.textContent).toContain('10:00');
+    // Ten minutes into the program on air, by the clock.
+    expect(document.querySelector('.catchup-resume-message')?.textContent).toContain(formatTime(new Date(start + 600_000)));
     grid.handleAction('right');
     grid.handleAction('select'); // Resume
     await vi.runAllTimersAsync();
