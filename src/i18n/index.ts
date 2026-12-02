@@ -19,7 +19,8 @@ import { RU_MESSAGES } from './ru';
 import { TR_MESSAGES } from './tr';
 import { UK_MESSAGES } from './uk';
 import { ZH_CN_MESSAGES } from './zh-CN';
-import { DEFAULT_LOCALE, isSupportedLocale, LOCALES, matchLocale, type SupportedLocale } from '../../shared/locales';
+import { DEFAULT_LOCALE, isRtlLocale, isSupportedLocale, LOCALES, matchLocale, type SupportedLocale } from '../../shared/locales';
+import { applyDirection } from './direction';
 
 export type { MessageKey, PluralMessageKey, TextMessageKey } from './en';
 type Messages = Readonly<MessageCatalog>;
@@ -69,13 +70,18 @@ export function resolveLocale(
 export function setLocale(locale: SupportedLocale): void {
   currentLocale = locale;
   if (typeof document !== 'undefined') {
-    document.documentElement.lang =
-      __ENABLE_PSEUDO_LOCALE__ && pseudoLocaleRequested() ? 'en-XA' : locale;
+    const pseudo = __ENABLE_PSEUDO_LOCALE__ && pseudoLocaleRequested();
+    document.documentElement.lang = pseudo ? 'en-XA' : locale;
+    applyDirection(!pseudo && isRtlLocale(locale));
   }
 }
 
 export function initLocale(preference: LocalePreference): void {
   setLocale(resolveLocale(preference));
+}
+
+export function isRtl(): boolean {
+  return isRtlLocale(currentLocale);
 }
 
 export function getLocale(): SupportedLocale {

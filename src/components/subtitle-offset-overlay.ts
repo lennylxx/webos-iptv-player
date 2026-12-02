@@ -5,6 +5,7 @@ import { Focus, type FocusScope } from '../navigation/focus-scope';
 import { CONFIG } from '../config';
 import { clampSubtitleOffset, formatSubtitleOffset } from '../utils/subtitle-tracks';
 import { t } from '../i18n';
+import { flipForRtl } from '../i18n/direction';
 
 /**
  * A small modal adjuster shown over the player for nudging the subtitle offset.
@@ -64,8 +65,10 @@ export class SubtitleOffsetOverlay {
   }
 
   handleAction(action: Action): void {
-    if (action === 'left') this.nudge(-CONFIG.PLAYER.SUBTITLE_OFFSET_STEP);
-    else if (action === 'right') this.nudge(CONFIG.PLAYER.SUBTITLE_OFFSET_STEP);
+    // Earlier and later, as on the seek bar: left to right in every language.
+    const side = flipForRtl(action);
+    if (side === 'left') this.nudge(-CONFIG.PLAYER.SUBTITLE_OFFSET_STEP);
+    else if (side === 'right') this.nudge(CONFIG.PLAYER.SUBTITLE_OFFSET_STEP);
     else if (action === 'select') this.reset();
     else if (action === 'back') this.close();
   }
@@ -85,7 +88,7 @@ export class SubtitleOffsetOverlay {
     morph(this.el, html`
       <div class="subs-offset-card" data-self-activate>
         <div class="subs-offset-title">${t('player.subtitleSync')}</div>
-        <div class="subs-offset-value">${formatSubtitleOffset(this.seconds)}</div>
+        <div class="subs-offset-value" dir="ltr">${formatSubtitleOffset(this.seconds)}</div>
         <div class="subs-offset-hint">${t('subtitle.syncHint')}</div>
         <div class="subs-offset-reset" data-focusable data-key="reset" data-offset-reset>${t('subtitle.reset')}</div>
       </div>

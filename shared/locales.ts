@@ -7,6 +7,8 @@ interface LocaleInfo {
   // System languages this locale answers to, whole or as a prefix.
   systemExact: readonly string[];
   systemPrefixes: readonly string[];
+  // Written right to left; the UI mirrors its layout.
+  rtl?: boolean;
 }
 
 // English first: an unmatched system language falls through to it.
@@ -16,7 +18,7 @@ export const LOCALES = {
   es: { displayName: 'Español', systemExact: [], systemPrefixes: ['es'] },
   fr: { displayName: 'Français', systemExact: [], systemPrefixes: ['fr'] },
   // "iw" is Hebrew's legacy code, which older Android and Java systems still report.
-  he: { displayName: 'עברית', systemExact: [], systemPrefixes: ['he', 'iw'] },
+  he: { displayName: 'עברית', systemExact: [], systemPrefixes: ['he', 'iw'], rtl: true },
   it: { displayName: 'Italiano', systemExact: [], systemPrefixes: ['it'] },
   pl: { displayName: 'Polski', systemExact: [], systemPrefixes: ['pl'] },
   'pt-BR': { displayName: 'Português (Brasil)', systemExact: [], systemPrefixes: ['pt'] },
@@ -44,4 +46,9 @@ export function matchLocale(systemLanguage: string): SupportedLocale | null {
     }
   }
   return null;
+}
+
+export function isRtlLocale(locale: SupportedLocale): boolean {
+  const info: LocaleInfo = LOCALES[locale];
+  return info.rtl === true;
 }

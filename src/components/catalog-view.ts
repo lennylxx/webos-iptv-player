@@ -37,6 +37,8 @@ import { getLocale, t } from '../i18n';
 import { VirtualGrid } from '../utils/virtual-grid';
 import { VirtualList } from '../utils/virtual-list';
 import { VirtualScrollGuard } from '../utils/virtual-scroll';
+import { getScrollX, setScrollX } from '../utils/scroll-x';
+import { isRtlLayout } from '../i18n/direction';
 import { createLogger } from '../utils/logger';
 import {
   defaultSortDirection, isCatalogSort, sortCatalogItems,
@@ -1652,10 +1654,10 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     const track = el.parentElement;
     if (!track || !track.classList.contains('catalog-rail-track')) return false;
     const start = el.getBoundingClientRect().left - track.getBoundingClientRect().left
-      - track.clientLeft + track.scrollLeft;
+      - track.clientLeft + getScrollX(track);
     const end = start + el.offsetWidth
       + (el.classList.contains('catalog-tile-stack') ? STACK_OVERHANG : 0);
-    const current = track.scrollLeft;
+    const current = getScrollX(track);
     // A tile leaving on the left lines up with the rail's keyline, not the
     // screen edge the track bleeds to.
     const lead = Math.max(RAIL_EDGE_GUTTER, parseFloat(getComputedStyle(track).paddingLeft) || 0);
@@ -1668,9 +1670,9 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     // A tile already in view only needs an instant nudge; otherwise retarget
     // the running smooth scroll so it moves once.
     if (instant || (start >= current && end <= current + track.clientWidth)) {
-      withInstantScroll([track], () => { track.scrollLeft = target; });
+      withInstantScroll([track], () => { setScrollX(track, target); });
     } else {
-      track.scrollLeft = target;
+      setScrollX(track, target);
     }
     return true;
   }
@@ -3000,7 +3002,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       const position = this.gridVirtualizer.getItemPosition(index, range.columns);
       cells.push(html`
         <div class="catalog-grid-cell" data-key="grid:${source.keyAt(index)}" data-grid-index="${index}"
-             style="left:${position.left}px;top:${position.top}px">${source.render(index)}</div>
+             style="${isRtlLayout() ? 'right' : 'left'}:${position.left}px;top:${position.top}px">${source.render(index)}</div>
       `);
     }
     const managing = !!kind && this.managing;

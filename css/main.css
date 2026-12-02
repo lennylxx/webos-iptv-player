@@ -573,3 +573,20 @@ button:not(:disabled):not(.account-avatar):not(.toggle-option):not(.source-toggl
   color: var(--warning);
   filter: drop-shadow(0 0 4px rgb(var(--warning-rgb) / 0.5));
 }
+
+/* Descriptions come from the provider, in any language: each paragraph reads
+   in the direction of its own text, so a sentence's end stays at its end,
+   while the block keeps the interface's alignment. */
+.detail-plot,
+.epg-prog-desc,
+.epg-tl-desc,
+.episode-plot,
+.osd-description {
+  unicode-bidi: plaintext;
+  text-align: left;
+}
+
+/* Icons that point along the reading direction turn around right to left. */
+html[dir="rtl"] .rtl-flip {
+  transform: scaleX(-1);
+}

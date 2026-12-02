@@ -735,6 +735,8 @@
 }
 
 .epg-tl-surface {
+  /* A time axis, left to right in every language. */
+  direction: ltr;
   position: absolute;
   left: 0;
   top: 0;

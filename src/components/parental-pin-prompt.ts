@@ -253,7 +253,7 @@ export class ParentalPinPrompt {
           ? html`<p class="parental-pin-warning">${t('parental.forgotPinHint', { resetApp: t('settings.resetApp') })}</p>`
           : ''}
         <div class="parental-pin-field">
-          <input class="parental-pin-input" type="number" inputmode="numeric"
+          <input dir="ltr" class="parental-pin-input" type="number" inputmode="numeric"
                  ${this.blockedUntil ? raw('disabled') : ''}
                  pattern="[0-9]*" min="0" max="9999" step="1"
                  autocomplete="off" aria-label="${t('parental.pin')}">

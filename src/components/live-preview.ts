@@ -15,7 +15,7 @@ import { channelExactStreamIdentity, channelKey } from '../utils/channel';
 import { html, raw, show, hide, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { isSourceEnabled } from '../utils/playlist';
-import { addDisplayDays, displayDayKey, formatDayLabel, formatTime } from '../utils/time';
+import { addDisplayDays, displayDayKey, formatDayLabel, formatTime, joinTimeRange } from '../utils/time';
 import type { ChannelList } from './channel-list';
 import {
   favoriteIcon,
@@ -376,7 +376,7 @@ export class LivePreview {
   }
 
   private programTimeRange(program: Programme): string {
-    return `${formatTime(program.start)}\u2013${formatTime(program.stop)}`;
+    return joinTimeRange(formatTime(program.start), formatTime(program.stop), '\u2013');
   }
 
   private renderUpcoming(upcoming: Programme[], now: Date, channel: Channel): Safe {

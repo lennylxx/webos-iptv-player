@@ -24,8 +24,9 @@ export const QUIRK_CLASSES: Record<keyof EngineQuirks, string> = {
   noFlexGap: 'q-no-flex-gap',
 };
 
+// Left to right, so a right-to-left UI language cannot reverse the probes.
 const PROBE_STYLE = 'position:absolute;left:-9999px;top:0;visibility:hidden;'
-  + 'box-sizing:content-box;';
+  + 'box-sizing:content-box;direction:ltr;';
 const ITEM_STYLE = 'flex:0 0 auto;box-sizing:content-box;height:1px;margin:0;padding:0;';
 
 function box(doc: Document, style: string): HTMLElement {
