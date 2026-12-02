@@ -25,7 +25,7 @@ describe('CatchupResumePrompt', () => {
     const msg = document.querySelector('.catchup-resume-message')!;
     expect(msg.textContent).toContain('My Show');
     expect(msg.textContent).toContain('2:05');
-    expect(buttons().map(b => b.textContent?.trim())).toEqual(['Resume', 'Start Over', 'Cancel']);
+    expect(buttons().map(b => b.textContent?.trim())).toEqual(['Resume', 'Start over', 'Cancel']);
     expect(focused()!.textContent?.trim()).toBe('Resume');
   });
 
@@ -40,7 +40,7 @@ describe('CatchupResumePrompt', () => {
   it('right moves focus to Start Over', () => {
     prompt.show('S', 0, { onResume: vi.fn(), onStartOver: vi.fn(), onCancel: vi.fn() });
     prompt.handleAction('right');
-    expect(focused()!.textContent?.trim()).toBe('Start Over');
+    expect(focused()!.textContent?.trim()).toBe('Start over');
   });
 
   it('right right moves focus to Cancel', () => {

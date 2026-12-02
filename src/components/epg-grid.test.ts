@@ -728,6 +728,146 @@ describe('EpgGrid.handleAction', () => {
     expect(container.querySelector('.epg-hints')?.textContent).toContain('Play catch-up');
   });
 
+  it('asks whether to watch the program on air live or start it over', async () => {
+    state.channels[0] = { ...state.channels[0], catchupSource: 'http://host/catchup/{start}' };
+    grid.render();
+    grid.handleAction('red'); // Noon Show, airing
+    grid.handleAction('select');
+    expect(onSelect).not.toHaveBeenCalled();
+    const buttons = () => Array.from(document.querySelectorAll('.catchup-resume-btn')).map(b => b.textContent?.trim());
+    expect(document.querySelector('.catchup-resume-message')?.textContent).toBe('Noon Show');
+    expect(buttons()).toEqual(['Watch live', 'Start over', 'Cancel']);
+    grid.handleAction('select'); // Watch live, focused first
+    expect(onSelect).toHaveBeenLastCalledWith(0, undefined, expect.anything());
+    grid.handleAction('select');
+    grid.handleAction('right');
+    grid.handleAction('select'); // Start Over
+    await vi.runAllTimersAsync();
+    const [idx, catchup] = onSelect.mock.calls[1];
+    expect(idx).toBe(0);
+    expect(catchup).toMatchObject({ title: 'Noon Show' });
+    expect(catchup!.end * 1000).toBeGreaterThan(Date.now());
+  });
+
+  it('watches live, not the archive, when the program ends while it asks', () => {
+    state.channels[0] = { ...state.channels[0], catchupSource: 'http://host/catchup/{start}' };
+    grid.render();
+    grid.handleAction('red');
+    grid.handleAction('select');
+    vi.setSystemTime(new Date(Y, M, D, 12, 31));
+    grid.handleAction('select'); // Watch live
+    expect(onSelect).toHaveBeenCalledWith(0, undefined, expect.anything());
+  });
+
+  it('offers to resume a start over left before', async () => {
+    state.channels[0] = { ...state.channels[0], catchupSource: 'http://host/catchup/{start}' };
+    const start = new Date(Y, M, D, 11, 30).getTime();
+    storageMock.getCatchupProgressList.mockReturnValue([{
+      channelKey: 'k', progStart: start, progEnd: start + 3_600_000, position: 600,
+      duration: 3600, updatedAt: 1, completed: false,
+    }]);
+    grid.render();
+    grid.handleAction('red');
+    grid.handleAction('select');
+    const buttons = Array.from(document.querySelectorAll('.catchup-resume-btn')).map(b => b.textContent?.trim());
+    expect(buttons).toEqual(['Watch live', 'Resume', 'Start over', 'Cancel']);
+    expect(document.querySelector('.catchup-resume-message')?.textContent).toContain('10:00');
+    grid.handleAction('right');
+    grid.handleAction('select'); // Resume
+    await vi.runAllTimersAsync();
+    expect(onSelect.mock.calls[0][1]).toMatchObject({ title: 'Noon Show', resumeSecs: 600 });
+  });
+
+  it('asks at once, and starts over only once an Xtream account\'s archive holds the program', async () => {
+    state.channels[0] = {
+      ...state.channels[0], catchupSource: 'http://host/catchup/{start}', catchupAccountId: 'x', catchupStreamId: '1',
+    };
+    // Until it loads, an archive counts as holding the program.
+    let release!: () => void;
+    let loaded = false;
+    archiveMock.load.mockImplementation(() => new Promise(resolve => {
+      release = () => { loaded = true; resolve(new Set()); };
+    }));
+    archiveMock.isAvailable.mockImplementation(() => !loaded);
+    grid.render();
+    grid.handleAction('red');
+    grid.handleAction('select');
+    expect(document.querySelector('.catchup-resume-prompt:not(.hidden)')).not.toBeNull();
+    grid.handleAction('right');
+    grid.handleAction('select'); // Start over, while the archive loads
+    await vi.runAllTimersAsync();
+    expect(onSelect).not.toHaveBeenCalled();
+    release();
+    await vi.runAllTimersAsync();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(toastMock).toHaveBeenCalledWith("This program isn't available for catch-up.");
+  });
+
+  it('drops a start over still waiting for its archive once the keys move on', async () => {
+    state.channels[0] = {
+      ...state.channels[0], catchupSource: 'http://host/catchup/{start}', catchupAccountId: 'x', catchupStreamId: '1',
+    };
+    let release!: () => void;
+    archiveMock.load.mockImplementation(() => new Promise(resolve => { release = () => resolve(new Set()); }));
+    archiveMock.isAvailable.mockReturnValue(true);
+    grid.render();
+    grid.handleAction('red');
+    grid.handleAction('select');
+    grid.handleAction('right');
+    grid.handleAction('select'); // Start over, while the archive loads
+    grid.handleAction('up'); // Morning
+    release();
+    await vi.runAllTimersAsync();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the place to resume when the archive turns out not to hold the program', async () => {
+    state.channels[0] = {
+      ...state.channels[0], catchupSource: 'http://host/catchup/{start}', catchupAccountId: 'x', catchupStreamId: '1',
+    };
+    const start = new Date(Y, M, D, 11, 30).getTime();
+    storageMock.getCatchupProgressList.mockReturnValue([{
+      channelKey: 'k', progStart: start, progEnd: start + 3_600_000, position: 600,
+      duration: 3600, updatedAt: 1, completed: false,
+    }]);
+    let loaded = false;
+    archiveMock.load.mockImplementation(async () => { loaded = true; return new Set(); });
+    archiveMock.isAvailable.mockImplementation(() => !loaded);
+    storageMock.clearCatchupProgress.mockClear();
+    grid.render();
+    grid.handleAction('red');
+    grid.handleAction('select');
+    grid.handleAction('right');
+    grid.handleAction('right');
+    grid.handleAction('select'); // Start over
+    await vi.runAllTimersAsync();
+    expect(storageMock.clearCatchupProgress).not.toHaveBeenCalled();
+    expect(toastMock).toHaveBeenCalledWith("This program isn't available for catch-up.");
+  });
+
+  it('starts over when an Xtream account\'s archive fails to load', async () => {
+    state.channels[0] = {
+      ...state.channels[0], catchupSource: 'http://host/catchup/{start}', catchupAccountId: 'x', catchupStreamId: '1',
+    };
+    archiveMock.load.mockRejectedValue(new Error('timeout'));
+    grid.render();
+    grid.handleAction('red');
+    grid.handleAction('select');
+    grid.handleAction('right');
+    grid.handleAction('select');
+    await vi.runAllTimersAsync();
+    expect(onSelect.mock.calls[0][1]).toMatchObject({ title: 'Noon Show' });
+  });
+
+  it('tunes the program on air live at once where the archive URL has no start', () => {
+    state.channels[0] = { ...state.channels[0], catchupSource: 'http://host/c' };
+    grid.render();
+    grid.handleAction('red');
+    grid.handleAction('select');
+    expect(onSelect).toHaveBeenCalledWith(0, undefined, expect.anything());
+    expect(document.querySelector('.catchup-resume-prompt:not(.hidden)')).toBeNull();
+  });
+
   it('red goes back to today and the program airing now', () => {
     clickData('data-day-index', 1);
     expect(dateItems()[1].classList.contains('selected')).toBe(true);
@@ -2791,6 +2931,16 @@ describe('EpgGrid timeline layout', () => {
     expect(hint()).toContain('Watch live');
     grid.handleAction('down'); // Chan B has no programs
     expect(hint()).toContain('Watch live');
+  });
+
+  it('asks before starting the program on air over from the timeline', async () => {
+    state.channels = [{ ...state.channels[0], catchupSource: 'http://host/catchup/{start}' }];
+    grid.render();
+    grid.handleAction('select'); // Noon Show, airing
+    grid.handleAction('right');
+    grid.handleAction('select');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSelect).toHaveBeenCalledWith(0, expect.objectContaining({ title: 'Noon Show' }), expect.anything());
   });
 
   it('marks a replayable aired programme by its time', () => {

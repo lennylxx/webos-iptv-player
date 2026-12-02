@@ -46,6 +46,11 @@ export interface PlayerOsdSnapshot {
   /** Which episode skips are open; null when the VOD isn't an episode. */
   episodeNav: { previous: boolean; next: boolean } | null;
   dvr: DvrState | null;
+  /** Live without a DVR window: a seek on the program bar starts the program
+   *  on air over from its archive. */
+  startOver?: boolean;
+  /** The catch-up is of the program still on air, which LIVE returns to. */
+  catchupOnAir?: boolean;
   nowPlaying: Programme | null;
   upcoming: Programme | null;
   streamInfo: PlayerOsdStreamInfo | null;
@@ -133,6 +138,13 @@ function programShown(state: PlayerOsdSnapshot): ProgramText | null {
 function audioTrackText(name: string): string {
   const label = t('player.audioTrack');
   return name === label || name.startsWith(`${label} `) ? name : `${label}: ${name}`;
+}
+
+// How much of a catch-up's program has aired, 0..1.
+function airedFraction(catchup: CatchupInfo): number {
+  const length = catchup.end - catchup.start;
+  if (length <= 0) return 1;
+  return Math.max(0, Math.min(1, (Date.now() / 1000 - catchup.start) / length));
 }
 
 export class PlayerOsd {
@@ -314,7 +326,8 @@ export class PlayerOsd {
               </div>
             </div>
           </div>
-          ${this.positionRow(pos, dur, state.playback?.paused ?? false, state.scrub)}
+          ${this.positionRow(pos, dur, state.playback?.paused ?? false, state.scrub,
+            state.catchupOnAir ? airedFraction(catchup) : null)}
           ${programDescription('osd-description', view)}
         </div>
       `;
@@ -360,9 +373,10 @@ export class PlayerOsd {
         : nowPlaying ? html`
           <div class="osd-progress-row">
             <span class="osd-time-current">${formatTime(new Date())}</span>
-            <div class="osd-progress">
+            <div class="osd-progress" ${raw(state.startOver ? 'data-seekbar' : '')}>
               <div class="osd-progress-bar"
                 style="width: ${getProgress(nowPlaying.start, nowPlaying.stop) * 100}%"></div>
+              ${state.startOver ? this.scrubHost(state.scrub) : ''}
             </div>
             <span class="osd-time-end">${formatTime(nowPlaying.stop)}</span>
           </div>
@@ -427,7 +441,12 @@ export class PlayerOsd {
       this.updateScrub(state.scrub);
       return;
     }
-    const hasDvrBar = !!$('[data-golive]', this.container);
+    const hasDvrBar = !!$('.osd-dvr-row', this.container);
+    // LIVE leaves a catch-up only while its program is still on air.
+    if (state.catchup && !this.message && !!state.catchupOnAir !== !!$('[data-golive]', this.container)) {
+      this.render();
+      return;
+    }
     // DVR availability can flip after the OSD is already open (the seekable
     // window fills in a beat after tune-in). When the current layout no longer
     // matches, do a full render so the DVR bar appears/disappears on its own.
@@ -438,8 +457,12 @@ export class PlayerOsd {
     // A movie file's length can arrive after the OSD opened; a message such
     // as "Resyncing…" stays up until playback replaces it.
     if (!this.message && !state.catchup && !state.dvr
-        && state.movieFile !== !!$('[data-seekbar]', this.container)) {
+        && (state.movieFile || !!state.startOver) !== !!$('[data-seekbar]', this.container)) {
       this.render();
+      return;
+    }
+    if (state.startOver) {
+      this.updateScrub(state.scrub);
       return;
     }
     if (state.dvr) {
@@ -457,6 +480,8 @@ export class PlayerOsd {
     }
     if (!state.catchup && !state.movieFile) return;
     this.updateScrub(state.scrub);
+    const aired = $('.osd-progress-aired', this.container) as HTMLElement | null;
+    if (aired && state.catchup) aired.style.width = `${airedFraction(state.catchup) * 100}%`;
     if (!Number.isFinite(playback.duration) || playback.duration <= 0) return;
     this.setProgress(Math.min(playback.position, playback.duration) / playback.duration);
     const current = $('.osd-time-current', this.container);
@@ -642,17 +667,22 @@ export class PlayerOsd {
     `;
   }
 
-  // A catch-up seek bar: position, the bar, and the duration.
-  private positionRow(pos: number, dur: number, paused: boolean, scrub: PlayerOsdScrub | null): Safe {
+  // A catch-up seek bar: position, the bar, and the duration. While the
+  // program is still on air, the bar marks how much of it has aired, and
+  // LIVE follows.
+  private positionRow(pos: number, dur: number, paused: boolean, scrub: PlayerOsdScrub | null, aired: number | null = null): Safe {
     return html`
       <div class="osd-progress-row">
         ${this.playPauseButton(paused)}
         <span class="osd-time-current">${formatPosition(pos)}</span>
         <div class="osd-progress" data-seekbar>
+          ${aired !== null ? html`<div class="osd-progress-aired" style="width: ${aired * 100}%"></div>` : ''}
           <div class="osd-progress-bar" style="width: ${dur > 0 ? pos / dur * 100 : 0}%"></div>
           ${this.scrubHost(scrub)}
         </div>
         <span class="osd-time-end">${formatPosition(dur)}</span>
+        ${aired !== null ? html`<button class="osd-dvr-live" data-golive
+          aria-label="${t('player.goLive')}">${t('common.live')}</button>` : ''}
         ${this.resyncButton()}
       </div>
     `;

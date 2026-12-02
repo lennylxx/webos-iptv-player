@@ -81,14 +81,16 @@ export const XtreamArchiveService = {
   getCached: cached,
   load,
 
-  isAvailable(channel: Channel, startMs: number, now = Date.now(), catchupId?: string): boolean {
+  /** `onAir`: the program is still airing, so a listing's "no archive" may
+   *  only mean it is still being recorded; it counts as unknown. */
+  isAvailable(channel: Channel, startMs: number, now = Date.now(), catchupId?: string, onAir = false): boolean {
     if (!hasCatchup(channel)) return false;
     if (!catchupId && catchupNeedsId(channel)) return false;
     if (channel.catchupDays > 0 && startMs < now - channel.catchupDays * 86400000) return false;
     if (!keyFor(channel)) return true;
     const availability = cached(channel, now);
     if (availability === undefined || availability === null) return true;
-    return matchingAvailability(availability, Math.floor(startMs / 1000)) !== false;
+    return onAir || matchingAvailability(availability, Math.floor(startMs / 1000)) !== false;
   },
 
   clear(): void {

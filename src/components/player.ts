@@ -8,6 +8,7 @@ import type {
   LivePlaybackSnapshot,
   LivePlaybackStatus,
   NumberEvent,
+  Programme,
   ResumeEntry,
   SubtitleTrackOption,
   TranslationLanguageOption,
@@ -20,7 +21,7 @@ import {
   xtreamCatchupSources as buildXtreamCatchupSources,
   xtreamCredentialsFromLiveUrl,
 } from '../utils/xtream-url';
-import { buildCatchupUrl, catchupPlan, expandLiveUrl, hasCatchup } from '../utils/catchup-url';
+import { buildCatchupUrl, catchupPlan, catchupStartsOver, expandLiveUrl, hasCatchup } from '../utils/catchup-url';
 import { show, hide } from '../utils/dom';
 import {
   channelExactStreamIdentity,
@@ -41,6 +42,8 @@ import {
   parentalTargetKey,
 } from '../services/parental-control';
 import { EpgService } from '../services/epg-service';
+import { startOverCatchup, startOverProgramme } from '../services/start-over';
+import { XtreamArchiveService } from '../services/xtream-archive';
 import { StorageService } from '../services/storage-service';
 import { TvAspectRatio, type AspectRatio } from '../services/aspect-ratio';
 import type { LunaDisplay } from '../services/luna-media';
@@ -81,6 +84,15 @@ import { PlayerTracks } from './player-tracks';
 const log = createLogger('Player');
 
 type LiveFailureKey = 'player.streamError' | 'player.streamErrorHeadersOff';
+
+// A live seek window; `programme` is the program on air that a seek before
+// the DVR window starts over, `aired` seconds after it began.
+interface LiveSeek {
+  win: DvrWindow;
+  dvr: DvrWindow | null;
+  programme: Programme | null;
+  aired: number;
+}
 
 interface LunaResume {
   channel: Channel;
@@ -161,11 +173,28 @@ export class Player {
   private catchupSuspendPos = -1;
   private catchupSourceIndex = 0;
   private catchupVariantConfirmed = false;
-  // An unbounded catch-up URL plays on into live; its start carries
-  // catchupOffset seconds of the program, so position = offset + currentTime.
-  private catchupUnbounded = false;
+  // An unbounded catch-up URL plays on into live, and one for a program still
+  // on air ends at the time it was requested; either starts at catchupOffset
+  // seconds of the program, so position = offset + currentTime.
+  private catchupFromOffset = false;
+  // Its URL ends at the time it was requested, so the stream ends before the
+  // program does and the next part needs another request.
+  private catchupCapped = false;
   private catchupOffset = 0;
-  // A seek in an unbounded catch-up reloads the stream; a paused one stays paused.
+  // The program position the current part of such a catch-up was asked from.
+  private catchupPartFrom = 0;
+  // Whether this catch-up ever played, to tell an archive that has nothing.
+  private catchupPlayed = false;
+  // A paused catch-up of the program on air that failed was asked for again once.
+  private catchupPausedRetry = false;
+  // How long a DVR window the channel's live stream last had, so a start
+  // over that comes within it carries on there.
+  private lastLiveDvr: { key: string; length: number } | null = null;
+  // Seconds behind live a return to live seeks back to once its DVR window shows.
+  private pendingLiveBehind: { behind: number; at: number } | null = null;
+  // When an Xtream archive listing was last asked for, by channel.
+  private archiveAskedAt = new Map<string, number>();
+  // A seek in such a catch-up reloads the stream; a paused one stays paused.
   private catchupRestartPaused = false;
   private playbackGeneration = 0;
   private healthSuccessGeneration = -1;
@@ -335,7 +364,7 @@ export class Player {
     this.osd = new PlayerOsd(container, {
       getSnapshot: () => this.osdSnapshot(),
       canAutoReveal: () => this.canAutoRevealOsd(),
-      canSeek: () => this.canSeek(),
+      canSeek: () => this.canPointerSeek(),
       onSeekFraction: fraction => this.seekToFraction(fraction),
       onHoverFraction: fraction => this.onHoverFraction(fraction),
       onPauseToggle: () => {
@@ -542,6 +571,7 @@ export class Player {
       this.confirmLiveHistory(el);
       if (this.osd.isVisible()) this.osd.resetTimer();
       this.finishLunaRestore(el);
+      this.catchupPausedRetry = false;
       if (this.catchupRestartPaused) {
         this.catchupRestartPaused = false;
         this.userPaused = true;
@@ -571,7 +601,10 @@ export class Player {
       this.reconcileLiveDvrPosition(el);
       this.reconcilePendingSeek(el);
       this.refreshProgress();
-      if (this.catchupUnbounded && this.playbackActive && el === this.videoEl
+      // A remainder seek moves currentTime with nothing played yet.
+      const seeked = this.catchupFromOffset ? this.catchupPartFrom - this.catchupOffset : 0;
+      if (this.catchupInfo && el.currentTime > seeked + 1) this.catchupPlayed = true;
+      if (this.catchupFromOffset && this.playbackActive && el === this.videoEl
           && this.playbackPosition() >= this.catchupDuration()) {
         this.onEnded();
       }
@@ -692,11 +725,7 @@ export class Player {
     // seeks to pendingResumeSecs, currentTime is still 0 and would otherwise
     // collapse the resume point to the start on the next play().
     if (this.catchupInfo) {
-      this.catchupSuspendPos = Math.max(
-        this.playbackPosition(),
-        this.pendingResumeSecs,
-        this.pendingSeekTarget ?? 0,
-      );
+      this.catchupSuspendPos = Math.max(this.catchupResumePosition(), this.pendingSeekTarget ?? 0);
       this.saveCatchupProgress();
     }
     this.saveChannelResume();
@@ -870,19 +899,20 @@ export class Player {
   private resolveStreamUrl(channel: Channel, catchup: CatchupInfo | null): string {
     const now = Math.floor(Date.now() / 1000);
     if (catchup && channel.catchup === 'xtream' && channel.catchupSource) {
-      const durationMinutes = Math.max(1, Math.ceil((catchup.end - catchup.start) / 60));
+      const start = catchup.start + (this.catchupFromOffset ? this.catchupOffset : 0);
+      const durationMinutes = Math.max(1, Math.ceil((Math.min(catchup.end, now) - start) / 60));
       const source = this.xtreamCatchupSources(channel)[this.catchupSourceIndex]?.url
         || channel.catchupSource;
       return source
         .replace('{duration}', String(durationMinutes))
         .replace('{start}', formatXtreamCatchupStart(
-          catchup.start,
+          start,
           channel.catchupTimeZone,
           channel.catchupTimeOffsetMinutes,
         ))
         .replace('{channel-id}', encodeURIComponent(channel.id || channel.name))
-        .replace('{utc}', String(catchup.start))
-        .replace('{utcend}', String(catchup.end));
+        .replace('{utc}', String(start))
+        .replace('{utcend}', String(Math.min(catchup.end, now)));
     }
     if (catchup) {
       const url = this.m3uCatchupUrl(channel, catchup, now);
@@ -892,15 +922,16 @@ export class Player {
   }
 
   // An unbounded archive URL starts at the program position it should play
-  // from, since the stream itself cannot seek back past it.
+  // from, since the stream itself cannot seek back past it. A program still
+  // on air is asked for only up to now.
   private m3uCatchupUrl(channel: Channel, catchup: CatchupInfo, now: number): string | null {
     if (!hasCatchup(channel)) return null;
     return buildCatchupUrl({
       liveUrl: channel.url,
       type: channel.catchup,
       source: channel.catchupSource,
-      start: catchup.start + (this.catchupUnbounded ? this.catchupOffset : 0),
-      end: catchup.end,
+      start: catchup.start + (this.catchupFromOffset ? this.catchupOffset : 0),
+      end: Math.min(catchup.end, now),
       now,
       channelId: encodeURIComponent(channel.id || channel.name),
       catchupId: catchup.catchupId,
@@ -917,11 +948,55 @@ export class Player {
     return this.catchupInfo ? Math.max(0, this.catchupInfo.end - this.catchupInfo.start) : 0;
   }
 
+  // Where a catch-up resumes: a resume seek still pending counts where it
+  // goes. Starting at an offset, that is the part's own target, as its
+  // remainder seek is in the part's time.
+  private catchupResumePosition(): number {
+    if (this.catchupFromOffset) return this.pendingResumeSecs > 0 ? this.catchupPartFrom : this.playbackPosition();
+    return Math.max(this.playbackPosition(), this.pendingResumeSecs);
+  }
+
+  // Whether the channel's live DVR window, as last seen, reaches this far behind now.
+  private liveDvrHolds(behind: number): boolean {
+    const dvr = this.lastLiveDvr;
+    return !!dvr && !!this.currentChannel && dvr.key === channelKey(this.currentChannel)
+      && behind < dvr.length - CONFIG.PLAYER.START_OVER_LIVE_GAP;
+  }
+
+  private catchupOnAir(): boolean {
+    return !!this.catchupInfo && this.catchupInfo.end * 1000 > Date.now();
+  }
+
+  /** Seconds of the catch-up program aired so far: all of it once it ended. */
+  private catchupAired(): number {
+    const info = this.catchupInfo;
+    if (!info) return 0;
+    return Math.max(0, Math.min(info.end, Date.now() / 1000) - info.start);
+  }
+
+  // Leaves the program still on air for the channel live, keeping where it
+  // was, or, once it caught up with live, nothing to resume.
+  private returnToLive(keep = true): void {
+    const channel = this.currentChannel;
+    const info = this.catchupInfo;
+    if (!info || !channel) return;
+    if (keep) this.saveCatchupProgress();
+    else StorageService.clearCatchupProgress(channelKey(channel), info.start * 1000);
+    const idx = this.currentIndex;
+    this.catchupInfo = null; // before play(), which would save it again at 0
+    this.recreateVideoEl();
+    this.playResolved(channel, idx);
+  }
+
   /** The position the OSD, progress, and seeks use: program time for an
    *  unbounded catch-up URL, else the element's (pending) time. */
   private playbackPosition(): number {
     const v = this.videoEl;
-    if (this.catchupUnbounded) return this.catchupOffset + (v?.currentTime || 0);
+    if (this.catchupFromOffset) {
+      // An Xtream part starts on the minute until its remainder seek lands.
+      if (this.pendingResumeSecs > 0 && !v?.currentTime) return this.catchupPartFrom;
+      return this.catchupOffset + (v?.currentTime || 0);
+    }
     if (this.pendingSeekTarget !== null) return this.pendingSeekTarget;
     // Until the tune-in seek runs, a render must not paint the oldest point.
     const win = this.liveStartPending ? this.liveDvrWindow() : null;
@@ -930,14 +1005,27 @@ export class Player {
   }
 
   private playbackDuration(): number {
-    if (this.catchupUnbounded) return this.catchupDuration();
+    if (this.catchupFromOffset) return this.catchupDuration();
     return this.videoEl ? this.videoEl.duration : NaN;
   }
 
-  // Reloads an unbounded catch-up URL at a new program position.
+  // Xtream names its start to the minute; the rest of the way is a seek.
+  private setCatchupOffset(target: number): void {
+    const info = this.catchupInfo;
+    let offset = target;
+    if (info && this.currentChannel?.catchup === 'xtream') {
+      offset = Math.max(0, Math.floor((info.start + target) / 60) * 60 - info.start);
+    }
+    this.catchupOffset = offset;
+    this.catchupPartFrom = target;
+    this.pendingResumeSecs = target - offset;
+  }
+
+  // Reloads a catch-up URL that starts at its offset at a new program position.
   private restartCatchupAt(offset: number): void {
     if (!this.currentChannel || !this.catchupInfo) return;
-    this.catchupOffset = offset;
+    this.setCatchupOffset(offset);
+    this.catchupVariantConfirmed = false;
     this.pendingSeekTarget = null;
     this.catchupRestartPaused = this.userPaused;
     this.recreateVideoEl();
@@ -1097,12 +1185,18 @@ export class Player {
       log.info('Unknown catch-up type; using catchup-source as the URL template',
         'event=catchup.type.unknown', 'fallback=default');
     }
-    this.catchupUnbounded = !!plan && !plan.bounded;
+    const unbounded = !!plan && !plan.bounded;
+    const onAir = !!catchup && catchup.end * 1000 > Date.now();
+    this.catchupFromOffset = unbounded || onAir;
+    this.catchupCapped = onAir && !unbounded;
     this.catchupOffset = 0;
+    this.catchupPartFrom = 0;
+    this.catchupPlayed = false;
+    this.catchupPausedRetry = false;
+    this.pendingLiveBehind = null;
     this.catchupRestartPaused = false;
-    if (this.catchupUnbounded) {
-      this.catchupOffset = Math.max(0, Math.min(this.pendingResumeSecs, this.catchupDuration()));
-      this.pendingResumeSecs = 0;
+    if (this.catchupFromOffset) {
+      this.setCatchupOffset(Math.max(0, Math.min(this.pendingResumeSecs, this.catchupDuration())));
     }
     this.vod = null;
     this.videoEl.muted = this.livePreviewMode && this.previewMuteOverride !== null
@@ -1303,7 +1397,7 @@ export class Player {
     const epgDur = info.end - info.start; // seconds, as fallback when media duration unknown
     // An unbounded URL's position is program time; its stream's own length
     // only counts from the offset it started at.
-    const dur = !this.catchupUnbounded && el && Number.isFinite(el.duration) && el.duration > 0
+    const dur = !this.catchupFromOffset && el && Number.isFinite(el.duration) && el.duration > 0
       ? el.duration
       : epgDur;
     const isCompleted = (opts?.completed ?? false) || (dur > 0 && pos >= dur - CONFIG.CATCHUP.FINISH_PAD);
@@ -1439,9 +1533,8 @@ export class Player {
   private reloadCurrentStream(announce = true): void {
     if (!this.currentChannel) return;
     // A catch-up reload continues from the program position, not its start.
-    if (this.catchupInfo && this.catchupUnbounded) {
-      this.catchupOffset = Math.min(this.playbackPosition(), this.catchupDuration());
-      this.pendingResumeSecs = 0;
+    if (this.catchupInfo && this.catchupFromOffset) {
+      this.setCatchupOffset(Math.min(this.playbackPosition(), this.catchupDuration()));
     } else if (this.catchupInfo || this.isMovieFile()) {
       const position = this.playbackPosition();
       if (position > 0) this.pendingResumeSecs = Math.max(this.pendingResumeSecs, position);
@@ -1486,6 +1579,41 @@ export class Player {
       this.movieEnded = true;
       this.showOSD();
       return;
+    }
+    if (this.catchupInfo && this.currentChannel && this.catchupCapped) {
+      const gap = CONFIG.PLAYER.START_OVER_LIVE_GAP;
+      const position = this.playbackPosition();
+      // Its URL ended where the program had aired to when it was asked for.
+      const behind = this.catchupAired() - position;
+      // An archive behind live grows only while a part reloads, so a part
+      // that moved on less than the gap would be asked for again and again.
+      // A remainder seek that never landed left the part at its offset.
+      const played = this.videoEl?.currentTime || 0;
+      const advanced = played - (this.pendingResumeSecs > 0 ? 0 : this.catchupPartFrom - this.catchupOffset);
+      if (position < this.catchupDuration() - CONFIG.PLAYER.SEEK_END_PAD) {
+        // Within the live stream's DVR window it carries on there, not in another part.
+        if (this.catchupOnAir() && this.liveDvrHolds(behind)) {
+          log.info('Catch-up of the program on air reached the DVR window; playing live',
+            'event=catchup.onair.live', 'reason=dvr', `behind=${Math.round(behind)}`);
+          this.returnToLive(false);
+          this.pendingLiveBehind = { behind, at: Date.now() };
+          return;
+        }
+        if (advanced >= gap && behind > gap) {
+          this.restartCatchupAt(position);
+          return;
+        }
+        // Once the program has aired, the archive ending is its end, as for
+        // any catch-up.
+        if (this.catchupOnAir()) {
+          const reason = advanced < 1 ? 'empty' : behind <= gap ? 'caught_up' : 'short';
+          log.info('Catch-up of the program on air ended; playing live', 'event=catchup.onair.live',
+            `reason=${reason}`, `behind=${Math.round(behind)}`);
+          if (!this.catchupPlayed) showToast(t('epg.catchupUnavailable'));
+          this.returnToLive(reason !== 'caught_up');
+          return;
+        }
+      }
     }
     if (this.catchupInfo && this.currentChannel) {
       log.info('catch-up ended — resuming live');
@@ -1538,8 +1666,13 @@ export class Player {
     this.catchupSuspendPos = -1;
     this.catchupSourceIndex = 0;
     this.catchupVariantConfirmed = false;
-    this.catchupUnbounded = false;
+    this.catchupFromOffset = false;
+    this.catchupCapped = false;
     this.catchupOffset = 0;
+    this.catchupPartFrom = 0;
+    this.catchupPlayed = false;
+    this.catchupPausedRetry = false;
+    this.pendingLiveBehind = null;
     this.catchupRestartPaused = false;
     this.resyncing = false;
     if (this.resyncTimer) { clearTimeout(this.resyncTimer); this.resyncTimer = null; }
@@ -1955,6 +2088,22 @@ export class Player {
   // this one, as over a connection limit, refuses the next one too. A
   // catch-up program stays the same way, and a retry resumes where it failed.
   private failLive(reason: string): void {
+    // The channel plays live, whatever its archive does with the program on air.
+    if (this.catchupInfo && this.catchupFromOffset && this.catchupOnAir()) {
+      // Paused, it waits where it was rather than playing live.
+      if (this.userPaused && this.catchupPlayed && !this.catchupPausedRetry) {
+        log.warn('Paused catch-up of the program on air failed; asking again', 'event=catchup.onair.retry',
+          `reason=${reason}`);
+        this.catchupPausedRetry = true;
+        this.restartCatchupAt(this.catchupResumePosition());
+        return;
+      }
+      log.warn('Catch-up of the program on air failed; playing live', 'event=catchup.onair.live',
+        `reason=${reason}`, `played=${String(this.catchupPlayed)}`);
+      if (!this.catchupPlayed) showToast(t('epg.catchupUnavailable'));
+      this.returnToLive();
+      return;
+    }
     this.markLiveUnavailable(reason);
     this.cancelErrorAdvance();
     this.liveFailure = this.pipeline.headersTurnedOff() ? 'player.streamErrorHeadersOff' : 'player.streamError';
@@ -1962,7 +2111,7 @@ export class Player {
     this.saveChannelResume();
     if (this.catchupInfo) {
       this.saveCatchupProgress();
-      this.catchupInfo = { ...this.catchupInfo, resumeSecs: Math.max(this.playbackPosition(), this.pendingResumeSecs) };
+      this.catchupInfo = { ...this.catchupInfo, resumeSecs: this.catchupResumePosition() };
     }
     this.releaseStream();
     this.emptyVideoEl();
@@ -2154,9 +2303,66 @@ export class Player {
     return !!this.liveDvrWindow();
   }
 
+  /** Where a live seek may go: the DVR window, reaching back to the start of
+   *  the program on air when its archive can play it from there, which a
+   *  seek before the DVR window then does. Without a DVR window, the
+   *  program's seconds stand in for media times, and now is the live edge. */
+  private liveSeek(): LiveSeek | null {
+    const dvr = this.liveDvrWindow();
+    const channel = this.currentChannel;
+    const programme = channel && this.liveSessionActive && !this.catchupInfo && !this.vod
+      && !this.isMovieFile() ? startOverProgramme(channel) : null;
+    if (!programme) return dvr ? { win: dvr, dvr, programme: null, aired: 0 } : null;
+    const aired = (Date.now() - programme.start.getTime()) / 1000;
+    if (dvr) {
+      // A live edge lags now, so a window about as long as the program aired holds its start.
+      const holds = aired <= dvr.length + CONFIG.PLAYER.START_OVER_LIVE_GAP;
+      const win = holds ? dvr : { start: dvr.end - aired, end: dvr.end, length: aired };
+      return { win, dvr, programme, aired };
+    }
+    // A part must end at least the gap behind now, as an archive lags live.
+    if (aired <= Math.max(CONFIG.PLAYER.DVR_MIN_WINDOW, CONFIG.PLAYER.START_OVER_LIVE_GAP)) return null;
+    return { win: { start: 0, end: aired, length: aired }, dvr: null, programme, aired };
+  }
+
+  // An Xtream account's archive decides what can start over. It loads when a
+  // seek may need it, not on every tune, and again once its cache expires.
+  private warmArchive(): void {
+    const channel = this.currentChannel;
+    if (!channel || this.catchupInfo || this.vod || !channel.catchupAccountId || !channel.catchupStreamId
+        || !catchupStartsOver(channel) || XtreamArchiveService.getCached(channel) !== undefined) return;
+    // A listing that failed is not cached; ask again only after a while.
+    const key = channelKey(channel);
+    const now = Date.now();
+    if (now - (this.archiveAskedAt.get(key) ?? -Infinity) < CONFIG.PLAYER.START_OVER_ARCHIVE_RETRY) return;
+    this.archiveAskedAt.set(key, now);
+    XtreamArchiveService.load(channel).catch(() => {});
+  }
+
+  // The live position in its seek window: the edge, without a DVR window.
+  private seekPosition(seek: LiveSeek | null): number {
+    return seek && !seek.dvr ? seek.win.end : this.playbackPosition();
+  }
+
+  // Plays the program on air from its archive, `offset` seconds in.
+  private startOverAt(programme: Programme, offset: number): void {
+    const channel = this.currentChannel;
+    if (!channel) return;
+    const catchup = startOverCatchup(channel, programme, Math.floor(Math.max(0, offset)));
+    // From the live preview it plays full screen, as any catch-up does.
+    if (this.livePreviewMode) this.play(this.currentIndex, catchup, undefined, false);
+    else this.playResolved(channel, this.currentIndex, catchup);
+  }
+
   /** Seekable while the OSD (the seek UI) shows: catch-up VOD, or live DVR. */
   canSeek(): boolean {
     return this.osd.isVisible() && this.seekable();
+  }
+
+  // Without a DVR window, Left and Right keep the channel list and menu, and
+  // only the pointer seeks on the program bar to start the program over.
+  private canPointerSeek(): boolean {
+    return this.canSeek() || (this.osd.isVisible() && !!this.liveSeek());
   }
 
   /** Where a seek from the phone may land: the position now, the earliest
@@ -2166,20 +2372,21 @@ export class Player {
    *  length yet. One whose length never ends, or that failed, can't be. */
   seekState(): { position: number; start: number; end: number; live: boolean; atLive: boolean } | 'loading' | null {
     if (!this.playbackActive || this.upNextTimer) return null;
+    this.warmArchive();
     const v = this.videoEl;
-    if (!this.seekable()) {
+    const seek = this.liveSeek();
+    if (!this.seekable() && !seek) {
       const pending = (this.vod || this.catchupInfo || this.movieFile) && !this.liveFailure && !!v
         && (Number.isNaN(v.duration) || v.readyState < HTMLMediaElement.HAVE_METADATA);
       return pending ? 'loading' : null;
     }
     const range = this.seekRange();
     if (!range) return null;
-    const win = this.liveDvrWindow();
     // A seek still pending counts where it goes, as the OSD's LIVE badge reads it.
-    const position = this.playbackPosition();
+    const position = this.seekPosition(seek);
     return {
-      position, start: range.min, end: range.max, live: !!win,
-      atLive: !!win && dvrState(win, position, CONFIG.PLAYER.DVR_LIVE_EDGE).atLiveEdge,
+      position, start: range.min, end: range.max, live: !!seek,
+      atLive: !!seek && dvrState(seek.win, position, CONFIG.PLAYER.DVR_LIVE_EDGE).atLiveEdge,
     };
   }
 
@@ -2194,7 +2401,7 @@ export class Player {
     const v = this.videoEl;
     if (!v) return false;
     if (this.vod) return Number.isFinite(v.duration) && v.duration > 0;
-    if (this.catchupInfo && this.catchupUnbounded) return this.catchupDuration() > 0;
+    if (this.catchupInfo && this.catchupFromOffset) return this.catchupDuration() > 0;
     if (this.catchupInfo) return Number.isFinite(v.duration) && v.duration > 0;
     return this.isMovieFile() || this.isLiveDvr();
   }
@@ -2216,10 +2423,18 @@ export class Player {
   private seekRange(): { min: number; max: number } | null {
     const v = this.videoEl;
     if (!v) return null;
-    const win = this.liveDvrWindow();
-    if (win) return { min: this.oldestDvrTarget(win), max: win.end - CONFIG.PLAYER.DVR_GO_LIVE_PAD };
-    if (this.catchupUnbounded) {
-      return { min: 0, max: Math.max(0, this.catchupDuration() - CONFIG.PLAYER.SEEK_END_PAD) };
+    const seek = this.liveSeek();
+    if (seek && !seek.dvr) return { min: 0, max: seek.win.end };
+    if (seek?.dvr) {
+      const { win, dvr } = seek;
+      return { min: win === dvr ? this.oldestDvrTarget(dvr) : win.start, max: dvr.end - CONFIG.PLAYER.DVR_GO_LIVE_PAD };
+    }
+    if (this.catchupFromOffset) {
+      // A program on air plays up to now, and a seek there goes live.
+      const max = this.catchupOnAir()
+        ? this.catchupAired()
+        : this.catchupDuration() - CONFIG.PLAYER.SEEK_END_PAD;
+      return { min: 0, max: Math.max(0, max) };
     }
     if (Number.isFinite(v.duration) && v.duration > 0) {
       return { min: 0, max: Math.max(0, v.duration - CONFIG.PLAYER.SEEK_END_PAD) };
@@ -2231,10 +2446,11 @@ export class Player {
    *  while the direction is held, and (re)arm the commit timer. Reversing
    *  direction restarts the acceleration so the user can fine-tune an overshoot. */
   private scrubBy(dir: 1 | -1): void {
+    this.warmArchive();
     const range = this.seekRange();
     if (!range) return;
     const prev = this.scrub;
-    const from = prev?.target ?? this.playbackPosition();
+    const from = prev?.target ?? this.seekPosition(this.liveSeek());
     // Already at (or past) the bound: a clamp would move the target the
     // opposite way, e.g. Right a few seconds behind the live edge.
     if (dir > 0 ? from >= range.max : from <= range.min) {
@@ -2286,21 +2502,36 @@ export class Player {
     const v = this.videoEl;
     if (!v) return;
     const f = Math.max(0, Math.min(1, fraction));
-    const win = this.liveDvrWindow();
+    const seek = this.liveSeek();
     const duration = this.playbackDuration();
-    const target = win ? win.start + f * win.length : Number.isFinite(duration) ? f * duration : null;
+    const target = seek ? this.liveSeekTarget(seek, f)
+      : Number.isFinite(duration) ? f * duration : null;
     if (target === null) return;
     const before = this.seekLogContext();
     const landed = this.seekTo(target);
     if (landed !== null) this.logSeek('commit', 'pointer', before, landed);
   }
 
+  // A fraction of the live bar: the seek window, or the whole program on air
+  // that the bar shows without a DVR window.
+  private liveSeekTarget(seek: LiveSeek, fraction: number): number {
+    if (seek.dvr || !seek.programme) return seek.win.start + fraction * seek.win.length;
+    const length = (seek.programme.stop.getTime() - seek.programme.start.getTime()) / 1000;
+    return Math.min(seek.win.end, fraction * length);
+  }
+
+  private liveSeekFraction(seek: LiveSeek, target: number): number {
+    if (seek.dvr || !seek.programme) return dvrState(seek.win, target, CONFIG.PLAYER.DVR_LIVE_EDGE).fraction;
+    const length = (seek.programme.stop.getTime() - seek.programme.start.getTime()) / 1000;
+    return length > 0 ? Math.max(0, Math.min(1, target / length)) : 0;
+  }
+
   private seekLogContext(): { kind: string; from: number; win: DvrWindow | null } {
-    const win = this.liveDvrWindow();
-    const kind = win ? 'dvr' : this.vod ? 'vod' : this.catchupInfo ? 'catchup'
+    const seek = this.liveSeek();
+    const kind = seek ? (seek.dvr ? 'dvr' : 'program') : this.vod ? 'vod' : this.catchupInfo ? 'catchup'
       : this.isMovieFile() ? 'file' : 'live';
-    const from = this.catchupUnbounded ? this.playbackPosition() : this.videoEl?.currentTime ?? 0;
-    return { kind, from, win };
+    const from = this.catchupFromOffset || seek ? this.seekPosition(seek) : this.videoEl?.currentTime ?? 0;
+    return { kind, from, win: seek?.win ?? null };
   }
 
   // A DVR window's media times are opaque, so its seeks also say how far
@@ -2328,6 +2559,20 @@ export class Player {
       this.restartMovieFile(target);
       return target;
     }
+    const seek = this.liveSeek();
+    if (seek?.programme) {
+      // Before the DVR window, the archive plays the program from there.
+      // A DVR window that holds the whole program keeps its own seeks.
+      const edge = seek.win.end;
+      const oldest = seek.dvr ? this.oldestDvrTarget(seek.dvr) : edge - 1;
+      if (time < oldest && seek.win !== seek.dvr) {
+        // An archive lags live: a part that ends at now plays at least the gap.
+        const offset = Math.min(seek.aired - (edge - time), seek.aired - CONFIG.PLAYER.START_OVER_LIVE_GAP);
+        this.startOverAt(seek.programme, offset);
+        return edge - (seek.aired - Math.max(0, offset));
+      }
+      if (!seek.dvr) return edge;
+    }
     const win = this.liveDvrWindow();
     if (win) {
       // Live DVR: seeking near the end snaps to the live edge (a small pad back
@@ -2336,7 +2581,19 @@ export class Player {
       const liveEdge = win.end - CONFIG.PLAYER.DVR_GO_LIVE_PAD;
       const oldest = this.oldestDvrTarget(win);
       this.pendingSeekTarget = time >= liveEdge ? liveEdge : Math.max(oldest, time);
-    } else if (this.catchupUnbounded) {
+    } else if (this.catchupFromOffset) {
+      // An archive lags live: closer to now than the gap, live plays it,
+      // from its DVR window when that holds the point.
+      const behind = this.catchupAired() - time;
+      if (this.catchupOnAir() && behind <= CONFIG.PLAYER.START_OVER_LIVE_GAP) {
+        if (behind > CONFIG.PLAYER.DVR_LIVE_EDGE && this.liveDvrHolds(behind)) {
+          this.returnToLive(false);
+          this.pendingLiveBehind = { behind, at: Date.now() };
+        } else {
+          this.returnToLive();
+        }
+        return time;
+      }
       const target = Math.max(0, Math.min(this.catchupDuration(), time));
       this.restartCatchupAt(target);
       if (showControls) {
@@ -2385,6 +2642,19 @@ export class Player {
     if (el !== this.videoEl || el.paused || el.seeking) return;
     const win = this.liveDvrWindow();
     if (!win) return;
+    if (this.currentChannel) this.lastLiveDvr = { key: channelKey(this.currentChannel), length: win.length };
+    const pending = this.pendingLiveBehind;
+    if (pending) {
+      // A start over that came within the window carries on where the
+      // program was, not at the live edge. Live moved on while it loaded.
+      this.pendingLiveBehind = null;
+      this.liveStartPending = false;
+      const behind = pending.behind + (Date.now() - pending.at) / 1000;
+      const target = Math.max(this.oldestDvrTarget(win), win.end - behind);
+      this.pendingSeekTarget = target;
+      el.currentTime = target;
+      return;
+    }
     if (el.currentTime >= win.start) {
       this.liveStartPending = false;
       return;
@@ -2405,11 +2675,25 @@ export class Player {
   }
 
   private goToLive(): void {
+    if (this.catchupOnAir()) {
+      this.returnToLive();
+      return;
+    }
     const win = this.liveDvrWindow();
     if (win) this.seekTo(win.end);
   }
 
   private goToOldest(): void {
+    this.warmArchive();
+    const seek = this.liveSeek();
+    if (seek?.programme && seek.win !== seek.dvr) {
+      this.startOverAt(seek.programme, 0);
+      return;
+    }
+    if (seek?.programme && seek.dvr) {
+      this.seekTo(Math.max(this.oldestDvrTarget(seek.dvr), seek.dvr.end - seek.aired));
+      return;
+    }
     const win = this.liveDvrWindow();
     if (win) this.seekTo(this.oldestDvrTarget(win));
   }
@@ -2551,9 +2835,9 @@ export class Player {
     const channel = this.currentChannel;
     const epgId = channel && !this.catchupInfo ? EpgService.findChannelId(channel) : null;
     const upcoming = epgId ? EpgService.getUpcoming(epgId, 1) : [];
-    const win = this.liveDvrWindow();
+    const seek = this.liveSeek();
     const video = this.videoEl;
-    const position = this.playbackPosition();
+    const position = this.seekPosition(seek);
     return {
       playback: video ? {
         position,
@@ -2574,18 +2858,21 @@ export class Player {
         previous: (this.vod.previousEpisodes?.length ?? 0) > 0,
         next: (this.vod.episodeQueue?.length ?? 0) > 0,
       } : null,
-      dvr: win && video
-        ? dvrState(win, position, CONFIG.PLAYER.DVR_LIVE_EDGE)
+      dvr: seek?.dvr && video
+        ? dvrState(seek.win, position, CONFIG.PLAYER.DVR_LIVE_EDGE)
         : null,
+      startOver: !!seek && !seek.dvr,
+      catchupOnAir: this.catchupOnAir(),
       nowPlaying: epgId ? EpgService.getNowPlaying(epgId) : null,
       upcoming: upcoming[0] ?? null,
       streamInfo: this.streamInfo(),
-      scrub: this.scrubSnapshot(position, win),
+      scrub: this.scrubSnapshot(position, seek),
     };
   }
 
   private onHoverFraction(fraction: number | null): void {
     if (fraction === this.hoverFraction) return;
+    if (fraction !== null) this.warmArchive();
     this.hoverFraction = fraction;
     if (this.scrub) return;
     // A hidden OSD skips its refresh, so drop the frame here, or it would
@@ -2595,13 +2882,13 @@ export class Player {
   }
 
   // The pending key target wins over the pointer hover.
-  private scrubSnapshot(position: number, win: DvrWindow | null): PlayerOsdScrub | null {
+  private scrubSnapshot(position: number, seek: LiveSeek | null): PlayerOsdScrub | null {
     const v = this.videoEl;
     const duration = this.playbackDuration();
     const hover = this.hoverFraction;
     let target: number | null = this.scrub?.target ?? null;
     if (target === null && hover !== null && v) {
-      if (win) target = win.start + hover * win.length;
+      if (seek) target = this.liveSeekTarget(seek, hover);
       // A live stream between DVR windows (mid-reload) has nothing to preview.
       else if ((this.vod || this.catchupInfo || this.isMovieFile()) && Number.isFinite(duration) && duration > 0) {
         target = hover * duration;
@@ -2611,10 +2898,10 @@ export class Player {
       this.preview.thumbnailAt(null);
       return null;
     }
-    const dvr = win ? dvrState(win, target, CONFIG.PLAYER.DVR_LIVE_EDGE) : null;
-    const fraction = dvr ? dvr.fraction
+    const dvr = seek ? dvrState(seek.win, target, CONFIG.PLAYER.DVR_LIVE_EDGE) : null;
+    const fraction = seek ? this.liveSeekFraction(seek, target)
       : Number.isFinite(duration) && duration > 0 ? target / duration : 0;
-    this.ensurePreview(win);
+    this.ensurePreview(seek?.dvr ?? null);
     return {
       fraction,
       target,

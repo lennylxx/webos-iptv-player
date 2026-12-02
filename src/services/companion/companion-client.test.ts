@@ -71,6 +71,7 @@ vi.mock('../xtream-archive', () => ({
     load: vi.fn(async () => null),
   },
 }));
+vi.mock('../start-over', () => ({ canStartOver: vi.fn(() => false) }));
 vi.mock('../xtream-catalog', () => ({
   loadAllVodStreams: async () => state.movies,
   loadAllSeries: async () => state.series,
@@ -354,6 +355,19 @@ describe('CompanionClient commands', () => {
     host.busy.mockReturnValue(true);
     expect(await client.execute({ type: 'replay', key: 'ch1', start: aired })).toEqual({ ok: false, error: 'busy' });
     expect(host.playCatchup).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays the program on air only from an archive that can start it over', async () => {
+    const { canStartOver } = await import('../start-over');
+    state.archive = ['ch1'];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: NOW - HOUR })).toEqual({ ok: false, error: 'invalid' });
+    vi.mocked(canStartOver).mockReturnValue(true);
+    state.progress = [{ progStart: NOW - HOUR, position: 900, completed: false }];
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: NOW - HOUR })).toEqual({ ok: true });
+    expect(host.playCatchup).toHaveBeenCalledWith(0, expect.objectContaining({ start: (NOW - HOUR) / 1000, resumeSecs: 900 }));
+    vi.mocked(canStartOver).mockReturnValue(false);
   });
 
   it('replays for no phone that left while the archive loaded', async () => {

@@ -94,23 +94,45 @@ const END_VARIABLES: Record<string, true> = {
   utcend: true, end: true, end_iso: true, duration: true, durmin: true,
 };
 
+// Which of the program's start and its end or length a template names, and
+// whether its start goes down to the minute: a date alone names a whole day.
+function templateTimes(template: string): { start: boolean; startTime: boolean; end: boolean } {
+  let start = false;
+  let startTime = false;
+  let end = false;
+  template.replace(VARIABLE, (match, rawName: string, arg: string | undefined) => {
+    if (rawName.length === 1) {
+      if (DATE_LETTERS.indexOf(rawName) >= 0) start = true;
+      if (rawName === 'M') startTime = true;
+      return match;
+    }
+    const name = rawName.toLowerCase();
+    if (END_VARIABLES[name] || /^end-/.test(name)) {
+      end = true;
+    } else if (START_VARIABLES[name] || /^start-/.test(name)) {
+      start = true;
+      if (name === 'start-min' || (START_VARIABLES[name] && startArgKeepsMinute(name, arg))) startTime = true;
+    }
+    return match;
+  });
+  return { start, startTime, end };
+}
+
+// A shift keeps the start's minute; a date format keeps it only with its
+// minutes, and an `offset` divider of more than a minute loses it.
+function startArgKeepsMinute(name: string, arg: string | undefined): boolean {
+  if (arg === undefined) return true;
+  if (name === 'offset') return !/^\d+$/.test(arg) || parseInt(arg, 10) <= 60;
+  if (offsetSeconds(arg) !== null) return true;
+  return /[MS]/.test(arg);
+}
+
 // A template that names the program's start but not its end or length asks
 // the server for everything from the start on, which runs into live.
 function templateBounded(template: string): boolean {
   if (/\{\{shift:end:/i.test(template)) return true;
-  let start = false;
-  let end = false;
-  template.replace(VARIABLE, (match, rawName: string) => {
-    if (rawName.length === 1) {
-      if (DATE_LETTERS.indexOf(rawName) >= 0) start = true;
-      return match;
-    }
-    const name = rawName.toLowerCase();
-    if (END_VARIABLES[name] || /^end-/.test(name)) end = true;
-    else if (START_VARIABLES[name] || /^start-/.test(name)) start = true;
-    return match;
-  });
-  return end || !start;
+  const times = templateTimes(template);
+  return times.end || !times.start;
 }
 
 function resolvePlan(type: string | undefined, source: string | undefined, liveUrl: string): CatchupPlan | null {
@@ -151,6 +173,7 @@ interface ChannelCatchup {
   url: string;
   playable: boolean;
   needsId: boolean;
+  startsOver: boolean;
 }
 
 // The guide asks once per visible program row; the answers are per channel.
@@ -163,14 +186,18 @@ function channelCatchup(channel: CatchupChannel): ChannelCatchup {
   if (memo && memo.kind === kind && memo.source === source && memo.url === channel.url) return memo;
   let playable: boolean;
   let needsId = false;
+  let startsOver: boolean;
   if (kind.toLowerCase() === 'xtream') {
     playable = !!source;
+    startsOver = /\{(start|utc)\}/.test(source);
   } else {
     const resolved = catchupPlan(kind, source, channel.url);
+    const template = resolved ? planTemplate(resolved, channel.url) : '';
     playable = resolved !== null;
-    needsId = !!resolved && CATCHUP_ID.test(planTemplate(resolved, channel.url));
+    needsId = !!resolved && CATCHUP_ID.test(template);
+    startsOver = !!resolved && templateTimes(template).startTime;
   }
-  const result = { kind, source, url: channel.url, playable, needsId };
+  const result = { kind, source, url: channel.url, playable, needsId, startsOver };
   channelMemo.set(channel, result);
   return result;
 }
@@ -214,6 +241,12 @@ export function revokeInheritedCatchup(channel: Channel): void {
   channel.catchupSource = '';
   channel.catchupDays = 0;
   delete channel.catchupDerived;
+}
+
+/** Whether the archive URL names the program's start, so it can also play
+ *  a program still on air from its start, or from any point since. */
+export function catchupStartsOver(channel: CatchupChannel): boolean {
+  return channelCatchup(channel).startsOver;
 }
 
 const CATCHUP_ID = /\$?\{catchup-id\}/i;

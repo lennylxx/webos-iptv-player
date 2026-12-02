@@ -1239,6 +1239,40 @@ describe('CompanionAsk seeking', () => {
     expect((await ask.ask('start over', 'en', signal())).done)
       .toMatchObject({ seek: 'start', undo: { position: Number.MAX_SAFE_INTEGER } });
     expect(host.seekTo).toHaveBeenLastCalledWith(400);
+    // Before the timeshift, the archive plays the program instead; its undo tunes live.
+    const playingNow = host.playing as unknown as ReturnType<typeof vi.fn<() => PlayingSummary | null>>;
+    const live = playingNow()!;
+    vi.mocked(host.seekTo).mockImplementationOnce(() => {
+      playingNow.mockReturnValue({ ...live, kind: 'catchup', catchupStart: NOW - HOUR });
+      return { ok: true };
+    });
+    run.mockResolvedValueOnce(reply({ action: 'start_over' }));
+    expect((await ask.ask('start over', 'en', signal())).done)
+      .toMatchObject({ seek: 'start', undo: { type: 'play-channel', key: 'ch1' } });
+    // A step back the archive starts further behind says how far it went.
+    vi.mocked(host.seekTo).mockImplementationOnce(() => {
+      playingNow.mockReturnValue({ ...live, kind: 'catchup', catchupStart: NOW - HOUR });
+      vi.mocked(host.seekState).mockReturnValue({ position: 3570, start: 0, end: 3570, live: false, atLive: false });
+      return { ok: true };
+    });
+    playingNow.mockReturnValue(live);
+    vi.mocked(host.seekState).mockReturnValue({ position: 4000, start: 0, end: 4000, live: true, atLive: true });
+    run.mockResolvedValueOnce(reply({ action: 'seek_back', seconds: 10 }));
+    expect((await ask.ask('back ten seconds', 'en', signal())).done)
+      .toMatchObject({ seek: 'by', seconds: -30, undo: { type: 'play-channel', key: 'ch1' } });
+    // Up to now in a catch-up of the program on air goes live; its undo replays it.
+    playingNow.mockReturnValue({ ...live, kind: 'catchup', catchupStart: NOW - HOUR });
+    vi.mocked(host.seekState).mockReturnValue({ position: 500, start: 0, end: 600, live: false, atLive: false });
+    vi.mocked(host.seekTo).mockImplementationOnce(() => {
+      playingNow.mockReturnValue(live);
+      return { ok: true };
+    });
+    run.mockResolvedValueOnce(reply({ action: 'seek_forward', seconds: 300 }));
+    expect((await ask.ask('skip ahead five minutes', 'en', signal())).done).toEqual({
+      kind: 'seek', title: '', detail: '', seek: 'live', undo: { type: 'replay', key: 'ch1', start: NOW - HOUR },
+    });
+    playingNow.mockReturnValue(live);
+    vi.mocked(host.seekState).mockReturnValue({ position: 4000, start: 0, end: 4000, live: true, atLive: true });
     // With no guide for it, nowhere to start over from.
     state.guide.ch1 = [];
     run.mockResolvedValueOnce(reply({ action: 'start_over' }));

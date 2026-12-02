@@ -56,6 +56,14 @@ describe('XtreamArchiveService', () => {
     expect(XtreamArchiveService.isAvailable(ch, (START + 3600) * 1000, START * 1000 + 1000)).toBe(false);
   });
 
+  it('counts "no archive" on a program still airing as unknown', async () => {
+    getArchiveListings.mockResolvedValue([{ start: START, stop: START + 3600, hasArchive: false }]);
+    const ch = channel();
+    await XtreamArchiveService.load(ch);
+    expect(XtreamArchiveService.isAvailable(ch, START * 1000, START * 1000 + 1000)).toBe(false);
+    expect(XtreamArchiveService.isAvailable(ch, START * 1000, START * 1000 + 1000, undefined, true)).toBe(true);
+  });
+
   it('matches small timestamp differences between XMLTV and Xtream EPG', async () => {
     getArchiveListings.mockResolvedValue([
       { start: START + 30, stop: START + 3630, hasArchive: true },

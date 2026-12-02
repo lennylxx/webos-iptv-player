@@ -136,6 +136,50 @@ the start moved to the target position, the elapsed time is the offset plus
 the stream's own time, and reaching the program's end returns to live as a
 finished program does.
 
+### Start over
+
+A program still on air plays from its archive too, from its start or any
+point since, when the archive URL names the start time (a start variable
+down to the minute, Flussonic, or an Xtream `{start}`); a URL built only
+from the `catchup-id`, a date, or a start variable whose format or divider
+drops the minutes (`{utc:Y-m-d}`, `${offset:3600}`) cannot. OK on that
+program in the Guide asks whether to watch it live or start it over, or
+resume where a start over was left. On an Xtream account whose archive
+decides, a listing that marks the program on air as not archived counts as
+unknown, since it may only be still recording; the archive request then
+shows whether it holds it. The archive loads while it asks (and in live
+playback, when a seek may need it, or again once its listing expires), and
+Start over says the program is unavailable when the archive does not hold
+it. Live playback reaches it by seeking before the DVR window; without one,
+Left and Right keep the channel list and menu, and a pointer click on the
+program bar seeks instead, once the program has aired 30 seconds. Since an
+archive lags live, the archive starts at least 30 seconds behind now,
+however small the step back. Rewind and the phone remote's Start over start
+it from the beginning.
+
+The request ends at now: an end or length variable gets the time aired so
+far, and an open-ended URL runs into live as above. The player keeps the
+program's timeline as for an open-ended archive, so each seek asks again
+from the target, and the bar marks how much of the program has aired. When a
+part that ended at now finishes, the player asks for the next one from where
+it stopped once that part moved on at least 30 seconds and is still more
+than 30 seconds behind now; otherwise it plays live (saying the program is
+unavailable when the archive played nothing), so an archive that lags live
+cannot reload without end. A part that ends within the channel's live DVR
+window, as the player last saw it, plays live and seeks back to where the
+program was rather than asking the archive again; without a DVR window, a
+start over close to now reloads once per part. A part the server fails or
+that stalls for good also plays live rather than an error, unless it was
+paused: then it is asked for again, once, and stays paused. Catching up with
+now this way leaves nothing to resume; Right to the end of the aired time,
+Fast-forward, and LIVE also return to live, keeping where it was; so does a
+seek closer to now than 30 seconds, as the archive may not hold it yet, into
+the live DVR window where that holds the point. Once the program has aired,
+the archive ending is the program's end. A DVR window that holds the
+program's start, allowing 30 seconds for the live edge to lag now, keeps
+Rewind and seeks inside it. Xtream names its start to the minute, so the
+player asks from the minute and seeks the remaining seconds.
+
 ## Variables
 
 Names are case-insensitive except the single-letter date parts. Each may be

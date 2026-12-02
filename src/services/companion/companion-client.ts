@@ -4,6 +4,7 @@ import { FetchTextError, fetchWithTimeout } from '../../utils/fetch-helper';
 import { createLogger } from '../../utils/logger';
 import { serviceBase } from '../service-http';
 import { PlaylistService } from '../playlist-service';
+import { canStartOver } from '../start-over';
 import { EpgService } from '../epg-service';
 import { ReminderService } from '../reminder-service';
 import { isLunaAvailable, lunaRequest } from '../luna';
@@ -489,7 +490,8 @@ export class CompanionClient {
     const id = EpgService.findChannelId(channel);
     const programme = id ? EpgService.getProgrammeAtStart(id, start) : null;
     if (!programme) return { ok: false, error: 'missing' };
-    if (programme.stop.getTime() > Date.now()) return { ok: false, error: 'invalid' };
+    // A program on air replays only from an archive that can start it over.
+    if (programme.stop.getTime() > Date.now() && !canStartOver(channel, programme)) return { ok: false, error: 'invalid' };
     if (archiveDecides(channel, programme)) {
       try {
         await XtreamArchiveService.load(channel);
@@ -499,7 +501,8 @@ export class CompanionClient {
       // The load may have taken a while: act only for a phone that still waits.
       if (wanted && !(await wanted())) return { ok: false, error: 'cancelled' };
     }
-    if (!XtreamArchiveService.isAvailable(channel, start, Date.now(), programme.catchupId)) {
+    const now = Date.now();
+    if (!XtreamArchiveService.isAvailable(channel, start, now, programme.catchupId, programme.stop.getTime() > now)) {
       return { ok: false, error: 'unavailable' };
     }
     const index = PlaylistService.indexOf(channel);

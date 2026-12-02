@@ -74,7 +74,7 @@
 - **预告片** — Xtream 服务商提供 YouTube 预告片时，可在电影或剧集详情页用电视上的 YouTube 应用观看
 - **管理“继续观看”和“稍后观看”** — 可逐个移除影片、清空整个列表，或在电影详情页清除观看进度
 - **视频点播自动连播队列** — 自动接续播放后续剧集或“稍后观看”中的电影，并在播放完成后将其移出列表；“即将播放”卡片会倒计时进入下一部，播放器菜单还可直接切换到上一集或下一集
-- **回看与直播时移** — 播放已播出的节目；观看直播时可暂停、回退或一键返回直播点；M3U 回看支持 `default`、`append`、`shift`、`archive`、`timeshift`、`vod`（XMLTV `catchup-id`）、Flussonic 及 Xtream（`xc`）格式（[详情](docs/catchup-formats.md)）
+- **回看与直播时移** — 播放已播出的节目，或通过回看存档从头播放正在播出的节目；观看直播时可暂停、回退或一键返回直播点；M3U 回看支持 `default`、`append`、`shift`、`archive`、`timeshift`、`vod`（XMLTV `catchup-id`）、Flussonic 及 Xtream（`xc`）格式（[详情](docs/catchup-formats.md)）
 - **进度条预览** — 按下或按住左/右键移动跳转目标，按住越久步长越大，停止操作后一次性跳转；服务器提供缩略图时，气泡中会显示预览画面（支持 OTT Navigator `seek_preview`、Flussonic、Nimble 及 HLS/DASH 图像轨道）（[详情](docs/seek-preview.md)）
 - **家长控制** — 使用 PIN 锁定直播分组、电影和剧集分类或单个节目，并建议锁定疑似成人内容的分组；锁定的内容可带锁显示或隐藏，并可设置何时再次要求输入 PIN
 

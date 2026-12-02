@@ -745,11 +745,31 @@ export class CompanionAsk {
     }
     const sought = this.host.seekTo(target);
     if (!sought.ok) return sought;
+    // A seek before a live channel's timeshift plays its archive instead, so
+    // the undo tunes the channel live again; one up to now in a catch-up of
+    // the program on air goes live, and the undo replays it from where it was.
+    const after = this.host.playing();
+    const channel = playing.channel;
+    if (channel && playing.kind === 'catchup' && after?.kind === 'live' && playing.catchupStart !== null) {
+      return { ok: true, done: {
+        kind: 'seek', title: '', detail: '', seek: 'live',
+        undo: { type: 'replay', key: channelRow(channel).key, start: playing.catchupStart },
+      } };
+    }
+    const leftLive = playing.kind === 'live' && after?.kind === 'catchup';
+    // The archive starts at least a little behind now, so say where it did.
+    let seconds = moved;
+    if (leftLive && after?.catchupStart !== null && after?.catchupStart !== undefined) {
+      const landed = this.host.seekState();
+      if (landed && landed !== 'loading') seconds = -Math.round((Date.now() - after.catchupStart) / 1000 - landed.position);
+    }
     return { ok: true, done: {
       kind: 'seek', title: '', detail: '',
-      ...(action === 'start_over' ? { seek: 'start' as const } : { seek: 'by' as const, seconds: moved }),
+      ...(action === 'start_over' ? { seek: 'start' as const } : { seek: 'by' as const, seconds }),
       // From live, the undo goes back to live, wherever the edge has moved by then.
-      undo: { type: 'seek', position: state.atLive ? LIVE_EDGE : state.position, item: playingItem(playing) },
+      undo: leftLive && channel
+        ? { type: 'play-channel', key: channelRow(channel).key }
+        : { type: 'seek', position: state.atLive ? LIVE_EDGE : state.position, item: playingItem(playing) },
     } };
   }
 

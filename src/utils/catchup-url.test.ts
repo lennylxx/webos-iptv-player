@@ -4,6 +4,7 @@ import {
   catchupNeedsId,
   catchupNeedsIdUncached,
   catchupPlan,
+  catchupStartsOver,
   expandCatchupTemplate,
   expandLiveUrl,
   hasCatchup,
@@ -277,6 +278,27 @@ describe('catchupNeedsId', () => {
     const channel = { url: 'http://host/a.m3u8', catchup: 'default', catchupSource: 'http://host/x/{CATCHUP-ID}.m3u8' };
     expect(catchupNeedsIdUncached(channel)).toBe(true);
     expect(catchupNeedsId(channel)).toBe(true);
+  });
+});
+
+describe('catchupStartsOver', () => {
+  it('is true only when the archive URL names the program start', () => {
+    const url = 'http://host/c1/index.m3u8';
+    expect(catchupStartsOver({ url, catchup: 'flussonic', catchupSource: '' })).toBe(true);
+    expect(catchupStartsOver({ url, catchup: 'shift', catchupSource: '' })).toBe(true);
+    expect(catchupStartsOver({ url, catchup: 'default', catchupSource: 'http://host/a?s=${start}&d={duration}' })).toBe(true);
+    expect(catchupStartsOver({ url, catchup: 'default', catchupSource: 'http://host/a/{Y}{m}{d}-{H}{M}.ts' })).toBe(true);
+    expect(catchupStartsOver({ url, catchup: 'default', catchupSource: 'http://host/a/{Y}/{m}/{d}.ts' })).toBe(false);
+    expect(catchupStartsOver({ url, catchup: 'default', catchupSource: 'http://host/a/${start-year}/${start-day}.ts' })).toBe(false);
+    expect(catchupStartsOver({ url, catchup: 'default', catchupSource: 'http://host/a/{utc:Y-m-d}/{utc:H}.ts' })).toBe(false);
+    expect(catchupStartsOver({ url, catchup: 'default', catchupSource: 'http://host/a/{utc:YmdHM}.ts' })).toBe(true);
+    expect(catchupStartsOver({ url, catchup: 'default', catchupSource: 'http://host/a?s={utc:-5m}&d={duration}' })).toBe(true);
+    expect(catchupStartsOver({ url, catchup: 'default', catchupSource: 'http://host/a?h=${offset:3600}' })).toBe(false);
+    expect(catchupStartsOver({ url, catchup: 'default', catchupSource: 'http://host/a?m=${offset:60}' })).toBe(true);
+    expect(catchupStartsOver({ url, catchup: 'vod', catchupSource: 'http://host/vod/{catchup-id}' })).toBe(false);
+    expect(catchupStartsOver({ url, catchup: 'default', catchupSource: 'http://host/archive' })).toBe(false);
+    expect(catchupStartsOver({ url, catchup: 'xtream', catchupSource: 'http://host/timeshift/u1/p1/{duration}/{start}/1.ts' })).toBe(true);
+    expect(catchupStartsOver({ url, catchup: '', catchupSource: '' })).toBe(false);
   });
 });
 

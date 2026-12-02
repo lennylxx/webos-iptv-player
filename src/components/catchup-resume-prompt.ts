@@ -6,7 +6,7 @@ import { morph } from '../utils/morph';
 import { t } from '../i18n';
 import { formatPosition } from '../utils/time';
 
-const KEYS = ['resume', 'start-over', 'cancel'] as const;
+type PromptKey = 'live' | 'resume' | 'start-over' | 'cancel';
 
 interface ResumeHandlers {
   onResume: () => void;
@@ -14,9 +14,26 @@ interface ResumeHandlers {
   onCancel: () => void;
 }
 
+interface LiveHandlers {
+  onLive: () => void;
+  onStartOver: () => void;
+  onCancel: () => void;
+  // Offered with the position it resumes from, when there is one.
+  onResume?: () => void;
+}
+
+const LABELS: Record<PromptKey, 'epg.watchLive' | 'common.resume' | 'prompt.startOver' | 'common.cancel'> = {
+  live: 'epg.watchLive',
+  resume: 'common.resume',
+  'start-over': 'prompt.startOver',
+  cancel: 'common.cancel',
+};
+
 export class CatchupResumePrompt {
   private el: HTMLElement | null = null;
   private handlers: ResumeHandlers | null = null;
+  private onLive: (() => void) | null = null;
+  private keys: PromptKey[] = ['resume', 'start-over', 'cancel'];
   private focusIdx = 0;
   private title = '';
   private position = 0;
@@ -29,17 +46,37 @@ export class CatchupResumePrompt {
     return this.el !== null && !this.el.classList.contains('hidden');
   }
 
+  /** Asks about a program on air: watch it live, resume it from `position`
+   *  when `onResume` is given, or start it over. */
+  showLive(title: string, position: number, handlers: LiveHandlers): void {
+    const { onLive, onResume } = handlers;
+    this.open(title, position, ['live', ...(onResume ? ['resume' as const] : []), 'start-over', 'cancel'],
+      { ...handlers, onResume: onResume ?? (() => {}) }, onLive);
+  }
+
   show(title: string, position: number, handlers: ResumeHandlers): void {
+    this.open(title, position, ['resume', 'start-over', 'cancel'], handlers, null);
+  }
+
+  private open(
+    title: string,
+    position: number,
+    keys: PromptKey[],
+    handlers: ResumeHandlers,
+    onLive: (() => void) | null,
+  ): void {
     if (!this.scope) {
       this.scope = Focus.register({
         id: this.id,
         root: () => this.el,
         restrict: 'self-only',
         onAction: (action) => this.handleAction(action),
-        defaultKey: () => KEYS[this.focusIdx],
+        defaultKey: () => this.keys[this.focusIdx],
       });
     }
     this.handlers = handlers;
+    this.onLive = onLive;
+    this.keys = keys;
     this.focusIdx = 0;
     this.title = title;
     this.position = position;
@@ -71,7 +108,7 @@ export class CatchupResumePrompt {
         if (this.focusIdx > 0) this.moveTo(this.focusIdx - 1, 'key');
         break;
       case 'right':
-        if (this.focusIdx < KEYS.length - 1) this.moveTo(this.focusIdx + 1, 'key');
+        if (this.focusIdx < this.keys.length - 1) this.moveTo(this.focusIdx + 1, 'key');
         break;
       case 'select':
         this.activate(this.focusIdx);
@@ -86,15 +123,18 @@ export class CatchupResumePrompt {
 
   private moveTo(idx: number, via: Via): void {
     this.focusIdx = idx;
-    this.scope?.focus(KEYS[idx], via);
+    this.scope?.focus(this.keys[idx], via);
     Focus.flush();
   }
 
   private activate(idx: number): void {
     const h = this.handlers;
+    const onLive = this.onLive;
+    const key = this.keys[idx];
     this.hide();
-    if (idx === 0) h?.onResume();
-    else if (idx === 1) h?.onStartOver();
+    if (key === 'live') onLive?.();
+    else if (key === 'resume') h?.onResume();
+    else if (key === 'start-over') h?.onStartOver();
     else h?.onCancel();
   }
 
@@ -108,17 +148,13 @@ export class CatchupResumePrompt {
     if (!this.el) return;
     morph(this.el, html`
       <div class="catchup-resume-dialog">
-        <p class="catchup-resume-message">${t('prompt.resume', {
+        <p class="catchup-resume-message">${this.keys.indexOf('resume') < 0 ? this.title : t('prompt.resume', {
           title: this.title,
           position: formatPosition(this.position),
         })}</p>
         <div class="catchup-resume-buttons">
-          <button class="catchup-resume-btn" data-focusable
-                  data-key="resume" data-action="resume">${t('common.resume')}</button>
-          <button class="catchup-resume-btn" data-focusable
-                  data-key="start-over" data-action="start-over">${t('prompt.startOver')}</button>
-          <button class="catchup-resume-btn" data-focusable
-                  data-key="cancel" data-action="cancel">${t('common.cancel')}</button>
+          ${this.keys.map(key => html`<button class="catchup-resume-btn" data-focusable
+                  data-key="${key}" data-action="${key}">${t(LABELS[key])}</button>`)}
         </div>
       </div>
     `);
@@ -127,7 +163,7 @@ export class CatchupResumePrompt {
   private bindEvents(): void {
     this.el!.addEventListener('nav:hover', (e: Event) => {
       const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
-      const idx = btn ? KEYS.indexOf(btn.dataset.action as typeof KEYS[number]) : -1;
+      const idx = btn ? this.keys.indexOf(btn.dataset.action as PromptKey) : -1;
       if (idx >= 0) this.moveTo(idx, 'pointer');
     });
 
@@ -136,10 +172,8 @@ export class CatchupResumePrompt {
       const hit = document.elementFromPoint(e.clientX, e.clientY);
       const btn = hit?.closest<HTMLElement>('[data-action]');
       if (!btn) return;
-      const action = btn.dataset.action;
-      if (action === 'resume') this.activate(0);
-      else if (action === 'start-over') this.activate(1);
-      else if (action === 'cancel') this.activate(2);
+      const idx = this.keys.indexOf(btn.dataset.action as PromptKey);
+      if (idx >= 0) this.activate(idx);
     });
   }
 }

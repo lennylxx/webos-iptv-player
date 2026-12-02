@@ -307,6 +307,17 @@
   position: relative;
 }
 
+/* A catch-up of the program on air: how much of it has aired so far. */
+.osd-progress-aired {
+  position: absolute;
+  top: 15px;
+  left: 0;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--text-muted);
+  opacity: 0.35;
+}
+
 .osd-progress[data-seekbar] .osd-progress-bar {
   position: relative;
   overflow: visible;

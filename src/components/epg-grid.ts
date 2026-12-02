@@ -52,6 +52,7 @@ import { WorkerListSearch } from '../workers/list-search-client';
 import { isIndexRetryPending } from '../workers/index-retry';
 import { createLogger } from '../utils/logger';
 import { catchupNeedsId, hasCatchup } from '../utils/catchup-url';
+import { canStartOver, startOverCatchup } from '../services/start-over';
 import { liveBadge } from './live-badge';
 import { Focus, Tier, type FocusScope, type Via } from '../navigation/focus-scope';
 import { InputMode } from '../navigation/input-mode';
@@ -139,6 +140,8 @@ export class EpgGrid {
   private playlistFocusIdx = 0;
   private selectedGroup: ChannelGroupId = 'builtin:all';
   private groupOpen = false;
+  // Counts programs activated, so a start over waiting for its archive gives way to a later one.
+  private activations = 0;
   private groupFocusIdx = 0;
   private filterFocus: FilterFocus = 'group';
   private searchQuery = '';
@@ -2194,14 +2197,16 @@ export class EpgGrid {
     }, () => { this.archiveLoading.delete(key); });
   }
 
-  private playProgramme(channelIndex: number, prog: Programme, resumeSecs?: number): void {
+  private playProgramme(channelIndex: number, prog: Programme, resumeSecs?: number, startOver = false): void {
     const now = Math.floor(Date.now() / 1000);
     const progStart = Math.floor(prog.start.getTime() / 1000);
     const progStop = Math.floor(prog.stop.getTime() / 1000);
 
     const channel = PlaylistService.channels[channelIndex];
     let catchup: CatchupInfo | undefined;
-    if (progStop <= now && channel &&
+    if (startOver && channel) {
+      catchup = startOverCatchup(channel, prog, resumeSecs);
+    } else if (progStop <= now && channel &&
         XtreamArchiveService.isAvailable(channel, prog.start.getTime(), Date.now(), prog.catchupId)) {
       catchup = {
         start: progStart,
@@ -2225,6 +2230,7 @@ export class EpgGrid {
   private async activateFocusedProgramme(): Promise<void> {
     const prog = this.focusedProgramme();
     if (!prog) return;
+    const activation = ++this.activations;
     if (prog.start.getTime() > Date.now()) { this.toggleReminder(); return; }
 
     const channelIndex = this.selectedChannelIdx;
@@ -2232,6 +2238,39 @@ export class EpgGrid {
     const channel = PlaylistService.channels[channelIndex];
     const isPast = prog.stop.getTime() <= Date.now();
     const startMs = prog.start.getTime();
+    // A program on air its archive can start over asks which. An Xtream
+    // account's archive loads meanwhile, and Start over and Resume wait for it.
+    if (!isPast && channel && canStartOver(channel, prog)) {
+      const chKey = channelKey(channel);
+      const loaded: Promise<unknown> = archiveDecides(channel, prog)
+        ? XtreamArchiveService.load(channel).catch(() => null)
+        : Promise.resolve();
+      const fromArchive = (resumeSecs?: number) => {
+        void loaded.then(() => {
+          // A wait for the archive gives way to anything picked, or browsed to, since.
+          if (this.activations !== activation || PlaylistService.channels[channelIndex] !== channel
+              || !inShownView(this.container) || this.selectedChannelIdx !== channelIndex
+              || this.focusCol !== focusCol || this.focusedProgramme()?.start.getTime() !== startMs) return;
+          const now = Date.now();
+          if (!XtreamArchiveService.isAvailable(channel, startMs, now, prog.catchupId, prog.stop.getTime() > now)) {
+            showToast(t('epg.catchupUnavailable'));
+            return;
+          }
+          if (resumeSecs === undefined) StorageService.clearCatchupProgress(chKey, startMs);
+          this.playProgramme(channelIndex, prog, resumeSecs, true);
+        });
+      };
+      const entry = StorageService.getCatchupProgressList(chKey)
+        .find(e => e.progStart === startMs && !e.completed);
+      this.resumePrompt.showLive(prog.title, entry?.position ?? 0, {
+        // Not playProgramme: the program may have ended while this asked.
+        onLive: () => this.onChannelSelect(channelIndex, undefined, this.currentScope()),
+        ...(entry ? { onResume: () => fromArchive(entry.position) } : {}),
+        onStartOver: () => fromArchive(),
+        onCancel: () => { /* leave the guide unchanged */ },
+      });
+      return;
+    }
     // Any other aired program that can't be replayed (outside the archive
     // days, or without the id its URL needs) opens the channel live.
     if (isPast && channel && archiveDecides(channel, prog)) {

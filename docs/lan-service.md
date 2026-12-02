@@ -410,7 +410,7 @@ What a request can do:
 | Pause, resume | Controls what plays. |
 | Open the guide or Settings | Opens that section. |
 | Skip ahead or back ("back 30 seconds") | Moves what plays by the length asked, or 30 seconds, within it, with Undo (back to live for a timeshift that was live); waits a moment for one just started to load; says so where it can't be skipped through, or is already at its start or end. |
-| Start over | Plays it from the start, or a timeshift from the start of the program on air as far back as it holds, with Undo. |
+| Start over | Plays it from the start, or the program on air from its start: from the archive when it can [start over](catchup-formats.md#start-over), else as far back as a timeshift holds, with Undo. A skip that reaches now in a start over plays live, and its Undo replays the start over from where it was. |
 | Back to live | A timeshift goes to its live edge, a catch-up to its channel live, a movie or an episode to the live channel watched last. |
 | Next or previous episode | Steps through the series playing; during the next episode's countdown, starts it at once. |
 | Add a channel to favorites, or remove it | The one it names or numbers, else the channel playing (live or catch-up), with Undo. Channels found only loosely are listed to tune, with a note to name one exactly. |

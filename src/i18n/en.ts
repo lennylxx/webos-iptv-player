@@ -311,7 +311,7 @@ export const EN_MESSAGES = {
   'ai.translating': 'Translating…',
   'ai.translateFailed': 'Translation failed',
   'prompt.resume': 'Resume "{title}" from {position}?',
-  'prompt.startOver': 'Start Over',
+  'prompt.startOver': 'Start over',
   'reminder.message': '{channel} — {title} is now live. Watch now?',
   'reminder.watchNow': 'Watch now',
   'reminder.title': 'Program reminder',

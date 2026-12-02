@@ -2092,7 +2092,7 @@ describe('phone remote tabs', () => {
     }
     let turns = Array.from(doc.querySelectorAll('#ai-thread .ai-turn'));
     expect(turns.map(turn => turn.querySelector('.ai-reply-detail')!.textContent))
-      .toEqual(['Forward 30 s', 'Back 1 h 30 min 30 s', 'Start Over']);
+      .toEqual(['Forward 30 s', 'Back 1 h 30 min 30 s', 'Start over']);
     expect(turns.map(turn => !!turn.querySelector('.ai-reply .result-action'))).toEqual([false, false, true]);
     for (const text of ['live', 'fixed', 'first', 'last']) {
       input.value = text;
