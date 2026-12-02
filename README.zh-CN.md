@@ -24,11 +24,11 @@
 
 | 回看续播 | 频道信息 |
 | --- | --- |
-| ![回看续播](https://github.com/user-attachments/assets/cd0ea029-4442-45d5-a2aa-5be8f8866d7a) | ![频道信息](https://github.com/user-attachments/assets/b6a469ff-8a57-4d8a-895f-48d44963c672) |
+| ![回看续播](https://github.com/user-attachments/assets/5c621701-63e7-489c-8183-5bbfdbd35fa1) | ![频道信息](https://github.com/user-attachments/assets/a10818cc-551e-445e-b980-1b4e8a1d31d5) |
 
 | 播放浮层 | 字幕 |
 | --- | --- |
-| ![播放浮层](https://github.com/user-attachments/assets/212bb843-fe74-4cd3-be2a-c91d797bd170) | ![字幕](https://github.com/user-attachments/assets/781fe633-fed7-4cf1-9415-7b89f6c7ac01) |
+| ![播放浮层](https://github.com/user-attachments/assets/86a7c6f8-4036-4b1e-a5de-bdbd21dbc16a) | ![字幕](https://github.com/user-attachments/assets/781fe633-fed7-4cf1-9415-7b89f6c7ac01) |
 
 | 字幕搜索 | 电影 |
 | --- | --- |
@@ -40,11 +40,11 @@
 
 | 搜索 | 设置 |
 | --- | --- |
-| ![搜索](https://github.com/user-attachments/assets/0c6c54e2-6fb3-4fb2-a0da-7f6459815390) | ![设置](https://github.com/user-attachments/assets/b4933b0f-b64a-427d-a612-539cf4c099a1) |
+| ![搜索](https://github.com/user-attachments/assets/0c6c54e2-6fb3-4fb2-a0da-7f6459815390) | ![设置](https://github.com/user-attachments/assets/73f3c171-3f79-4886-aedb-46b877bc1d02) |
 
 | 主题选择器 | 节目提醒 |
 | --- | --- |
-| ![主题选择器](https://github.com/user-attachments/assets/80b0daa3-cdef-4335-bdcc-8689386b76fd) | ![节目提醒](https://github.com/user-attachments/assets/76ed121f-61eb-4c36-93a9-9aa6abdb0132) |
+| ![主题选择器](https://github.com/user-attachments/assets/0b8202c9-ff20-483e-ac41-b3fd6ecba920) | ![节目提醒](https://github.com/user-attachments/assets/76ed121f-61eb-4c36-93a9-9aa6abdb0132) |
 
 | 家长控制 | 手机遥控器 |
 | --- | --- |

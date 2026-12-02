@@ -554,7 +554,7 @@ const UPLOADS = [
 const SERVICE_INFO = {
   ip: '192.168.1.42',
   port: UPLOAD_PORT,
-  setupUrl: `http://192.168.1.42:${UPLOAD_PORT}/?token=0123456789ab`,
+  setupUrl: `http://192.168.1.42:${UPLOAD_PORT}/?token=0123456789abcdef0123456789abcdef`,
   manualUrl: `http://192.168.1.42:${UPLOAD_PORT}`,
   pairingCode: '6993',
 };
@@ -626,6 +626,8 @@ const fulfill = (body, type) => (route) =>
 
 async function setupPage(page, {
   upload = false,
+  // The LAN service runs, with no uploads: the player menu's Phone Remote row.
+  service = false,
   fakeStream = false,
   xtream = false,
   subs = false,
@@ -635,6 +637,8 @@ async function setupPage(page, {
   customization = false,
   // AI on, against the fake server.
   ai = false,
+  // Moves this page's frozen clock, in ms.
+  clockShift = 0,
 } = {}) {
   // Freeze the clock before any app code runs (real timers keep working).
   await page.addInitScript((fixed) => {
@@ -648,7 +652,7 @@ async function setupPage(page, {
     FakeDate.UTC = RealDate.UTC;
     FakeDate.prototype = RealDate.prototype;
     window.Date = FakeDate;
-  }, NOW);
+  }, NOW + clockShift);
 
   // Seed configured playlists, EPG URL and favorites. The Xtream shots swap the
   // two plain-M3U playlists for two Xtream accounts — that enables the
@@ -821,7 +825,7 @@ async function setupPage(page, {
   }
 
   // Fake the Luna service bus so the LAN service "runs" (settings QR).
-  if (upload) {
+  if (upload || service) {
     await page.addInitScript((port) => {
       window.PalmServiceBridge = class {
         onservicecallback = null;
@@ -890,10 +894,10 @@ async function setupPage(page, {
   }
   await page.route('http://127.0.0.1:8890/**', (r) => r.abort());
 
-  if (upload) {
+  if (upload || service) {
     await page.route(`http://127.0.0.1:${UPLOAD_PORT}/info`, fulfill(JSON.stringify(SERVICE_INFO), 'application/json'));
     await page.route(`http://127.0.0.1:${UPLOAD_PORT}/setup-state`, fulfill('{"updated":true}', 'application/json'));
-    await page.route(`http://127.0.0.1:${UPLOAD_PORT}/uploads`, fulfill(JSON.stringify(UPLOADS), 'application/json'));
+    await page.route(`http://127.0.0.1:${UPLOAD_PORT}/uploads`, fulfill(JSON.stringify(upload ? UPLOADS : []), 'application/json'));
     await page.route(`http://127.0.0.1:${UPLOAD_PORT}/uploads/**`, (r) => r.abort());
   }
 }
@@ -1369,7 +1373,7 @@ try {
 
   // 4) Playback overlays — grouped channel switcher (left) + action menu (right), no OSD.
   {
-    const { context, page } = await newPage({ fakeStream: true, recently: true });
+    const { context, page } = await newPage({ fakeStream: true, recently: true, service: true });
     await page.route(/\/stream\/ch\d+\.m3u8(?:[?#]|$)/, fulfill(MASTER_HLS_LADDER, 'application/vnd.apple.mpegurl'));
     await page.addInitScript(() => localStorage.setItem('iptv_video_quality', JSON.stringify('max2160')));
     await gotoChannels(page, base, { health: true });
@@ -1434,7 +1438,9 @@ try {
   //    scrubbing back with a seek-bar preview frame, driven by the feature-rich
   //    master so the stream-info pills all show.
   {
-    const { context, page } = await newPage({ fakeStream: true });
+    // 22:28, near the program's end: the live edge, and the preview frame
+    // above the knob, sit right of the stream-info pills on the timeline.
+    const { context, page } = await newPage({ fakeStream: true, clockShift: 10 * 60_000 });
     // (screenshot-only) A live stream reports duration Infinity; give it a large
     // seekable window so the DVR bar renders. Fake a 4K frame for the resolution
     // badge and keep hls.js on the Dolby Vision / E-AC-3 level (nothing decodes).
@@ -1470,10 +1476,10 @@ try {
       const realSetTimeout = window.setTimeout;
       window.setTimeout = (fn, ms, ...args) => (ms === 800 ? 0 : realSetTimeout(fn, ms, ...args));
     }, frameGradient('60% 32%'));
-    // Scrub back 30 s (the frozen clock keeps every press on the 10 s step): a
-    // ghost knob at -2:30 with the server's preview frame above it, kept near
-    // the live edge so the bubble hides as little of the info row as it can.
-    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+    // Scrub back 80 s (the frozen clock keeps every press on the 10 s step): a
+    // ghost knob clear of the playhead with the server's preview frame above
+    // it, just right of the stream-info row so the bubble hides none of it.
+    for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowLeft');
     await page.locator('#player-osd .osd-scrub-image').waitFor({ state: 'visible' });
     await clearToasts(page);
     await page.waitForTimeout(400);
