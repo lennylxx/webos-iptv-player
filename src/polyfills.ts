@@ -212,6 +212,11 @@ export function selectPluralCategory(locale: string, value: number): Intl.LDMLPl
     return 'many';
   }
 
+  if (locale === 'he') {
+    if (integer === 1) return 'one';
+    return integer === 2 ? 'two' : 'other';
+  }
+
   if ((locale === 'fr' || locale === 'pt') && (integer === 0 || integer === 1)) {
     return 'one';
   }
