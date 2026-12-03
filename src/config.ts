@@ -68,6 +68,11 @@ export const CONFIG = {
     // Streams remembered per session as offering no variant choice, so a
     // Video quality skips their master read.
     NO_CHOICE_MEMORY: 500,
+    // webOS 11.2's native pipeline opens extra connections to a live MPEG-TS
+    // URL, which single-connection Xtream accounts drop; mpegts.js remuxes it
+    // to fMP4 over MSE on 1 connection instead.
+    WEBOS_TS_VIA_MPEGTS: true,
+    MPEGTS_BACK_BUFFER_S: 60,
     MANIFEST_MAX_BYTES: 256 * 1024,
     // Long live SegmentTimelines need a larger budget so the parser receives
     // complete MPD XML.

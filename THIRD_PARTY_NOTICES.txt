@@ -19,6 +19,14 @@ and tXml (Tobias Nickel), and the upstream gl-matrix notice.
 The bundle also contains Apache-2.0 code from the Closure Library Authors
 and Brightcove.
 
+mpegts.js
+---------
+https://github.com/xqq/mpegts.js
+Copyright (C) 2016 Bilibili, 2021 magicxqq; Apache-2.0.
+The browser bundle is redistributed without modification.
+Full upstream license:
+  licenses/mpegts.js.txt
+
 Shaka's embedded Common Media Library CMCD implementation:
 Copyright (c) 2023 Streaming Video Technology Alliance; Apache-2.0.
 The Shaka port's complete license and third-party NOTICE are preserved in:

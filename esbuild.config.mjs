@@ -1,5 +1,5 @@
 import * as esbuild from 'esbuild';
-import { cpSync, readFileSync, writeFileSync, readdirSync, rmSync, mkdirSync } from 'fs';
+import { copyFileSync, cpSync, readFileSync, writeFileSync, readdirSync, rmSync, mkdirSync } from 'fs';
 import {
   LEGACY_JS_BANNER,
   scanBundle,
@@ -110,6 +110,9 @@ const bundled = await Promise.all(shippedBuilds.map(({ config }) =>
 const shakaBundle = readFileSync('node_modules/shaka-player/dist/shaka-player.dash.js', 'utf8');
 validateShakaBundle(shakaBundle);
 writeFileSync('dist/js/shaka-player.dash.js', shakaBundle);
+
+// Loaded on demand for MPEG-TS on webOS (src/services/mpegts-loader.ts).
+copyFileSync('node_modules/mpegts.js/dist/mpegts.js', 'dist/js/mpegts.js');
 
 // webOS 4 (Chromium 53) bundle compat gate. Down-leveling handles post-53
 // *syntax*, but not *APIs* — and dependencies get bundled in without passing

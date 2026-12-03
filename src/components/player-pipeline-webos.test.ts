@@ -26,6 +26,56 @@ const proxyService = vi.hoisted(() => ({
 
 vi.mock('../services/proxy-service', () => proxyService);
 
+// Most suites here pin webOS native routing for MPEG-TS; the mpegts.js suite
+// turns the route on.
+const tsRoute = vi.hoisted(() => ({ mpegts: false }));
+
+vi.mock('../config', async importOriginal => {
+  const actual = await importOriginal<typeof import('../config')>();
+  const player = new Proxy(actual.CONFIG.PLAYER, {
+    get: (target, key) => key === 'WEBOS_TS_VIA_MPEGTS'
+      ? tsRoute.mpegts : Reflect.get(target, key) as unknown,
+  });
+  return { ...actual, CONFIG: { ...actual.CONFIG, PLAYER: player } };
+});
+
+const mpegts = vi.hoisted(() => ({
+  players: [] as Array<{
+    source: { type: string; isLive: boolean; url: string };
+    listeners: Record<string, (type: string, detail: string) => void>;
+    attachMediaElement: ReturnType<typeof vi.fn>;
+    load: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+  }>,
+  loadMpegts: vi.fn(),
+}));
+
+vi.mock('../services/mpegts-loader', () => ({ loadMpegts: mpegts.loadMpegts }));
+
+function stubMpegts(): void {
+  mpegts.players.length = 0;
+  mpegts.loadMpegts.mockReset();
+  mpegts.loadMpegts.mockResolvedValue({
+    getFeatureList: () => ({ mseLivePlayback: true }),
+    Events: { ERROR: 'error' },
+    ErrorTypes: { MEDIA_ERROR: 'MediaError', NETWORK_ERROR: 'NetworkError' },
+    createPlayer: (source: { type: string; isLive: boolean; url: string }) => {
+      const player = {
+        source,
+        listeners: {} as Record<string, (type: string, detail: string) => void>,
+        attachMediaElement: vi.fn(),
+        load: vi.fn(),
+        destroy: vi.fn(),
+        on(event: string, listener: (type: string, detail: string) => void) {
+          player.listeners[event] = listener;
+        },
+      };
+      mpegts.players.push(player);
+      return player;
+    },
+  });
+}
+
 const luna = vi.hoisted(() => ({
   sessions: [] as Array<{
     uri: string;
@@ -3115,5 +3165,93 @@ describe('PlayerPipeline webOS Video quality', () => {
       adaptiveStreaming: { bps: { maximum: 3000000 } },
     });
     pipeline.destroy();
+  });
+});
+
+describe('PlayerPipeline webOS MPEG-TS via mpegts.js', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    tsRoute.mpegts = true;
+    stubMpegts();
+    cacheMocks.getCachedStreamMime.mockReset();
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'webOS' });
+    vi.stubGlobal('fetch', vi.fn());
+  });
+
+  afterEach(() => {
+    tsRoute.mpegts = false;
+    vi.unstubAllGlobals();
+  });
+
+  async function pipelineFor(video: HTMLVideoElement, catchup = false) {
+    const { PlayerPipeline } = await import('./player-pipeline');
+    const pipeline = new PlayerPipeline({ ...callbacks(), isCatchup: () => catchup });
+    pipeline.setVideoElement(video);
+    return pipeline;
+  }
+
+  // webOS 11.2's native pipeline loses live TS on single-connection accounts.
+  it('plays live TS through mpegts.js instead of a native source', async () => {
+    const video = videoElement();
+    const pipeline = await pipelineFor(video);
+
+    pipeline.load('http://host/live/u/p/1.ts', null);
+
+    await vi.waitFor(() => expect(mpegts.players).toHaveLength(1));
+    const [player] = mpegts.players;
+    expect(player.source).toEqual({ type: 'mpegts', isLive: true, url: 'http://host/live/u/p/1.ts' });
+    expect(player.attachMediaElement).toHaveBeenCalledWith(video);
+    expect(player.load).toHaveBeenCalledOnce();
+    expect(video.querySelector('source')).toBeNull();
+
+    pipeline.destroy();
+    expect(player.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('loads catch-up TS as a finite stream', async () => {
+    const video = videoElement();
+    const pipeline = await pipelineFor(video, true);
+
+    pipeline.load('http://host/timeshift/u/p/60/2026-12-03:08-00/1.ts', null);
+
+    await vi.waitFor(() => expect(mpegts.players).toHaveLength(1));
+    expect(mpegts.players[0].source.isLive).toBe(false);
+  });
+
+  it('falls back to native playback for a stream mpegts.js cannot demux, and remembers it', async () => {
+    const video = videoElement();
+    const pipeline = await pipelineFor(video);
+    const url = 'http://host/live/u/p/2.ts';
+
+    pipeline.load(url, null);
+    await vi.waitFor(() => expect(mpegts.players).toHaveLength(1));
+    mpegts.players[0].listeners.error('MediaError', 'FormatUnsupported');
+
+    expect(mpegts.players[0].destroy).toHaveBeenCalledOnce();
+    expect(video.querySelector('source')?.src).toBe(url);
+
+    const plays = vi.mocked(video.play).mock.calls.length;
+    pipeline.load(url, null);
+    await vi.waitFor(() => expect(video.play).toHaveBeenCalledTimes(plays + 1));
+    expect(mpegts.players).toHaveLength(1);
+    expect(video.querySelector('source')?.src).toBe(url);
+  });
+
+  it('ignores a script load that a newer channel superseded', async () => {
+    let release!: (value: unknown) => void;
+    const loaded = mpegts.loadMpegts.getMockImplementation();
+    mpegts.loadMpegts.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(loaded!());
+    }));
+    const video = videoElement();
+    const pipeline = await pipelineFor(video);
+
+    pipeline.load('http://host/live/u/p/3.ts', null);
+    pipeline.load('http://host/live/u/p/4.ts', null);
+    release(undefined);
+
+    await vi.waitFor(() => expect(mpegts.players).toHaveLength(1));
+    await Promise.resolve();
+    expect(mpegts.players.map(p => p.source.url)).toEqual(['http://host/live/u/p/4.ts']);
   });
 });

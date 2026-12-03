@@ -13,6 +13,7 @@ import {
 import { fetchClearKeys } from '../services/clearkey-license';
 import { PlayReadyDrm } from '../services/playready-drm';
 import { loadShaka, type ShakaNamespaceLike } from '../services/shaka-loader';
+import { loadMpegts } from '../services/mpegts-loader';
 import { fetchManifestViaService } from '../services/manifest-service';
 import { StorageService } from '../services/storage-service';
 import {
@@ -326,6 +327,8 @@ export class PlayerPipeline {
   private videoEl: HTMLVideoElement | null = null;
   private hls: InstanceType<HlsType> | null = null;
   private mpegtsPlayer: { destroy(): void } | null = null;
+  // TS URLs mpegts.js could not demux this session; they play natively.
+  private readonly mpegtsFailed = new Set<string>();
   private engine: MseEngine | null = null;
   private engineTeardown: { promise: Promise<void>; label: string } | null = null;
   private msePending = false;
@@ -1655,7 +1658,71 @@ export class PlayerPipeline {
       this.playNativeDash(url);
       return;
     }
+    // webOS 11.2's native pipeline probes a live TS URL on extra connections,
+    // so an Xtream account limited to 1 connection drops the stream after
+    // 1-2 s. mpegts.js reads it over 1 connection; a stream it cannot read
+    // goes native.
+    if (isWebOS() && CONFIG.PLAYER.WEBOS_TS_VIA_MPEGTS && mime === 'video/mp2t'
+        && !this.mpegtsFailed.has(url)) {
+      this.playWebosMpegts(url, this.loadToken);
+      return;
+    }
     this.playNative(url, nativeSourceMime(mime));
+  }
+
+  private playWebosMpegts(url: string, token: number): void {
+    const videoEl = this.videoEl;
+    if (!videoEl) return;
+    const label = this.callbacks.playbackLabel(token);
+    const native = (reason: string) => {
+      if (token !== this.loadToken || !this.videoEl) return;
+      if (this.mpegtsFailed.size >= CONFIG.PLAYER.NO_CHOICE_MEMORY) this.mpegtsFailed.clear();
+      this.mpegtsFailed.add(url);
+      if (this.mpegtsPlayer) {
+        this.mpegtsPlayer.destroy();
+        this.mpegtsPlayer = null;
+      }
+      log.warn('mpegts.js gave up; using webOS native playback',
+        'event=playback.mpegts.fallback', label, `reason=${reason}`);
+      this.playNative(url, 'video/mp2t');
+    };
+    // The outgoing stream must not play under this load while the script loads.
+    this.detachSource(videoEl);
+    log.info('Selected mpegts.js playback', 'event=playback.path.mpegts',
+      label, 'reason=webos_ts', `catchup=${this.callbacks.isCatchup()}`);
+    void loadMpegts().then(mpegts => {
+      if (token !== this.loadToken || this.videoEl !== videoEl) return;
+      if (!mpegts.getFeatureList().mseLivePlayback) {
+        native('unsupported');
+        return;
+      }
+      const live = !this.callbacks.isCatchup();
+      const player = mpegts.createPlayer({ type: 'mpegts', isLive: live, url }, {
+        enableWorker: false,
+        enableStashBuffer: true,
+        stashInitialSize: 384 * 1024,
+        lazyLoad: false,
+        liveBufferLatencyChasing: false,
+        autoCleanupSourceBuffer: true,
+        autoCleanupMaxBackwardDuration: CONFIG.PLAYER.MPEGTS_BACK_BUFFER_S,
+        autoCleanupMinBackwardDuration: Math.floor(CONFIG.PLAYER.MPEGTS_BACK_BUFFER_S * 0.75),
+        fixAudioTimestampGap: true,
+      });
+      this.mpegtsPlayer = player;
+      player.on(mpegts.Events.ERROR, (type: string, detail: string) => {
+        if (token !== this.loadToken || this.mpegtsPlayer !== player) return;
+        log.error('mpegts.js playback error', 'event=playback.mpegts.error',
+          label, `type=${type}`, `detail=${detail}`);
+        // A stream mpegts.js cannot demux plays natively; a network failure is
+        // the stream's, so the player's own retry handles it.
+        if (type === mpegts.ErrorTypes.MEDIA_ERROR) native('media_error');
+        else this.callbacks.onError();
+      });
+      player.attachMediaElement(videoEl);
+      player.load();
+      videoEl.play().catch(e => log.warn('mpegts.js play() rejected',
+        'event=playback.play.rejected', label, 'path=mpegts', e));
+    }, () => native('load_failed'));
   }
 
   // A Video quality that limits the variants reads them before the TV loads
