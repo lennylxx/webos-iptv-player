@@ -330,6 +330,7 @@ some of the features above:
 - [`docs/audio-track-selection.md`](docs/audio-track-selection.md) — how audio-track switching works on the native webOS player
 - [`docs/hls-subtitles.md`](docs/hls-subtitles.md) — how live HLS subtitles are handled on webOS (in-manifest types and their render paths)
 - [`docs/mpeg-dash.md`](docs/mpeg-dash.md) — how DASH detection, native playback, subtitles, and live DVR work
+- [`docs/mpeg-ts.md`](docs/mpeg-ts.md) — how MPEG-TS plays on webOS, and how webOS 26 keeps it playing on providers that allow one connection
 - [`docs/http-header-playback.md`](docs/http-header-playback.md) — how channels that need a Referer, User-Agent, Cookie, or Authorization play through the TV's media service or the local proxy
 - [`docs/catchup-formats.md`](docs/catchup-formats.md) — the M3U catch-up attributes and formats, and how each builds its archive URL
 - [`docs/seek-preview.md`](docs/seek-preview.md) — how the seek target and its acceleration work, and which servers' preview thumbnails are supported

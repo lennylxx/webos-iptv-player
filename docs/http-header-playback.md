@@ -464,7 +464,9 @@ stream this way.
   not on segments or live playlist refreshes. A stream that needs it on
   every request plays only in Local proxy mode.
 - TS, FLV, and any DRM on HLS skip Media service
-  ([steps](#steps-per-mode)).
+  ([steps](#steps-per-mode)). On webOS 26, Media service would not help TS
+  anyway: it opens the same extra connections as `<video>`
+  ([MPEG-TS](mpeg-ts.md#one-connection-providers-on-webos-26)).
 - webOS 4 may lack the window lookup Media service needs; the webOS 4
   emulator does. The app learns this from the first failed lookup and
   then skips Media service: in Local proxy mode header channels play

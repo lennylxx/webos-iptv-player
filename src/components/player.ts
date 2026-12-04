@@ -36,6 +36,7 @@ import { dvrWindow, dvrState, type DvrWindow } from '../utils/dvr';
 import { scrubStep } from '../utils/seek-scrub';
 import { SeekPreview } from '../services/seek-preview';
 import { PlaylistService } from '../services/playlist-service';
+import { connectionLimit } from '../services/connection-limits';
 import {
   ParentalControlService,
   liveParentalRequest,
@@ -486,6 +487,7 @@ export class Player {
       update();
     });
     onCurrent('error', () => {
+      if (this.reloadLiveTsOverPlex()) return;
       // A live stream that already played is a supported format; a later
       // MEDIA_ERR_SRC_NOT_SUPPORTED (e.g. HTTP 403/458 kick) uses the reconnect budget.
       const reconnect = this.channelPlayed && this.liveSessionActive && !this.catchupInfo && !this.vod;
@@ -637,6 +639,7 @@ export class Player {
       this.refreshProgress();
     });
     onCurrent('ended', () => {
+      if (this.reloadLiveTsOverPlex()) return;
       if (this.playbackActive) this.onEnded();
     });
   }
@@ -1918,6 +1921,10 @@ export class Player {
     this.streamUrl = url;
     this.preview.stop();
     this.previewUrl = null;
+    const playlistIds = opts?.direct
+      ? this.vod ? [this.vod.accountId] : []
+      : this.currentChannel?.playlistIds ?? [];
+    if (connectionLimit(playlistIds) === 1) opts = { ...opts, singleConnection: true };
     this.pipeline.load(url, extras, opts);
     // Only the live preview reports a rect; every other entry is full screen,
     // and a rect left from an earlier preview would shrink the Luna picture.
@@ -1986,11 +1993,29 @@ export class Player {
 
   // A channel with HTTP headers that never started moves to the next step
   // the setting allows: the element, Media service, then the local proxy.
+  // With no step left, a URI-transport TS replays over PLEX.
   private escalateStartup(): boolean {
-    if (!this.startupPending || !this.pipeline.escalate()) return false;
+    if (!this.startupPending) return false;
+    if (!this.pipeline.escalate() && !(this.playingLive() && this.pipeline.retryTsOnPlex())) return false;
     this.startupWatchdog.start();
     if (this.liveSessionActive && !this.catchupInfo && isWebOS()) this.stallWatchdog.resume();
     return true;
+  }
+
+  // A live TS that lost its connection on URI soon after it started reloads
+  // over PLEX at once, not through the reconnect budget. Only a live stream's
+  // early end is a lost connection; a finite one may end.
+  private reloadLiveTsOverPlex(): boolean {
+    if (!this.playbackActive || this.hidden || this.wasPlayingBeforeHide || this.liveFailure
+        || !this.playingLive() || !this.pipeline.noteTsFailure()) return false;
+    this.reloadCurrentStream();
+    return true;
+  }
+
+  // A live channel, which a lost connection may drop; catch-up, VOD, and movie
+  // files keep their own retries.
+  private playingLive(): boolean {
+    return this.liveSessionActive && !this.catchupInfo && !this.vod && !this.isMovieFile();
   }
 
   private notePlayed(): void {

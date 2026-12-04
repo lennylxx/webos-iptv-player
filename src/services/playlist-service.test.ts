@@ -160,6 +160,7 @@ import { ChannelCustomizationService } from './channel-customization';
 import { heldRecord } from './held-records';
 import { ParentalControlService } from './parental-control';
 import { CONFIG } from '../config';
+import { connectionLimit, resetConnectionLimits } from './connection-limits';
 
 function channel(over: Partial<Channel>): Channel {
   return {
@@ -218,6 +219,16 @@ describe('PlaylistService.refresh', () => {
   it('merges playlists and de-duplicates channels by URL', async () => {
     const channels = await PlaylistService.refresh();
     expect(channels.map(c => c.name)).toEqual(['Alpha', 'Bravo', 'Charlie']);
+  });
+
+  it('records the connection limit an M3U header declares', async () => {
+    resetConnectionLimits();
+    fetchTextMock.mockImplementation((url: string) => Promise.resolve(url.includes('p1')
+      ? '#EXTM3U max-conn="1"\n#EXTINF:-1,Alpha\nhttp://stream/u1\n'
+      : P2));
+    await PlaylistService.refresh();
+    expect(connectionLimit(['a'])).toBe(1);
+    expect(connectionLimit(['b'])).toBe(0);
   });
 
   it('keeps channels that share a URL but send different headers', async () => {

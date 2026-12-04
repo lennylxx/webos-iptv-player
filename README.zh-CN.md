@@ -330,6 +330,7 @@ mpegts.js 和 Shaka 播放相应格式的视频。
 - [`docs/audio-track-selection.md`](docs/audio-track-selection.md) — 原生 webOS 播放器的音轨切换机制
 - [`docs/hls-subtitles.md`](docs/hls-subtitles.md) — webOS 上的直播 HLS 字幕处理方式，包括清单内字幕格式及其渲染路径
 - [`docs/mpeg-dash.md`](docs/mpeg-dash.md) — DASH 格式检测、原生播放、字幕和直播 DVR 的实现
+- [`docs/mpeg-ts.md`](docs/mpeg-ts.md) — webOS 上 MPEG-TS 的播放方式，以及 webOS 26 在只允许一个连接的服务商上如何保持播放
 - [`docs/http-header-playback.md`](docs/http-header-playback.md) — 需要 Referer、User-Agent、Cookie 或 Authorization 的频道如何通过电视的媒体服务或本地代理播放
 - [`docs/catchup-formats.md`](docs/catchup-formats.md) — M3U 回看的属性和格式，以及各格式如何生成回看地址
 - [`docs/seek-preview.md`](docs/seek-preview.md) — 跳转目标及其加速机制的实现，以及支持哪些服务器的预览缩略图

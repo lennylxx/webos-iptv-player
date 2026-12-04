@@ -36,6 +36,8 @@ import {
   type RankedSearchResult,
 } from '../utils/channel-search';
 import { createLogger } from '../utils/logger';
+import { isWebOS26OrLater } from '../utils/platform';
+import { noteConnectionLimit, requestXtreamConnectionLimits } from './connection-limits';
 import { StorageService } from './storage-service';
 import { releaseHeldRecord } from './held-records';
 import { ChannelCustomizationService, groupKeyOf } from './channel-customization';
@@ -354,6 +356,8 @@ class PlaylistServiceImpl {
     options: PlaylistLoadOptions,
   ): Promise<Channel[]> {
     const enabledSources = StorageService.getPlaylists().filter(isSourceEnabled);
+    // Only webOS 26 TS needs an account's connection limit (see PlayerPipeline).
+    if (isWebOS26OrLater()) requestXtreamConnectionLimits(enabledSources);
     const enabledIds = new Set(enabledSources.map(source => source.id));
     if (!enabledIds.size) {
       this.reset();
@@ -467,6 +471,9 @@ class PlaylistServiceImpl {
     onProgress?: (progress: PlaylistLoadProgress) => void,
     options: PlaylistRefreshOptions = {},
   ): Promise<Channel[]> {
+    if (isWebOS26OrLater()) {
+      requestXtreamConnectionLimits(StorageService.getPlaylists().filter(isSourceEnabled));
+    }
     // beginProgressive() runs before the first await, so it takes this number.
     const generation = options.onChannels && !options.preserveOnFailure
       ? this.progressiveGeneration + 1
@@ -748,6 +755,7 @@ class PlaylistServiceImpl {
           log.warn('Playlist diagnostics:',
             parsed.issues.slice(0, 5).map(issue => `${issue.code}@${issue.line}`).join(', '));
         }
+        noteConnectionLimit(plKey, parsed.maxConnections);
         log.info('Parsed', parsed.channels.length, 'channels,', parsed.groups.length, 'groups',
           parsed.epgUrl ? `| epg: ${parsed.epgUrl}` : '');
         // The worker already dropped this playlist's own copies.

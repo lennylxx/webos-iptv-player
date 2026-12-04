@@ -28,7 +28,7 @@ import { FetchTextError, fetchFailureReason, fetchLimitedText } from '../utils/f
 import { getLenientLoaders } from '../utils/hls-stable-loader';
 import { createLogger } from '../utils/logger';
 import { FetchSession } from '../utils/fetch-session';
-import { isWebOS, isWebOS4 } from '../utils/platform';
+import { isWebOS, isWebOS26OrLater, isWebOS4 } from '../utils/platform';
 import {
   hasLunaHeaders,
   hasOnlyUserAgent,
@@ -121,6 +121,11 @@ const DETECTED_PLAYREADY: PlayReadyConfig = {
   customData: '',
   unsupportedOptions: [],
 };
+
+// Under the default URI transport, webOS 26 opens extra connections to read a
+// TS stream's duration, and a provider that allows one connection then drops
+// the stream. The PLEX transport plays the same pipeline without them.
+const PLEX_TS_TYPE = mediaOptionSourceType('video/mp2t', { mediaTransportType: 'PLEX' });
 
 // Why a configured DRM keeps a header channel off Luna: only DASH with
 // PlayReady, which UMS decrypts itself, can load there.
@@ -241,6 +246,18 @@ export interface PipelineLoadOptions {
   headers?: Record<string, string>;
   /** A recovery reload of the same play, which keeps its Luna fallbacks. */
   reload?: boolean;
+  /** The channel's account allows one connection at a time. */
+  singleConnection?: boolean;
+}
+
+interface PipelineTsLoad {
+  token: number;
+  url: string;
+  route: string;
+  plex: boolean;
+  // PLEX tried after URI lost the connection; the route keeps PLEX once it plays.
+  trial: boolean;
+  startedAt: number;
 }
 
 export interface PlayerPipelineOptions {
@@ -359,6 +376,16 @@ export class PlayerPipeline {
   private lunaFellBack = new Set<string>();
   private lunaNoWindows = 0;
   private lunaOff = false;
+  // The current TS load on webOS 26, which switches to PLEX when it loses its
+  // connection on URI.
+  private tsLoad: PipelineTsLoad | null = null;
+  // Routes whose TS lost its connection on URI and then played over PLEX
+  // keep PLEX this session.
+  private plexRoutes = new Set<string>();
+  // A route whose next load tries PLEX after an early end on URI.
+  private plexTrialRoute = '';
+  private loadSingleConnection = false;
+  private sourceRoute = '';
   // MPDs unreadable without headers that played on a guessed PlayReady client,
   // with the clear failure that led to the guess.
   private lunaPlayReadyUrls = new Map<string, LunaFallbackReason>();
@@ -494,6 +521,9 @@ export class PlayerPipeline {
     const token = ++this.loadToken;
     const label = this.callbacks.playbackLabel(token);
     this.uaRetry = null;
+    this.loadSingleConnection = opts?.singleConnection === true;
+    // An early end's PLEX trial belongs to its reload, not to another channel.
+    if (!opts?.reload) this.plexTrialRoute = '';
     if (!opts?.reload) this.lunaFellBack.clear();
     this.cancelManifest();
     this.destroyLoaders();
@@ -553,6 +583,8 @@ export class PlayerPipeline {
   ): void {
     const videoEl = this.videoEl;
     if (!videoEl) return;
+    // A proxy URL's token changes per play; the route belongs to the channel's URL.
+    this.sourceRoute = streamRouteKey(route?.original ?? url);
     const urlMime = streamUrlMime(url);
     const isTsUrl = urlMime === 'video/mp2t';
     const isFlvUrl = urlMime === 'video/x-flv';
@@ -570,7 +602,7 @@ export class PlayerPipeline {
           'reason=direct', '| webOS native VOD | MIME', mime || '(sniffed)');
         // An HLS title takes the Video quality like a channel does.
         if (isHlsUrl) this.playNativeHls(url, mime, token, undefined, true);
-        else this.playNative(url, mime);
+        else this.playNative(url, this.tsSourceType(url, mime));
         return;
       }
       const headers = opts?.headers ?? {};
@@ -810,6 +842,16 @@ export class PlayerPipeline {
 
   /** The element played a frame; Luna reports its own start. */
   notePlaying(): void {
+    const ts = this.tsLoad;
+    if (ts && ts.token === this.loadToken && !ts.startedAt) {
+      ts.startedAt = Date.now();
+      // A dead stream fails on PLEX too, so only a trial that plays keeps its route.
+      if (ts.trial && !this.plexRoutes.has(ts.route)) {
+        this.plexRoutes.add(ts.route);
+        log.info('TS played over PLEX after losing its connection on URI; its route keeps PLEX',
+          'event=playback.ts.plex.route', this.callbacks.playbackLabel(this.loadToken));
+      }
+    }
     const chain = this.chainFor(this.loadToken);
     if (!chain || this.luna || chain.step === 'luna') return;
     this.chainWon(chain);
@@ -951,6 +993,8 @@ export class PlayerPipeline {
       this.cancelManifest();
       this.destroyLoaders();
       this.uaRetry = null;
+      // The failed step's TS load is not the next step's to replay.
+      this.tsLoad = null;
       if (next === 'proxy') this.proxyStarting = chain.token;
       const go = () => {
         if (chain.token !== this.loadToken || !this.videoEl) return;
@@ -1655,7 +1699,61 @@ export class PlayerPipeline {
       this.playNativeDash(url);
       return;
     }
-    this.playNative(url, nativeSourceMime(mime));
+    this.playNative(url, this.tsSourceType(url, nativeSourceMime(mime)));
+  }
+
+  private tsSourceType(url: string, mime: string): string {
+    if (mime !== 'video/mp2t' || !isWebOS26OrLater()) return mime;
+    const route = this.sourceRoute;
+    const trial = route === this.plexTrialRoute;
+    this.plexTrialRoute = '';
+    const reason = this.loadSingleConnection ? 'single_connection'
+      : this.plexRoutes.has(route) ? 'route' : '';
+    this.tsLoad = { token: this.loadToken, url, route, plex: !!reason || trial, trial, startedAt: 0 };
+    if (reason) {
+      log.info('TS plays over the PLEX transport', 'event=playback.ts.plex',
+        this.callbacks.playbackLabel(this.loadToken), `reason=${reason}`);
+    }
+    return reason || trial ? PLEX_TS_TYPE : mime;
+  }
+
+  private currentTsLoad(): PipelineTsLoad | null {
+    const ts = this.tsLoad;
+    return ts && ts.token === this.loadToken && !ts.plex && this.videoEl ? ts : null;
+  }
+
+  private logPlexTrial(reason: 'startup' | 'early_end'): void {
+    log.warn('TS lost its connection on URI; trying the PLEX transport',
+      'event=playback.ts.plex', this.callbacks.playbackLabel(this.loadToken), `reason=${reason}`);
+  }
+
+  /**
+   * A TS load on the URI transport that never started, as when a provider that
+   * allows one connection drops it for the TV's duration probe: replay it over
+   * PLEX. False when the load is not one.
+   */
+  retryTsOnPlex(): boolean {
+    const ts = this.currentTsLoad();
+    if (!ts || ts.startedAt) return false;
+    ts.plex = true;
+    ts.trial = true;
+    this.logPlexTrial('startup');
+    this.playNative(ts.url, PLEX_TS_TYPE);
+    return true;
+  }
+
+  /**
+   * The element ended or failed: a TS load on URI that played only briefly
+   * lost its connection the same way, so its reload tries PLEX. True when it
+   * does.
+   */
+  noteTsFailure(): boolean {
+    const ts = this.currentTsLoad();
+    if (!ts || !ts.startedAt || Date.now() - ts.startedAt > CONFIG.PLAYER.TS_EARLY_END_MS) return false;
+    ts.plex = true;
+    this.plexTrialRoute = ts.route;
+    this.logPlexTrial('early_end');
+    return true;
   }
 
   // A Video quality that limits the variants reads them before the TV loads

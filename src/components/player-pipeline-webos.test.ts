@@ -272,6 +272,155 @@ describe('PlayerPipeline webOS stream MIME cache', () => {
   });
 });
 
+describe('PlayerPipeline webOS TS transport', () => {
+  const WEBOS_26 = 'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 '
+    + '(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 WebAppManager';
+  const PLEX_TYPE = `video/mp2t;mediaOption=${encodeURIComponent('{"mediaTransportType":"PLEX"}')}`;
+
+  let logs: string[];
+
+  beforeEach(() => {
+    vi.resetModules();
+    cacheMocks.getCachedStreamMime.mockReset();
+    cacheMocks.setCachedStreamMime.mockReset();
+    logs = [];
+    const record = (...args: unknown[]) => { logs.push(args.join(' ')); };
+    vi.spyOn(console, 'log').mockImplementation(record);
+    vi.spyOn(console, 'info').mockImplementation(record);
+    vi.spyOn(console, 'warn').mockImplementation(record);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function tsPipeline(userAgent = WEBOS_26) {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: userAgent });
+    const { PlayerPipeline } = await import('./player-pipeline');
+    const pipeline = new PlayerPipeline(callbacks());
+    const video = videoElement();
+    pipeline.setVideoElement(video);
+    const type = () => video.querySelector('source')?.getAttribute('type') ?? null;
+    return { pipeline, video, type };
+  }
+
+  it('keeps URI for TS on webOS 26 by default', async () => {
+    const { pipeline, type } = await tsPipeline();
+    pipeline.load('http://host/live/ch1.ts', null);
+    expect(type()).toBe('video/mp2t');
+    pipeline.load('http://host/movie/m1.ts', null, { direct: true });
+    expect(type()).toBe('video/mp2t');
+  });
+
+  it('plays a single-connection channel\'s TS over PLEX', async () => {
+    const { pipeline, type } = await tsPipeline();
+    pipeline.load('http://host/live/ch1.ts', null, { singleConnection: true });
+    expect(type()).toBe(PLEX_TYPE);
+    expect(logs.join('\n')).toContain('event=playback.ts.plex');
+    expect(logs.join('\n')).toContain('reason=single_connection');
+  });
+
+  it('plays a single-connection TS route probed by Content-Type over PLEX', async () => {
+    cacheMocks.getCachedStreamMime.mockResolvedValue(null);
+    cacheMocks.setCachedStreamMime.mockResolvedValue(undefined);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response('', { headers: { 'content-type': 'video/mp2t' } }),
+    ));
+    const { pipeline, video, type } = await tsPipeline();
+    pipeline.load('http://host/live/ch1', null, { singleConnection: true });
+    await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
+    expect(type()).toBe(PLEX_TYPE);
+  });
+
+  it('keeps the plain TS type before webOS 26', async () => {
+    const { pipeline, type } = await tsPipeline(WEBOS_26.replace('Chrome/132', 'Chrome/120'));
+    pipeline.load('http://host/live/ch1.ts', null, { singleConnection: true });
+    expect(type()).toBe('video/mp2t');
+    expect(pipeline.retryTsOnPlex()).toBe(false);
+  });
+
+  it('replays a URI TS that never started over PLEX, keeping its route once PLEX plays', async () => {
+    const { pipeline, type } = await tsPipeline();
+    pipeline.load('http://host/live/ch1.ts', null);
+
+    expect(pipeline.retryTsOnPlex()).toBe(true);
+    expect(type()).toBe(PLEX_TYPE);
+    expect(logs.join('\n')).toContain('reason=startup');
+    expect(pipeline.retryTsOnPlex()).toBe(false);
+    pipeline.notePlaying();
+    expect(logs.join('\n')).toContain('event=playback.ts.plex.route');
+
+    pipeline.load('http://host/live/ch2.ts', null);
+    expect(type()).toBe(PLEX_TYPE);
+    expect(logs.join('\n')).toContain('reason=route');
+    pipeline.load('http://other/live/ch1.ts', null);
+    expect(type()).toBe('video/mp2t');
+  });
+
+  it('keeps URI for a route whose PLEX replay did not play either', async () => {
+    const { pipeline, type } = await tsPipeline();
+    pipeline.load('http://host/live/ch1.ts', null);
+    pipeline.retryTsOnPlex();
+
+    pipeline.load('http://host/live/ch2.ts', null);
+    expect(type()).toBe('video/mp2t');
+  });
+
+  it('does not replay a TS that already started', async () => {
+    const { pipeline, type } = await tsPipeline();
+    pipeline.load('http://host/live/ch1.ts', null);
+    pipeline.notePlaying();
+    expect(pipeline.retryTsOnPlex()).toBe(false);
+    expect(type()).toBe('video/mp2t');
+  });
+
+  it('reloads a URI TS that ended soon after it started over PLEX', async () => {
+    vi.useFakeTimers();
+    const { pipeline, type } = await tsPipeline();
+    pipeline.load('http://host/live/ch1.ts', null);
+    pipeline.notePlaying();
+    vi.advanceTimersByTime(CONFIG.PLAYER.TS_EARLY_END_MS - 1000);
+    expect(pipeline.noteTsFailure()).toBe(true);
+    expect(logs.join('\n')).toContain('reason=early_end');
+
+    pipeline.load('http://host/live/ch1.ts', null, { reload: true });
+    expect(type()).toBe(PLEX_TYPE);
+    // The trial did not play, so the route stays on URI.
+    pipeline.load('http://host/live/ch1.ts', null, { reload: true });
+    expect(type()).toBe('video/mp2t');
+  });
+
+  it('leaves an early end\'s PLEX trial to its reload, not to another channel', async () => {
+    vi.useFakeTimers();
+    const { pipeline, type } = await tsPipeline();
+    pipeline.load('http://host/live/ch1.ts', null);
+    pipeline.notePlaying();
+    pipeline.noteTsFailure();
+
+    pipeline.load('http://host/live/ch2.ts', null);
+    expect(type()).toBe('video/mp2t');
+  });
+
+  it('keeps URI when a TS fails long after it started', async () => {
+    vi.useFakeTimers();
+    const { pipeline, type } = await tsPipeline();
+    pipeline.load('http://host/live/ch1.ts', null);
+    pipeline.notePlaying();
+    vi.advanceTimersByTime(CONFIG.PLAYER.TS_EARLY_END_MS + 1000);
+    expect(pipeline.noteTsFailure()).toBe(false);
+
+    pipeline.load('http://host/live/ch1.ts', null, { reload: true });
+    expect(type()).toBe('video/mp2t');
+  });
+
+  it('does not replay a load that is not TS', async () => {
+    const { pipeline } = await tsPipeline();
+    pipeline.load('http://host/movie/m1.mp4', null, { direct: true });
+    expect(pipeline.retryTsOnPlex()).toBe(false);
+  });
+});
+
 describe('PlayerPipeline webOS DASH', () => {
   beforeEach(() => {
     vi.resetModules();
@@ -1423,6 +1572,42 @@ describe('PlayerPipeline webOS Luna routing', () => {
       expect(logs.join('\n')).toContain('event=playback.proxy.failed load=1 reason=timeout fallback=none');
       expect(video.querySelector('source')).toBeNull();
       expect(pipeline.escalate()).toBe(false);
+    });
+
+    it('keys a proxied TS\'s PLEX route by the channel\'s URL, not the proxy\'s', async () => {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true, value: WEBOS_25.replace('Chrome/120', 'Chrome/132'),
+      });
+      const plex = `video/mp2t;mediaOption=${encodeURIComponent('{"mediaTransportType":"PLEX"}')}`;
+      const video = videoElement();
+      const pipeline = await proxyPipeline(video);
+      const play = async (url: string, proxied: string, index: number) => {
+        pipeline.load(url, null, { headers: REFERER });
+        opened[index]({ ok: true, url: proxied, token: TOKEN });
+        await vi.waitFor(() => expect(video.querySelector('source')?.src).toBe(proxied));
+        return video.querySelector('source')?.getAttribute('type');
+      };
+
+      const proxied = (path: string) => `http://127.0.0.1:1/p/${TOKEN}/http/${path}`;
+      expect(await play('http://host/live/a.ts', proxied('host/live/a.ts'), 0)).toBe('video/mp2t');
+      expect(pipeline.retryTsOnPlex()).toBe(true);
+      pipeline.notePlaying();
+
+      expect(await play('http://other/live/b.ts', proxied('other/live/b.ts'), 1)).toBe('video/mp2t');
+      expect(await play('http://host/live/c.ts', proxied('host/live/c.ts'), 2)).toBe(plex);
+    });
+
+    it('does not replay a failed element step over PLEX while the proxy opens', async () => {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true, value: WEBOS_25.replace('Chrome/120', 'Chrome/132'),
+      });
+      const video = videoElement();
+      const pipeline = await proxyPipeline(video);
+      pipeline.load('http://host/live/a.ts', null, { headers: { 'User-Agent': 'ua1' } });
+      expect(video.querySelector('source')?.getAttribute('type')).toBe('video/mp2t');
+
+      expect(pipeline.escalate()).toBe(true);
+      expect(pipeline.retryTsOnPlex()).toBe(false);
     });
 
     it('names no next step when the proxy was the last one', async () => {

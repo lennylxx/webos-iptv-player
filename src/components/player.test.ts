@@ -92,6 +92,7 @@ import { HlsSubtitles } from '../services/hls-subtitles';
 import { DashSubtitles } from '../services/dash-subtitles';
 import { EpgService } from '../services/epg-service';
 import { XtreamArchiveService } from '../services/xtream-archive';
+import { noteConnectionLimit, resetConnectionLimits } from '../services/connection-limits';
 
 const CHANNEL = {
   id: 'c1', name: 'Chan', logo: '', group: '', url: 'http://host/play/c1', extras: null,
@@ -243,6 +244,7 @@ const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve();
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetConnectionLimits();
   vi.stubGlobal('fetch', vi.fn(async () => ({
     headers: { get: () => 'application/vnd.apple.mpegurl' },
     body: { cancel: async () => {} },
@@ -1762,6 +1764,131 @@ describe('Player live playback', () => {
     } finally {
       vi.mocked(StorageService.getHeaderPlayback).mockReturnValue('off');
     }
+  });
+
+  it('escalates a header chain before replaying a URI-transport TS over PLEX', async () => {
+    playlistMock.channels = [{}, {}];
+    Object.assign(video, { readyState: 0, networkState: 2 });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internals = player as unknown as {
+      pipeline: { retryTsOnPlex(): boolean; escalate(): boolean };
+    };
+    const retry = vi.spyOn(internals.pipeline, 'retryTsOnPlex').mockReturnValue(true);
+    const escalate = vi.spyOn(internals.pipeline, 'escalate').mockReturnValue(true);
+    player.play(0);
+    await flush();
+    playlistMock.getByIndex.mockClear();
+
+    video.dispatchEvent(new Event('error'));
+    expect(escalate).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+
+    escalate.mockReturnValue(false);
+    video.dispatchEvent(new Event('error'));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(playlistMock.getByIndex).not.toHaveBeenCalled();
+  });
+
+  it('marks a channel whose playlist allows one connection as single-connection', async () => {
+    noteConnectionLimit('pl1', 1);
+    const channel = { ...CHANNEL_NO_CATCHUP, playlistIds: ['pl1'] };
+    playlistMock.getByIndex.mockReturnValue(channel);
+    playlistMock.resolveChannelKey.mockReturnValue({ channel, channelIndex: 0 });
+    const internals = player as unknown as { pipeline: { load: (...args: unknown[]) => void } };
+    const load = vi.spyOn(internals.pipeline, 'load');
+    player.play(0);
+    await flush();
+    expect(load.mock.calls.at(-1)?.[2]).toMatchObject({ singleConnection: true });
+
+    noteConnectionLimit('pl1', 2);
+    player.play(0);
+    await flush();
+    expect(load.mock.calls.at(-1)?.[2]).not.toMatchObject({ singleConnection: true });
+  });
+
+  it('reloads a live TS that lost its connection soon after it started over PLEX', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const internals = player as unknown as {
+      pipeline: { noteTsFailure(): boolean };
+      reloadCurrentStream(): void;
+    };
+    const note = vi.spyOn(internals.pipeline, 'noteTsFailure').mockReturnValue(true);
+    const reload = vi.spyOn(internals, 'reloadCurrentStream').mockImplementation(() => {});
+    player.play(0);
+    await flush();
+    video.dispatchEvent(new Event('playing'));
+
+    video.dispatchEvent(new Event('ended'));
+    expect(note).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledOnce();
+
+    note.mockReturnValue(false);
+    reload.mockClear();
+    video.dispatchEvent(new Event('error'));
+    expect(note).toHaveBeenCalledTimes(2);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['catch-up', true],
+    ['VOD', false],
+  ])('leaves a %s startup failure to its own retries, not a PLEX replay', async (_case, catchup) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internals = player as unknown as {
+      pipeline: { retryTsOnPlex(): boolean; escalate(): boolean };
+      onStartupFailure(failure: 'unsupported', probe: { readyState: number; networkState: number }, ms: number): void;
+    };
+    const retry = vi.spyOn(internals.pipeline, 'retryTsOnPlex').mockReturnValue(true);
+    vi.spyOn(internals.pipeline, 'escalate').mockReturnValue(false);
+    if (catchup) {
+      player.play(0, CATCHUP);
+    } else {
+      player.playVod({
+        url: 'http://host/movie/u/p/10.ts', title: 'Movie One', poster: '', accountId: 'x1', itemId: '10',
+        kind: 'vod', resumeSecs: 0, subtitles: [], onBack: vi.fn(),
+      });
+    }
+    await flush();
+    internals.onStartupFailure('unsupported', { readyState: 0, networkState: 3 }, 500);
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('marks a VOD title whose account allows one connection as single-connection', async () => {
+    noteConnectionLimit('x1', 1);
+    const internals = player as unknown as { pipeline: { load: (...args: unknown[]) => void } };
+    const load = vi.spyOn(internals.pipeline, 'load');
+    player.playVod({
+      url: 'http://host/movie/u/p/10.ts', title: 'Movie One', poster: '', accountId: 'x1', itemId: '10',
+      kind: 'vod', resumeSecs: 0, subtitles: [], onBack: vi.fn(),
+    });
+    await flush();
+    expect(load.mock.calls.at(-1)?.[2]).toMatchObject({ direct: true, singleConnection: true });
+  });
+
+  it.each([
+    ['hidden', false],
+    ['on catch-up', true],
+  ])('leaves an early end alone while %s', async (_case, catchup) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const internals = player as unknown as {
+      pipeline: { noteTsFailure(): boolean };
+      reloadCurrentStream(): void;
+      hidden: boolean;
+    };
+    const note = vi.spyOn(internals.pipeline, 'noteTsFailure').mockReturnValue(true);
+    const reload = vi.spyOn(internals, 'reloadCurrentStream').mockImplementation(() => {});
+    vi.spyOn(player as unknown as { onEnded(): void }, 'onEnded').mockImplementation(() => {});
+    if (catchup) player.play(0, CATCHUP);
+    else player.play(0);
+    await flush();
+    if (!catchup) internals.hidden = true;
+
+    video.dispatchEvent(new Event('ended'));
+
+    expect(note).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it('leaves a header step that hangs to the startup watchdog, which escalates it', async () => {
