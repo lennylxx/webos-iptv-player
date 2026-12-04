@@ -193,7 +193,11 @@ test('a source added after turning on stays locked until the manager opens it', 
 
   await enterTab(page, 'settings');
   await page.locator('#add-playlist').click();
+  // Clicked as a viewer would, so the ring moves with the caret: fill()
+  // alone moves only the caret, leaving two rings on screen.
+  await page.locator('.playlist-name').last().click();
   await page.locator('.playlist-name').last().fill('Second');
+  await page.locator('.playlist-url').last().click();
   await page.locator('.playlist-url').last().fill('http://host.example.com/second.m3u');
   await page.locator('.playlist-url').last().blur();
   await page.evaluate(() => {
@@ -1595,7 +1599,10 @@ test('Find with AI suggests groups to review, and locks only what the parent pic
   await expect(view.locator('[data-parental-group]', { hasText: 'Cat Bravo' }).locator('strong.is-locked')).toHaveCount(1);
   await expect(view.locator('[data-parental-group]', { hasText: 'Cat Charlie' }).locator('strong.is-locked')).toHaveCount(0);
 
-  // A dismissed suggestion stays dismissed after the manager reopens.
+  // A dismissed suggestion stays dismissed after the manager reopens. The
+  // reload waits for the write, which a reload would otherwise abort.
+  await expect.poll(async () => (await readUserDataStore<{ dismissedSuggestions: string[] }>(
+    page, 'parental-control'))[0]?.value.dismissedSuggestions.length).toBe(1);
   await page.reload();
   await enterTab(page, 'settings');
   await page.locator('#manage-parental-controls').click();

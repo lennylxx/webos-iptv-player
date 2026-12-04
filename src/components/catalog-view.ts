@@ -728,13 +728,15 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       }
       if (!isScroller(style.overflowY) || n.scrollHeight <= n.clientHeight) continue;
       const box = n.getBoundingClientRect();
-      const top = box.top + n.clientTop;
-      const bottom = top + n.clientHeight;
+      // Room above for the ring a focused item draws past its box: a tile's
+      // poster outline, a button's focus scale.
+      const top = box.top + n.clientTop + CATALOG_GRID_RING_ROOM;
+      const bottom = box.top + n.clientTop + n.clientHeight;
       let delta = 0;
       if (r.top < top) delta = r.top - top;
       else if (r.bottom > bottom) delta = Math.min(r.bottom - bottom, r.top - top);
-      if (Math.abs(delta) < 1) continue;
-      const target = n.scrollTop + delta;
+      const target = Math.max(0, Math.min(n.scrollHeight - n.clientHeight, n.scrollTop + delta));
+      if (Math.abs(target - n.scrollTop) < 1) continue;
       const scroller = n;
       if (instant) withInstantScroll([scroller], () => { scroller.scrollTop = target; });
       else scroller.scrollTop = target;

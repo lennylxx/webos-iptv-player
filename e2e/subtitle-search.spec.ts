@@ -452,6 +452,50 @@ test('picking a result downloads it into the application subtitle track', async 
   })).toEqual({ label: 'Popular Release', cues: 2 });
 });
 
+test('a download that lands while the Subtitles menu is open lists its track there', async ({ page }) => {
+  await seedVod(page);
+  await routeAssrtSearch(page, () => [
+    assrtSub({ id: '201', langDesc: '英', name: 'Popular Release', downloads: 100 }),
+  ]);
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/onlinesub/**', async (route) => {
+    await held;
+    await route.fulfill({ status: 200, contentType: 'application/x-subrip', body: SRT_BODY });
+  });
+  try {
+    await startVodPlayback(page);
+    await openSearchOverlay(page);
+    await expect(page.locator('#subtitle-search .subs-row')).toContainText('Popular Release');
+    const download = page.waitForRequest('**/onlinesub/**');
+    await page.keyboard.press('Enter');
+    await download;
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#subtitle-search .subs-overlay')).toBeHidden();
+
+    const menu = page.locator('#player-menu');
+    await page.mouse.move(960, 540);
+    await page.mouse.move(1900, 540);
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('ArrowDown'); // Title Info -> Settings
+    await page.keyboard.press('ArrowDown'); // Settings -> Subtitles
+    await page.keyboard.press('Enter');
+    await expect(menu.locator('h2')).toHaveText('Subtitles');
+    const focused = menu.locator('.menu-item.focused');
+    await expect(focused).toHaveCount(1);
+    const key = await focused.getAttribute('data-key');
+    await expect(menu.locator('.menu-item', { hasText: 'Popular Release' })).toHaveCount(0);
+
+    release();
+    await expect(menu.locator('.menu-item', { hasText: 'Popular Release' })).toHaveCount(1);
+    await expect(menu).toBeVisible();
+    await expect(focused).toHaveAttribute('data-key', key!);
+  } finally {
+    // A failed step must not leave the route waiting past the test.
+    release();
+  }
+});
+
 // Offers a downloaded subtitle named `name` and an AI server that appends " (de)" to each cue.
 async function seedTranslation(page: Page, name: string, media?: Buffer): Promise<string[]> {
   await seedVod(page, media);
@@ -606,6 +650,8 @@ test('the translation language list translates into another language without lea
   await openSearchOverlay(page);
   await expect(page.locator('#subtitle-search .subs-row')).toContainText('Popular Release');
   await page.keyboard.press('Enter');
+  // The steps below count rows from the downloaded track's.
+  await expect(page.locator('.toast')).toContainText('Subtitles: Popular Release');
   const menu = page.locator('#player-menu');
   const openSubtitles = async () => {
     await page.mouse.move(960, 540);
@@ -748,6 +794,8 @@ test('a long-named AI translation keeps its note and lines up with the other sub
   await openSearchOverlay(page);
   await expect(page.locator('#subtitle-search .subs-row')).toContainText(long);
   await page.keyboard.press('Enter');
+  // The steps below count rows from the downloaded track's.
+  await expect(page.locator('.toast')).toContainText(`Subtitles: ${long}`);
   const menu = page.locator('#player-menu');
   const openSubtitles = async () => {
     await page.mouse.move(960, 540);

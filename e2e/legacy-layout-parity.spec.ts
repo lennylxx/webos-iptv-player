@@ -1,4 +1,4 @@
-import { endHoldingUpNext, enterTab, test, expect, isChromium53, neuterVideo, routeLiveManifest, routePlaylist, routeFakeAi, type FakeAiServer, type Page, liveLoaded, settled, pinClock, NOW, HOUR_MS, xmltvTime } from './helpers';
+import { endHoldingUpNext, enterTab, test, expect, isChromium53, neuterVideo, routeLiveManifest, routePlaylist, routeFakeAi, type FakeAiServer, type Page, liveLoaded, settled, pinClock, holdClock, NOW, HOUR_MS, xmltvTime } from './helpers';
 import { type Browser } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { findGappedLooseText, measureLooseText, newLegacyPage, pixelDiff } from './pixel-parity';
@@ -145,6 +145,17 @@ async function stubLanService(page: Page): Promise<void> {
       PalmServiceBridge?: unknown;
     }).PalmServiceBridge = FakePalmServiceBridge;
   });
+}
+
+// The player's OSD, menu, and sidebar hide after idle seconds on the page's
+// timers. A screen
+// holds the clock while both pages are sampled, so a slow machine's sampling
+// never counts as the viewer's idle time; the next screen's input runs it.
+const holdWhileSampled = holdClock;
+
+async function releaseClock(p: Page): Promise<void> {
+  await p.clock.resume();
+  await pinClock(p);
 }
 
 async function prepareM3U(page: Page): Promise<void> {
@@ -397,6 +408,7 @@ const M3U_SCREENS: Screen[] = [
       await p.keyboard.press('Escape');
       await p.locator('.channel-item').first().click();
       await expect(p.locator('#player-osd')).toBeVisible();
+      await holdWhileSampled(p);
     },
   },
   {
@@ -406,60 +418,76 @@ const M3U_SCREENS: Screen[] = [
     name: 'player-menu',
     budget: 0.0012,
     go: async (p) => {
+      await releaseClock(p);
       await p.keyboard.press('ArrowRight');
       await expect(p.locator('#player-menu')).toBeVisible();
+      await holdWhileSampled(p);
     },
   },
   {
     name: 'menu-audio',
     budget: 0.001,
     go: async (p) => {
+      await releaseClock(p);
       await p.locator('[data-menu-action="__audio_open__"]').click();
       await expect(p.locator('[data-menu-action="__audio_track__"]').first()).toBeVisible();
+      await holdWhileSampled(p);
     },
   },
   {
     name: 'menu-subtitles',
     budget: 0.001,
     go: async (p) => {
+      await releaseClock(p);
       await p.locator('[data-menu-action="__menu_back__"]').click();
       await p.locator('[data-menu-action="__subs_open__"]').click();
       await expect(p.locator('[data-menu-action="__subs_track__"]').first()).toBeVisible();
+      await holdWhileSampled(p);
     },
   },
   {
     name: 'player-sidebar',
     budget: 0.001, // same opaque-panel residue as the menu
     go: async (p) => {
+      await releaseClock(p);
       await p.keyboard.press('Escape');
       await p.keyboard.press('ArrowLeft');
       await p.keyboard.press('ArrowLeft');
       await expect(p.locator('#player-sidebar')).toBeVisible();
+      await holdWhileSampled(p);
     },
   },
   {
     name: 'sidebar-search',
     budget: 0.001,
     go: async (p) => {
+      await releaseClock(p);
       await p.locator('.sidebar-search-input').fill('one');
       await expect(p.locator('#player-sidebar .sidebar-ch-item')).toHaveCount(1);
+      await holdWhileSampled(p);
     },
   },
   {
     name: 'sidebar-groups',
     budget: 0.001,
     go: async (p) => {
+      await releaseClock(p);
       await p.locator('[data-open-groups]').click();
       await expect(p.locator('#player-sidebar .sidebar-group-item').first()).toBeVisible();
+      await holdWhileSampled(p);
     },
   },
   {
     name: 'number-entry',
     budget: 0.001,
     go: async (p) => {
+      await releaseClock(p);
       await p.keyboard.press('Escape');
       await p.keyboard.press('Escape');
       await enterTab(p, 'live');
+      // Held until the next screen abandons it: the entry's debounce runs on
+      // the page's timers, and a loaded machine samples this page past it.
+      await holdClock(p);
       await p.keyboard.press('2');
       await p.keyboard.press('4');
       await expect(p.locator('.number-entry.visible')).toBeVisible();
@@ -469,10 +497,10 @@ const M3U_SCREENS: Screen[] = [
     name: 'search-empty',
     budget: 0,
     go: async (p) => {
-      // Abandon the number typed before this: left to its debounce, it tunes
-      // or still shows on whichever page a loaded machine slows down.
+      // Abandon the number typed before this: left to its debounce, it tunes.
       await p.keyboard.press('Shift');
       await expect(p.locator('.number-entry.visible')).toHaveCount(0);
+      await releaseClock(p);
       await enterTab(p, 'search');
       await p.locator('.tab-bar-search-input').fill('zzqqxx');
       await expect(p.locator('#view-search')).toBeVisible();
@@ -688,7 +716,8 @@ const XTREAM_SCREENS: Screen[] = [
     budget: 0,
     go: async (p) => {
       await enterTab(p, 'movies');
-      const first = p.locator('#view-movies [data-rail-key="cat:1"] .catalog-tile').first();
+      // A loaded tile: a loading placeholder is replaced under the hover.
+      const first = p.locator('#view-movies [data-rail-key="cat:1"] .catalog-tile[data-item-id]').first();
       await expect(first).toBeVisible();
       await first.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
       for (let i = 0; i < 20; i++) await p.keyboard.press('ArrowRight');
@@ -701,7 +730,7 @@ const XTREAM_SCREENS: Screen[] = [
     name: 'movies-rail-see-all',
     budget: 0,
     go: async (p) => {
-      const tile = p.locator('#view-movies [data-rail-key="cat:2"] .catalog-tile').first();
+      const tile = p.locator('#view-movies [data-rail-key="cat:2"] .catalog-tile[data-item-id]').first();
       await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
       await p.keyboard.press('ArrowUp');
       await expect(p.locator('#view-movies [data-rail-see-all][data-category-id="2"]')).toHaveClass(/focused/);

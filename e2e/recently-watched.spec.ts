@@ -6,8 +6,13 @@ import {
   enterTab,
   LIVE_MANIFEST,
   readUserDataStore,
+  neuterVideo,
   NOW,
   pinClock,
+  startClock,
+  runTimers,
+  holdClock,
+  CONFIG,
 } from './helpers';
 
 const LIVE_URL = 'http://host/b.m3u8';
@@ -35,8 +40,9 @@ function stableChannelKey(url: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-async function setup(page: Page, seedHistory = true): Promise<void> {
-  await pinClock(page);
+// `runClock`: start the clock, for a test that runs the app's timers itself.
+async function setup(page: Page, seedHistory = true, runClock = false): Promise<void> {
+  await (runClock ? startClock(page) : pinClock(page));
   await page.route('**/playlist.m3u', route =>
     route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: M3U }));
   await page.route('**/*.m3u8*', route =>
@@ -111,7 +117,10 @@ test('mixes live and resumable Catch-up rows in recency order', async ({ page })
 });
 
 test('adds a live channel only after confirmed playback', async ({ page }) => {
-  await setup(page, false);
+  // The fake stream never buffers: left to load, the video's own waiting
+  // events would cancel the confirmation the test's playing event starts.
+  await neuterVideo(page);
+  await setup(page, false, true);
   await page.goto('/');
   await liveLoaded(page);
 
@@ -119,17 +128,17 @@ test('adds a live channel only after confirmed playback', async ({ page }) => {
   await page.locator('.channel-item').filter({ hasText: 'Channel Bravo' }).click();
   await expect(page.locator('#view-player')).toBeVisible();
   await manifestResponse;
+  // Held, so only runTimers moves the confirmation toward its moment.
+  await holdClock(page);
   await page.evaluate(() => {
     const video = document.querySelector<HTMLVideoElement>('#video-player')!;
     Object.defineProperty(video, 'paused', { configurable: true, get: () => false });
+    video.dispatchEvent(new Event('playing'));
   });
-  await expect.poll(async () => {
-    await page.evaluate(() => {
-      document.querySelector<HTMLVideoElement>('#video-player')!
-        .dispatchEvent(new Event('playing'));
-    });
-    return (await readUserDataStore(page, 'recently-watched')).length;
-  }, { timeout: 12_000, intervals: [500] }).toBe(1);
+  await runTimers(page, CONFIG.RECENTLY_WATCHED.LIVE_CONFIRM_MS - 1);
+  expect(await readUserDataStore(page, 'recently-watched')).toEqual([]);
+  await runTimers(page, 1);
+  await expect.poll(async () => (await readUserDataStore(page, 'recently-watched')).length).toBe(1);
 
   await page.keyboard.press('Escape');
   await page.locator('[data-group="builtin:recently-watched"]').click();

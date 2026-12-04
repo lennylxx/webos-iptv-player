@@ -839,6 +839,8 @@ export class PlayerTracks {
       showToast(t('player.subtitlesTrack', {
         name: result.releaseName || result.language,
       }));
+      // A menu opened during the download still lists the tracks before it.
+      this.options.onChanged?.();
     } catch (e) {
       log.warn('online subtitle download failed:', e);
       overlay?.showStatus(t('subtitle.downloadFailed'), true);
@@ -888,6 +890,7 @@ export class PlayerTracks {
       }
     }
     this.applyNativeSubtitleSelection();
+    this.options.onChanged?.();
   }
 
   /**

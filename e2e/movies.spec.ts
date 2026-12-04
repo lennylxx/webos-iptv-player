@@ -1,4 +1,4 @@
-import { test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, CONFIG } from './helpers';
+import { test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, settled, CONFIG } from './helpers';
 import { seedXtream } from './fixtures/xtream';
 
 const FOCUS_REPEAT_WINDOW_MS = CONFIG.NAVIGATION.FOCUS_REPEAT_WINDOW_MS;
@@ -1006,7 +1006,8 @@ test.describe('Down from the tab bar resumes Movies as Up left it', () => {
     await page.goto('/');
     await liveLoaded(page);
     await enterTab(page, 'movies');
-    const tile = page.locator('#view-movies .catalog-tile').first();
+    // A loaded tile: a loading placeholder is replaced under the hover.
+    const tile = page.locator('#view-movies [data-rail-key="cat:1"] .catalog-tile[data-item-id]').first();
     await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
     await expect(tile).toHaveClass(/\bfocused\b/);
     // Follow the item Up leaves by its key: the catalog can still re-render
@@ -1020,9 +1021,10 @@ test.describe('Down from the tab bar resumes Movies as Up left it', () => {
     // Scroll the item it left half under the top edge of the catalog.
     const left = page.locator(`#view-movies [data-key="${key}"]`);
     await expect(left).toHaveCount(1);
+    // The catalog's own scroller, not the nearest overflow: a row of
+    // buttons may overflow it by a pixel, more or less as it renders.
     const clipped = await left.evaluate((el) => {
-      let scroller = el.parentElement;
-      while (scroller && scroller.scrollHeight <= scroller.clientHeight) scroller = scroller.parentElement;
+      const scroller = el.closest('.catalog-rails');
       if (!scroller) return false;
       const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
       scroller.scrollTop += top + el.getBoundingClientRect().height / 2;
@@ -1033,11 +1035,10 @@ test.describe('Down from the tab bar resumes Movies as Up left it', () => {
     await page.keyboard.press('ArrowDown');
     const focused = page.locator('#view-movies .focused');
     await expect(focused).toHaveCount(1);
-    await expect.poll(() => focused.evaluate((el) => {
-      let scroller = el.parentElement;
-      while (scroller && scroller.scrollHeight <= scroller.clientHeight) scroller = scroller.parentElement;
-      return el.getBoundingClientRect().top >= (scroller?.getBoundingClientRect().top ?? 0) - 1;
-    })).toBe(true);
+    // Read once the focus scale has grown in: its ring must clear the edge.
+    const clearance = await settled(() => focused.evaluate((el) =>
+      el.getBoundingClientRect().top - el.closest('.catalog-rails')!.getBoundingClientRect().top));
+    expect(clearance).toBeGreaterThanOrEqual(0);
   });
 
   test('in a category grid Search was opened over', async ({ page }) => {
@@ -1067,7 +1068,8 @@ async function openAccountMenuOverMovies(page: Page): Promise<void> {
     await page.keyboard.press('ArrowRight');
   }
   await expect(page.locator('.tab-bar-item[data-section="movies"].focused')).toHaveCount(1);
-  await expect(page.locator('#view-movies .catalog-tile').first()).toBeVisible();
+  // A loaded tile, which no placeholder swap moves out from under the pointer.
+  await expect(page.locator('#view-movies [data-rail-key="cat:1"] .catalog-tile[data-item-id]').first()).toBeVisible();
   const avatar = (await page.locator('.account-avatar').boundingBox())!;
   await page.mouse.click(avatar.x + avatar.width / 2, avatar.y + avatar.height / 2);
   await expect(page.locator('.account-menu')).toBeVisible();
@@ -1075,7 +1077,7 @@ async function openAccountMenuOverMovies(page: Page): Promise<void> {
 
 test('a tile lights under the pointer while the account menu stays open', async ({ page }) => {
   await openAccountMenuOverMovies(page);
-  const tile = page.locator('#view-movies .catalog-tile').first();
+  const tile = page.locator('#view-movies [data-rail-key="cat:1"] .catalog-tile[data-item-id]').first();
   const box = (await tile.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + 40);
 
@@ -1085,7 +1087,7 @@ test('a tile lights under the pointer while the account menu stays open', async 
 
 test('a tile the pointer left under the account menu stays dark once the menu closes', async ({ page }) => {
   await openAccountMenuOverMovies(page);
-  const tile = page.locator('#view-movies .catalog-tile').first();
+  const tile = page.locator('#view-movies [data-rail-key="cat:1"] .catalog-tile[data-item-id]').first();
   const box = (await tile.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + 40);
   await expect(tile).toHaveClass(/\bfocused\b/);

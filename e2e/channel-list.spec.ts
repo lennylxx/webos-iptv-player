@@ -718,6 +718,7 @@ test('Up from the edit actions skips a remembered row scrolled out of view', asy
   for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowDown');
   await expect(page.locator('#view-channels .edit-hints .focused')).toHaveCount(1);
 
+  await settleVirtualScroll(page);
   await scrollAndRender(main, 0);
   await page.keyboard.press('ArrowUp');
   await expect(main.locator('[data-list-position].focused')).toHaveCount(1);

@@ -382,12 +382,12 @@ export const test = base.extend<E2EOptions>({
     const ringFailures = await auditRings(page, E2E_ENV.ringAuditFile,
       `${testInfo.project.name} › ${testInfo.titlePath.slice(1).join(' › ')}`);
     await use(page);
-    if (!page.isClosed()) {
-      await page.waitForFunction(() => !(window as { __ringPending?: number }).__ringPending,
-        null, { timeout: 3000 }).catch(() => undefined);
-    }
-    // FocusRing lets only the surface that owns the keys show a ring.
+    let unchecked: unknown = null;
+    if (!page.isClosed()) await drainRingChecks(page).catch((error: unknown) => { unchecked = error; });
+    // FocusRing lets only the surface that owns the keys show a ring. A ring
+    // already caught outranks the checks that never finished.
     expect(ringFailures, 'a key left the focus ring on the wrong surface').toEqual([]);
+    if (unchecked) throw unchecked;
   },
 });
 
@@ -407,6 +407,41 @@ async function auditRings(page: Page, file: string | undefined, title: string): 
   return failures;
 }
 
+// Waits on the Node side, since a test may have paused the page's clock, for
+// every ring check still in flight; one that never lands fails the test
+// rather than passing unchecked.
+async function drainRingChecks(page: Page): Promise<void> {
+  const deadline = Date.now() + 3000;
+  let pending = -1;
+  for (;;) {
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), left); });
+    let state: { pending: number; error: string } | 'late';
+    try {
+      state = await Promise.race([late, page.evaluate(() => {
+        const w = window as { __ringPending?: number; __ringAuditError?: string };
+        return { pending: w.__ringPending ?? 0, error: w.__ringAuditError ?? '' };
+      })]);
+    } catch (error) {
+      // The page closed or navigated under the read: its checks went with it.
+      if (page.isClosed() || /context was destroyed|navigat|Target page, context or browser has been closed/i
+        .test(String(error))) return;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (state === 'late') break;
+    if (state.error) throw new Error(state.error);
+    pending = state.pending;
+    if (!pending) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(pending < 0 ? 'the page never answered the focus ring audit'
+    : `the focus ring audit left ${String(pending)} check(s) unfinished`);
+}
+
 // What installRingAudit leaves on `window` for specs that check rings
 // between steps of their own (focus-fuzz.spec.ts).
 export interface RingAuditApi {
@@ -418,8 +453,19 @@ export interface RingAuditApi {
 function installRingAudit(recordNone: boolean): void {
   const w = window as unknown as {
     __ringAudit?: (entry: string) => void; __ringPending?: number; __ringAuditApi?: RingAuditApi;
+    __ringAuditError?: string;
   };
   w.__ringPending = 0;
+  // The page's own timers as the engine made them: this runs before any
+  // clock a test installs, which would otherwise hold a check while paused.
+  const native = (fn: unknown) => typeof fn === 'function'
+    && Function.prototype.toString.call(fn).indexOf('[native code]') >= 0;
+  if (!native(window.requestAnimationFrame) || !native(window.setTimeout)) {
+    // A clock installed first would hold every check while a test pauses it.
+    w.__ringAuditError = 'the focus ring audit started after a fake clock: its timers are not the engine\'s';
+  }
+  const frame = window.requestAnimationFrame.bind(window);
+  const after = window.setTimeout.bind(window);
   const PROMPTS = '.confirmation-prompt, .catchup-resume-prompt, .reminder-prompt, '
     + '.parental-pin-prompt, .live-category-picker';
   const visible = (el: Element): boolean => {
@@ -484,11 +530,11 @@ function installRingAudit(recordNone: boolean): void {
   const check = (input: string) => {
     w.__ringPending! += 1;
     const done = () => { w.__ringPending! -= 1; };
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    frame(() => frame(() => {
       const first = inspect(input).kind;
       if (!first || (first === 'none' && !recordNone)) { done(); return; }
       // Panels slide in and out; only a screen that stays wrong counts.
-      setTimeout(() => {
+      after(() => {
         const report = inspect(input);
         if (report.kind && (report.kind !== 'none' || recordNone)) w.__ringAudit?.(JSON.stringify(report));
         done();

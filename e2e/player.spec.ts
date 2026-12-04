@@ -975,6 +975,7 @@ test('a long player-menu list scrolls with the Magic-Remote wheel, not the chann
   await routeLiveManifest(page);
   await neuterVideo(page);
   await seedPlaylist(page);
+  await startClock(page);
   await page.goto('/');
   await liveLoaded(page);
 
@@ -985,6 +986,8 @@ test('a long player-menu list scrolls with the Magic-Remote wheel, not the chann
   await page.keyboard.press('ArrowRight');
   const menu = page.locator('#player-menu');
   await expect(menu).toBeVisible();
+  // The menu hides on its own timer until the pointer rests on it.
+  await holdClock(page);
 
   // Stub a long list (clone the first row 30×) so the container overflows.
   const list = menu.locator('.menu-items');
