@@ -186,7 +186,9 @@ export class Sidebar {
     this.resetTimer();
   }
 
-  // `overTabs`: the tab row's own edge belongs to edge scrolling.
+  // `clientX` is measured from the start edge the sidebar sits at
+  // (readingX in i18n/direction). `overTabs`: the tab row's own edge
+  // belongs to edge scrolling.
   handlePointerMove(clientX: number, overSidebar: boolean, overTabs = false): boolean {
     if (!this.isVisible || this.keyboardOn) {
       this.pointerAtGroupEdge = false;

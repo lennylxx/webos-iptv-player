@@ -5,6 +5,7 @@ import { Focus, type FocusScope } from './focus-scope';
 import { InputMode, notifyPointerGone, setCursorHidden, setInputMode } from './input-mode';
 import { edgeScrollTrackAt, installEdgeScroll } from './edge-scroll';
 import type { Action, NumberEvent } from '../types';
+import { flipForRtl } from '../i18n/direction';
 
 type ActionHandler = (action: Action, event?: NumberEvent) => void;
 
@@ -177,7 +178,7 @@ export const KeyHandler = {
       cancelNumber();
       if (action) {
         e.preventDefault();
-        if (activeHandler) activeHandler(action);
+        if (activeHandler) activeHandler(flipForRtl(action));
       }
     });
 
@@ -541,7 +542,7 @@ export const KeyHandler = {
     log.debug('Key down', 'event=key.down', 'code=phone', `action=${action}`, 'target=app');
     keysTakeOver?.();
     cancelNumber();
-    if (activeHandler) activeHandler(action);
+    if (activeHandler) activeHandler(flipForRtl(action));
   },
 
   // Direct entry is capped at the width of the highest channel number, which

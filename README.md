@@ -106,7 +106,7 @@
 - **Custom themes** — make up to three of your own from any theme: accent and background colors, depth, text contrast, focus color and glow, corner radius, font, player overlay opacity and blur, and program guide colors, with a live preview that keeps every color readable
 - **Adjustable text size** — scale text from 80%–150% without resizing controls
 - **Animation mode** — Essential turns off costly motion on older TVs, Reduced keeps visual effects but scrolls instantly, and Full smooth-scrolls single navigation steps
-- **Multilingual interface** — available in English, Deutsch, Español, Français, Italiano, Polski, Português (Brasil), Русский, Türkçe, Українська, and 简体中文; follows the TV language by default or can be selected explicitly in Settings
+- **Multilingual interface** — available in English, Deutsch, Español, Français, עברית, Italiano, Polski, Português (Brasil), Русский, Türkçe, Українська, and 简体中文; follows the TV language by default or can be selected explicitly in Settings
 
 **AI features**
 

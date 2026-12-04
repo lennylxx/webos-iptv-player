@@ -48,12 +48,35 @@ describe('i18n', () => {
     expect(resolveLocale('zh-CN', 'en-US')).toBe('zh-CN');
   });
 
+  it('resolves Hebrew from its current and legacy system codes', () => {
+    expect(resolveLocale('system', 'he')).toBe('he');
+    expect(resolveLocale('system', 'he-IL')).toBe('he');
+    expect(resolveLocale('system', 'iw')).toBe('he');
+    expect(resolveLocale('system', 'iw-IL')).toBe('he');
+    expect(resolveLocale('system', 'hei')).toBe(DEFAULT_LOCALE);
+  });
+
+  it('localizes and pluralizes Hebrew', () => {
+    try {
+      setLocale('he');
+      expect(t('nav.live')).toBe('שידור חי');
+      expect(t('settings.language')).toBe('שפה');
+      expect(tp('channel.count', 1)).toBe('1 ערוץ');
+      expect(tp('channel.count', 2)).toBe('2 ערוצים');
+      expect(tp('channel.count', 12)).toBe('12 ערוצים');
+      expect(t('channel.favoriteAdded', { name: 'ch1' })).toBe('"ch1" נוסף למועדפים');
+    } finally {
+      setLocale(DEFAULT_LOCALE);
+    }
+  });
+
   it('recognizes locale preferences from the registered message catalogs', () => {
     expect(isLocalePreference('system')).toBe(true);
     expect(isLocalePreference('en')).toBe(true);
     expect(isLocalePreference('de')).toBe(true);
     expect(isLocalePreference('es')).toBe(true);
     expect(isLocalePreference('fr')).toBe(true);
+    expect(isLocalePreference('he')).toBe(true);
     expect(isLocalePreference('it')).toBe(true);
     expect(isLocalePreference('pl')).toBe(true);
     expect(isLocalePreference('pt-BR')).toBe(true);
@@ -71,6 +94,7 @@ describe('i18n', () => {
       { value: 'de', label: 'Deutsch' },
       { value: 'es', label: 'Español' },
       { value: 'fr', label: 'Français' },
+      { value: 'he', label: 'עברית' },
       { value: 'it', label: 'Italiano' },
       { value: 'pl', label: 'Polski' },
       { value: 'pt-BR', label: 'Português (Brasil)' },

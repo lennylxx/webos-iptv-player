@@ -126,6 +126,16 @@ describe('matchGroupIcon', () => {
       expect(matchGroupIcon('تسوق')).toBe('shopping');            // shopping
       expect(matchGroupIcon('ترفيه')).toBe('entertainment');      // entertainment
     });
+
+    it('Hebrew, incl. glued prefixes (ה, ו, ב, ל)', () => {
+      expect(matchGroupIcon('ספורט')).toBe('soccer_ball');
+      expect(matchGroupIcon('הספורט')).toBe('soccer_ball');      // "the sports"
+      expect(matchGroupIcon('ערוצי ספורט HD')).toBe('soccer_ball');
+      expect(matchGroupIcon('החדשות')).toBe('newspaper');         // the news
+      expect(matchGroupIcon('לילדים')).toBe('teddy_bear');        // for kids
+      expect(matchGroupIcon('סרטים וסדרות')).toBe('clapper_board'); // movies and series
+      expect(matchGroupIcon('ומוזיקה')).toBe('musical_note');     // and music
+    });
   });
 });
 
@@ -133,6 +143,7 @@ const GENRE_SAMPLES: Record<SupportedLocale, Record<Genre, string>> = {
   en: { kids: 'Kids', sports: 'Sports', gaming: 'Gaming', news: 'News', music: 'Music', cooking: 'Cooking', shopping: 'Shopping', adult: 'Adult', documentary: 'Documentary', religion: 'Religious', movies: 'Movies', series: 'TV Series', entertainment: 'Entertainment', weather: 'Weather', business: 'Business', public: 'Legislative', classic: 'Classic', outdoor: 'Outdoor', auto: 'Auto', culture: 'Culture', lifestyle: 'Lifestyle', relax: 'Relax' },
   de: { kids: 'Kinder', sports: 'Sport', gaming: 'Spiele', news: 'Nachrichten', music: 'Musik', cooking: 'Kochen', shopping: 'Einkaufen', adult: 'Erotik', documentary: 'Doku', religion: 'Religion', movies: 'Spielfilme', series: 'Serien', entertainment: 'Unterhaltung', weather: 'Wetter', business: 'Wirtschaft', public: 'Parlament', classic: 'Klassiker', outdoor: 'Angeln', auto: 'Kfz', culture: 'Kultur', lifestyle: 'Wohnen & Garten', relax: 'Entspannung' },
   fr: { kids: 'Jeunesse', sports: 'Sports', gaming: 'Jeux vidéo', news: 'Infos', music: 'Musique', cooking: 'Cuisine', shopping: 'Téléachat', adult: 'Adultes', documentary: 'Documentaires', religion: 'Religion', movies: 'Films', series: 'Séries', entertainment: 'Divertissement', weather: 'Météo', business: 'Économie', public: 'Parlement', classic: 'Classiques', outdoor: 'Chasse et pêche', auto: 'Automobile', culture: 'Culturel', lifestyle: 'Maison', relax: 'Détente' },
+  he: { kids: 'ילדים', sports: 'ספורט', gaming: 'גיימינג', news: 'חדשות', music: 'מוזיקה', cooking: 'בישול', shopping: 'קניות', adult: 'מבוגרים', documentary: 'תיעודי', religion: 'יהדות', movies: 'סרטים', series: 'סדרות', entertainment: 'בידור', weather: 'מזג האוויר', business: 'כלכלה', public: 'כנסת', classic: 'קלאסיקות', outdoor: 'טיולים', auto: 'רכב', culture: 'תרבות', lifestyle: 'אופנה', relax: 'רגיעה' },
   it: { kids: 'Bambini', sports: 'Calcio', gaming: 'Videogiochi', news: 'Notizie', music: 'Musica', cooking: 'Cucina', shopping: 'Televendite', adult: 'Adulti', documentary: 'Documentari', religion: 'Religione', movies: 'Film', series: 'Serie TV', entertainment: 'Intrattenimento', weather: 'Meteo', business: 'Economia', public: 'Parlamento', classic: 'Classici', outdoor: 'Caccia e pesca', auto: 'Motori', culture: 'Cultura', lifestyle: 'Moda', relax: 'Rilassamento' },
   es: { kids: 'Infantil', sports: 'Deportes', gaming: 'Videojuegos', news: 'Noticias', music: 'Música', cooking: 'Cocina', shopping: 'Teletienda', adult: 'Adultos', documentary: 'Documentales', religion: 'Religión', movies: 'Películas', series: 'Telenovelas', entertainment: 'Entretenimiento', weather: 'El Tiempo', business: 'Negocios', public: 'Congreso', classic: 'Clásicos', outdoor: 'Caza y pesca', auto: 'Coches', culture: 'Cultura', lifestyle: 'Hogar', relax: 'Relajación' },
   'pt-BR': { kids: 'Infantil', sports: 'Esportes', gaming: 'Jogos', news: 'Notícias', music: 'Música', cooking: 'Culinária', shopping: 'Compras', adult: 'Adultos', documentary: 'Documentários', religion: 'Religiosos', movies: 'Filmes', series: 'Novelas', entertainment: 'Variedades', weather: 'Previsão do tempo', business: 'Economia', public: 'Política', classic: 'Clássicos', outdoor: 'Pesca', auto: 'Carros', culture: 'Arte', lifestyle: 'Saúde', relax: 'Relaxamento' },

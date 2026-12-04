@@ -397,7 +397,7 @@ function playlistRow(pl: Pick<PlaylistEntry, 'id' | 'name' | 'url'>, enabled: bo
                data-focusable value="${pl.name || ''}">
       </div>
       <div class="settings-field">
-        <input type="url" class="settings-input playlist-url" data-key="${key}:url"
+        <input dir="ltr" type="url" class="settings-input playlist-url" data-key="${key}:url"
                aria-label="${t('settings.playlistUrl')}" placeholder="https://...m3u"
                data-focusable value="${pl.url || ''}">
       </div>
@@ -466,17 +466,17 @@ function xtreamCard(pl: Partial<PlaylistEntry>) {
         </div>
         <div class="settings-field wide">
           <label>${t('settings.serverUrl')}</label>
-          <input type="url" class="settings-input xtream-url" data-focusable data-key="${key}:url"
+          <input dir="ltr" type="url" class="settings-input xtream-url" data-focusable data-key="${key}:url"
                  aria-label="${t('settings.serverUrl')}" placeholder="http://host:port" value="${pl.url || ''}">
         </div>
         <div class="settings-field">
           <label>${t('settings.username')}</label>
-          <input type="text" class="settings-input xtream-username" data-focusable data-key="${key}:username"
+          <input dir="ltr" type="text" class="settings-input xtream-username" data-focusable data-key="${key}:username"
                  aria-label="${t('settings.username')}" placeholder="username" value="${pl.xtream?.username || ''}">
         </div>
         <div class="settings-field">
           <label>${t('settings.password')}</label>
-          <input type="password" class="settings-input xtream-password" data-focusable data-key="${key}:password"
+          <input dir="ltr" type="password" class="settings-input xtream-password" data-focusable data-key="${key}:password"
                  aria-label="${t('settings.password')}" placeholder="password" value="${pl.xtream?.password || ''}">
         </div>
         <div class="settings-field xtream-output">
@@ -517,7 +517,7 @@ function manualEpgSourceRow(
     <div class="manual-epg-source" data-manual-epg-source data-key="${key}">
       <div class="manual-epg-source-head">
         <span class="manual-epg-priority">${index + 1}</span>
-        <input type="url" class="settings-input manual-epg-url" data-focusable
+        <input dir="ltr" type="url" class="settings-input manual-epg-url" data-focusable
                data-key="${key}:url"
                aria-label="${t('settings.xmltvUrl')}" value="${source.url}"
                placeholder="http://host/guide.xml">
@@ -1154,14 +1154,14 @@ export class Settings {
                 <div class="settings-row">
                   <div class="settings-field wide">
                     <label><span class="settings-domain">SubDL.com</span> ${t('settings.apiKey')}</label>
-                    <input type="text" class="settings-input" data-focusable data-key="subdl-key" id="subdl-key"
+                    <input dir="ltr" type="text" class="settings-input" data-focusable data-key="subdl-key" id="subdl-key"
                            value="${os.subdl.apiKey}" placeholder="api_key">
                   </div>
                 </div>
                 <div class="settings-row">
                   <div class="settings-field wide">
                     <label><span class="settings-domain">Assrt.net</span> ${t('settings.assrtToken')}</label>
-                    <input type="text" class="settings-input" data-focusable data-key="assrt-key" id="assrt-key"
+                    <input dir="ltr" type="text" class="settings-input" data-focusable data-key="assrt-key" id="assrt-key"
                            value="${os.assrt.apiKey}" placeholder="token">
                     <div class="settings-item-hint">${t('settings.assrtDescription')}</div>
                   </div>
@@ -1169,17 +1169,17 @@ export class Settings {
                 <div class="settings-row">
                   <div class="settings-field">
                     <label><span class="settings-domain">OpenSubtitles.com</span> ${t('settings.apiKey')}</label>
-                    <input type="text" class="settings-input" data-focusable data-key="os-key" id="os-key"
+                    <input dir="ltr" type="text" class="settings-input" data-focusable data-key="os-key" id="os-key"
                            value="${os.opensubtitles.apiKey}" placeholder="api_key">
                   </div>
                   <div class="settings-field">
                     <label>${t('settings.username')}</label>
-                    <input type="text" class="settings-input" data-focusable data-key="os-user" id="os-user"
+                    <input dir="ltr" type="text" class="settings-input" data-focusable data-key="os-user" id="os-user"
                            value="${os.opensubtitles.username}" placeholder="username">
                   </div>
                   <div class="settings-field">
                     <label>${t('settings.password')}</label>
-                    <input type="password" class="settings-input" data-focusable data-key="os-pass" id="os-pass"
+                    <input dir="ltr" type="password" class="settings-input" data-focusable data-key="os-pass" id="os-pass"
                            value="${os.opensubtitles.password}" placeholder="password">
                   </div>
                 </div>
@@ -1198,7 +1198,7 @@ export class Settings {
                 <div class="settings-row">
                   <div class="settings-field wide">
                     <label>${t('settings.serverUrl')}</label>
-                    <input type="url" class="settings-input" data-focusable data-key="ai-base-url" id="ai-base-url"
+                    <input dir="ltr" type="url" class="settings-input" data-focusable data-key="ai-base-url" id="ai-base-url"
                            value="${ai.baseUrl}" placeholder="http://192.168.1.10:8080/v1">
                     <div class="settings-item-hint">${t('settings.aiServerHint')}</div>
                   </div>
@@ -1206,19 +1206,19 @@ export class Settings {
                 <div class="settings-row">
                   <div class="settings-field">
                     <label>${t('settings.apiKey')}</label>
-                    <input type="text" class="settings-input" data-focusable data-key="ai-api-key" id="ai-api-key"
+                    <input dir="ltr" type="text" class="settings-input" data-focusable data-key="ai-api-key" id="ai-api-key"
                            value="${ai.apiKey}" placeholder="api_key">
                   </div>
                   <div class="settings-field">
                     <label>${t('settings.aiModel')}</label>
-                    <input type="text" class="settings-input" data-focusable data-key="ai-model" id="ai-model"
+                    <input dir="ltr" type="text" class="settings-input" data-focusable data-key="ai-model" id="ai-model"
                            value="${ai.model}">
                   </div>
                 </div>
                 <div class="settings-row">
                   <div class="settings-field wide">
                     <label>${t('settings.aiExtraHeaders')}</label>
-                    <input type="text" class="settings-input" data-focusable data-key="ai-extra-headers" id="ai-extra-headers"
+                    <input dir="ltr" type="text" class="settings-input" data-focusable data-key="ai-extra-headers" id="ai-extra-headers"
                            value="${ai.extraHeaders}" placeholder="api-key: value">
                     <div class="settings-item-hint">${t('settings.aiExtraHeadersHint')}</div>
                   </div>
@@ -3675,9 +3675,9 @@ export class Settings {
         <div class="setup-instructions">
           <div class="setup-scan-instruction">${t('settings.setupScanQr')}</div>
           <div class="setup-browser-instruction">${t('settings.setupOpenInBrowser')}</div>
-          <span class="setup-url">${info.manualUrl}</span>
+          <span class="setup-url" dir="ltr">${info.manualUrl}</span>
           <div class="setup-pairing-instruction">${t('settings.setupPairingPrompt')}</div>
-          <span class="setup-pairing-code">${info.pairingCode}</span>
+          <span class="setup-pairing-code" dir="ltr">${info.pairingCode}</span>
         </div>
       `);
     } else {

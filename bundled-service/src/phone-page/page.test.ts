@@ -52,6 +52,34 @@ describe('phone page setup', () => {
     dom.window.close();
   });
 
+  it('lays the page out right to left in Hebrew, with the mirrored styles', () => {
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host:1234/',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'languages', { value: ['he-IL'] });
+      },
+    });
+    const doc = dom.window.document;
+    const enabled = (dir: string): boolean[] => Array.from(
+      doc.querySelectorAll<HTMLStyleElement>(`style[data-dir="${dir}"]`),
+      style => style.media !== 'not all',
+    );
+    expect(doc.documentElement.lang).toBe('he');
+    expect(doc.documentElement.dir).toBe('rtl');
+    expect(enabled('rtl').length).toBeGreaterThan(0);
+    expect(enabled('rtl').every(Boolean)).toBe(true);
+    expect(enabled('ltr').some(Boolean)).toBe(false);
+    expect(doc.querySelector('.pair-title')!.textContent).toBe('התחברות לטלוויזיה');
+
+    doc.querySelector<HTMLButtonElement>('#language-trigger')!.click();
+    doc.querySelector<HTMLButtonElement>('[data-locale="en"]')!.click();
+    expect(doc.documentElement.dir).toBe('ltr');
+    expect(enabled('ltr').every(Boolean)).toBe(true);
+    expect(enabled('rtl').some(Boolean)).toBe(false);
+    dom.window.close();
+  });
+
   it('relabels the sources list at once when the language changes', async () => {
     let stateReads = 0;
     const fetchMock = vi.fn((url: string) => {

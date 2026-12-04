@@ -69,6 +69,7 @@ import type {
   VodItem,
 } from './types';
 import { getLocale, initLocale, resolveLocale, setLocale, t, tp } from './i18n';
+import { readingX } from './i18n/direction';
 
 const log = createLogger('App');
 
@@ -2097,30 +2098,33 @@ class App {
       // Protect the full-width area beside and below the OSD too: its edge
       // controls sit next to margins where an imprecise cursor can open a panel.
       const overTabs = !!target?.closest('.player-sidebar .sidebar-tabs');
-      if (!overOsd && !vod && !modal && e.clientX < 80 && !this.menu.visible) {
+      // The sidebar sits at the start edge and the menu at the end edge, so
+      // the edges and dismiss lines below measure from the start edge.
+      const x = readingX(e.clientX);
+      if (!overOsd && !vod && !modal && x < 80 && !this.menu.visible) {
         this.sidebar.show();
-        this.sidebar.handlePointerMove(e.clientX, false, overTabs);
+        this.sidebar.handlePointerMove(x, false, overTabs);
       } else if (this.sidebar.visible) {
         const overSidebar = !!target?.closest('.player-sidebar');
-        const delayingDismiss = this.sidebar.handlePointerMove(e.clientX, overSidebar, overTabs);
+        const delayingDismiss = this.sidebar.handlePointerMove(x, overSidebar, overTabs);
         if (!delayingDismiss && !overSidebar
-            && e.clientX > this.sidebar.pointerDismissX && !this.sidebar.keyboardOn) {
+            && x > this.sidebar.pointerDismissX && !this.sidebar.keyboardOn) {
           // Never dismiss while the keyboard is on — the pointer naturally
           // leaves the sidebar on its way to the on-screen keyboard.
           this.sidebar.hide();
         }
       }
 
-      // Right menu. Live/catch-up and VOD alike; for VOD it shows the VOD action
+      // End-edge menu. Live/catch-up and VOD alike; for VOD it shows the VOD action
       // set (Info, Settings) plus any audio/subtitle tracks — the channel rows
       // are hidden, so it's never empty.
-      if (!overOsd && !modal && e.clientX > 1840 && !this.sidebar.visible) {
+      if (!overOsd && !modal && x > 1840 && !this.sidebar.visible) {
         this.menu.show();
       } else if (this.menu.visible) {
         const overMenu = !!target?.closest('.player-menu');
         if (overMenu) {
           this.menu.resetTimer();
-        } else if (e.clientX < 1540) {
+        } else if (x < 1540) {
           this.menu.hide();
         }
       }

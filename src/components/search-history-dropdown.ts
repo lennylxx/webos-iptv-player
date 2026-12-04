@@ -7,6 +7,7 @@ import { t } from '../i18n';
 import { TRASH_ICON } from './icons';
 import { createLogger } from '../utils/logger';
 import { Focus, Tier, type FocusScope } from '../navigation/focus-scope';
+import { isRtlLayout } from '../i18n/direction';
 
 const log = createLogger('SearchHistory');
 
@@ -80,10 +81,17 @@ export class SearchHistoryDropdown {
     this.root.classList.remove('hidden', 'search-history-dropdown--menu');
     const panel = this.root.querySelector<HTMLElement>('.search-history-panel')!;
     panel.style.top = `${anchor.bottom + 12}px`;
-    panel.style.right = `${Math.max(0, window.innerWidth - anchor.right)}px`;
+    // Under the search box, held at its end edge (its start edge right to left).
+    if (isRtlLayout()) {
+      panel.style.right = 'auto';
+      panel.style.left = `${Math.max(0, anchor.right - anchor.width)}px`;
+    } else {
+      panel.style.left = '';
+      panel.style.right = `${Math.max(0, window.innerWidth - anchor.right)}px`;
+    }
     panel.style.width = `${anchor.width}px`;
     // A long "clear" label at a large text size can outgrow the box's width;
-    // widen leftward so the head row never spills past the border.
+    // widen away from the held edge so the head row never spills past the border.
     const overflow = headOverflow(panel.querySelector<HTMLElement>('.search-history-head'));
     if (overflow > 0) panel.style.width = `${panel.offsetWidth + overflow}px`;
     return true;

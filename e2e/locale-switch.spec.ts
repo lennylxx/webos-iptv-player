@@ -14,6 +14,7 @@ test('switching through every language refreshes cached Recently Watched labels'
     ['de', 'Zuletzt angesehen'],
     ['es', 'Vistos recientemente'],
     ['fr', 'Vus récemment'],
+    ['he', 'נצפו לאחרונה'],
     ['it', 'Visti di recente'],
     ['pl', 'Ostatnio oglądane'],
     ['pt-BR', 'Assistidos recentemente'],
@@ -29,5 +30,13 @@ test('switching through every language refreshes cached Recently Watched labels'
     await page.locator(`#app-language [data-dropdown-value="${locale}"]`).click();
     await page.locator('#save-settings').click();
     await expect(recentLabel).toHaveText(label);
+    // Hebrew mirrors the layout through the css-rtl/ copies of the stylesheets.
+    const rtl = locale === 'he';
+    await expect(page.locator('html')).toHaveAttribute('dir', rtl ? 'rtl' : 'ltr');
+    await expect.poll(() => page.evaluate(() => Array.from(
+      document.querySelectorAll('link[rel="stylesheet"]'),
+      link => link.getAttribute('href'),
+    ).every(href => href!.startsWith(document.documentElement.dir === 'rtl' ? 'css-rtl/' : 'css/'))))
+      .toBe(true);
   }
 });

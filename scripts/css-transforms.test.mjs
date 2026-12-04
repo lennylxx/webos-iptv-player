@@ -7,6 +7,7 @@ import {
   generateFlexGapFallback,
   generateScrollEndSpacers,
   linkedStylesheets,
+  mirrorStylesheet,
   scaleFontSizes,
 } from './css-transforms.mjs';
 
@@ -383,6 +384,77 @@ describe('convertLegacyColorSyntax', () => {
     for (const value of values) {
       expect(value).not.toMatch(/rgb\(\s*var\(--[\w-]+\)\s*\/\s*[^()]+\)/);
       expect(value).not.toMatch(/rgba\(var\(--[\w-]+(?<!-legacy)\),/);
+    }
+  });
+});
+
+describe('mirrorStylesheet', () => {
+  const mirror = (css, islands) => mirrorStylesheet(css, islands).replace(/\s+/g, ' ').trim();
+
+  it('swaps sides in property names and keywords', () => {
+    expect(mirror('.a { left: 0; margin-left: 4px; border-right: 1px solid; text-align: left; float: right; }'))
+      .toBe('.a { right: 0; margin-right: 4px; border-left: 1px solid; text-align: right; float: left; }');
+    expect(mirror('.a { border-top-left-radius: 2px; transition: margin-left 1s, left 2s; }'))
+      .toBe('.a { border-top-right-radius: 2px; transition: margin-right 1s, right 2s; }');
+  });
+
+  it('swaps the horizontal values of four-side and radius shorthands', () => {
+    expect(mirror('.a { margin: 1px 2px 3px 4px; padding: 1px 2px; border-radius: 1px 2px 3px 4px; }'))
+      .toBe('.a { margin: 1px 4px 3px 2px; padding: 1px 2px; border-radius: 2px 1px 4px 3px; }');
+    expect(mirror('.a { border-radius: 1px 2px 3px; }')).toBe('.a { border-radius: 2px 1px 2px 3px; }');
+  });
+
+  it('negates horizontal offsets, rotations, and gradient angles', () => {
+    expect(mirror('.a { transform: translate(-50%, -50%) rotate(45deg); }'))
+      .toBe('.a { transform: translate(50%, -50%) rotate(-45deg); }');
+    expect(mirror('@keyframes k { 50% { transform: translateX(var(--d)); } }'))
+      .toBe('@keyframes k { 50% { transform: translateX(calc(-1 * var(--d))); } }');
+    expect(mirror('.a { box-shadow: inset 4px 0 0 red, 0 2px 3px blue; filter: drop-shadow(2px 1px 3px red); }'))
+      .toBe('.a { box-shadow: inset -4px 0 0 red, 0 2px 3px blue; filter: drop-shadow(-2px 1px 3px red); }');
+    expect(mirror('.a { background: linear-gradient(90deg, red, blue), linear-gradient(to right, red, blue); }'))
+      .toBe('.a { background: linear-gradient(270deg, red, blue), linear-gradient(to left, red, blue); }');
+    expect(mirror('.a { transform-origin: 0 50%; }')).toBe('.a { transform-origin: 100% 50%; }');
+  });
+
+  it('leaves custom property names, direction, and vertical values alone', () => {
+    expect(mirror('.a { --pad-left: 3px; padding-left: var(--pad-left); direction: ltr; top: 1px; transform: translateY(2px); }'))
+      .toBe('.a { --pad-left: 3px; padding-right: var(--pad-left); direction: ltr; top: 1px; transform: translateY(2px); }');
+  });
+
+  it('keeps what an rtl:ignore comment marks', () => {
+    expect(mirror('/* rtl:ignore */ .a { left: 0; } .b { /* rtl:ignore */ left: 0; right: 1px; }'))
+      .toBe('/* rtl:ignore */ .a { left: 0; } .b { /* rtl:ignore */ left: 0; left: 1px; }');
+    expect(mirror('/* rtl:begin:ignore */ .a { left: 0; } /* rtl:end:ignore */ .b { left: 0; }'))
+      .toBe('/* rtl:begin:ignore */ .a { left: 0; } /* rtl:end:ignore */ .b { right: 0; }');
+  });
+
+  it('keeps the left-to-right islands, splitting a rule they share', () => {
+    expect(mirror('.tl-row, .a { margin-left: 4px; } html.q-no-flex-gap .osd-progress-row > * + * { margin-left: 12px; }'))
+      .toBe('.tl-row { margin-left: 4px; } .a { margin-right: 4px; } html.q-no-flex-gap .osd-progress-row > * + * { margin-left: 12px; }');
+    expect(mirror('.dpad-left, .b { left: 0; }', /\.dpad/)).toBe('.dpad-left { left: 0; } .b { right: 0; }');
+  });
+
+  it('mirrors every app stylesheet back to the original', () => {
+    // Each declaration under each selector, as a sorted list, so a rule an
+    // island splits still compares equal.
+    const declarations = (css) => {
+      const out = [];
+      postcss.parse(css).walkDecls((decl) => {
+        const context = [];
+        for (let node = decl.parent; node && node.type !== 'root'; node = node.parent) {
+          context.unshift(node.type === 'rule' ? '' : `@${node.name} ${node.params}`);
+        }
+        const selectors = decl.parent.type === 'rule' ? decl.parent.selectors : [''];
+        for (const selector of selectors) {
+          out.push(`${context.join(' ')} ${selector} { ${decl.prop}: ${decl.value.replace(/\s+/g, ' ')} }`);
+        }
+      });
+      return out.sort();
+    };
+    const cssDir = new URL('../css/', import.meta.url);
+    for (const file of readdirSync(cssDir).filter((name) => name.endsWith('.css'))) {
+      const css = readFileSync(new URL(file, cssDir), 'utf8');
+      expect(declarations(mirrorStylesheet(mirrorStylesheet(css))), file).toEqual(declarations(css));
     }
   });
 });

@@ -1,4 +1,5 @@
 import type { Action, NavDirection } from '../types';
+import { flipForRtl } from '../i18n/direction';
 import { CONFIG } from '../config';
 import type { FocusScope } from './focus-scope';
 
@@ -461,7 +462,10 @@ export class SpatialNav {
     return best;
   }
 
-  move(direction: NavDirection): boolean {
+  // Picks by geometry, so a reading-order Left or Right (see i18n/direction)
+  // turns back into a side of the screen.
+  move(readingDirection: NavDirection): boolean {
+    const direction = flipForRtl(readingDirection);
     if (this.showConcealed()) return true;
     const back = this.rememberedSource(direction);
     if (back) {

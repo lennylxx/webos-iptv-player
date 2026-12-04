@@ -191,6 +191,20 @@ describe('KeyHandler', () => {
       expect(handler).not.toHaveBeenCalled();
     });
 
+    it('gives Left and Right in reading order in a right-to-left layout', async () => {
+      const { applyDirection } = await import('../i18n/direction');
+      applyDirection(true);
+      try {
+        press(K.LEFT);
+        press(K.RIGHT);
+        KeyHandler.press('left');
+        press(K.UP);
+        expect(handler.mock.calls).toEqual([['right'], ['left'], ['right'], ['up']]);
+      } finally {
+        applyDirection(false);
+      }
+    });
+
     // Text-editing keys stay with a focused input: digits are typed into the
     // query, arrows move the caret, and the channel-list's own listener handles
     // Enter/ArrowDown/Escape to leave the search box.

@@ -264,6 +264,8 @@
 }
 
 .osd-progress-row {
+  /* A media timeline, left to right in every language. */
+  direction: ltr;
   display: flex;
   align-items: center;
   gap: 12px;

@@ -10,6 +10,7 @@ import {
 import { DE_MESSAGES } from './de';
 import { ES_MESSAGES } from './es';
 import { FR_MESSAGES } from './fr';
+import { HE_MESSAGES } from './he';
 import { IT_MESSAGES } from './it';
 import { PL_MESSAGES } from './pl';
 import { PT_BR_MESSAGES } from './pt-BR';
@@ -18,7 +19,8 @@ import { RU_MESSAGES } from './ru';
 import { TR_MESSAGES } from './tr';
 import { UK_MESSAGES } from './uk';
 import { ZH_CN_MESSAGES } from './zh-CN';
-import { DEFAULT_LOCALE, isSupportedLocale, LOCALES, matchLocale, type SupportedLocale } from '../../shared/locales';
+import { DEFAULT_LOCALE, isRtlLocale, isSupportedLocale, LOCALES, matchLocale, type SupportedLocale } from '../../shared/locales';
+import { applyDirection } from './direction';
 
 export type { MessageKey, PluralMessageKey, TextMessageKey } from './en';
 type Messages = Readonly<MessageCatalog>;
@@ -29,6 +31,7 @@ const MESSAGES = {
   de: DE_MESSAGES,
   es: ES_MESSAGES,
   fr: FR_MESSAGES,
+  he: HE_MESSAGES,
   it: IT_MESSAGES,
   pl: PL_MESSAGES,
   'pt-BR': PT_BR_MESSAGES,
@@ -67,13 +70,18 @@ export function resolveLocale(
 export function setLocale(locale: SupportedLocale): void {
   currentLocale = locale;
   if (typeof document !== 'undefined') {
-    document.documentElement.lang =
-      __ENABLE_PSEUDO_LOCALE__ && pseudoLocaleRequested() ? 'en-XA' : locale;
+    const pseudo = __ENABLE_PSEUDO_LOCALE__ && pseudoLocaleRequested();
+    document.documentElement.lang = pseudo ? 'en-XA' : locale;
+    applyDirection(!pseudo && isRtlLocale(locale));
   }
 }
 
 export function initLocale(preference: LocalePreference): void {
   setLocale(resolveLocale(preference));
+}
+
+export function isRtl(): boolean {
+  return isRtlLocale(currentLocale);
 }
 
 export function getLocale(): SupportedLocale {
