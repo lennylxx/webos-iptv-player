@@ -90,7 +90,10 @@ Without Range support, the duration read asks for the end of the file and
 gets its start, so `URI` ends the file almost at once; `PLEX` skips the read
 and estimates the duration from the length. Seeking needs Range support on
 either transport. A live stream has no duration, and its `ended` after a
-dropped connection still starts the usual reconnect.
+dropped connection starts the usual reconnect
+(`event=playback.live.ended`). A live URL that serves a finite clip, such
+as an offline notice, therefore replays it: each reload that plays more
+than `LIVE_RECONNECT_STABLE_MS` refills the reconnect budget.
 
 ### Diagnostics
 

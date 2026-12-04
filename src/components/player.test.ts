@@ -1136,6 +1136,41 @@ describe('Player playlist movie files', () => {
     player.init(video);
   });
 
+  it('ends rather than reconnects when the TV never reports its length', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internals = player as unknown as { errorRetryPending: boolean; movieEnded: boolean };
+    video = fakeVideo(Infinity);
+    player.init(video);
+    player.play(0);
+    video.dispatchEvent(new Event('ended'));
+    expect(internals.movieEnded).toBe(true);
+    expect(internals.errorRetryPending).toBe(false);
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('event=playback.live.ended');
+
+    const restart = vi.spyOn(player as unknown as { restartMovieFile(at: number): void }, 'restartMovieFile')
+      .mockImplementation(() => {});
+    player.handleAction('select');
+    expect(restart).toHaveBeenCalledWith(0);
+  });
+
+  it.each([
+    ['ends where hls.js or Shaka ended it', 'isMseActive', true],
+    ['reconnects where mpegts.js lost a live stream', 'isMpegtsActive', false],
+  ] as const)('%s behind a movie-file URL', (_label, engine, ends) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internals = player as unknown as {
+      errorRetryPending: boolean; movieEnded: boolean;
+      pipeline: { isMseActive(): boolean; isMpegtsActive(): boolean };
+    };
+    vi.spyOn(internals.pipeline, engine).mockReturnValue(true);
+    video = fakeVideo(Infinity);
+    player.init(video);
+    player.play(0);
+    video.dispatchEvent(new Event('ended'));
+    expect(internals.movieEnded).toBe(ends);
+    expect(internals.errorRetryPending).toBe(!ends);
+  });
+
   it('seeks and pauses like VOD', () => {
     player.play(0);
     expect(player.canSeek()).toBe(true);
@@ -1830,6 +1865,37 @@ describe('Player live playback', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it('escalates a header chain whose stream ended before it started', async () => {
+    Object.assign(video, { readyState: 0, networkState: 2 });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internals = player as unknown as {
+      pipeline: { escalate(): boolean };
+      errorRetryPending: boolean;
+    };
+    const escalate = vi.spyOn(internals.pipeline, 'escalate').mockReturnValue(true);
+    player.play(0);
+    await flush();
+
+    video.dispatchEvent(new Event('ended'));
+
+    expect(escalate).toHaveBeenCalledOnce();
+    expect(internals.errorRetryPending).toBe(false);
+  });
+
+  it('reconnects a live stream that ended, as a lost connection', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internals = player as unknown as { errorRetryPending: boolean };
+    player.play(0);
+    await flush();
+    video.dispatchEvent(new Event('playing'));
+
+    video.dispatchEvent(new Event('ended'));
+
+    expect(internals.errorRetryPending).toBe(true);
+    expect(warn.mock.calls.map(args => args.join(' ')).filter(text => text.includes('event=playback.live.ended')))
+      .toHaveLength(1);
+  });
+
   it.each([
     ['catch-up', true],
     ['VOD', false],
@@ -1880,6 +1946,8 @@ describe('Player live playback', () => {
     const note = vi.spyOn(internals.pipeline, 'noteTsFailure').mockReturnValue(true);
     const reload = vi.spyOn(internals, 'reloadCurrentStream').mockImplementation(() => {});
     vi.spyOn(player as unknown as { onEnded(): void }, 'onEnded').mockImplementation(() => {});
+    vi.spyOn(player as unknown as { suspendCurrentChannel(): void }, 'suspendCurrentChannel')
+      .mockImplementation(() => {});
     if (catchup) player.play(0, CATCHUP);
     else player.play(0);
     await flush();

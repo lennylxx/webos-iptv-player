@@ -433,6 +433,11 @@ export class PlayerPipeline {
     return this.engine !== null || this.msePending;
   }
 
+  /** mpegts.js plays the stream, in the desktop preview. */
+  isMpegtsActive(): boolean {
+    return this.mpegtsPlayer !== null;
+  }
+
   mseAudioOptions(): AudioOption[] {
     return this.engine?.audioOptions() ?? [];
   }

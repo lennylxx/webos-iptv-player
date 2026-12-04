@@ -640,7 +640,9 @@ export class Player {
     });
     onCurrent('ended', () => {
       if (this.reloadLiveTsOverPlex()) return;
-      if (this.playbackActive) this.onEnded();
+      if (!this.playbackActive) return;
+      if (this.playingLive() && !this.endsAsFile()) this.onLiveEnded();
+      else this.onEnded();
     });
   }
 
@@ -1601,7 +1603,7 @@ export class Player {
       v.onBack();
       return;
     }
-    if (this.isMovieFile()) {
+    if (this.endsAsFile()) {
       // Its end drops the resume point; the OSD stays up while paused, so OK
       // plays it again.
       this.saveChannelResume();
@@ -2117,22 +2119,42 @@ export class Player {
       '| url:', diagnosticStreamUrl(this.pipeline.lunaStreamUrl() || elementSrc(v)
         || this.currentChannel?.url || ''));
     if (this.liveSessionActive && !this.catchupInfo && reason !== 'unsupported') {
-      this.stallWatchdog.pause();
-      this.errorRetryPending = true;
-      this.livePlaybackStatus = 'buffering';
-      this.onPlaybackStateChanged();
-      this.osd.updateMessage(t('player.reconnecting'), true);
-      const delayMs = this.liveReconnectDelayMs();
-      this.errorAdvanceTimer = setTimeout(() => {
-        this.errorAdvanceTimer = null;
-        this.errorRetryPending = false;
-        if (this.stallWatchdog.recoverFromError() && isWebOS()) {
-          this.stallWatchdog.resume();
-        }
-      }, delayMs);
+      this.reconnectLive();
       return;
     }
     this.failLive('playback_error');
+  }
+
+  // A live stream has no end, so its ended is a lost connection, handled
+  // like onError's. The stall watchdog never sees it: an ended element
+  // reports paused.
+  private onLiveEnded(): void {
+    if (this.wasPlayingBeforeHide || this.liveFailure) return;
+    if (this.hidden) {
+      this.suspendCurrentChannel();
+      return;
+    }
+    if (this.errorAdvanceTimer !== null) return;
+    if (this.escalateStartup() || this.reopenProxy()) return;
+    log.warn('Live stream ended', 'event=playback.live.ended', this.playbackLabel());
+    this.cancelLiveHistoryTimer();
+    this.reconnectLive();
+  }
+
+  private reconnectLive(): void {
+    this.stallWatchdog.pause();
+    this.errorRetryPending = true;
+    this.livePlaybackStatus = 'buffering';
+    this.onPlaybackStateChanged();
+    this.osd.updateMessage(t('player.reconnecting'), true);
+    const delayMs = this.liveReconnectDelayMs();
+    this.errorAdvanceTimer = setTimeout(() => {
+      this.errorAdvanceTimer = null;
+      this.errorRetryPending = false;
+      if (this.stallWatchdog.recoverFromError() && isWebOS()) {
+        this.stallWatchdog.resume();
+      }
+    }, delayMs);
   }
 
   // Another channel is not what the user picked, and a server that refused
@@ -2494,6 +2516,17 @@ export class Player {
     return this.movieFile && !this.catchupInfo && !!v && !this.pipeline.isMseActive()
       && Number.isFinite(v.duration) && v.duration > 0
       && v.duration <= CONFIG.PLAYER.MOVIE_FILE_MAX_DURATION;
+  }
+
+  // Its ended is the file's end, even when the TV never reported a length
+  // (Luna without one in sourceInfo); a placeholder length is a live stream.
+  // hls.js and Shaka end a stream only at its real end, but mpegts.js also
+  // ends a live one whose server closed the connection.
+  private endsAsFile(): boolean {
+    const v = this.videoEl;
+    if (!this.movieFile || this.catchupInfo || !v) return false;
+    if (this.pipeline.isMseActive()) return true;
+    return this.isMovieFile() || (!Number.isFinite(v.duration) && !this.pipeline.isMpegtsActive());
   }
 
   /** The [min, max] media time a seek may land on: the DVR window's playable
@@ -3575,9 +3608,13 @@ export class Player {
         }
         // OSD up on a pausable stream (live DVR or catch-up): OK pauses/resumes.
         // Paused live without one resumes too, as the frozen picture would
-        // otherwise lose its OSD.
-        if (this.canSeek() || (this.livePausedAt !== null && this.videoEl?.paused)) this.pauseToggle();
-        else this.osd.toggle();
+        // otherwise lose its OSD. A movie file that ended plays again, even
+        // one with no length to seek in.
+        if (this.movieEnded || this.canSeek() || (this.livePausedAt !== null && this.videoEl?.paused)) {
+          this.pauseToggle();
+        } else {
+          this.osd.toggle();
+        }
         break;
       case 'left':
         this.scrubBy(-1);
