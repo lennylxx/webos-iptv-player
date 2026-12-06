@@ -46,8 +46,8 @@ import { EpgService } from '../services/epg-service';
 import { startOverCatchup, startOverProgramme } from '../services/start-over';
 import { XtreamArchiveService } from '../services/xtream-archive';
 import { StorageService } from '../services/storage-service';
-import { TvAspectRatio, type AspectRatio } from '../services/aspect-ratio';
-import type { LunaDisplay } from '../services/luna-media';
+import type { AspectRatio } from '../services/aspect-ratio';
+import { PlayerAspect } from './player-aspect';
 import { qualityRule, tierIndex, type QualityOverride, type QualityTier } from '../utils/video-quality';
 import type { QualityMenuState } from './player-menu';
 import { CONFIG } from '../config';
@@ -257,33 +257,10 @@ export class Player {
   private liveMuted = false;
   private liveVolume = 1;
   private previewMuteOverride: boolean | null = null;
-  private aspectRatio: AspectRatio = 'auto';
-  // The picture as the page last painted it, which is where the TV placed
-  // it: the current load reached its metadata, its size, and its box.
-  private aspectReady = false;
-  private aspectSize = [0, 0];
-  private aspectDisplay: LunaDisplay = 'full';
-  // Where the layout puts the picture next.
-  private aspectTarget: LunaDisplay = 'full';
-  private aspectFrame = 0;
-  private aspectPendingReady = false;
-  // The TV ignores CSS on its video plane; it scales the picture itself.
-  private tvAspect = isWebOS() ? new TvAspectRatio(undefined, {
-    get: () => StorageService.getAspectDirty(),
-    set: dirty => StorageService.setAspectDirty(dirty),
-  }, () => {
-    // webOS names the element's media; a Luna element names its pipeline's.
-    const video = this.videoEl as (HTMLVideoElement & { mediaId?: unknown }) | null;
-    const mediaId = this.aspectReady ? video?.mediaId : undefined;
-    return video && typeof mediaId === 'string' && mediaId
-      ? { mediaId, width: this.aspectSize[0], height: this.aspectSize[1], display: this.aspectDisplay }
-      : null;
-  }) : null;
-  // Relayouts the CSS emulation; on webOS the TV scales the picture, and a
-  // relayout would reach the outgoing Luna pipeline.
-  private aspectListener: () => void = () => {};
-  // Bumped by stop(): a pick that fails after the player closed stays silent.
-  private aspectSession = 0;
+  private readonly aspect = new PlayerAspect(
+    () => this.videoEl,
+    () => aspectPreferenceKey(this.currentChannel, this.vod),
+  );
   constructor(
     container: HTMLElement,
     onBack: () => void,
@@ -357,7 +334,7 @@ export class Player {
         this.startupWatchdog.start();
       },
       onProxyExpired: () => this.onError(),
-      onLunaDisplay: () => this.tvAspect?.reapply() ?? false,
+      onLunaDisplay: () => this.aspect.reapply(),
     });
     this.tracks = new PlayerTracks(this.pipeline, {
       getVideoElement: () => this.videoEl,
@@ -505,7 +482,7 @@ export class Player {
       this.liveStartPending = true;
     });
     onCurrent('loadedmetadata', () => {
-      this.scheduleAspect(true);
+      this.aspect.mediaReady();
       update();
       log.info('loadedmetadata', this.videoLabel(el), el.videoWidth + 'x' + el.videoHeight,
         this.mediaState(el), '| pendingResume:', this.pendingResumeSecs);
@@ -540,7 +517,7 @@ export class Player {
     // Intrinsic size changes mid-stream (ABR up/down-switch) so the OSD pills
     // (resolution, and on hls.js the codec/HDR/fps) reflect the live variant.
     onCurrent('resize', () => {
-      this.scheduleAspect(false);
+      this.aspect.resized();
       if (this.osd.isVisible()) this.osd.render();
     });
     // Some platforms populate audio/text tracks asynchronously, after loadedmetadata.
@@ -560,7 +537,7 @@ export class Player {
       if (!el.paused) this.userPaused = false;
     });
     onCurrent('playing', () => {
-      this.scheduleAspect(true);
+      this.aspect.mediaReady();
       this.startupPending = false;
       this.notePlayed();
       this.pipeline.notePlaying();
@@ -819,8 +796,7 @@ export class Player {
     old.parentNode!.replaceChild(fresh, old);
     this.videoEl = fresh;
     this.pipeline.setVideoElement(fresh);
-    // The fresh element lacks the emulated aspect ratio's styles.
-    if (!this.tvAspect && this.aspectRatio !== 'auto') this.aspectListener();
+    this.aspect.videoReplaced();
     this.osd.refreshProgress();
     this.onPlaybackStateChanged();
   }
@@ -1665,8 +1641,7 @@ export class Player {
   stop(): void {
     // Before the live-preview flag clears, which decides whether it may save.
     this.saveChannelResume();
-    this.aspectSession++;
-    this.resetAspect();
+    this.aspect.stop();
     if (this.liveSessionActive) this.rememberLiveAudio();
     this.liveSessionActive = false;
     this.livePreviewMode = false;
@@ -1899,18 +1874,14 @@ export class Player {
 
   private loadStream(url: string, extras: Record<string, string> | null, opts?: PipelineLoadOptions): void {
     if (!this.vod && !this.catchupInfo && !this.movieFile) this.liveSession += 1;
-    this.resetAspect();
-    if (!this.livePreviewMode) {
-      this.aspectTarget = 'full';
-      this.aspectDisplay = 'full';
-    }
+    this.aspect.beginLoad(this.livePreviewMode);
     if (!opts?.reload) {
+      this.aspect.loadPreference();
       this.proxyReopened = false;
       this.channelPlayed = false;
       this.reopenResume = false;
     }
     this.loadPlayed = false;
-    if (!opts?.reload) this.loadAspectRatio();
     this.tracks.resetForLoad(opts?.reload === true);
     this.vodTracksLatePending = false;
     this.manifestVariants = [];
@@ -2263,7 +2234,7 @@ export class Player {
   setVideoDisplay(rect: Rectangle | null): void {
     if (!rect) {
       this.pipeline.setLunaDisplay('full');
-      this.placeAspect('full');
+      this.aspect.place('full');
       return;
     }
     // setDisplayWindow takes the 1920x1080 app space.
@@ -2276,52 +2247,10 @@ export class Player {
       height: rect.height * scale,
     };
     this.pipeline.setLunaDisplay(display);
-    this.placeAspect({
+    this.aspect.place({
       x: Math.round(display.x), y: Math.round(display.y),
       width: Math.round(display.width), height: Math.round(display.height),
     });
-  }
-
-  private placeAspect(display: LunaDisplay): void {
-    if (JSON.stringify(display) === JSON.stringify(this.aspectTarget)) {
-      this.tvAspect?.reapply();
-      return;
-    }
-    this.aspectTarget = display;
-    this.scheduleAspect(false);
-  }
-
-  // The TV moves the picture to the video's new box or size, dropping any
-  // crop, once the page paints it: a crop waits until that frame is past.
-  // Each change restarts the wait, and the latest picture is what is written.
-  private scheduleAspect(ready: boolean): void {
-    if (!this.tvAspect) return;
-    if (ready) this.aspectPendingReady = true;
-    this.cancelAspectFrame();
-    this.aspectFrame = requestAnimationFrame(() => {
-      this.aspectFrame = requestAnimationFrame(() => {
-        this.aspectFrame = 0;
-        const video = this.videoEl;
-        const resend = this.aspectPendingReady;
-        this.aspectPendingReady = false;
-        if (resend) this.aspectReady = true;
-        this.aspectSize = video ? [video.videoWidth, video.videoHeight] : [0, 0];
-        this.aspectDisplay = this.aspectTarget;
-        this.tvAspect?.reapply(resend);
-      });
-    });
-  }
-
-  private cancelAspectFrame(): void {
-    if (this.aspectFrame) cancelAnimationFrame(this.aspectFrame);
-    this.aspectFrame = 0;
-  }
-
-  private resetAspect(): void {
-    this.aspectReady = false;
-    this.aspectPendingReady = false;
-    this.cancelAspectFrame();
-    this.tvAspect?.reset();
   }
 
   exitLivePreview(): void {
@@ -3538,38 +3467,15 @@ export class Player {
   }
 
   getAspectRatio(): AspectRatio {
-    return this.aspectRatio;
+    return this.aspect.get();
   }
 
-  // Remembered per channel, movie, or series.
   setAspectRatio(mode: AspectRatio): void {
-    const key = aspectPreferenceKey(this.currentChannel, this.vod);
-    if (key) StorageService.setAspectRatio(key, mode);
-    this.showAspectRatio(mode);
-    const session = this.aspectSession;
-    void this.tvAspect?.pick(mode).then(result => {
-      // A failure that settles after a zap or exit belongs to what was left.
-      if (result === 'failed' && session === this.aspectSession &&
-        aspectPreferenceKey(this.currentChannel, this.vod) === key) {
-        showToast(t('player.aspectRatioFailed'));
-      }
-    });
+    this.aspect.set(mode);
   }
 
   onAspectRatioChange(listener: () => void): void {
-    this.aspectListener = listener;
-  }
-
-  private loadAspectRatio(): void {
-    const mode = StorageService.getAspectRatio(aspectPreferenceKey(this.currentChannel, this.vod));
-    this.showAspectRatio(mode);
-    this.tvAspect?.enter(mode);
-  }
-
-  private showAspectRatio(mode: AspectRatio): void {
-    const changed = mode !== this.aspectRatio;
-    this.aspectRatio = mode;
-    if (changed && !this.tvAspect) this.aspectListener();
+    this.aspect.onChange(listener);
   }
 
   async setPlaybackRate(rate: PlaybackRate): Promise<boolean> {
