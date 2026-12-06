@@ -48,7 +48,7 @@
 
 | Parental controls | Phone remote |
 | --- | --- |
-| ![Parental controls](https://github.com/user-attachments/assets/4ad9c1fe-df4c-4820-b180-903b0c44f612) | ![Phone remote](https://github.com/user-attachments/assets/11c38098-d1b9-468f-999f-87463c3727f3) |
+| ![Parental controls](https://github.com/user-attachments/assets/10b96316-c798-44da-b252-f30af7b47175) | ![Phone remote](https://github.com/user-attachments/assets/11c38098-d1b9-468f-999f-87463c3727f3) |
 
 ## Features
 

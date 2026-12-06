@@ -14,7 +14,7 @@
 //   settings.png       settings incl. LAN setup QR and manual pairing
 //   themes.png         theme picker on a custom theme made in the editor
 //   reminder-manager.png  date-grouped upcoming reminders with removal controls
-//   parental-controls.png  lock manager — Live groups on Xtream accounts, Suggested
+//   parental-controls.png  lock manager — Live groups beside an M3U playlist, Suggested
 //                      adult groups, and a locked group with one channel set separately
 //   phone-remote.png   the phone page: remote, an AI conversation in Search,
 //                      and the Setup tab
@@ -1219,13 +1219,19 @@ try {
     await context.close();
   }
 
-  // 3c2) Parental controls — Live on two Xtream accounts (Live / Movies / Series
-  //      toggle, account avatar, playlist column). Two adult-named groups show
+  // 3c2) Parental controls — Live on the selected Xtream account beside an M3U
+  //      playlist (Live / Movies / Series toggle, account avatar, playlist
+  //      column; only the selected account lists). Two adult-named groups show
   //      the Suggested marker and the "Review groups to lock" row; Movies is
   //      locked with one channel set separately.
   {
     const { context, page } = await newPage({ xtream: true });
     await page.route('**/get.php**', fulfill(M3U_PARENTAL, 'application/x-mpegurl'));
+    await page.addInitScript(() => {
+      const playlists = JSON.parse(localStorage.getItem('iptv_playlists') || '[]');
+      playlists.push({ id: 'demo-1', name: 'Playlist 1', url: 'https://demo.local/playlist1.m3u' });
+      localStorage.setItem('iptv_playlists', JSON.stringify(playlists));
+    });
     await gotoChannels(page, base);
     await remote(page, KEY.BLUE);
     await page.locator('#view-settings').waitFor({ state: 'visible' });
