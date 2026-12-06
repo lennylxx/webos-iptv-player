@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - README.md
+      - README.zh-CN.md
+      - package.json
+      - assets/icon.svg
+      - assets/icon130.png
       - scripts/render-github-pages.mjs
       - .github/workflows/github-pages.yml
   workflow_dispatch:
