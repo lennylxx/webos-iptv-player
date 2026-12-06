@@ -2,6 +2,7 @@ import { WorkerRpcClient } from './worker-rpc';
 import type { AppWorkerTasks } from './tasks';
 import { createLogger } from '../utils/logger';
 import { CONFIG } from '../config';
+import { FetchStopError } from '../utils/fetch-session';
 
 const log = createLogger('AppWorker');
 let client: WorkerRpcClient<AppWorkerTasks> | null = null;
@@ -93,7 +94,18 @@ export async function runAppWorkerTask<TaskName extends keyof AppWorkerTasks & s
     }
     return response;
   } catch (error) {
-    if (diagnosticTask) {
+    if (diagnosticTask && isCancelled(error)) {
+      log.info(
+        'App worker task cancelled',
+        'event=worker.task.failed',
+        `task=${task}`,
+        `generation=${String(generation ?? 'unknown')}`,
+        `batches=${String(batches)}`,
+        `progress=${String(progress)}`,
+        `elapsedMs=${String(Date.now() - started)}`,
+        'reason=cancelled',
+      );
+    } else if (diagnosticTask) {
       log.error(
         'App worker task failed',
         'event=worker.task.failed',
@@ -113,6 +125,14 @@ export async function runAppWorkerTask<TaskName extends keyof AppWorkerTasks & s
     activeRequests--;
     scheduleIdleTermination();
   }
+}
+
+// The caller stopped the task: the worker's error carries the stop reason.
+function isCancelled(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const details = (error as { details?: { reason?: unknown } }).details;
+  return details?.reason === 'cancelled'
+    || (error.name === 'FetchStopError' && error.message === new FetchStopError('cancelled').message);
 }
 
 export function retainAppWorker(): () => void {

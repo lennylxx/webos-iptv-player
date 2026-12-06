@@ -1,11 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import type { Channel, ChannelCustomization } from '../types';
+import type { Channel, ChannelCustomization, PlaylistEntry } from '../types';
 import { UNCATEGORIZED_GROUP } from '../types';
 
 const { storageMock, cacheMock, fetchTextMock, heldReleaseMock } = vi.hoisted(() => ({
   heldReleaseMock: vi.fn(),
   storageMock: {
     getPlaylists: vi.fn(),
+    selectedXtream: null as string | null,
+    getLoadedPlaylists: vi.fn((): PlaylistEntry[] => []),
     getFavorites: vi.fn(() => [] as string[]),
     getShowHiddenChannels: vi.fn(() => false),
     getChannelCustomization: vi.fn((): ChannelCustomization | null => null),
@@ -161,6 +163,7 @@ import { heldRecord } from './held-records';
 import { ParentalControlService } from './parental-control';
 import { CONFIG } from '../config';
 import { connectionLimit, resetConnectionLimits } from './connection-limits';
+import { loadedSources } from '../utils/playlist';
 
 function channel(over: Partial<Channel>): Channel {
   return {
@@ -183,6 +186,9 @@ http://stream/u3`;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  storageMock.selectedXtream = null;
+  storageMock.getLoadedPlaylists.mockImplementation(() =>
+    loadedSources(storageMock.getPlaylists() ?? [], storageMock.selectedXtream));
   storageMock.getFavorites.mockReturnValue([]);
   cacheMock.getCachedPlaylist.mockResolvedValue(null);
   PlaylistService.allChannels = [];
@@ -1555,6 +1561,24 @@ http://host:8080/live/u1/p1/102.ts`;
     ]);
   });
 
+  it('keeps an unselected account\'s notice queued until it is selected again', async () => {
+    account({ mode: 'include', ids: ['c1'] });
+    storageMock.liveCategorySnapshots.set('x', { knownIds: ['c1', 'c2'], announcedIds: [], counts: {} });
+    liveStreams.push({ stream_id: 103, category_id: 'c3', tv_archive: 0 });
+    await PlaylistService.refresh();
+    const accounts = storageMock.getPlaylists() as PlaylistEntry[];
+    storageMock.getPlaylists.mockReturnValue([...accounts, { ...accounts[0], id: 'y', name: 'Other' }]);
+    storageMock.selectedXtream = 'y';
+
+    expect(PlaylistService.hasLiveCategoryNotices()).toBe(false);
+    expect(PlaylistService.takeLiveCategoryNotices()).toEqual([]);
+
+    storageMock.selectedXtream = 'x';
+    expect(PlaylistService.takeLiveCategoryNotices()).toEqual([
+      { playlistId: 'x', accountName: 'Acct', count: 1 },
+    ]);
+  });
+
   it('never announces new categories in exclude mode', async () => {
     account({ mode: 'exclude', ids: ['c2'] });
     storageMock.liveCategorySnapshots.set('x', {
@@ -1662,6 +1686,206 @@ describe('PlaylistService.load', () => {
 
     expect(some).not.toHaveBeenCalled();
     expect(PlaylistService.allChannels).toBe(cached);
+  });
+
+  describe('with several Xtream accounts', () => {
+    const account = (id: string, user: string) => ({
+      id, name: id, url: 'http://host:8080', source: 'xtream' as const,
+      xtream: { username: user, password: 'p' },
+    });
+    const live = (user: string, ids: number[]) => ['#EXTM3U', ...ids.flatMap(id => [
+      `#EXTINF:-1 group-title="G",${user}-${id}`,
+      `http://host:8080/live/${user}/p/${id}.ts`,
+    ])].join('\n');
+
+    beforeEach(() => {
+      storageMock.getPlaylists.mockReturnValue([
+        { id: 'm', name: 'M3U', url: 'http://host/p1.m3u' },
+        account('x1', 'u1'),
+        account('x2', 'u2'),
+      ]);
+      storageMock.selectedXtream = 'x2';
+      fetchTextMock.mockImplementation((url: string) => {
+        const user = url.includes('username=u1') ? 'u1' : 'u2';
+        const ids = user === 'u1' ? [101] : [201, 202];
+        if (url.includes('action=get_live_streams')) {
+          return Promise.resolve(JSON.stringify(ids.map(id => ({ stream_id: id, tv_archive: 0 }))));
+        }
+        if (url.includes('player_api.php')) return Promise.resolve('{}');
+        if (url.includes('get.php')) return Promise.resolve(live(user, ids));
+        return Promise.resolve(P1);
+      });
+    });
+
+    it('loads the M3U playlists and only the selected account', async () => {
+      await PlaylistService.load();
+
+      expect(fetchTextMock.mock.calls.some(([url]) => url.includes('username=u1'))).toBe(false);
+      expect(PlaylistService.playlistTabs.map(tab => tab.id)).toEqual(['m', 'x2']);
+      expect(PlaylistService.channels.map(c => c.name))
+        .toEqual(['Alpha', 'Bravo', 'u2-201', 'u2-202']);
+    });
+
+    it('reuses the cached sources and fetches only the newly selected account', async () => {
+      const shared = 'http://stream/shared';
+      cacheMock.getCachedPlaylist.mockResolvedValue({
+        channels: [
+          channel({ name: 'Alpha', url: 'http://stream/u1', playlistIds: ['m'] }),
+          channel({ name: 'Shared', url: shared, playlistIds: ['m', 'x1'] }),
+          channel({ name: 'u1-101', url: 'http://host:8080/live/u1/p/101.ts', playlistIds: ['x1'] }),
+        ],
+        epgSources: [
+          { url: 'http://host/m.xml', playlistIds: ['m'], kind: 'm3u' },
+          { url: 'http://host:8080/xmltv.php?username=u1&password=p', playlistIds: ['x1'], kind: 'xtream' },
+        ],
+        timestamp: 1000,
+        sourceIds: ['m', 'x1'],
+      });
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const onChannels = vi.fn();
+
+      await PlaylistService.load(undefined, { onChannels });
+
+      expect(info.mock.calls.map(args => args.join(' '))).toContainEqual(
+        expect.stringContaining('event=playlist.cache.partial missing=1'));
+      info.mockRestore();
+      const fetched = fetchTextMock.mock.calls.map(([url]) => String(url));
+      expect(fetched.some(url => url.includes('p1.m3u'))).toBe(false);
+      expect(fetched.some(url => url.includes('username=u1'))).toBe(false);
+      expect(fetched.some(url => url.includes('username=u2'))).toBe(true);
+      expect(PlaylistService.channels.map(c => c.name))
+        .toEqual(['Alpha', 'Shared', 'u2-201', 'u2-202']);
+      expect(PlaylistService.channels[1].playlistIds).toEqual(['m']);
+      expect(PlaylistService.playlistTabs.map(tab => tab.id)).toEqual(['m', 'x2']);
+      expect(PlaylistService.epgSources.map(source => source.playlistIds))
+        .toEqual([['m'], ['x2']]);
+      expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledWith(
+        expect.any(Array), expect.any(Array), 1000, expect.any(Number), expect.anything(), ['m', 'x2']);
+    });
+
+    // Regression: an empty cached part read every chunk and stamped the
+    // fresh list with the old cache's age.
+    it('refreshes in full when the cache holds only another account', async () => {
+      storageMock.getPlaylists.mockReturnValue([account('x1', 'u1'), account('x2', 'u2')]);
+      cacheMock.getCachedPlaylist.mockResolvedValue({
+        channels: [channel({ name: 'u1-101', url: 'http://host:8080/live/u1/p/101.ts', playlistIds: ['x1'] })],
+        epgSources: [],
+        timestamp: 1000,
+        sourceIds: ['x1'],
+      });
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await PlaylistService.load();
+
+      expect(info.mock.calls.map(args => args.join(' '))).toContainEqual(
+        expect.stringContaining('event=playlist.cache.partial missing=1 reuse=false'));
+      info.mockRestore();
+      expect(PlaylistService.channels.map(c => c.name)).toEqual(['u2-201', 'u2-202']);
+      const [, , timestamp] = cacheMock.scheduleCachedPlaylist.mock.calls[0];
+      expect(timestamp).toBeGreaterThan(1000);
+    });
+
+    // Regression: the cached sources went first even where Settings lists
+    // the missing account before them.
+    it('refreshes in full when a missing source comes before a cached one', async () => {
+      storageMock.getPlaylists.mockReturnValue([
+        account('x1', 'u1'),
+        account('x2', 'u2'),
+        { id: 'm', name: 'M3U', url: 'http://host/p1.m3u' },
+      ]);
+      cacheMock.getCachedPlaylist.mockResolvedValue({
+        channels: [
+          channel({ name: 'u1-101', url: 'http://host:8080/live/u1/p/101.ts', playlistIds: ['x1'] }),
+          channel({ name: 'Alpha', url: 'http://stream/u1', playlistIds: ['m'] }),
+        ],
+        epgSources: [],
+        timestamp: 1000,
+        sourceIds: ['x1', 'm'],
+      });
+
+      await PlaylistService.load();
+
+      expect(PlaylistService.channels.map(c => c.name))
+        .toEqual(['u2-201', 'u2-202', 'Alpha', 'Bravo']);
+      expect(PlaylistService.playlistTabs.map(tab => tab.id)).toEqual(['x2', 'm']);
+    });
+
+    it('merges a stream the newly selected account shares with a cached source', async () => {
+      cacheMock.getCachedPlaylist.mockResolvedValue({
+        channels: [
+          channel({ name: 'Alpha', url: 'http://host:8080/live/u2/p/201.ts', playlistIds: ['m'] }),
+        ],
+        epgSources: [],
+        timestamp: 1000,
+        sourceIds: ['m', 'x1'],
+      });
+
+      await PlaylistService.load();
+
+      expect(PlaylistService.channels.map(c => c.name)).toEqual(['Alpha', 'u2-202']);
+      expect(PlaylistService.channels[0].playlistIds).toEqual(['m', 'x2']);
+    });
+
+    it('keeps the cached sources shown when the newly selected account fails', async () => {
+      cacheMock.getCachedPlaylist.mockResolvedValue({
+        channels: [channel({ name: 'Alpha', url: 'http://stream/u1', playlistIds: ['m'] })],
+        epgSources: [],
+        timestamp: 1000,
+        sourceIds: ['m', 'x1'],
+      });
+      vi.mocked(fetchAndParseM3U).mockImplementationOnce((...args) => {
+        args[9]?.([channel({ name: 'u2-201', url: 'http://host:8080/live/u2/p/201.ts' })]);
+        return Promise.reject(new Error('dropped'));
+      });
+      fetchTextMock.mockImplementation((url: string) => Promise.resolve(
+        url.includes('action=get_live_streams') ? '[]' : url.includes('player_api.php') ? '{}' : ''));
+      const shown: string[][] = [];
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await PlaylistService.load(undefined, {
+        onChannels: () => shown.push(PlaylistService.channels.map(c => c.name)),
+      });
+      error.mockRestore();
+      warn.mockRestore();
+
+      expect(shown.slice(shown.findIndex(names => names.length > 0)))
+        .not.toContainEqual([]);
+      expect(PlaylistService.channels.map(c => c.name)).toEqual(['Alpha']);
+    });
+
+    it('stops downloading a load that a newer one replaced', async () => {
+      let stalled = true;
+      vi.mocked(fetchAndParseM3U).mockImplementationOnce((...args) => {
+        const signal = args[10];
+        return new Promise((_, reject) => {
+          signal?.addEventListener('abort', () => {
+            stalled = false;
+            reject(new Error('cancelled'));
+          });
+        });
+      });
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const failure = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const first = PlaylistService.load(undefined, { onChannels: () => {} });
+      await vi.waitFor(() => expect(fetchAndParseM3U).toHaveBeenCalledTimes(1));
+      const second = PlaylistService.load(undefined, { onChannels: () => {} });
+      await Promise.all([first, second]);
+
+      expect(stalled).toBe(false);
+      expect(info.mock.calls.map(args => args.join(' '))).toContainEqual(
+        expect.stringContaining('event=playlist.load.aborted loaded=0 sources=2'));
+      expect(failure.mock.calls.map(args => args.join(' ')).join('\n'))
+        .not.toContain('event=playlist.source.load.failed');
+      info.mockRestore();
+      failure.mockRestore();
+      // Only the newer load fetched the account and the second playlist.
+      expect(vi.mocked(fetchAndParseM3U).mock.calls.map(([url]) => url))
+        .toEqual(['http://host/p1.m3u', 'http://host/p1.m3u', expect.stringContaining('username=u2')]);
+      expect(PlaylistService.channels.map(c => c.name))
+        .toEqual(['Alpha', 'Bravo', 'u2-201', 'u2-202']);
+    });
   });
 
   describe('from a cache in chunks', () => {

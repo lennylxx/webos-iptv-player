@@ -21,6 +21,7 @@ import {
   clearCachedStreamMimes,
 } from './idb-cache';
 import { openPersistenceDb } from './idb-database';
+import { loadedSources } from '../utils/playlist';
 import {
   applyUserChanges,
   clearAllUserData,
@@ -1442,6 +1443,11 @@ export const StorageService = {
   },
   setSelectedXtreamAccountId(id: string): void {
     set('selectedXtream', id);
+  },
+
+  // What loads into Live and the guide: one Xtream account at a time.
+  getLoadedPlaylists(): PlaylistEntry[] {
+    return loadedSources(this.getPlaylists(), this.getSelectedXtreamAccountId());
   },
 
   getWatchlist(accountId: string, kind: WatchlistKind): WatchlistEntry[] {

@@ -1,4 +1,4 @@
-import { test, expect, routeLiveManifest, SAMPLE_M3U, enterTab, type Page, liveLoaded, afterQueuedTasks } from './helpers';
+import { test, expect, routeLiveManifest, SAMPLE_M3U, enterTab, type Page, liveLoaded, afterQueuedTasks, ageCachedPlaylist, xmltvTime } from './helpers';
 
 // Two Xtream accounts on distinct hosts so player_api.php can serve a different
 // catalog per account: Alpha (a1) -> "Alpha Movie" under "Cat Alpha"; Bravo (a2)
@@ -192,7 +192,7 @@ test('the selected account persists across a reload', async ({ page }) => {
   await expect(page.locator('#view-movies .catalog-rail-title')).toContainText('Cat Bravo');
 });
 
-test('switching on Live only persists, then applies when Movies is next opened', async ({ page }) => {
+test('an account switched on Live serves Movies when it is next opened', async ({ page }) => {
   await seedTwoAccounts(page);
   await routeLiveManifest(page);
   await page.goto('/');
@@ -208,6 +208,88 @@ test('switching on Live only persists, then applies when Movies is next opened',
   await enterTab(page, 'movies');
   await expect(page.locator('#view-movies .catalog-rail-title')).toContainText('Cat Bravo');
   await expect(page.locator('.catalog-tile[data-item-id="20"]')).toContainText('Bravo Movie');
+});
+
+test('only the selected account loads into Live and the Guide beside the M3U playlists', async ({ page }) => {
+  await seedTwoAccounts(page);
+  const live = (name: string, id: string) =>
+    `#EXTM3U\n#EXTINF:-1 group-title="G",${name}\nhttp://streams.example.com/${id}.m3u8\n`;
+  await page.route('**/get.php*', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/x-mpegurl',
+    body: route.request().url().includes('host2.example.com')
+      ? live('Bravo Live', 'b')
+      : live('Alpha Live', 'a'),
+  }));
+  await page.route('**/list.m3u', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: live('List Live', 'l') }));
+  await page.addInitScript(() => {
+    const sources = JSON.parse(localStorage.getItem('iptv_playlists') ?? '[]') as unknown[];
+    localStorage.setItem('iptv_playlists', JSON.stringify([
+      { id: 'm1', name: 'List', url: 'http://host.example.com/list.m3u', source: 'url' },
+      ...sources,
+    ]));
+  });
+  await routeLiveManifest(page);
+  const events: string[] = [];
+  page.on('console', (msg) => events.push(msg.text()));
+  await page.goto('/');
+  await liveLoaded(page);
+
+  const tabs = page.locator('#view-channels .playlist-tab');
+  const channels = page.locator('.channel-main .channel-item');
+  await expect(tabs).toHaveText(['All', 'List', 'Alpha']);
+  await expect(channels).toHaveCount(2);
+  await expect(channels.filter({ hasText: 'Alpha Live' })).toHaveCount(1);
+
+  await openAccountMenu(page);
+  await expect(page.locator('.account-menu-item')).toHaveCount(2);
+  await pickAccount(page, 'a2');
+  await expect(page.locator('#view-channels')).toBeVisible();
+  await expect(tabs).toHaveText(['All', 'List', 'Bravo']);
+  await expect(channels.filter({ hasText: 'Bravo Live' })).toHaveCount(1);
+  await expect(channels.filter({ hasText: 'Alpha Live' })).toHaveCount(0);
+  await expect(channels.filter({ hasText: 'List Live' })).toHaveCount(1);
+  expect(events.filter((text) => text.includes('event=xtream.account.switched')))
+    .toEqual([expect.stringContaining('reload=true')]);
+
+  await enterTab(page, 'epg');
+  await expect(page.locator('.epg-playlist-tabs .playlist-tab')).toHaveText(['All', 'List', 'Bravo']);
+});
+
+test('a disabled selected account gives way to the first enabled one', async ({ page }) => {
+  await seedTwoAccounts(page);
+  await page.addInitScript(() => {
+    const sources = JSON.parse(localStorage.getItem('iptv_playlists') ?? '[]') as Array<{ id: string }>;
+    localStorage.setItem('iptv_playlists', JSON.stringify(
+      sources.map(source => source.id === 'a2' ? { ...source, enabled: false } : source)));
+    localStorage.setItem('iptv_selectedXtream', JSON.stringify('a2'));
+  });
+  await routeLiveManifest(page);
+  const events: string[] = [];
+  page.on('console', (msg) => events.push(msg.text()));
+  await page.goto('/');
+  await liveLoaded(page);
+
+  await expect(page.locator('.account-avatar')).toHaveText('A');
+  expect(await page.evaluate(() => localStorage.getItem('iptv_selectedXtream'))).toBe('"a1"');
+  expect(events.some((text) => text.includes('event=xtream.account.fallback'))).toBe(true);
+});
+
+test('switching account in Movies stays in Movies while Live reloads', async ({ page }) => {
+  await seedTwoAccounts(page);
+  await routeLiveManifest(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'movies');
+  await expect(page.locator('#view-movies .catalog-rail-title')).toContainText('Cat Alpha');
+
+  await openAccountMenu(page);
+  await pickAccount(page, 'a2');
+  await expect(page.locator('#view-movies .catalog-rail-title')).toContainText('Cat Bravo');
+  await expect(page.locator('.tab-bar-progress.active')).toHaveCount(0);
+  await expect(page.locator('#view-movies')).toBeVisible();
+  await expect(page.locator('#view-channels')).toBeHidden();
 });
 
 // Regression: with an empty query, recent searches drop down over Live, so the
@@ -359,4 +441,264 @@ test('the pointer moves the account menu ring, and Back from a remote-opened men
   await page.keyboard.press('ArrowUp');
   await expect(page.locator('#view-channels .channel-main [data-channel-index]').first()).toHaveClass(/\bfocused\b/);
   await expect(page.locator('.focused:visible')).toHaveCount(1);
+});
+
+// Regression: the switch waited out the background refresh's guide
+// download for the account it was leaving.
+test('a switch during a background refresh does not wait for its guide', async ({ page }) => {
+  await seedTwoAccounts(page);
+  const live = (name: string, id: string) =>
+    `#EXTM3U\n#EXTINF:-1 tvg-id="${id}" group-title="G",${name}\nhttp://streams.example.com/${id}.m3u8\n`;
+  await page.route('**/get.php*', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/x-mpegurl',
+    body: route.request().url().includes('host2.example.com')
+      ? live('Bravo Live', 'b')
+      : live('Alpha Live', 'a'),
+  }));
+  let releaseGuide!: () => void;
+  const guideGate = new Promise<void>(resolve => { releaseGuide = resolve; });
+  await page.route('**/xmltv.php*', async (route) => {
+    if (route.request().url().includes('host2.example.com')) {
+      const now = Date.now();
+      await route.fulfill({ status: 200, contentType: 'application/xml', body: `<tv>
+<channel id="b"><display-name>Bravo Live</display-name></channel>
+<programme channel="b" start="${xmltvTime(now - 3600_000)}" stop="${xmltvTime(now + 3600_000)}">
+  <title>Bravo Show</title>
+</programme>
+</tv>` });
+      return;
+    }
+    await guideGate;
+    await route.fulfill({ status: 200, contentType: 'application/xml', body: '<tv></tv>' }).catch(() => {});
+  });
+  await routeLiveManifest(page);
+  const events: string[] = [];
+  page.on('console', (msg) => events.push(msg.text()));
+
+  try {
+    await page.goto('/');
+    await liveLoaded(page);
+    const channels = page.locator('.channel-main .channel-item');
+    await expect(channels.filter({ hasText: 'Alpha Live' })).toHaveCount(1);
+    await ageCachedPlaylist(page);
+    events.length = 0;
+
+    // Booted from the aged cache, the refresh runs in the background and
+    // its guide tail waits on the stalled guide.
+    await page.reload();
+    await liveLoaded(page);
+    await expect.poll(() => events.some(text =>
+      text.includes('event=playlist.load.completed source=network'))).toBe(true);
+
+    await openAccountMenu(page);
+    await pickAccount(page, 'a2');
+    await expect(channels.filter({ hasText: 'Bravo Live' })).toHaveCount(1);
+    await expect(channels.filter({ hasText: 'Alpha Live' })).toHaveCount(0);
+    // The new account's guide loads while the old one's is still stalled.
+    await expect(channels.filter({ hasText: 'Bravo Live' }).locator('.channel-now'))
+      .toHaveText('Bravo Show');
+    expect(events.join('\n')).not.toContain('Failed to load EPG');
+  } finally {
+    releaseGuide();
+  }
+});
+
+// Regression: the switch waited out the old account's whole Live catalog,
+// which the background refresh fetched with no way to stop it.
+test('a switch stops the background refresh\'s Live catalog download', async ({ page }) => {
+  await seedTwoAccounts(page);
+  const live = (name: string, id: string) =>
+    `#EXTM3U\n#EXTINF:-1 group-title="G",${name}\nhttp://streams.example.com/${id}.m3u8\n`;
+  await page.route('**/get.php*', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/x-mpegurl',
+    body: route.request().url().includes('host2.example.com')
+      ? live('Bravo Live', 'b')
+      : live('Alpha Live', 'a'),
+  }));
+  let alphaCatalogs = 0;
+  let releaseCatalog!: () => void;
+  const catalogGate = new Promise<void>(resolve => { releaseCatalog = resolve; });
+  await page.route('**/player_api.php*', async (route) => {
+    const url = route.request().url();
+    if (!url.includes('action=get_live_streams') || url.includes('host2.example.com')) {
+      await route.fallback();
+      return;
+    }
+    // The first boot loads; the background refresh after the reload stalls.
+    if (++alphaCatalogs > 1) await catalogGate;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }).catch(() => {});
+  });
+  await routeLiveManifest(page);
+  const events: string[] = [];
+  page.on('console', (msg) => events.push(msg.text()));
+
+  try {
+    await page.goto('/');
+    await liveLoaded(page);
+    const channels = page.locator('.channel-main .channel-item');
+    await expect(channels.filter({ hasText: 'Alpha Live' })).toHaveCount(1);
+    await ageCachedPlaylist(page);
+    await page.reload();
+    await liveLoaded(page);
+    await expect.poll(() => alphaCatalogs).toBe(2);
+    events.length = 0;
+
+    await openAccountMenu(page);
+    await pickAccount(page, 'a2');
+    await expect(channels.filter({ hasText: 'Bravo Live' })).toHaveCount(1);
+    await expect(channels.filter({ hasText: 'Alpha Live' })).toHaveCount(0);
+    await expect.poll(() => events.join('\n')).toContain('event=playlist.load.aborted');
+    expect(events.join('\n')).not.toContain('Automatic playlist refresh failed');
+  } finally {
+    releaseCatalog();
+  }
+});
+
+// Regression: a preview of the old account's channel stopped with a
+// "Source unavailable" toast once the switch reloaded Live.
+test('a switch silently stops a preview of the old account\'s channel', async ({ page }) => {
+  await seedTwoAccounts(page);
+  const live = (name: string, id: string) =>
+    `#EXTM3U\n#EXTINF:-1 group-title="G",${name}\nhttp://streams.example.com/${id}.m3u8\n`;
+  await page.route('**/get.php*', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/x-mpegurl',
+    body: route.request().url().includes('host2.example.com')
+      ? live('Bravo Live', 'b')
+      : live('Alpha Live', 'a'),
+  }));
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_live_preview', JSON.stringify(true));
+    const toasts: string[] = [];
+    (window as unknown as { toasts: string[] }).toasts = toasts;
+    new MutationObserver(() => {
+      const text = document.querySelector('.toast.visible')?.textContent;
+      if (text && toasts[toasts.length - 1] !== text) toasts.push(text);
+    }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+  });
+  await routeLiveManifest(page);
+  await page.goto('/');
+  await liveLoaded(page);
+
+  const preview = page.locator('#view-channels #live-preview');
+  await page.locator('.channel-main .channel-item').filter({ hasText: 'Alpha Live' }).click();
+  await expect(preview).toBeVisible();
+
+  await openAccountMenu(page);
+  await pickAccount(page, 'a2');
+  await expect(page.locator('.channel-main .channel-item').filter({ hasText: 'Bravo Live' }))
+    .toHaveCount(1);
+  await expect(preview).toBeHidden();
+  expect(await page.evaluate(() => (window as unknown as { toasts: string[] }).toasts))
+    .not.toContain('Source unavailable');
+});
+
+// Regression: the switch waited out the background refresh's download of
+// the account it was leaving.
+test('a switch stops the background refresh of the account it leaves', async ({ page }) => {
+  await seedTwoAccounts(page);
+  const live = (name: string, id: string) =>
+    `#EXTM3U\n#EXTINF:-1 group-title="G",${name}\nhttp://streams.example.com/${id}.m3u8\n`;
+  let alphaRequests = 0;
+  let releaseAlpha!: () => void;
+  const alphaGate = new Promise<void>(resolve => { releaseAlpha = resolve; });
+  await page.route('**/get.php*', async (route) => {
+    if (route.request().url().includes('host2.example.com')) {
+      await route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: live('Bravo Live', 'b') });
+      return;
+    }
+    // The first boot loads; the background refresh after the reload stalls.
+    if (++alphaRequests > 1) await alphaGate;
+    await route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: live('Alpha Live', 'a') })
+      .catch(() => {});
+  });
+  await routeLiveManifest(page);
+  const events: string[] = [];
+  page.on('console', (msg) => events.push(msg.text()));
+
+  try {
+    await page.goto('/');
+    await liveLoaded(page);
+    const channels = page.locator('.channel-main .channel-item');
+    await expect(channels.filter({ hasText: 'Alpha Live' })).toHaveCount(1);
+    await ageCachedPlaylist(page);
+    await page.reload();
+    await liveLoaded(page);
+    await expect.poll(() => alphaRequests).toBe(2);
+    events.length = 0;
+
+    await openAccountMenu(page);
+    await pickAccount(page, 'a2');
+    await expect(channels.filter({ hasText: 'Bravo Live' })).toHaveCount(1);
+    await expect(channels.filter({ hasText: 'Alpha Live' })).toHaveCount(0);
+    const logged = events.join('\n');
+    expect(logged).toContain('event=playlist.load.aborted');
+    expect(logged).not.toContain('Automatic playlist refresh failed');
+    expect(logged).not.toContain('M3U stream load failed');
+  } finally {
+    releaseAlpha();
+  }
+});
+
+// Regression: a switch that found the list overdue scheduled its refresh
+// at once, but the refresh it stopped was still settling: the timer reused
+// that dead refresh, which then put the next one a full interval away.
+test('a switch onto an overdue list refreshes it though the stopped refresh is still settling', async ({ page }) => {
+  await seedTwoAccounts(page);
+  const live = (name: string, id: string) =>
+    `#EXTM3U\n#EXTINF:-1 group-title="G",${name}\nhttp://streams.example.com/${id}.m3u8\n`;
+  let alphaRequests = 0;
+  let bravoRequests = 0;
+  let releaseAlpha!: () => void;
+  const alphaGate = new Promise<void>(resolve => { releaseAlpha = resolve; });
+  await page.route('**/get.php*', async (route) => {
+    if (route.request().url().includes('host2.example.com')) {
+      bravoRequests++;
+      await route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: live('Bravo Live', 'b') });
+      return;
+    }
+    // The first boot loads; the background refresh after the reload stalls.
+    if (++alphaRequests > 1) await alphaGate;
+    await route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: live('Alpha Live', 'a') })
+      .catch(() => {});
+  });
+  await page.route('**/list.m3u', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: live('List Live', 'l') }));
+  await page.addInitScript(() => {
+    const sources = JSON.parse(localStorage.getItem('iptv_playlists') ?? '[]') as unknown[];
+    localStorage.setItem('iptv_playlists', JSON.stringify([
+      { id: 'm1', name: 'List', url: 'http://host.example.com/list.m3u', source: 'url' },
+      ...sources,
+    ]));
+    // Holds the worker's cancel, so the stopped refresh is still settling
+    // when the switch's load finishes.
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]) {
+      if ((message as { task?: unknown } | null)?.task === 'm3u.load.cancel') return;
+      return (post as (...args: unknown[]) => void).call(this, message, ...rest);
+    };
+  });
+  await routeLiveManifest(page);
+
+  try {
+    await page.goto('/');
+    await liveLoaded(page);
+    const channels = page.locator('.channel-main .channel-item');
+    await expect(channels.filter({ hasText: 'Alpha Live' })).toHaveCount(1);
+    await ageCachedPlaylist(page);
+    await page.reload();
+    await liveLoaded(page);
+    await expect.poll(() => alphaRequests).toBe(2);
+
+    await openAccountMenu(page);
+    await pickAccount(page, 'a2');
+    await expect(channels.filter({ hasText: 'Bravo Live' })).toHaveCount(1);
+    await expect(channels.filter({ hasText: 'Alpha Live' })).toHaveCount(0);
+    // Merged onto the aged List part, the new list is overdue at once.
+    await expect.poll(() => bravoRequests).toBe(2);
+  } finally {
+    releaseAlpha();
+  }
 });

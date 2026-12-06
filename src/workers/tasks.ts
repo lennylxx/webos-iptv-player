@@ -36,6 +36,8 @@ export interface M3UWorkerRequest {
   holdChannels?: boolean;
   /** Stamp catch-up on channels of archived `xtreamLive` streams. */
   xtreamCatchup?: XtreamCatchupRequest;
+  /** Lets `m3u.load.cancel` stop this load. */
+  token?: string;
 }
 
 export interface XtreamCatchupRequest {
@@ -122,6 +124,8 @@ export interface XMLTVWorkerRequest {
   };
   /** Keep the parsed guide so its cache write can run in the worker. */
   holdForCache?: boolean;
+  /** Names the load for xmltv.load.cancel. */
+  token?: string;
 }
 
 export interface XMLTVWorkerResponse {
@@ -445,14 +449,26 @@ export interface AppWorkerTasks {
     response: M3UWorkerResponse;
     chunk: M3UWorkerChunk;
   };
+  'm3u.load.cancel': {
+    request: { token: string };
+    response: void;
+  };
   'xmltv.load': {
     request: XMLTVWorkerRequest;
     response: XMLTVWorkerResponse;
     chunk: XMLTVWorkerChunk;
   };
+  'xmltv.load.cancel': {
+    request: { token: string };
+    response: void;
+  };
   'xtream.live-streams': {
     request: XtreamLiveStreamsRequest;
     response: XtreamLiveStreamsResponse;
+  };
+  'xtream.live-streams.cancel': {
+    request: { token: string };
+    response: void;
   };
   'xtream.catalog-stream': {
     request: XtreamCatalogStreamRequest;

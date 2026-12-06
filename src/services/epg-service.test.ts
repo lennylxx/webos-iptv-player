@@ -453,7 +453,7 @@ describe('EpgService multi-source matching', () => {
     await EpgService.load(sources, channels.slice());
 
     expect(fetchAndParseXMLTVMock)
-      .toHaveBeenCalledWith('http://b', expect.any(Number), expect.anything(), true);
+      .toHaveBeenCalledWith('http://b', expect.any(Number), expect.anything(), true, expect.anything());
   });
 
   it('never runs two XMLTV loads at once', async () => {
@@ -972,6 +972,35 @@ describe('EpgService.reset', () => {
     expect(EpgService.findChannelId(channel({ id: 'a', name: 'Alpha', playlistIds: ['a'] })))
       .toBeNull();
     expect(EpgService.loaded).toBe(false);
+  });
+});
+
+// Regression: a switch's guide waited behind the old sources' download.
+describe('EpgService.cancelPending', () => {
+  it('stops an in-flight fetch and a queued job so the next sources load at once', async () => {
+    let stalled: AbortSignal | undefined;
+    fetchAndParseXMLTVMock.mockImplementationOnce((
+      _url: string, _timeout: number, _options: unknown, _hold: boolean, signal?: AbortSignal,
+    ) => new Promise((_, reject) => {
+      stalled = signal;
+      signal?.addEventListener('abort', () => reject(new Error('cancelled')));
+    }));
+    fetchXmlMock.mockImplementation(async url => url);
+    parseXMLTVMock.mockReturnValue(parsed('b', 'Bravo', 'Program'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const oldLoad = EpgService.load([source('http://a', ['a'])]);
+    const oldRefresh = EpgService.refresh(undefined, true);
+    await vi.waitFor(() => expect(stalled).toBeDefined());
+
+    EpgService.cancelPending();
+    await EpgService.load([source('http://b', ['b'])]);
+    await Promise.all([oldLoad, oldRefresh]);
+
+    expect(stalled?.aborted).toBe(true);
+    expect(fetchAndParseXMLTVMock.mock.calls.map(([url]) => url as string)).toEqual(['http://a', 'http://b']);
+    expect(EpgService.getNowPlaying(`${encodeURIComponent('http://b')}::b`)?.title).toBe('Program');
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
   });
 });
 

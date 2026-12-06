@@ -407,13 +407,12 @@ test('a reload started while the channels arrive is not ended by the load it rep
 
     await expect(page.locator('.tab-bar-progress.active')).toHaveCount(1);
     await page.locator('.tab-bar-item[data-section="settings"]').click();
+    // The replaced load stops downloading once the reload starts; its end
+    // must leave the reload's progress and list alone.
+    const replacedDone = loadDataEnded(page);
     await page.locator('#refresh-data').click();
     await expect.poll(playlist.requests).toBe(2);
     await expect(page.locator('.tab-bar-progress.active')).toHaveCount(1);
-
-    // The replaced load finishing must leave the reload's progress and list alone.
-    const replacedDone = loadDataEnded(page);
-    playlist.releaseRequest(0);
     await replacedDone;
     await afterQueuedTasks(page);
     await expect(page.locator('.tab-bar-progress.active')).toHaveCount(1);
@@ -791,16 +790,15 @@ test('a Search opened during a reload keeps its loading hint past the load it re
     await page.goto('/');
     await expect(page.locator('.tab-bar-progress.active')).toHaveCount(1);
     await page.locator('.tab-bar-item[data-section="settings"]').click();
+    // The replaced load stops downloading once the reload starts.
+    const replacedDone = loadDataEnded(page);
     await page.locator('#refresh-data').click();
     await expect.poll(playlist.requests).toBe(2);
+    await replacedDone;
 
     await enterTab(page, 'search');
     await page.locator('.tab-bar-search-input').fill('Channel 5999');
     await expect(page.locator('.search-loading-more')).toBeVisible();
-
-    const replacedDone = loadDataEnded(page);
-    playlist.releaseRequest(0);
-    await replacedDone;
     await afterQueuedTasks(page);
     await expect(page.locator('.search-loading-more')).toBeVisible();
     await expect(page.locator('#view-search .search-view')).toHaveAttribute('data-search-partial', 'true');

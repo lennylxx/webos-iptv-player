@@ -22,7 +22,7 @@ vi.mock('../workers/app-worker-client', () => ({
 
 import { FetchTextError } from '../utils/fetch-helper';
 import { CONFIG } from '../config';
-import { createXtreamClient, loadLiveStreamsCatalog } from './xtream-client';
+import { cancelLiveStreamsCatalog, createXtreamClient, loadLiveStreamsCatalog } from './xtream-client';
 import { heldRecord, releaseHeldRecord } from './held-records';
 
 const creds = { baseUrl: 'http://host:8080', username: 'u1', password: 'p1' };
@@ -275,6 +275,36 @@ describe('Xtream Live catalog in the app worker', () => {
       .toEqual({ available: false, streams: [] });
     expect(fetchTextMock).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  // Regression: an account switch waited out the old account's whole catalog.
+  it('stops the worker download when the caller cancels', async () => {
+    vi.stubGlobal('Worker', class {});
+    runWorkerTaskMock
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockImplementationOnce(() => Promise.resolve());
+    const abort = new AbortController();
+    const result = createXtreamClient(creds).getLiveStreamsResult(abort.signal);
+    abort.abort();
+
+    await expect(result).rejects.toMatchObject({ code: 'cancelled' });
+    const [, request] = runWorkerTaskMock.mock.calls[0] as [string, { token: string }];
+    expect(runWorkerTaskMock).toHaveBeenLastCalledWith('xtream.live-streams.cancel', { token: request.token });
+    expect(fetchTextMock).not.toHaveBeenCalled();
+  });
+
+  it('aborts the worker side of a cancelled load', async () => {
+    let signal: AbortSignal | undefined;
+    fetchTextMock.mockImplementationOnce((_url: string, _max: number, _timeout: number, given?: AbortSignal) => {
+      signal = given;
+      return new Promise((_, reject) => given?.addEventListener('abort', () => reject(new Error('aborted'))));
+    });
+    const loading = loadLiveStreamsCatalog({ url: 'http://host/a', timeout: 1000, maxBytes: 1000, token: 't1' });
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    cancelLiveStreamsCatalog('t1');
+
+    expect((await loading).available).toBe(false);
+    expect(signal?.aborted).toBe(true);
   });
 
   it('returns a failure code instead of throwing in the worker', async () => {

@@ -25,6 +25,8 @@ function activityName(chKey: string, startMs: number): string {
 // PlaylistService replaces its channel arrays on every change, so an index
 // per array stays valid and saves rehashing every channel per lookup.
 const keyIndexes = new WeakMap<Channel[], Map<string, number>>();
+// The last count logged, so a repeated prune stays quiet.
+let loggedDormant = 0;
 
 function channelKeyIndex(channels: Channel[]): Map<string, number> {
   let index = keyIndexes.get(channels);
@@ -177,14 +179,20 @@ class ReminderServiceImpl {
     return indexOfChannelKey(PlaylistService.getUnconcealedChannels(), chKey) >= 0;
   }
 
-  // A disabled source, or one whose last load failed, may bring it back.
+  // A disabled source, an Xtream account the avatar has not selected, or one
+  // whose last load failed may bring it back.
   private unavailableForNow(reminder: Reminder): boolean {
     const ids = reminder.playlistIds;
-    if (!ids?.length) return false;
+    const loaded = new Set(StorageService.getLoadedPlaylists().map(source => source.id));
+    // Older reminders name no source: any source not loaded now may hold it.
+    if (!ids?.length) {
+      return StorageService.getPlaylists().some(source =>
+        isSourceEnabled(source) && !loaded.has(source.id));
+    }
     const matching = StorageService.getPlaylists()
       .filter(source => ids.includes(source.id));
     return matching.length > 0 && matching.every(source =>
-      !isSourceEnabled(source) || PlaylistService.hasFailedSource([source.id]));
+      !loaded.has(source.id) || PlaylistService.hasFailedSource([source.id]));
   }
 
   migrateEpgOffsets(
@@ -275,8 +283,19 @@ class ReminderServiceImpl {
     // A channel still loading is not gone: keep its reminder and schedule.
     const complete = PlaylistService.complete;
     const list = this.list();
-    const kept = list.filter(r => now < r.stopMs
-      && (!complete || this.channelExists(r.channelKey) || this.unavailableForNow(r)));
+    let dormant = 0;
+    const kept = list.filter(r => {
+      if (now >= r.stopMs) return false;
+      if (!complete || this.channelExists(r.channelKey)) return true;
+      if (!this.unavailableForNow(r)) return false;
+      dormant++;
+      return true;
+    });
+    // Explains a reminder that neither fires nor is deleted.
+    if (complete && dormant !== loggedDormant) {
+      loggedDormant = dormant;
+      log.info('Reminders wait for their source', 'event=reminder.dormant', `count=${String(dormant)}`);
+    }
     if (kept.length !== list.length) {
       this.save(kept);
       for (const r of list) {

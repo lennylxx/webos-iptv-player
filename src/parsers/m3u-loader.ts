@@ -8,7 +8,7 @@ import {
   createXtreamLiveMatcher,
 } from '../utils/xtream-live-match';
 import { createLogger } from '../utils/logger';
-import { FetchSession, progressTimeouts } from '../utils/fetch-session';
+import { FetchSession, FetchStopError, progressTimeouts } from '../utils/fetch-session';
 import { channelExactStreamIdentity } from '../utils/channel-identity';
 import { createGroupNameMatcher, type XtreamGroupNameFilter } from '../utils/xtream-category-filter';
 import { runAppWorkerTask } from '../workers/app-worker-client';
@@ -44,6 +44,12 @@ export interface M3ULoadProgress {
 const log = createLogger('M3ULoad');
 const CHANNEL_BATCH_SIZE = 512;
 const PROGRESS_INTERVAL_BYTES = 8 * 1024 * 1024;
+const activeLoads = new Map<string, FetchSession>();
+let nextLoadToken = 1;
+
+export function cancelM3ULoad(token: string): void {
+  activeLoads.get(token)?.stop('cancelled');
+}
 
 export async function fetchAndParseM3U(
   url: string,
@@ -56,9 +62,12 @@ export async function fetchAndParseM3U(
   holdChannels = false,
   xtreamCatchup?: XtreamCatchupRequest,
   onChannels?: (channels: Channel[]) => void,
+  signal?: AbortSignal,
 ): Promise<M3ULoadResult> {
+  if (signal?.aborted) throw new FetchStopError('cancelled');
   const inWorker = typeof Worker !== 'undefined';
   const started = Date.now();
+  const token = signal ? `m3u-${String(nextLoadToken++)}` : undefined;
   const filter = liveStreams !== undefined
     ? 'live_catalog'
     : xtreamBaseUrl
@@ -92,6 +101,12 @@ export async function fetchAndParseM3U(
     ...(playlistId !== undefined ? { playlistId } : {}),
     ...(holdChannels && inWorker ? { holdChannels } : {}),
     ...(liveStreams && xtreamCatchup ? { xtreamCatchup } : {}),
+    ...(token ? { token } : {}),
+  };
+  const cancel = (): void => {
+    if (!token) return;
+    if (!inWorker) cancelM3ULoad(token);
+    else runAppWorkerTask('m3u.load.cancel', { token }).catch(() => undefined);
   };
   const channelBatches: Channel[] = [];
   const shareCatchup = catchupStringSharer();
@@ -133,11 +148,14 @@ export async function fetchAndParseM3U(
     });
   };
   let result: M3UWorkerResponse;
+  signal?.addEventListener('abort', cancel);
   try {
     result = inWorker
       ? await runAppWorkerTask('m3u.load', request, handleChunk)
       : await fetchAndParseM3UInWorker(request, handleChunk);
   } catch (error) {
+    // The caller stopped it: not a failure to report.
+    if (signal?.aborted) throw error;
     const details = m3uWorkerFailureDetails(error);
     log.error(
       'M3U stream load failed',
@@ -151,6 +169,8 @@ export async function fetchAndParseM3U(
       error,
     );
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
   }
   if (result.catchupRevokedBefore) revokeArrived(result.catchupRevokedBefore);
   shareCatchup(result.data.channels);
@@ -175,7 +195,7 @@ export async function fetchAndParseM3U(
 
 interface M3UWorkerFailureDetails {
   stage: string;
-  reason: 'timeout' | 'http' | 'exception';
+  reason: 'cancelled' | 'timeout' | 'http' | 'exception';
   filter: M3UWorkerResponse['metrics']['filter'];
   inputBytes: number;
   chunks: number;
@@ -200,7 +220,8 @@ function m3uWorkerFailureDetails(error: unknown): M3UWorkerFailureDetails | null
   const filter = value.filter;
   const reason = value.reason;
   return typeof value.stage === 'string'
-    && (reason === 'timeout' || reason === 'http' || reason === 'exception')
+    && (reason === 'cancelled' || reason === 'timeout' || reason === 'http'
+      || reason === 'exception')
     && (filter === 'none' || filter === 'unavailable' || filter === 'live_catalog')
     && typeof value.inputBytes === 'number'
     && typeof value.chunks === 'number'
@@ -305,6 +326,7 @@ export async function fetchAndParseM3UInWorker(
       : {}),
   };
   const session = new FetchSession(request.url, progressTimeouts(request.timeout));
+  if (request.token) activeLoads.set(request.token, session);
   // The clock request runs alongside the playlist fetch and stops with it.
   const clockStop = new AbortController();
   let clockSettled: XtreamServerClockResult | null = null;
@@ -381,7 +403,7 @@ export async function fetchAndParseM3UInWorker(
     throw new M3UWorkerError(message, {
       stage,
       reason: session.stopReason
-        ? 'timeout'
+        ? session.stopReason
         : stage === 'fetch' && message.startsWith('HTTP ')
           ? 'http'
           : 'exception',
@@ -391,6 +413,7 @@ export async function fetchAndParseM3UInWorker(
       elapsedMs: Date.now() - started,
     });
   } finally {
+    if (request.token) activeLoads.delete(request.token);
     session.close();
     clockStop.abort();
   }

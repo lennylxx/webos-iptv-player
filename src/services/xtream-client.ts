@@ -220,18 +220,30 @@ export interface XtreamLiveStreamsRequest {
   url: string;
   timeout: number;
   maxBytes: number;
+  /** Names the load for xtream.live-streams.cancel. */
+  token?: string;
 }
 
 export interface XtreamLiveStreamsResponse extends XtreamLiveCatalogResult {
   failure?: XtreamRequestErrorCode;
 }
 
+const liveStreamsLoads = new Map<string, AbortController>();
+let nextLiveStreamsToken = 1;
+
+export function cancelLiveStreamsCatalog(token: string): void {
+  liveStreamsLoads.get(token)?.abort();
+}
+
 /** Worker side of `getLiveStreamsResult`: never throws, so the main thread logs. */
 export async function loadLiveStreamsCatalog(
   request: XtreamLiveStreamsRequest,
 ): Promise<XtreamLiveStreamsResponse> {
+  const { token } = request;
+  const abort = token ? new AbortController() : null;
+  if (token && abort) liveStreamsLoads.set(token, abort);
   try {
-    const value = await fetchJsonValue(request.url, request.timeout, request.maxBytes);
+    const value = await fetchJsonValue(request.url, request.timeout, request.maxBytes, abort?.signal);
     return { available: Array.isArray(value), streams: parseLiveStreams(value) };
   } catch (err) {
     return {
@@ -239,6 +251,8 @@ export async function loadLiveStreamsCatalog(
       streams: [],
       failure: err instanceof XtreamRequestError ? err.code : 'request_failed',
     };
+  } finally {
+    if (token) liveStreamsLoads.delete(token);
   }
 }
 
@@ -637,18 +651,35 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
       const url = xtreamPlayerApi(creds, 'get_live_streams');
       const maxBytes = CONFIG.XTREAM.CATALOG_MAX_BYTES;
       // A 50k-stream catalog parses for seconds on a TV; keep it off the UI
-      // thread. The worker can't take an AbortSignal, so cancellable calls stay.
-      if (!signal && typeof Worker !== 'undefined') {
+      // thread. A cancel stops the worker's download and frees the caller.
+      if (typeof Worker !== 'undefined') {
+        const cancelled = (): XtreamRequestError =>
+          new XtreamRequestError('cancelled', 'Xtream request was cancelled');
+        if (signal?.aborted) throw cancelled();
+        const token = signal ? `live-${String(nextLiveStreamsToken++)}` : undefined;
+        const task = runAppWorkerTask('xtream.live-streams', {
+          url,
+          timeout: CATALOG_TIMEOUT,
+          maxBytes,
+          ...(token ? { token } : {}),
+        });
+        let onAbort = (): void => undefined;
+        const aborted = new Promise<never>((_, reject) => {
+          onAbort = () => {
+            if (token) runAppWorkerTask('xtream.live-streams.cancel', { token }).catch(() => undefined);
+            reject(cancelled());
+          };
+          signal?.addEventListener('abort', onAbort);
+        });
         let result: XtreamLiveStreamsResponse | null = null;
         try {
-          result = await runAppWorkerTask('xtream.live-streams', {
-            url,
-            timeout: CATALOG_TIMEOUT,
-            maxBytes,
-          });
+          result = await (signal ? Promise.race([task, aborted]) : task);
         } catch (err) {
+          if (isXtreamRequestCancelled(err)) throw err;
           // The worker itself broke, not the request: retry on this thread.
           log.warn('Xtream live catalog worker failed', 'event=xtream.live_catalog.worker_failed', err);
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
         }
         if (result) {
           if (result.failure) {

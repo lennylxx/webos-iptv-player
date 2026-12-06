@@ -689,3 +689,31 @@ export async function routeFakeAi(
   });
   return server;
 }
+
+// The parsed-playlist write is deferred, so wait for it before ageing it.
+export async function ageCachedPlaylist(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => new Promise<boolean>((resolve, reject) => {
+    const open = indexedDB.open('iptv');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction('playlist-cache', 'readwrite');
+      const store = tx.objectStore('playlist-cache');
+      let aged = false;
+      const cursor = store.openCursor();
+      cursor.onsuccess = () => {
+        const entry = cursor.result;
+        if (!entry) return;
+        const value = entry.value as { timestamp: number };
+        entry.update({ ...value, timestamp: value.timestamp - 7 * 24 * 60 * 60 * 1000 });
+        aged = true;
+        entry.continue();
+      };
+      tx.oncomplete = () => {
+        db.close();
+        resolve(aged);
+      };
+      tx.onerror = () => reject(tx.error);
+    };
+  }))).toBe(true);
+}

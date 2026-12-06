@@ -47,8 +47,8 @@ import {
 import type { LlmCapabilities, LlmConfig } from '../services/llm/types';
 import { newLiveCategoryIds, normalizeLiveCategoryFilter } from '../utils/xtream-category-filter';
 import { LiveCategoryPicker } from './live-category-picker';
-import { normalizeXtreamBaseUrl, normalizeXtreamLiveOutputPreference } from '../utils/xtream-url';
-import { genPlaylistId, isSourceEnabled } from '../utils/playlist';
+import { normalizeXtreamBaseUrl, normalizeXtreamLiveOutputPreference, xtreamEpgUrl } from '../utils/xtream-url';
+import { genPlaylistId, isSourceEnabled, loadedSources } from '../utils/playlist';
 import { channelKey } from '../utils/channel';
 import { formatEpgOffset } from '../utils/epg-offset';
 import { CONFIG } from '../config';
@@ -1477,9 +1477,25 @@ export class Settings {
     });
   }
 
+  // The loaded sources' guides, plus the panel guide of each account the
+  // avatar has not selected, so its offset stays editable.
+  private discoveredEpgSources(playlists: PlaylistEntry[]): EpgSource[] {
+    const loaded = new Set(loadedSources(playlists, StorageService.getSelectedXtreamAccountId())
+      .map(source => source.id));
+    const unselected = playlists
+      .filter(source => source.source === 'xtream' && source.xtream
+        && isSourceEnabled(source) && !loaded.has(source.id))
+      .map((source): EpgSource => ({
+        url: xtreamEpgUrl({ baseUrl: source.url, ...source.xtream! }),
+        playlistIds: [source.id],
+        kind: 'xtream',
+      }));
+    return PlaylistService.epgSources.concat(unselected);
+  }
+
   private epgSources(manualSources: ManualEpgSource[], playlists: PlaylistEntry[]): EpgSource[] {
     const enabledIds = new Set(playlists.filter(isSourceEnabled).map(source => source.id));
-    const discovered = PlaylistService.epgSources
+    const discovered = this.discoveredEpgSources(playlists)
       .map(source => ({
         ...source,
         playlistIds: source.playlistIds.filter(id => enabledIds.has(id)),
@@ -3531,9 +3547,10 @@ export class Settings {
       sourceByChannel,
     );
     const nextEpgOffsets = { ...this.epgOffsets };
+    const discovered = this.discoveredEpgSources(StorageService.getPlaylists());
     for (const source of previousManualEpgSources) {
       if (!manualEpgSources.some(candidate => candidate.url === source.url)
-          && !PlaylistService.epgSources.some(candidate => candidate.url === source.url)) {
+          && !discovered.some(candidate => candidate.url === source.url)) {
         delete nextEpgOffsets[source.url];
       }
     }

@@ -1,7 +1,7 @@
 import '../polyfills';
-import { fetchAndParseM3UInWorker } from '../parsers/m3u-loader';
-import { fetchAndParseXMLTVInWorker } from '../parsers/xmltv-loader';
-import { loadLiveStreamsCatalog } from '../services/xtream-client';
+import { cancelM3ULoad, fetchAndParseM3UInWorker } from '../parsers/m3u-loader';
+import { cancelXMLTVLoad, fetchAndParseXMLTVInWorker } from '../parsers/xmltv-loader';
+import { cancelLiveStreamsCatalog, loadLiveStreamsCatalog } from '../services/xtream-client';
 import { cancelXtreamCatalogStream, streamXtreamCatalogInWorker } from '../services/xtream-catalog-stream';
 import { measureHeldValue, releaseHeldValue, writeHeldValue } from './held-values';
 import { exposeWorkerTasks, type WorkerTaskHandlers } from './worker-rpc';
@@ -15,8 +15,20 @@ const searchIndex = new SearchWorkerIndex(cacheDb);
 const scopedSearchIndex = new ScopedSearchIndex();
 const handlers: WorkerTaskHandlers<AppWorkerTasks> = {
   'm3u.load': (request, emitChunk) => fetchAndParseM3UInWorker(request, emitChunk),
+  'm3u.load.cancel': (request) => {
+    cancelM3ULoad(request.token);
+    return Promise.resolve();
+  },
   'xmltv.load': (request, emitChunk) => fetchAndParseXMLTVInWorker(request, emitChunk),
+  'xmltv.load.cancel': (request) => {
+    cancelXMLTVLoad(request.token);
+    return Promise.resolve();
+  },
   'xtream.live-streams': request => loadLiveStreamsCatalog(request),
+  'xtream.live-streams.cancel': (request) => {
+    cancelLiveStreamsCatalog(request.token);
+    return Promise.resolve();
+  },
   'xtream.catalog-stream': (request, emitChunk) =>
     streamXtreamCatalogInWorker(request, emitChunk, ref => searchIndex.catalogList({ store: 'catalog-cache', ...ref })),
   'xtream.catalog-stream.cancel': (request) => {

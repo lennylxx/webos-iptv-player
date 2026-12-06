@@ -173,6 +173,51 @@ describe('ReminderService store', () => {
     expect(ReminderService.list()).toHaveLength(0);
   });
 
+  it('keeps a reminder dormant while its Xtream account is not selected', () => {
+    const account = (id: string) => ({
+      id, name: id, url: `http://host/${id}`, source: 'xtream' as const,
+      xtream: { username: 'u', password: 'p' },
+    });
+    StorageService.setPlaylists([account('a1'), account('a2')]);
+    StorageService.setSelectedXtreamAccountId('a1');
+    ReminderService.add(rem({
+      channelKey: 'gone',
+      playlistIds: ['a2'],
+      startMs: 6000,
+      stopMs: 9000,
+    }));
+    state.channels = [];
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    ReminderService.prune(5000);
+    expect(ReminderService.list()).toHaveLength(1);
+    expect(info.mock.calls.map(args => args.join(' ')))
+      .toContainEqual(expect.stringContaining('event=reminder.dormant count=1'));
+    info.mockRestore();
+
+    StorageService.setSelectedXtreamAccountId('a2');
+    ReminderService.prune(5000);
+    expect(ReminderService.list()).toHaveLength(0);
+  });
+
+  it('keeps a reminder naming no source dormant while an account is not selected', () => {
+    const account = (id: string) => ({
+      id, name: id, url: `http://host/${id}`, source: 'xtream' as const,
+      xtream: { username: 'u', password: 'p' },
+    });
+    StorageService.setPlaylists([account('a1'), account('a2')]);
+    StorageService.setSelectedXtreamAccountId('a1');
+    ReminderService.add(rem({ channelKey: 'gone', startMs: 6000, stopMs: 9000 }));
+    state.channels = [];
+
+    ReminderService.prune(5000);
+    expect(ReminderService.list()).toHaveLength(1);
+
+    StorageService.setPlaylists([account('a1')]);
+    ReminderService.prune(5000);
+    expect(ReminderService.list()).toHaveLength(0);
+  });
+
   it('keeps a reminder while all of its sources failed to load', () => {
     StorageService.setPlaylists([{ id: 'p1', name: 'P1', url: 'http://host/p1' }]);
     ReminderService.add(rem({

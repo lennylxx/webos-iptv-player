@@ -3,6 +3,7 @@ import { LegacyAbortController } from '../test/legacy-fetch';
 import { faultFetch } from '../test/fault-fetch';
 import {
   awaitCatchupClock,
+  cancelM3ULoad,
   decodedResponseLength,
   fetchAndParseM3U,
   fetchAndParseM3UInWorker,
@@ -272,6 +273,16 @@ describe('fetchAndParseM3UInWorker', () => {
     const assertion = expect(loading).rejects.toMatchObject({ details: { stage: 'fetch', reason: 'timeout' } });
     await vi.advanceTimersByTimeAsync(1000);
     await assertion;
+  });
+
+  it('reports a cancelled playlist as cancelled, not timed out', async () => {
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    vi.stubGlobal('fetch', faultFetch(() => ({ hang: true })));
+
+    const loading = fetchAndParseM3UInWorker({ url: 'http://host/a.m3u', timeout: 1000, token: 't1' });
+    cancelM3ULoad('t1');
+
+    await expect(loading).rejects.toMatchObject({ details: { stage: 'fetch', reason: 'cancelled' } });
   });
 
   it('reports a missing playlist as an HTTP failure', async () => {
@@ -1022,6 +1033,44 @@ describe('Xtream Live category name-match fallback', () => {
 
     expect(result.data.channels.map(channel => channel.name)).toEqual(['ch1', 'ch2', 'ch3']);
     expect(result.metrics).toMatchObject({ filter: 'unavailable', channelsDropped: 0 });
+  });
+
+  it('stops the download when its signal aborts', async () => {
+    let cancelled = false;
+    let release = (): void => undefined;
+    const cancel = async (): Promise<void> => {
+      cancelled = true;
+      release();
+    };
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers(),
+      body: {
+        getReader: () => ({
+          read: () => new Promise((resolve) => {
+            release = () => resolve({ done: true, value: undefined });
+            if (cancelled) release();
+          }),
+          cancel,
+        }),
+        cancel,
+      },
+    }) as unknown as Response));
+    const failure = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const abort = new AbortController();
+
+    const load = fetchAndParseM3U(
+      'http://host/get.php', 5000, undefined, '', undefined, undefined, undefined,
+      false, undefined, undefined, abort.signal,
+    );
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    abort.abort();
+
+    await expect(load).rejects.toThrow();
+    expect(cancelled).toBe(true);
+    expect(failure).not.toHaveBeenCalled();
   });
 });
 

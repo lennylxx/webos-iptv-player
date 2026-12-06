@@ -25,26 +25,22 @@ async function setup(page: Page): Promise<void> {
     contentType: 'application/x-mpegurl',
     body: playlist('Alpha', 'http://host/a.m3u8', 'http://host/m3u.xml'),
   }));
-  await page.route('**/get.php*', (route) => {
-    const second = new URL(route.request().url()).port === '8082';
-    return route.fulfill({
-      status: 200,
-      contentType: 'application/x-mpegurl',
-      body: second
-        ? playlist('Charlie', 'http://host/c.m3u8', '', 'Sports')
-        : playlist('Bravo', 'http://host/b.m3u8'),
-    });
-  });
+  // Only one Xtream account loads at a time, so the third source is an M3U.
+  await page.route('**/list2.m3u', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/x-mpegurl',
+    body: playlist('Charlie', 'http://host/c.m3u8', 'http://host/m3u2.xml', 'Sports'),
+  }));
+  await page.route('**/get.php*', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/x-mpegurl',
+    body: playlist('Bravo', 'http://host/b.m3u8'),
+  }));
   await page.route('**/player_api.php*', (route) => {
     const url = new URL(route.request().url());
     const action = url.searchParams.get('action');
-    const second = url.port === '8082';
     const body = action === 'get_live_streams'
-      ? [{
-          stream_id: second ? 102 : 101,
-          direct_source: second ? 'http://host/c.m3u8' : 'http://host/b.m3u8',
-          tv_archive: 0,
-        }]
+      ? [{ stream_id: 101, direct_source: 'http://host/b.m3u8', tv_archive: 0 }]
       : {};
     return route.fulfill({
       status: 200,
@@ -54,14 +50,10 @@ async function setup(page: Page): Promise<void> {
   });
   await page.route('**/m3u.xml', (route) =>
     route.fulfill({ status: 200, contentType: 'application/xml', body: epg('Alpha', 'Alpha Program') }));
-  await page.route('**/xmltv.php*', (route) => {
-    const second = new URL(route.request().url()).port === '8082';
-    return route.fulfill({
-      status: 200,
-      contentType: 'application/xml',
-      body: second ? epg('Charlie', 'Charlie Program') : epg('Bravo', 'Bravo Program'),
-    });
-  });
+  await page.route('**/m3u2.xml', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/xml', body: epg('Charlie', 'Charlie Program') }));
+  await page.route('**/xmltv.php*', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/xml', body: epg('Bravo', 'Bravo Program') }));
   await page.addInitScript(() => {
     localStorage.setItem('iptv_playlists', JSON.stringify([
       { id: 'm3u', name: 'M3U', url: 'http://host/list.m3u', source: 'url' },
@@ -69,10 +61,7 @@ async function setup(page: Page): Promise<void> {
         id: 'x1', name: 'Xtream 1', url: 'http://host:8081', source: 'xtream',
         xtream: { username: 'u1', password: 'p1' },
       },
-      {
-        id: 'x2', name: 'Xtream 2', url: 'http://host:8082', source: 'xtream',
-        xtream: { username: 'u2', password: 'p2' },
-      },
+      { id: 'm3u2', name: 'M3U 2', url: 'http://host/list2.m3u', source: 'url' },
     ]));
     localStorage.setItem('iptv_tz_mode', JSON.stringify('device'));
   });
@@ -131,7 +120,7 @@ test('filters EPG channels by source, group, and channel name', async ({ page })
     document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 403, bubbles: true })));
   await expect(page.locator('#view-epg')).toBeVisible();
 
-  await page.locator('#epg-playlists [data-playlist="x2"]').click();
+  await page.locator('#epg-playlists [data-playlist="m3u2"]').click();
   await expect(page.locator('#epg-channels .epg-channel-item')).toHaveCount(1);
   await expect(page.locator('#epg-channels')).toContainText('Charlie');
 

@@ -286,6 +286,7 @@ import { setLocale } from '../i18n';
 import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
 import { channelKey } from '../utils/channel';
+import { xtreamEpgUrl } from '../utils/xtream-url';
 import { morph } from '../utils/morph';
 import { hide, show } from '../utils/dom';
 import { Focus } from '../navigation/focus-scope';
@@ -1076,6 +1077,29 @@ describe('Settings.render', () => {
 
     click('#epg-offset-source [data-dropdown-trigger]');
     click('#epg-offset-source [data-dropdown-value="http://host/b.xml"]');
+
+    expect(container.querySelector('#epg-offset-source .dropdown-current')?.textContent)
+      .toBe('Bravo');
+    expect(container.querySelector('.epg-offset-value')?.textContent?.trim()).toBe('+1 h');
+  });
+
+  it('keeps the guide of an unselected Xtream account in the offset sources', () => {
+    const account = (id: string, name: string, username: string): PlaylistEntry => ({
+      id, name, url: 'http://host:8080', source: 'xtream', xtream: { username, password: 'p' },
+    });
+    state.playlists = [account('a1', 'Alpha', 'u1'), account('a2', 'Bravo', 'u2')];
+    storageMock.getSelectedXtreamAccountId.mockReturnValue('a1');
+    const bravoGuide = xtreamEpgUrl({ baseUrl: 'http://host:8080', username: 'u2', password: 'p' });
+    state.epgOffsets = { [bravoGuide]: 60 };
+    PlaylistService.epgSources = [{
+      url: xtreamEpgUrl({ baseUrl: 'http://host:8080', username: 'u1', password: 'p' }),
+      playlistIds: ['a1'],
+      kind: 'xtream',
+    }];
+    settings.render();
+
+    click('#epg-offset-source [data-dropdown-trigger]');
+    click(`#epg-offset-source [data-dropdown-value="${bravoGuide}"]`);
 
     expect(container.querySelector('#epg-offset-source .dropdown-current')?.textContent)
       .toBe('Bravo');

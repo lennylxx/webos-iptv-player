@@ -4,7 +4,7 @@ import { gzipSync, strToU8 } from 'fflate';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LegacyAbortController } from '../test/legacy-fetch';
 import { faultFetch } from '../test/fault-fetch';
-import { fetchAndParseXMLTVInWorker } from './xmltv-loader';
+import { cancelXMLTVLoad, fetchAndParseXMLTVInWorker } from './xmltv-loader';
 import { writeHeldValue } from '../workers/held-values';
 import {
   isPackedEpg,
@@ -363,6 +363,16 @@ describe('fetchAndParseXMLTV', () => {
     const assertion = expect(loading).rejects.toMatchObject({ details: { stage: 'fetch', reason: 'timeout' } });
     await vi.advanceTimersByTimeAsync(1000);
     await assertion;
+  });
+
+  it('reports a cancelled guide as cancelled, not timed out', async () => {
+    vi.stubGlobal('fetch', faultFetch(() => ({ hang: true })));
+
+    const loading = fetchAndParseXMLTVInWorker(
+      { url: 'http://host/a', timeout: 1000, options: {}, token: 't1' }, () => undefined);
+    cancelXMLTVLoad('t1');
+
+    await expect(loading).rejects.toMatchObject({ details: { stage: 'fetch', reason: 'cancelled' } });
   });
 
   it('fails a guide whose connection is cut partway through', async () => {

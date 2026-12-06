@@ -15,6 +15,7 @@ import {
   afterQueuedTasks,
 } from './helpers';
 import type { Page, Request } from '@playwright/test';
+import { startFaultServer } from './fixtures/fault-server';
 
 async function openManagerWithNewPin(page: Page): Promise<void> {
   await neuterVideo(page);
@@ -430,25 +431,38 @@ test('locks and unlocks everything in a group from the item column', async ({ pa
   await expect(items.locator('.parental-exception')).toHaveCount(0);
 });
 
-test('lists live playlists in a column and switches the Xtream account from the avatar', async ({ page }) => {
+test('shows only the selected account, and its avatar switches the whole app', async ({ page }) => {
   await seedVodAccount(page);
+  const live = (name: string, group: string) =>
+    `#EXTM3U\n#EXTINF:-1 group-title="${group}",${name}\nhttp://streams.example.com/${name.replace(/ /g, '')}.m3u8\n`;
+  await page.route('**/get.php*', route => route.fulfill({
+    status: 200,
+    contentType: 'application/x-mpegurl',
+    body: route.request().url().includes('username=v') ? live('Y One', 'Y Group') : live('X One', 'X Group'),
+  }));
+  await page.route('**/list.m3u', route =>
+    route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: live('L One', 'L Group') }));
+  // No live catalog: every channel the playlist lists stays.
+  await page.route(url => url.pathname.endsWith('/player_api.php')
+    && url.searchParams.get('action') === 'get_live_streams', route =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
   await page.addInitScript(() => {
     const playlists = JSON.parse(localStorage.getItem('iptv_playlists') ?? '[]');
+    playlists.unshift({ id: 'm1', name: 'List', url: 'http://host.example.com/list.m3u', source: 'url' });
     playlists.push({ id: 'x2', name: 'Y Account', url: 'http://host.example.com:8080',
       source: 'xtream', xtream: { username: 'v', password: 'q' } });
     localStorage.setItem('iptv_playlists', JSON.stringify(playlists));
   });
+  const events: string[] = [];
+  page.on('console', msg => events.push(msg.text()));
   await page.goto('/');
-  await enterTab(page, 'settings');
-  await page.locator('#manage-parental-controls').click();
-  const prompt = page.locator('.parental-pin-prompt');
-  await prompt.locator('.parental-pin-input').fill('1234');
-  await expect(prompt.locator('h2')).toContainText('Confirm');
-  await prompt.locator('.parental-pin-input').fill('1234');
+  await liveLoaded(page);
+  await createPinFromSettings(page);
 
   const view = page.locator('#view-parental-controls');
   const playlists = view.locator('.parental-column-source [data-parental-source]');
-  await expect(playlists).toHaveText([/X Account/, /Y Account/]);
+  const groups = view.locator('[data-parental-group]');
+  await expect(playlists).toHaveText([/List/, /X Account/]);
   await expect(view.locator('.parental-account-name')).toHaveText('X Account');
 
   // The header rule ends on the groups column's divider, clear of the avatar.
@@ -458,21 +472,29 @@ test('lists live playlists in a column and switches the Xtream account from the 
   }));
   expect(Math.abs(edges.rule - edges.divider)).toBeLessThanOrEqual(1);
 
-  // Picking an account in Live selects its playlist.
+  await playlists.filter({ hasText: 'X Account' }).click();
+  await expect(groups).toHaveText([/X Group/]);
+
   await view.locator('.account-avatar').click();
   // Only the manager's own switcher answers, not the tab bar's.
   await expect(page.locator('.tab-bar-account .account-menu')).toHaveCount(0);
   await view.locator('.account-menu-item[data-account-id="x2"]').click();
   await expect(view.locator('.account-menu')).toHaveCount(0);
   await expect(view.locator('.parental-account-name')).toHaveText('Y Account');
+  await expect(playlists).toHaveText([/List/, /Y Account/]);
   await expect(playlists.filter({ hasText: 'Y Account' })).toHaveClass(/\bactive\b/);
+  await expect(groups).toHaveText([/Y Group/]);
+  await expect(page.locator('.tab-bar-account .account-avatar')).toHaveText('Y');
+  await expect(view).toBeVisible();
+  expect(events.filter(text => text.includes('event=xtream.account.switched')))
+    .toEqual([expect.stringContaining('reload=true relock=false')]);
 
   // Movies has one source per account, so the playlist column goes away.
   await view.locator('#parental-kind [data-value="vod"]').click();
   await expect(view.locator('#parental-kind [data-value="vod"]')).toHaveClass(/\bactive\b/);
   await expect(view.locator('.parental-column-source')).toHaveCount(0);
   await expect(view.locator('.parental-column-group h3')).toHaveText('Categories');
-  await expect(view.locator('[data-parental-group]').filter({ hasText: 'Cat A' })).toBeVisible();
+  await expect(groups.filter({ hasText: 'Cat A' })).toBeVisible();
 
   // Back closes the menu without leaving the manager.
   await view.locator('.account-avatar').click();
@@ -480,6 +502,132 @@ test('lists live playlists in a column and switches the Xtream account from the 
   await page.keyboard.press('Escape');
   await expect(view.locator('.account-menu')).toHaveCount(0);
   await expect(view).toBeVisible();
+});
+
+test('lists a disabled account like a disabled playlist, without its catalogs', async ({ page }) => {
+  await seedVodAccount(page);
+  await page.addInitScript(() => {
+    const playlists = JSON.parse(localStorage.getItem('iptv_playlists') ?? '[]');
+    playlists.push({ id: 'x2', name: 'Y Account', url: 'http://host.example.com:8080',
+      source: 'xtream', xtream: { username: 'v', password: 'q' } });
+    playlists.push({ id: 'x3', name: 'Z Account', url: 'http://host.example.com:8080',
+      source: 'xtream', xtream: { username: 'w', password: 'r' }, enabled: false });
+    localStorage.setItem('iptv_playlists', JSON.stringify(playlists));
+  });
+  await page.goto('/');
+  await liveLoaded(page);
+  await createPinFromSettings(page);
+
+  const view = page.locator('#view-parental-controls');
+  const playlists = view.locator('.parental-column-source [data-parental-source]');
+  await expect(playlists).toHaveText([/X Account/, /Z Account/]);
+  await expect(playlists.filter({ hasText: 'Z Account' })).toContainText('Disabled');
+  await expect(playlists.filter({ hasText: 'X Account' })).not.toContainText('Disabled');
+
+  await view.locator('.account-avatar').click();
+  await expect(view.locator('.account-menu-item')).toHaveCount(2);
+  await expect(view.locator('.account-menu-item[data-account-id="x3"]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // Its playlist opens, but Movies stays the selected account's.
+  await playlists.filter({ hasText: 'Z Account' }).click();
+  await expect(playlists.filter({ hasText: 'Z Account' })).toHaveClass(/\bactive\b/);
+  await view.locator('#parental-kind [data-value="vod"]').click();
+  await expect(view.locator('.parental-account-name')).toHaveText('X Account');
+  await expect(view.locator('[data-parental-group]').filter({ hasText: 'Cat A' })).toBeVisible();
+});
+
+// Regression: a switch superseded by another ended the wait for the latest
+// one, and adopted its account from a half-loaded list, so a group that
+// arrived later was never locked.
+test('an account still loading after a superseded switch keeps late groups locked', async ({ page }) => {
+  const head = '#EXTM3U\n' + Array.from({ length: 3000 }, (_, i) =>
+    `#EXTINF:-1 group-title="Early",Early ${i}\nhttp://streams.example.com/e${i}.m3u8\n`).join('');
+  const body = head + '#EXTINF:-1 group-title="Late",Late One\nhttp://streams.example.com/late.m3u8\n';
+  const server = await startFaultServer((path) => {
+    if (path === '/get.php') {
+      return { headers: { 'content-type': 'application/x-mpegurl' }, body, stallAfterBytes: Buffer.byteLength(head) };
+    }
+    if (path === '/xmltv.php') return { headers: { 'content-type': 'application/xml' }, body: '<tv></tv>' };
+    return { headers: { 'content-type': 'application/json' }, body: '{}' };
+  });
+  let bravoCatalogs = 0;
+  let releaseBravo!: () => void;
+  const bravoGate = new Promise<void>(resolve => { releaseBravo = resolve; });
+  const live = (name: string, group: string) =>
+    `#EXTM3U\n#EXTINF:-1 group-title="${group}",${name}\nhttp://streams.example.com/${name.replace(/ /g, '')}.m3u8\n`;
+  // C's own server answers for it.
+  const examples = (url: URL) => url.hostname.endsWith('.example.com');
+  await page.route(url => examples(url) && url.pathname.endsWith('/get.php'), route => route.fulfill({
+    status: 200,
+    contentType: 'application/x-mpegurl',
+    body: route.request().url().includes('host2.example.com') ? live('B One', 'B Group') : live('A One', 'A Group'),
+  }));
+  await page.route(url => examples(url) && url.pathname.endsWith('/xmltv.php'), route =>
+    route.fulfill({ status: 200, contentType: 'application/xml', body: '<tv></tv>' }));
+  await page.route(url => examples(url) && url.pathname.endsWith('/player_api.php'), async route => {
+    const url = new URL(route.request().url());
+    // Bravo's live catalog stalls, so its load is still running at the switch.
+    if (url.hostname === 'host2.example.com' && url.searchParams.get('action') === 'get_live_streams') {
+      bravoCatalogs++;
+      await bravoGate;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }).catch(() => {});
+  });
+  await routeLiveManifest(page);
+  await page.addInitScript(() => {
+    if (localStorage.getItem('iptv_playlists')) return;
+    localStorage.setItem('iptv_playlists', JSON.stringify([
+      { id: 'x1', name: 'A Account', url: 'http://host.example.com:8080',
+        source: 'xtream', xtream: { username: 'u', password: 'p' } },
+      { id: 'x2', name: 'B Account', url: 'http://host2.example.com:8080',
+        source: 'xtream', xtream: { username: 'v', password: 'q' } },
+    ]));
+  });
+
+  try {
+    await page.goto('/');
+    await liveLoaded(page);
+    await createPinFromSettings(page);
+    // Added after the PIN, so it waits for the parent's review.
+    await page.evaluate((url) => {
+      const playlists = JSON.parse(localStorage.getItem('iptv_playlists') ?? '[]') as unknown[];
+      playlists.push({ id: 'x3', name: 'C Account', url, source: 'xtream', xtream: { username: 'w', password: 'r' } });
+      localStorage.setItem('iptv_playlists', JSON.stringify(playlists));
+    }, server.url(''));
+    await page.reload();
+    await liveLoaded(page);
+    await enterTab(page, 'settings');
+    await page.locator('#manage-parental-controls').click();
+    await page.locator('.parental-pin-prompt .parental-pin-input').fill('1234');
+
+    const view = page.locator('#view-parental-controls');
+    const groups = view.locator('[data-parental-group]');
+    await expect(groups).toHaveText([/A Group/]);
+    const pick = async (id: string): Promise<void> => {
+      await view.locator('.account-avatar').click();
+      await view.locator(`.account-menu-item[data-account-id="${id}"]`).click();
+      await expect(view.locator('.account-menu')).toHaveCount(0);
+    };
+    await pick('x2');
+    await expect.poll(() => bravoCatalogs).toBe(1);
+    // The switch stops Bravo's load, which ends while C's goes on.
+    const bravoEnded = page.waitForEvent('console', msg => msg.text().includes('[App] loadData:'));
+    await pick('x3');
+    await bravoEnded;
+    // The head of C's playlist has arrived.
+    await expect.poll(() => page.locator('.tab-bar-progress-fill').evaluate(
+      el => parseFloat((el as HTMLElement).style.transform.replace('scaleX(', '')) || 0)).toBeGreaterThan(0);
+    await afterQueuedTasks(page);
+    server.release();
+
+    await expect(groups).toHaveText([/Early/, /Late/]);
+    await expect(groups.filter({ hasText: 'Late' })).toContainText('Locked');
+    await expect(groups.filter({ hasText: 'Early' })).toContainText('Locked');
+  } finally {
+    releaseBravo();
+    await server.close();
+  }
 });
 
 test('the account menu opened from the D-pad shows one ring and Back returns it to the avatar', async ({ page }) => {
@@ -1451,8 +1599,15 @@ test('Lock now from the bar resumes Live on a row still shown', async ({ page })
 
 test('the pointer on the account menu keeps one ring, and Back returns to the avatar', async ({ page }) => {
   await seedVodAccount(page);
+  await page.route('**/list.m3u', route => route.fulfill({
+    status: 200,
+    contentType: 'application/x-mpegurl',
+    body: '#EXTM3U\n#EXTINF:-1 group-title="L Group",L One\nhttp://streams.example.com/l.m3u8\n',
+  }));
   await page.addInitScript(() => {
     const playlists = JSON.parse(localStorage.getItem('iptv_playlists') ?? '[]');
+    // Only the selected account shows, so the playlist column needs an M3U.
+    playlists.unshift({ id: 'm1', name: 'List', url: 'http://host.example.com/list.m3u', source: 'url' });
     playlists.push({ id: 'x2', name: 'Y Account', url: 'http://host.example.com:8080',
       source: 'xtream', xtream: { username: 'v', password: 'q' } });
     localStorage.setItem('iptv_playlists', JSON.stringify(playlists));

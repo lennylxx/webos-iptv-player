@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { playlistLoadFraction } from './playlist';
+import { loadedSources, playlistLoadFraction } from './playlist';
+import type { PlaylistEntry } from '../types';
 
 const SCALE = 1000;
 
@@ -24,5 +25,23 @@ describe('playlistLoadFraction', () => {
     expect(playlistLoadFraction(
       { sourceNumber: 2, sourceCount: 4, inputBytes: 500, totalBytes: 1000 }, SCALE,
     )).toBe(0.375);
+  });
+});
+
+describe('loadedSources', () => {
+  const account = (id: string, enabled = true): PlaylistEntry => ({
+    id, name: id, url: 'http://host', source: 'xtream',
+    xtream: { username: 'u', password: 'p' }, ...(enabled ? {} : { enabled: false }),
+  });
+  const list: PlaylistEntry = { id: 'm', name: 'm', url: 'http://host/a', source: 'url' };
+
+  it('keeps every M3U playlist and only the selected account', () => {
+    expect(loadedSources([list, account('a1'), account('a2')], 'a2').map(s => s.id))
+      .toEqual(['m', 'a2']);
+  });
+
+  it('falls back to the first enabled account when the selected one is disabled', () => {
+    expect(loadedSources([account('a1'), account('a2', false), account('a3')], 'a2')
+      .map(s => s.id)).toEqual(['a1']);
   });
 });

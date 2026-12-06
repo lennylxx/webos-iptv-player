@@ -51,7 +51,7 @@ import { setDisplayTz } from './utils/time';
 import { initTheme, applyTheme, applyOverlayStyle, applyTextSize } from './services/theme-service';
 import { applyAnimationMode } from './services/motion-service';
 import { channelKey } from './utils/channel';
-import { isSourceEnabled, playlistLoadFraction } from './utils/playlist';
+import { isSourceEnabled, playlistLoadFraction, selectedXtreamAccount } from './utils/playlist';
 import { truncate } from './utils/text';
 import { $, show, hide, afterNextPaint } from './utils/dom';
 import { createLogger, installGlobalErrorHandlers, logEnvironment } from './utils/logger';
@@ -111,6 +111,13 @@ class App {
   private playlistRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private playlistRefreshIntervalMs: number | null | undefined;
   private playlistRefreshPromise: Promise<void> | null = null;
+  // The loadData() generation the running background refresh started under.
+  private playlistRefreshGeneration = -1;
+  // The background refresh's playlist part, without its guide tail.
+  private playlistRefreshListPromise: Promise<void> | null = null;
+  private playlistRefreshAbort: AbortController | null = null;
+  private playlistRefreshSources = '';
+  private loadSources = '';
   // The load confirmation toast owns the screen until loadData() settles.
   private loadingData = false;
   // A newer loadData() supersedes an older one still running.
@@ -236,6 +243,7 @@ class App {
       () => this.leaveParentalControls(),
       done => this.parentalPinPrompt.showChange(done),
       done => this.parentalPinPrompt.showCreate(done),
+      id => this.selectXtreamAccount(id, false),
     );
 
     this.player.init($('#video-player') as HTMLVideoElement);
@@ -389,7 +397,7 @@ class App {
         return this.openHistoryDropdown() && this.historyDropdown.focusFirst();
       },
       onSearchClose: () => this.handleSearchClose(),
-      onSelectAccount: (id) => this.selectXtreamAccount(id),
+      onSelectAccount: (id) => { void this.selectXtreamAccount(id); },
       onAccountMenuOpen: () => this.historyDropdown.close('account-menu'),
       onAccountMenuClose: (reason, hit) => {
         // A click into the content dismissed the menu; that click's select
@@ -903,30 +911,53 @@ class App {
   }
 
   private queuePlaylistRefresh(): Promise<void> {
-    if (this.playlistRefreshPromise) return this.playlistRefreshPromise;
-    const onSettled = () => {
-      this.playlistRefreshPromise = null;
-      this.schedulePlaylistRefresh(
-        true,
-        StorageService.getPlaylistRefreshIntervalMs() ?? undefined,
-      );
-    };
-    this.playlistRefreshPromise = this.refreshPlaylistInBackground()
-      .then(() => {
-        onSettled();
-      }, (err) => {
-        onSettled();
-        throw err;
+    // One a newer load stopped or replaced would end without refreshing.
+    if (this.playlistRefreshPromise
+      && this.playlistRefreshGeneration === this.loadGeneration) {
+      return this.playlistRefreshPromise;
+    }
+    this.playlistRefreshGeneration = this.loadGeneration;
+    const promise: Promise<void> = this.refreshPlaylistInBackground()
+      .then((owned) => {
+        if (this.playlistRefreshPromise === promise) this.playlistRefreshPromise = null;
+        // Otherwise the load that stopped or replaced it owns the schedule.
+        if (owned) {
+          this.schedulePlaylistRefresh(
+            true,
+            StorageService.getPlaylistRefreshIntervalMs() ?? undefined,
+          );
+        }
       });
-    return this.playlistRefreshPromise;
+    this.playlistRefreshPromise = promise;
+    return promise;
   }
 
-  private async refreshPlaylistInBackground(): Promise<void> {
+  // Resolves false once a loadData() begun meanwhile has taken over.
+  private async refreshPlaylistInBackground(): Promise<boolean> {
+    const generation = this.loadGeneration;
+    // A loadData() begun meanwhile owns the guide, its schedule, and the views.
+    const superseded = (): boolean => generation !== this.loadGeneration;
     try {
-      if (!StorageService.getPlaylists().some(isSourceEnabled)) return;
-      await PlaylistService.refresh(undefined, { preserveOnFailure: true });
+      if (!StorageService.getPlaylists().some(isSourceEnabled)) return true;
+      const abort = new AbortController();
+      this.playlistRefreshAbort = abort;
+      this.playlistRefreshSources = this.loadedSourceIds();
+      const list = PlaylistService.refresh(undefined, { preserveOnFailure: true, signal: abort.signal });
+      const listSettled = list.then(() => undefined, () => undefined);
+      this.playlistRefreshListPromise = listSettled;
+      try {
+        await list;
+      } finally {
+        // A refresh started after this one was stopped holds these now.
+        if (this.playlistRefreshListPromise === listSettled) this.playlistRefreshListPromise = null;
+        if (this.playlistRefreshAbort === abort) this.playlistRefreshAbort = null;
+      }
+      // Stopped for a load of other sources, which owns the channels now.
+      if (abort.signal.aborted) return false;
       this.player.syncCurrentIndex();
+      if (superseded()) return false;
       await ChannelHealthService.initialize();
+      if (superseded()) return false;
 
       const epgSources = this.epgSources();
       if (epgSources.length) {
@@ -935,7 +966,9 @@ class App {
           PlaylistService.getEpgEligibleChannels(),
           () => this.refreshEpgDependentViews(),
         );
+        if (superseded()) return false;
         await EpgService.refresh(() => this.refreshEpgDependentViews());
+        if (superseded()) return false;
         this.refreshEpgDependentViews();
       } else {
         EpgService.reset();
@@ -953,12 +986,15 @@ class App {
       this.sidebar.refresh();
       this.livePreview?.refresh();
       this.showLiveCategoryNotices();
+      return true;
     } catch (err) {
       log.error('Automatic playlist refresh failed:', err);
+      return !superseded();
     }
   }
 
-  private async loadData(forceEpgRefresh = false, autoPlay = true): Promise<void> {
+  // An account switch reloads in place: the user stays in their section.
+  private async loadData(forceEpgRefresh = false, autoPlay = true, showLive = true): Promise<void> {
     const done = log.time('loadData');
     const generation = ++this.loadGeneration;
     const superseded = (): boolean => generation !== this.loadGeneration;
@@ -967,10 +1003,20 @@ class App {
     this.loadingData = true;
     this.stopEpgRefresh();
     this.stopPlaylistRefresh();
-    if (this.playlistRefreshPromise) {
+    // Only its playlist part: the guide tail gives way to this load. A load
+    // of other sources stops all of it, and an aborted refresh never commits.
+    const sources = this.loadedSourceIds();
+    const refreshStale = this.playlistRefreshAbort !== null
+      && this.playlistRefreshSources !== sources;
+    if (refreshStale) this.playlistRefreshAbort?.abort();
+    // The guide work for the sources this load replaces, the background
+    // refresh's included, stops too.
+    if (sources !== this.loadSources) EpgService.cancelPending();
+    this.loadSources = sources;
+    if (this.playlistRefreshListPromise && !refreshStale) {
       // The background refresh may take a while; show the load has begun.
       this.tabBar.setLoadProgress(0);
-      await this.playlistRefreshPromise;
+      await this.playlistRefreshListPromise;
     }
     if (superseded()) {
       done();
@@ -1012,10 +1058,19 @@ class App {
       // as channels arrive, with the progress along the tab bar.
       let loadFraction = 0;
       let lastProgressAt = 0;
+      // A removed or disabled selection gives way to the account that loads.
+      const account = this.activeXtreamAccount();
+      const storedAccountId = StorageService.getSelectedXtreamAccountId();
+      if (account && account.id !== storedAccountId) {
+        if (storedAccountId !== null) {
+          log.info('Selected Xtream account unavailable', 'event=xtream.account.fallback');
+        }
+        StorageService.setSelectedXtreamAccountId(account.id);
+      }
       dockTabs();
       this.channelList.setLoading(true);
       this.epgGrid.setLoading(true);
-      this.showView('channels');
+      if (showLive) this.showView('channels');
       this.channelList.render();
       this.tabBar.setLoadProgress(loadFraction);
       let arrivalTimer: number | null = null;
@@ -1564,21 +1619,29 @@ class App {
     return sources;
   }
 
-  private activeXtreamAccount(): PlaylistEntry | null {
-    const accounts = StorageService.getPlaylists()
-      .filter((p) => p.source === 'xtream' && p.xtream && isSourceEnabled(p));
-    const selId = StorageService.getSelectedXtreamAccountId();
-    return accounts.find((a) => a.id === selId) ?? accounts[0] ?? null;
+  private loadedSourceIds(): string {
+    return StorageService.getLoadedPlaylists().map(source => source.id).join('\n');
   }
 
-  // A different Xtream account was picked in the avatar dropdown: persist it and
-  // reload whichever account-scoped section is showing. Live/Settings just store.
-  private selectXtreamAccount(id: string): void {
+  private activeXtreamAccount(): PlaylistEntry | null {
+    return selectedXtreamAccount(
+      StorageService.getPlaylists(),
+      StorageService.getSelectedXtreamAccountId(),
+    );
+  }
+
+  // A different Xtream account was picked in the avatar dropdown: persist it,
+  // load its live channels and guide in place of the last one's, and reload
+  // whichever account-scoped section is showing.
+  // The parental manager switches inside its PIN session, so it doesn't relock.
+  private selectXtreamAccount(id: string, relock = true): Promise<void> {
+    const previous = this.activeXtreamAccount()?.id;
     StorageService.setSelectedXtreamAccountId(id);
-    ParentalControlService.lock('account-switched');
+    if (relock) ParentalControlService.lock('account-switched');
     const account = this.activeXtreamAccount();
-    if (!account) return;
-    log.info('Xtream account switched to', account.name);
+    if (!account) return Promise.resolve();
+    log.info('Xtream account switched', 'event=xtream.account.switched',
+      `reload=${String(account.id !== previous)}`, `relock=${String(relock)}`);
     this.searchPrewarm.schedule('account');
     this.tabBar.setAccounts(
       StorageService.getPlaylists()
@@ -1586,6 +1649,18 @@ class App {
       account.id,
     );
     this.reopenAccountSection(account);
+    if (account.id === previous) return Promise.resolve();
+    this.stopPreviewOfUnloadedChannel();
+    return this.loadData(false, false, false);
+  }
+
+  // A preview of a channel only the last account carried ends with it,
+  // not with the reload's "source unavailable".
+  private stopPreviewOfUnloadedChannel(): void {
+    const playing = this.player.isInLivePreview() && this.player.getLivePlaybackSnapshot();
+    if (!playing) return;
+    const loaded = new Set(StorageService.getLoadedPlaylists().map(source => source.id));
+    if (!playing.channel.playlistIds.some(id => loaded.has(id))) this.livePreview.close();
   }
 
   private reopenAccountSection(account: PlaylistEntry): void {

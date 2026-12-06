@@ -26,7 +26,7 @@ import { isHovered } from '../navigation/focus-ring';
 import { StorageService } from '../services/storage-service';
 import { PlaylistService } from '../services/playlist-service';
 import { channelKey, groupDisplayLabel } from '../utils/channel';
-import { isSourceEnabled } from '../utils/playlist';
+import { isEnabledXtreamAccount, isSourceEnabled, selectedXtreamAccount } from '../utils/playlist';
 import {
   loadAllSeries,
   loadAllVodStreams,
@@ -160,8 +160,12 @@ export class ParentalControls {
   private sourceIndex = 0;
   private kind: SourceKind = 'live';
   private liveKey = '';
-  private xtreamId = '';
   private switcher: AccountSwitcher | null = null;
+  private opened = false;
+  // The avatar switched accounts here; its live groups wait for the reload.
+  private accountLoading = false;
+  // Only the latest switch's reload ends the wait.
+  private switchSeq = 0;
   // Which column the color keys act on; it survives the pointer moving onto the legend.
   private focusArea: 'group' | 'item' = 'group';
   // The current group survives focus leaving the column (Magic Remote pointer
@@ -211,6 +215,7 @@ export class ParentalControls {
     private onBack: () => void,
     private onChangePin: (done: () => void) => void = () => {},
     private onCreatePin: (done: () => void) => void = () => {},
+    private onSwitchAccount: (accountId: string) => Promise<void> = () => Promise.resolve(),
   ) {
     this.nav = new SpatialNav(container, el => this.onFocusChange(el), { follow: false });
     this.focusScope = Focus.register({
@@ -285,15 +290,10 @@ export class ParentalControls {
     // they must be reviewed and adopted too.
     PlaylistService.setIncludeHidden(true);
     this.requestController?.abort();
-    this.sources = this.buildSources();
-    for (const source of this.sources) {
-      if (source.kind === 'live') this.adoptLiveSource(source.account);
-    }
-    const accounts = this.xtreamAccounts();
-    if (!accounts.some(account => account.id === this.xtreamId)) {
-      const selected = StorageService.getSelectedXtreamAccountId();
-      this.xtreamId = (accounts.find(account => account.id === selected) ?? accounts[0])?.id ?? '';
-    }
+    this.opened = true;
+    this.accountLoading = false;
+    this.switchSeq++;
+    this.adoptSources();
     this.switcher?.closeMenu();
     this.focusArea = 'group';
     this.tab = 'rules';
@@ -318,6 +318,9 @@ export class ParentalControls {
     log.info('Parental manager closed', 'event=parental.manager.closed',
       `loading=${String(this.requestController !== null)}`);
     PlaylistService.setIncludeHidden(false);
+    this.opened = false;
+    this.accountLoading = false;
+    this.switchSeq++;
     this.dismissPrompt();
     this.requestController?.abort();
     this.requestController = null;
@@ -413,15 +416,21 @@ export class ParentalControls {
     this.focusKey(el.dataset.key ?? '');
   }
 
+  // Every M3U playlist, and of the enabled Xtream accounts only the
+  // avatar's: the others aren't loaded, and the avatar switches to them.
+  // A disabled one lists like a disabled playlist.
   private buildSources(): SourceEntry[] {
     const sources: SourceEntry[] = [];
-    for (const account of StorageService.getPlaylists()) {
+    const playlists = StorageService.getPlaylists();
+    const selected = selectedXtreamAccount(playlists, StorageService.getSelectedXtreamAccountId());
+    for (const account of playlists) {
+      if (isEnabledXtreamAccount(account) && account !== selected) continue;
       sources.push({
         key: `live:${account.id}`,
         kind: 'live',
         account,
       });
-      if (account.source === 'xtream') {
+      if (account === selected) {
         sources.push({ key: `vod:${account.id}`, kind: 'vod', account });
         sources.push({ key: `series:${account.id}`, kind: 'series', account });
       }
@@ -429,12 +438,20 @@ export class ParentalControls {
     return sources;
   }
 
-  // A loaded playlist only: adopting one with no groups yet would unlock it.
+  private adoptSources(): void {
+    this.sources = this.buildSources();
+    for (const source of this.sources) {
+      if (source.kind === 'live') this.adoptLiveSource(source.account);
+    }
+  }
+
+  // A wholly loaded playlist only: adopting one with groups yet to arrive
+  // would unlock them.
   private adoptLiveSource(
     account: PlaylistEntry,
     groups: Array<LiveGroupTarget | CatalogCategoryTarget> = this.liveGroupTargets(account.id),
   ): void {
-    if (!groups.length || !isSourceEnabled(account)) return;
+    if (!groups.length || !isSourceEnabled(account) || !PlaylistService.complete) return;
     ParentalControlService.adoptSource('live', account.id, groups);
   }
 
@@ -446,12 +463,8 @@ export class ParentalControls {
     }));
   }
 
-  private xtreamAccounts(): PlaylistEntry[] {
-    return this.sources.filter(source => source.kind === 'vod').map(source => source.account);
-  }
-
   private sourceIndexFor(kind: SourceKind): number {
-    const key = kind === 'live' ? this.liveKey : `${kind}:${this.xtreamId}`;
+    const key = kind === 'live' ? this.liveKey : `${kind}:${this.currentAccount()?.id ?? ''}`;
     const index = this.sources.findIndex(source => source.key === key);
     if (index >= 0) return index;
     return this.sources.findIndex(source => source.kind === 'live');
@@ -463,15 +476,38 @@ export class ParentalControls {
     if (index >= 0) void this.selectSource(index);
   }
 
+  // The avatar here is the app's own: Live, the guide, and the catalogs
+  // switch with it, and the manager shows the new account once it loads.
   private selectAccount(id: string): void {
-    this.xtreamId = id;
-    this.render();
-    const index = this.sources.findIndex(source => source.key === `${this.kind}:${id}`);
-    if (index >= 0 && index !== this.sourceIndex) void this.selectSource(index);
+    const previous = this.currentAccount()?.id;
+    if (id === previous) return;
+    const shownLive = this.sources[this.sourceIndex]?.kind === 'live'
+      && this.sources[this.sourceIndex].account.id === previous;
+    this.accountLoading = true;
+    const seq = ++this.switchSeq;
+    const loaded = this.onSwitchAccount(id);
+    this.sources = this.buildSources();
+    const index = shownLive
+      ? this.sources.findIndex(source => source.key === `live:${id}`)
+      : this.sourceIndexFor(this.kind);
+    if (index >= 0) void this.selectSource(index);
+    else this.render();
+    // A superseded switch resolves early, while a later one still loads.
+    void loaded.then(() => {
+      if (!this.opened || seq !== this.switchSeq) return;
+      this.accountLoading = false;
+      this.adoptSources();
+      this.refreshChannels();
+    });
   }
 
-  // A load that finished while this view was open brings the groups it lacked.
+  // A load that finished while this view was open brings the groups it
+  // lacked, and adopts the sources it completed.
   refreshChannels(): void {
+    if (this.accountLoading) return;
+    for (const source of this.sources) {
+      if (source.kind === 'live') this.adoptLiveSource(source.account);
+    }
     if (this.sources[this.sourceIndex]?.kind !== 'live') return;
     void this.selectSource(this.sourceIndex);
   }
@@ -487,7 +523,6 @@ export class ParentalControls {
     this.sourceIndex = index;
     this.kind = source.kind;
     if (source.kind === 'live') this.liveKey = source.key;
-    if (source.account.source === 'xtream') this.xtreamId = source.account.id;
     this.groups = [];
     this.groupVirtualizer.setScrollOffset(0);
     this.memberGroups = new Map();
@@ -495,6 +530,7 @@ export class ParentalControls {
     this.resetItems();
     this.groupsLoading = true;
     this.render();
+    if (source.kind === 'live' && this.accountLoading && source.account === this.currentAccount()) return;
     try {
       if (source.kind === 'live') {
         this.groups = PlaylistService.getGroupsForPlaylist(source.account.id).map(name => {
@@ -1427,8 +1463,7 @@ export class ParentalControls {
   }
 
   private currentAccount(): PlaylistEntry | undefined {
-    const accounts = this.xtreamAccounts();
-    return accounts.find(account => account.id === this.xtreamId) ?? accounts[0];
+    return this.sources.find(source => source.kind === 'vod')?.account;
   }
 
   private mountAccount(): void {
@@ -1453,7 +1488,10 @@ export class ParentalControls {
       this.switcher.init();
     }
     const current = this.tab === 'rules' ? this.currentAccount() : undefined;
-    this.switcher.setAccounts(current ? this.xtreamAccounts() : [], current?.id ?? '');
+    this.switcher.setAccounts(
+      current ? StorageService.getPlaylists().filter(isEnabledXtreamAccount) : [],
+      current?.id ?? '',
+    );
   }
 
   private renderRules(currentGroup: GroupEntry | undefined): Safe {
@@ -1470,7 +1508,7 @@ export class ParentalControls {
     const groupLocked = !!currentGroup && this.isGroupLocked(currentGroup);
     return html`
       <div class="parental-toolbar">
-        ${this.xtreamAccounts().length ? html`
+        ${this.currentAccount() ? html`
           <div class="parental-kinds" data-nav-container data-nav-leave-left="" data-nav-leave-right="">${
             toggleGroup('parental-kind', kinds.map(kind => ({ value: kind.id, label: kind.label })), this.kind)
           }</div>` : ''}
