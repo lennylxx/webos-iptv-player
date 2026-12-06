@@ -4,6 +4,8 @@ import { CONFIG } from './config';
 import { KeyHandler } from './navigation/key-handler';
 import { PlaylistService } from './services/playlist-service';
 import { EpgService } from './services/epg-service';
+import { EpgRefresher } from './services/epg-refresher';
+import { PlaylistRefresher } from './services/playlist-refresher';
 import { ProgramGenres } from './services/program-genres';
 import { ChannelHealthService } from './services/channel-health';
 import { StorageService } from './services/storage-service';
@@ -53,7 +55,7 @@ import { applyAnimationMode } from './services/motion-service';
 import { channelKey } from './utils/channel';
 import { isSourceEnabled, playlistLoadFraction, selectedXtreamAccount } from './utils/playlist';
 import { truncate } from './utils/text';
-import { $, show, hide, afterNextPaint } from './utils/dom';
+import { $, show, hide } from './utils/dom';
 import { createLogger, installGlobalErrorHandlers, logEnvironment } from './utils/logger';
 import { FocusRing } from './navigation/focus-ring';
 import { Focus, type FocusScope } from './navigation/focus-scope';
@@ -108,26 +110,22 @@ class App {
   private restartBundledServiceAfterStart = false;
   private serviceEventsSubscription: LunaRequestHandle | null = null;
   private deviceSetupSync = Promise.resolve();
-  private playlistRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-  private playlistRefreshIntervalMs: number | null | undefined;
-  private playlistRefreshPromise: Promise<void> | null = null;
-  // The loadData() generation the running background refresh started under.
-  private playlistRefreshGeneration = -1;
-  // The background refresh's playlist part, without its guide tail.
-  private playlistRefreshListPromise: Promise<void> | null = null;
-  private playlistRefreshAbort: AbortController | null = null;
-  private playlistRefreshSources = '';
+  private readonly playlistRefresher = new PlaylistRefresher({
+    loadGeneration: () => this.loadGeneration,
+    loading: () => this.loadingData,
+    sourceIds: () => this.loadedSourceIds(),
+    apply: superseded => this.applyPlaylistRefresh(superseded),
+  });
   private loadSources = '';
   // The load confirmation toast owns the screen until loadData() settles.
   private loadingData = false;
   // A newer loadData() supersedes an older one still running.
   private loadGeneration = 0;
   private userActions = 0;
-  private epgRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-  private epgRefreshIntervalMs: number | null | undefined;
-  private epgChannelReloadTimer: ReturnType<typeof setTimeout> | null = null;
-  // Bumped to abandon a startup guide restore still waiting for the first paint.
-  private epgStartGeneration = 0;
+  private readonly epgRefresher = new EpgRefresher(
+    () => this.epgSources(),
+    () => this.refreshEpgDependentViews(),
+  );
   private readonly searchPrewarm = new SearchIndexPrewarmer(() => this.searchPrewarmSources());
 
   async init(): Promise<void> {
@@ -166,9 +164,9 @@ class App {
         onChannelsChanged: () => {
           this.player.syncCurrentIndex();
           ProgramGenres.scopeChanged();
-          this.scheduleEpgReload();
+          this.epgRefresher.reloadForChannels();
         },
-        onEpgMappingChanged: () => this.scheduleEpgReload(),
+        onEpgMappingChanged: () => this.epgRefresher.reloadForChannels(),
         onEpgOffsetChanged: () => {
           void this.search.refreshPrograms();
         },
@@ -802,195 +800,41 @@ class App {
     return sources.map(source => ({ ...source, offsetMinutes: offsets[source.url] ?? 0 }));
   }
 
-  /**
-   * The guide covers the eligible channels, so a visibility edit and a
-   * mapping edit both have to re-derive it. Narrowing the selection is served
-   * from the cache; only a selection that grew refetches.
-   */
-  private scheduleEpgReload(): void {
-    if (this.epgChannelReloadTimer !== null) clearTimeout(this.epgChannelReloadTimer);
-    this.epgChannelReloadTimer = setTimeout(() => {
-      this.epgChannelReloadTimer = null;
-      const sources = this.epgSources();
-      if (!sources.length) return;
-      void EpgService.load(
-        sources,
+  // Commits a background refresh's channels, then reloads the guide for them.
+  private async applyPlaylistRefresh(superseded: () => boolean): Promise<boolean> {
+    this.player.syncCurrentIndex();
+    if (superseded()) return false;
+    await ChannelHealthService.initialize();
+    if (superseded()) return false;
+
+    const epgSources = this.epgSources();
+    if (epgSources.length) {
+      await EpgService.load(
+        epgSources,
         PlaylistService.getEpgEligibleChannels(),
         () => this.refreshEpgDependentViews(),
-      )
-        .then(() => {
-          this.refreshEpgDependentViews();
-        })
-        .catch(err => log.error('EPG reload after a channel change failed:', err));
-    }, CONFIG.EPG.CHANNEL_CHANGE_RELOAD_DELAY);
-  }
-
-  private stopEpgRefresh(): void {
-    this.epgStartGeneration++;
-    if (this.epgChannelReloadTimer !== null) {
-      clearTimeout(this.epgChannelReloadTimer);
-      this.epgChannelReloadTimer = null;
-    }
-    this.epgRefreshIntervalMs = undefined;
-    if (this.epgRefreshTimer !== null) {
-      clearTimeout(this.epgRefreshTimer);
-      this.epgRefreshTimer = null;
-    }
-  }
-
-  private scheduleEpgRefresh(force = false, delayOverride?: number): void {
-    const intervalMs = StorageService.getEpgRefreshIntervalMs();
-    const shouldRun = intervalMs !== null && this.epgSources().length > 0;
-    if (!force
-      && this.epgRefreshIntervalMs === intervalMs
-      && ((shouldRun && this.epgRefreshTimer !== null)
-        || (!shouldRun && this.epgRefreshTimer === null))) {
-      return;
-    }
-    if (this.epgRefreshTimer !== null) {
-      clearTimeout(this.epgRefreshTimer);
-      this.epgRefreshTimer = null;
-    }
-    this.epgRefreshIntervalMs = intervalMs;
-    if (!shouldRun || intervalMs === null) return;
-    const delayMs = delayOverride ?? EpgService.getNextRefreshDelayMs(intervalMs);
-    this.epgRefreshTimer = setTimeout(() => {
-      this.epgRefreshTimer = null;
-      EpgService.refresh(() => this.refreshEpgDependentViews())
-        .then((complete) => {
-          this.refreshEpgDependentViews();
-          this.scheduleEpgRefreshAfter(complete);
-        }, (err) => {
-          log.error('EPG refresh failed:', err);
-          this.scheduleEpgRefreshAfter(false);
-        });
-    }, delayMs);
-  }
-
-  // After a refresh ran, timed by when each source is next due, so a trimmed
-  // guide is fetched again before it runs out.
-  private scheduleEpgRefreshAfter(complete: boolean): void {
-    const intervalMs = StorageService.getEpgRefreshIntervalMs();
-    this.scheduleEpgRefresh(
-      true,
-      intervalMs === null ? undefined : EpgService.getRefreshDelayAfterMs(intervalMs, complete),
-    );
-  }
-
-  private stopPlaylistRefresh(): void {
-    if (this.playlistRefreshTimer !== null) {
-      clearTimeout(this.playlistRefreshTimer);
-      this.playlistRefreshTimer = null;
-    }
-    this.playlistRefreshIntervalMs = undefined;
-  }
-
-  private schedulePlaylistRefresh(force = false, delayOverride?: number): void {
-    const intervalMs = StorageService.getPlaylistRefreshIntervalMs();
-    const shouldRun = intervalMs !== null
-      && StorageService.getPlaylists().some(isSourceEnabled);
-    if (!force
-      && this.playlistRefreshIntervalMs === intervalMs
-      && ((shouldRun && this.playlistRefreshTimer !== null)
-        || (!shouldRun && this.playlistRefreshTimer === null))) {
-      return;
-    }
-    if (this.playlistRefreshTimer !== null) {
-      clearTimeout(this.playlistRefreshTimer);
-      this.playlistRefreshTimer = null;
-    }
-    this.playlistRefreshIntervalMs = intervalMs;
-    if (!shouldRun || intervalMs === null) return;
-    const delayMs = delayOverride ?? PlaylistService.getNextRefreshDelayMs(intervalMs);
-    this.playlistRefreshTimer = setTimeout(() => {
-      this.playlistRefreshTimer = null;
-      // A running loadData() replaces the channels and reschedules when done.
-      if (this.loadingData) return;
-      void this.queuePlaylistRefresh();
-    }, delayMs);
-  }
-
-  private queuePlaylistRefresh(): Promise<void> {
-    // One a newer load stopped or replaced would end without refreshing.
-    if (this.playlistRefreshPromise
-      && this.playlistRefreshGeneration === this.loadGeneration) {
-      return this.playlistRefreshPromise;
-    }
-    this.playlistRefreshGeneration = this.loadGeneration;
-    const promise: Promise<void> = this.refreshPlaylistInBackground()
-      .then((owned) => {
-        if (this.playlistRefreshPromise === promise) this.playlistRefreshPromise = null;
-        // Otherwise the load that stopped or replaced it owns the schedule.
-        if (owned) {
-          this.schedulePlaylistRefresh(
-            true,
-            StorageService.getPlaylistRefreshIntervalMs() ?? undefined,
-          );
-        }
-      });
-    this.playlistRefreshPromise = promise;
-    return promise;
-  }
-
-  // Resolves false once a loadData() begun meanwhile has taken over.
-  private async refreshPlaylistInBackground(): Promise<boolean> {
-    const generation = this.loadGeneration;
-    // A loadData() begun meanwhile owns the guide, its schedule, and the views.
-    const superseded = (): boolean => generation !== this.loadGeneration;
-    try {
-      if (!StorageService.getPlaylists().some(isSourceEnabled)) return true;
-      const abort = new AbortController();
-      this.playlistRefreshAbort = abort;
-      this.playlistRefreshSources = this.loadedSourceIds();
-      const list = PlaylistService.refresh(undefined, { preserveOnFailure: true, signal: abort.signal });
-      const listSettled = list.then(() => undefined, () => undefined);
-      this.playlistRefreshListPromise = listSettled;
-      try {
-        await list;
-      } finally {
-        // A refresh started after this one was stopped holds these now.
-        if (this.playlistRefreshListPromise === listSettled) this.playlistRefreshListPromise = null;
-        if (this.playlistRefreshAbort === abort) this.playlistRefreshAbort = null;
-      }
-      // Stopped for a load of other sources, which owns the channels now.
-      if (abort.signal.aborted) return false;
-      this.player.syncCurrentIndex();
+      );
       if (superseded()) return false;
-      await ChannelHealthService.initialize();
+      await EpgService.refresh(() => this.refreshEpgDependentViews());
       if (superseded()) return false;
-
-      const epgSources = this.epgSources();
-      if (epgSources.length) {
-        await EpgService.load(
-          epgSources,
-          PlaylistService.getEpgEligibleChannels(),
-          () => this.refreshEpgDependentViews(),
-        );
-        if (superseded()) return false;
-        await EpgService.refresh(() => this.refreshEpgDependentViews());
-        if (superseded()) return false;
-        this.refreshEpgDependentViews();
-      } else {
-        EpgService.reset();
-        this.refreshEpgDependentViews();
-      }
-      this.scheduleEpgRefresh(true);
-
-      const playlists = StorageService.getPlaylists();
-      const xtreamAccounts = playlists
-        .filter((playlist) =>
-          playlist.source === 'xtream' && playlist.xtream && isSourceEnabled(playlist));
-      this.tabBar.setSections(xtreamAccounts.length > 0);
-      this.tabBar.setAccounts(xtreamAccounts, this.activeXtreamAccount()?.id ?? '');
-      this.channelList.render();
-      this.sidebar.refresh();
-      this.livePreview?.refresh();
-      this.showLiveCategoryNotices();
-      return true;
-    } catch (err) {
-      log.error('Automatic playlist refresh failed:', err);
-      return !superseded();
+      this.refreshEpgDependentViews();
+    } else {
+      EpgService.reset();
+      this.refreshEpgDependentViews();
     }
+    this.epgRefresher.schedule(true);
+
+    const playlists = StorageService.getPlaylists();
+    const xtreamAccounts = playlists
+      .filter((playlist) =>
+        playlist.source === 'xtream' && playlist.xtream && isSourceEnabled(playlist));
+    this.tabBar.setSections(xtreamAccounts.length > 0);
+    this.tabBar.setAccounts(xtreamAccounts, this.activeXtreamAccount()?.id ?? '');
+    this.channelList.render();
+    this.sidebar.refresh();
+    this.livePreview?.refresh();
+    this.showLiveCategoryNotices();
+    return true;
   }
 
   // An account switch reloads in place: the user stays in their section.
@@ -1001,22 +845,20 @@ class App {
     // A load this one replaced leaves its progress behind.
     this.tabBar.endLoadProgress();
     this.loadingData = true;
-    this.stopEpgRefresh();
-    this.stopPlaylistRefresh();
+    this.epgRefresher.stop();
+    this.playlistRefresher.stop();
     // Only its playlist part: the guide tail gives way to this load. A load
     // of other sources stops all of it, and an aborted refresh never commits.
     const sources = this.loadedSourceIds();
-    const refreshStale = this.playlistRefreshAbort !== null
-      && this.playlistRefreshSources !== sources;
-    if (refreshStale) this.playlistRefreshAbort?.abort();
+    const refreshList = this.playlistRefresher.yieldTo(sources);
     // The guide work for the sources this load replaces, the background
     // refresh's included, stops too.
     if (sources !== this.loadSources) EpgService.cancelPending();
     this.loadSources = sources;
-    if (this.playlistRefreshListPromise && !refreshStale) {
+    if (refreshList) {
       // The background refresh may take a while; show the load has begun.
       this.tabBar.setLoadProgress(0);
-      await this.playlistRefreshListPromise;
+      await refreshList;
     }
     if (superseded()) {
       done();
@@ -1186,13 +1028,13 @@ class App {
       }
 
       if (epgSources.length) {
-        this.startEpgAfterPaint(
+        this.epgRefresher.startAfterPaint(
           epgSources,
           PlaylistService.getEpgEligibleChannels(),
           forceEpgRefresh,
         );
       }
-      this.schedulePlaylistRefresh(true);
+      this.playlistRefresher.schedule(true);
       this.searchPrewarm.schedule('startup');
       // The progress ends only once Live has all it shows.
       this.tabBar.endLoadProgress();
@@ -1216,47 +1058,6 @@ class App {
         void this.search.refreshChannels();
       }
       done();
-    }
-  }
-
-  // Reading the cached guide blocks the main thread for seconds on a large
-  // playlist, so the channel list paints first and the guide follows it.
-  private startEpgAfterPaint(
-    sources: EpgSource[],
-    channels: Channel[],
-    forceRefresh: boolean,
-  ): void {
-    const generation = this.epgStartGeneration;
-    // A render error must not skip the refreshes, or the guide stays stale.
-    const start = (): void => {
-      if (generation !== this.epgStartGeneration) return;
-      try {
-        this.refreshEpgDependentViews();
-      } catch (err) {
-        log.error('Rendering the restored guide failed:', err);
-      }
-      this.startEpgRefresh(forceRefresh);
-    };
-    void EpgService.restoreCached(sources, channels, afterNextPaint()).then(start);
-  }
-
-  private startEpgRefresh(force: boolean): void {
-    if (force) {
-      EpgService.refresh(() => this.refreshEpgDependentViews(), true)
-        .then((complete) => {
-          this.refreshEpgDependentViews();
-          this.scheduleEpgRefreshAfter(complete);
-        }, (err) => {
-          log.error('EPG load failed:', err);
-          this.scheduleEpgRefreshAfter(false);
-        });
-    } else if (StorageService.getEpgRefreshIntervalMs() === null) {
-      EpgService.refresh(() => this.refreshEpgDependentViews())
-        .then(() => {
-          this.refreshEpgDependentViews();
-        }, err => log.error('Initial EPG load failed:', err));
-    } else {
-      this.scheduleEpgRefresh(true);
     }
   }
 
@@ -2287,8 +2088,8 @@ class App {
       this.epgGrid.resetDay();
       // A running load schedules both once its channels are all in.
       if (!this.loadingData) {
-        this.scheduleEpgRefresh();
-        this.schedulePlaylistRefresh();
+        this.epgRefresher.schedule();
+        this.playlistRefresher.schedule();
       }
     }
     this.channelList.render();
