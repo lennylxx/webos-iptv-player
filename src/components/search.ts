@@ -40,7 +40,7 @@ import {
 import { SearchQueryExpansion } from './search-query-expansion';
 import { expansionQuery } from '../services/search-expansion';
 import { channelKey } from '../utils/channel';
-import { formatDayLabel, formatTime } from '../utils/time';
+import { formatDayLabel, formatTime, joinTimeRange } from '../utils/time';
 import { showToast } from './toast';
 import { CatchupResumePrompt } from './catchup-resume-prompt';
 import { CONFIG } from '../config';
@@ -111,6 +111,7 @@ import {
 } from '../services/ask-search/catalog-source';
 import { AI_ICON } from './icons';
 import { ProgramGenres, genreLabel, programGenre, programGenreName } from '../services/program-genres';
+import { isRtlLayout } from '../i18n/direction';
 
 const log = createLogger('Search');
 const SEARCH_LIST_VIEWPORT = 420;
@@ -1341,7 +1342,7 @@ export class Search {
                 <div class="search-virtual-rail-cell"
                      data-key="${key}:${index}"
                      data-search-section="${key}" data-search-index="${index}"
-                     style="left:${virtualizer.getItemOffset(index)}px">
+                     style="${isRtlLayout() ? 'right' : 'left'}:${virtualizer.getItemOffset(index)}px">
                   ${renderItem(item)}
                 </div>
               `;
@@ -3285,6 +3286,6 @@ function askTimeLabel(filter: AskFilter): string {
     && (filter.toHour === filter.fromHour || (filter.fromHour === 24 && filter.toHour < 0));
   const label = single
     ? hourLabel(hours[0] % 24)
-    : `${hourLabel(hours[0] % 24)}–${hourLabel(hours[1] > 24 ? hours[1] - 24 : hours[1])}`;
+    : joinTimeRange(hourLabel(hours[0] % 24), hourLabel(hours[1] > 24 ? hours[1] - 24 : hours[1]), '–');
   return day ? `${day} ${label}` : label;
 }

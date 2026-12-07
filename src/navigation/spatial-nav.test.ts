@@ -58,6 +58,26 @@ function ringed(el: Element): boolean {
 }
 
 describe('SpatialNav', () => {
+  it('turns a reading-order Left or Right back into a side of the screen right to left', async () => {
+    const { applyDirection } = await import('../i18n/direction');
+    const middle = focusable({ x: 200, y: 0 });
+    const left = focusable({ x: 0, y: 0 });
+    const right = focusable({ x: 400, y: 0 });
+    const { nav } = bound(makeContainer(left, middle, right));
+    nav.focus(middle);
+    applyDirection(true);
+    try {
+      // KeyHandler turns the remote's Right into "left": toward the start.
+      nav.move('left');
+      expect(nav.focused).toBe(right);
+      nav.move('right');
+      nav.move('right');
+      expect(nav.focused).toBe(left);
+    } finally {
+      applyDirection(false);
+    }
+  });
+
   it('places a target by its data-nav-rect child, not by a name sliding out beside it', () => {
     const left = focusable({ x: 0, y: 0, w: 200, h: 60 });
     // Widened by its name, the box's center sits right of the row below's button.

@@ -8,6 +8,7 @@ import * as remote from './remote';
 import { byId, clear, query } from './dom';
 import { completeServerUrl, originOf } from '../shared/server-url';
 import { ROUTES, setupActionPath } from '../shared/routes';
+import { isRtlLocale } from '../shared/locales';
 
 type UploadedSource = SetupState['uploadedPlaylists'][number];
 type Field = HTMLInputElement | HTMLSelectElement;
@@ -68,6 +69,11 @@ function renderLanguageMenu(): void {
 
 export function setStaticMessages(): void {
   document.documentElement.lang = locale();
+  const dir = isRtlLocale(locale()) ? 'rtl' : 'ltr';
+  document.documentElement.dir = dir;
+  document.querySelectorAll<HTMLStyleElement>('style[data-dir]').forEach((style) => {
+    style.media = style.dataset.dir === dir ? '' : 'not all';
+  });
   renderLanguageMenu();
   document.title = tr('title');
   query('meta[name="description"]').setAttribute('content', tr('subtitle'));

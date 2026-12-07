@@ -3,7 +3,7 @@ import { StorageService } from '../services/storage-service';
 import { $, hide, html, raw, type Safe, show } from '../utils/dom';
 import { type DvrState } from '../utils/dvr';
 import { morph } from '../utils/morph';
-import { formatDuration, formatPosition, formatTime, getProgress } from '../utils/time';
+import { formatDuration, formatPosition, formatTime, getProgress, joinTimeRange } from '../utils/time';
 import { t, tp } from '../i18n';
 import { NEXT_EPISODE_ICON, PAUSE_ICON, PLAY_ICON, PREVIOUS_EPISODE_ICON, RESYNC_ICON } from './icons';
 import type { SeekThumbnail } from '../services/seek-preview';
@@ -371,7 +371,7 @@ export class PlayerOsd {
                 ${this.translateHint(state.channel, catchup)}
               </div>
               <div class="osd-programme-time">
-                <span>${formatTime(start)} - ${formatTime(end)}</span>
+                <span>${joinTimeRange(formatTime(start), formatTime(end), ' - ')}</span>
                 <span class="osd-remaining">${!state.catchupClock ? formatDuration(end.getTime() - start.getTime())
                   : end.getTime() > Date.now()
                     ? t('player.remaining', { duration: formatDuration(end.getTime() - Date.now()) }) : ''}</span>
@@ -406,7 +406,7 @@ export class PlayerOsd {
               ${this.translateHint(state.channel, nowPlaying)}
             </div>
             <div class="osd-programme-time">
-              <span>${formatTime(nowPlaying.start)} - ${formatTime(nowPlaying.stop)}</span>
+              <span>${joinTimeRange(formatTime(nowPlaying.start), formatTime(nowPlaying.stop), ' - ')}</span>
               ${nowPlaying.stop.getTime() > Date.now() ? html`<span class="osd-remaining">${t('player.remaining', {
                 duration: formatDuration(nowPlaying.stop.getTime() - Date.now()),
               })}</span>` : ''}

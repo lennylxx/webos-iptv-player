@@ -136,6 +136,10 @@ describe('Intl.PluralRules polyfill', () => {
     expect(selectPluralCategory('tr', 1)).toBe('one');
     expect(selectPluralCategory('tr', 2)).toBe('other');
     expect(selectPluralCategory('tr', 0)).toBe('other');
+    expect(selectPluralCategory('he', 1)).toBe('one');
+    expect(selectPluralCategory('he', 2)).toBe('two');
+    expect(selectPluralCategory('he', 0)).toBe('other');
+    expect(selectPluralCategory('he', 20)).toBe('other');
   });
 
   it('matches the native rules for every app locale', () => {

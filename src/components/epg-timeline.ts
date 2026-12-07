@@ -1,6 +1,7 @@
 import type { Programme } from '../types';
 import { displayTzRevision, formatDayLabel, formatTime, startOfDisplayHalfHour } from '../utils/time';
 import { getLocale } from '../i18n';
+import { flipForRtl } from '../i18n/direction';
 
 const HALF_HOUR_MS = 30 * 60000;
 // Three hours on screen, paged by half hours, as broadcast guides do. A
@@ -226,9 +227,9 @@ export class GuideTimeline {
       case 'page-down':
         return this.stepRow(this.visibleRows() - 1, animate);
       case 'right':
-        return this.stepProgramme(1);
       case 'left':
-        return this.stepProgramme(-1);
+        // Time runs left to right in every language.
+        return this.stepProgramme(flipForRtl(dir) === 'right' ? 1 : -1);
       case 'now': {
         const now = Date.now();
         this.setWindow(startOfDisplayHalfHour(now));

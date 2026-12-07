@@ -1,5 +1,6 @@
 import type { TzMode } from '../types';
 import { t } from '../i18n';
+import { isRtlLayout } from '../i18n/direction';
 
 const WEEKDAY_KEYS = [
   'weekday.0', 'weekday.1', 'weekday.2', 'weekday.3',
@@ -91,6 +92,13 @@ export function parseXmltvOffsetMinutes(str: string | null): number | null {
 export function formatTime(date: Date): string {
   const p = displayParts(date);
   return `${pad2(p.hours)}:${pad2(p.minutes)}`;
+}
+
+// Two times read start to end, left to right, in every language: in
+// right-to-left text the marks around the separator keep them in one
+// left-to-right run instead of swapping their places.
+export function joinTimeRange(start: string, end: string, separator: string): string {
+  return isRtlLayout() ? `${start}\u200E${separator}\u200E${end}` : `${start}${separator}${end}`;
 }
 
 // Weekday + MM/DD label for a day, in the active display timezone.

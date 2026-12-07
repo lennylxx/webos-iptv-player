@@ -5,6 +5,7 @@
 //   engines that leave the end padding out of the scroll width.
 // - Font scale: wrap pixel font sizes in the app-wide --font-scale variable.
 // - Legacy colors: convert modern rgb(var(...) / alpha) syntax for Chrome 53.
+// - Right to left: mirror a stylesheet for right-to-left UI languages.
 import postcss from 'postcss';
 
 // Classes src/engine-quirks.ts measures and sets on <html>.
@@ -415,5 +416,182 @@ export function convertLegacyColorSyntax(css) {
     );
   });
 
+  return root.toString();
+}
+
+// Right to left: a mirrored copy of each stylesheet, which the app links
+// instead of the original for a right-to-left UI language. Chromium 53 has no
+// logical properties, so physical sides, offsets, and angles swap here. A
+// `/* rtl:ignore */` comment before a rule or declaration keeps it as is, as
+// does everything between `/* rtl:begin:ignore */` and `/* rtl:end:ignore */`.
+//
+// Surfaces that read left to right in every language keep their rules too:
+// the player's progress row (a media timeline) and the guide's Timeline view
+// (a time axis, laid out in px by epg-timeline-view.ts). Their roots set
+// `direction: ltr`.
+export const LTR_ISLAND_RE = /\.(?:osd-(?:progress|scrub|time|dvr|resync)|tl-|epg-tl-(?:surface|focus))/;
+const FOUR_SIDE_PROPS = new Set([
+  'margin', 'padding', 'border-width', 'border-style', 'border-color', 'inset',
+  'scroll-margin', 'scroll-padding',
+]);
+const SIDE_KEYWORD_RE = /(^|[\s,(])(left|right)(?=[\s,)]|$)/g;
+const LENGTH_RE = /^(-?)(\d*\.?\d+)([a-z%]*)$/i;
+
+function swapSide(text) {
+  return text.replace(/left|right/g, (side) => (side === 'left' ? 'right' : 'left'));
+}
+
+function negate(value) {
+  const trimmed = value.trim();
+  const length = LENGTH_RE.exec(trimmed);
+  if (length) {
+    if (Number(length[2]) === 0) return trimmed;
+    return `${length[1] ? '' : '-'}${length[2]}${length[3]}`;
+  }
+  const negated = /^calc\(-1 \* (.*)\)$/.exec(trimmed);
+  if (negated) return negated[1];
+  return `calc(-1 * ${trimmed})`;
+}
+
+function negateAngle(value) {
+  const angle = /^(-?)(\d*\.?\d+)deg$/.exec(value.trim());
+  if (!angle) return negate(value);
+  const degrees = Number(`${angle[1]}${angle[2]}`);
+  return `${degrees === 0 ? 0 : -degrees}deg`;
+}
+
+// Applies `edit` to the arguments of every `name(...)` call in a value.
+function editCalls(value, names, edit) {
+  let out = '';
+  let index = 0;
+  const pattern = new RegExp(`\\b(${names.join('|')})\\(`, 'g');
+  let match;
+  while ((match = pattern.exec(value)) !== null) {
+    let depth = 1;
+    let end = match.index + match[0].length;
+    while (end < value.length && depth > 0) {
+      if (value[end] === '(') depth += 1;
+      else if (value[end] === ')') depth -= 1;
+      end += 1;
+    }
+    const args = postcss.list.comma(value.slice(match.index + match[0].length, end - 1));
+    const edited = edit(match[1], args);
+    // An unchanged call keeps its original text, line breaks included.
+    const call = edited.every((arg, i) => arg === args[i])
+      ? value.slice(match.index, end)
+      : `${match[1]}(${edited.join(', ')})`;
+    out += value.slice(index, match.index) + call;
+    index = end;
+    pattern.lastIndex = end;
+  }
+  return out + value.slice(index);
+}
+
+function flipTransform(value) {
+  return editCalls(value, ['translateX', 'translate3d', 'translate', 'rotateZ', 'rotate', 'skewX', 'skew'], (name, args) => {
+    if (name === 'rotate' || name === 'rotateZ' || name === 'skewX') return [negateAngle(args[0])];
+    if (name === 'skew') return [negateAngle(args[0]), ...args.slice(1).map(negateAngle)];
+    return [negate(args[0]), ...args.slice(1)];
+  });
+}
+
+// Every shadow's first length is its horizontal offset.
+function flipShadow(value) {
+  if (value.trim() === 'none') return value;
+  let changed = false;
+  const shadows = postcss.list.comma(value).map((shadow) => {
+    const parts = postcss.list.space(shadow);
+    const offset = parts.findIndex((part) => LENGTH_RE.test(part) || /^(var|calc)\(/.test(part));
+    if (offset < 0) return shadow;
+    const flipped = negate(parts[offset]);
+    if (flipped === parts[offset]) return shadow;
+    changed = true;
+    parts[offset] = flipped;
+    return parts.join(' ');
+  });
+  return changed ? shadows.join(', ') : value;
+}
+
+function flipGradients(value) {
+  return editCalls(value, ['repeating-linear-gradient', 'linear-gradient'], (_name, args) => {
+    const angle = /^(-?\d*\.?\d+)deg$/.exec(args[0].trim());
+    if (!angle) return args;
+    const flipped = (360 - Number(angle[1])) % 360;
+    if (flipped === Number(angle[1]) % 360) return args;
+    return [`${flipped}deg`, ...args.slice(1)];
+  });
+}
+
+function flipFourSides(value) {
+  const parts = postcss.list.space(value);
+  if (parts.length !== 4 || parts[1] === parts[3]) return value;
+  return [parts[0], parts[3], parts[2], parts[1]].join(' ');
+}
+
+function flipRadius(value) {
+  return value.split('/').map((half) => {
+    const parts = postcss.list.space(half);
+    if (parts.length === 2) return [parts[1], parts[0]].join(' ');
+    if (parts.length === 3) return [parts[1], parts[0], parts[1], parts[2]].join(' ');
+    if (parts.length === 4) return [parts[1], parts[0], parts[3], parts[2]].join(' ');
+    return half.trim();
+  }).join(' / ');
+}
+
+function flipOrigin(value) {
+  const parts = postcss.list.space(value);
+  if (!parts.length) return value;
+  if (parts[0] === '0' || parts[0] === '0%') parts[0] = '100%';
+  else if (parts[0] === '100%') parts[0] = '0';
+  return parts.join(' ');
+}
+
+function flipDeclaration(decl) {
+  if (decl.prop.startsWith('--') || decl.prop === 'direction') return;
+  if (/(^|-)(left|right)(-|$)/.test(decl.prop)) decl.prop = swapSide(decl.prop);
+  let value = decl.value.replace(SIDE_KEYWORD_RE, (_m, before, side) => before + (side === 'left' ? 'right' : 'left'));
+  if (decl.prop === 'transition' || decl.prop === 'transition-property') {
+    value = value.replace(/\b(margin|padding|border)-(left|right)\b/g, (property) => swapSide(property));
+  }
+  if (FOUR_SIDE_PROPS.has(decl.prop)) value = flipFourSides(value);
+  if (decl.prop === 'border-radius') value = flipRadius(value);
+  if (decl.prop === 'transform') value = flipTransform(value);
+  if (decl.prop === 'transform-origin' || decl.prop === 'perspective-origin') value = flipOrigin(value);
+  if (decl.prop === 'box-shadow' || decl.prop === 'text-shadow') value = flipShadow(value);
+  if (decl.prop === 'filter') {
+    value = editCalls(value, ['drop-shadow'], (_name, args) => [flipShadow(args[0])]);
+  }
+  if (/^(background|background-image|mask|mask-image|border-image)$/.test(decl.prop)) value = flipGradients(value);
+  decl.value = value;
+}
+
+function isIgnoreComment(node, text) {
+  return node && node.type === 'comment' && node.text.trim() === text;
+}
+
+export function mirrorStylesheet(css, islands = LTR_ISLAND_RE) {
+  const root = postcss.parse(css);
+  // A rule that also styles an LTR island splits: the island keeps a copy.
+  root.walkRules((rule) => {
+    const island = rule.selectors.filter((selector) => islands.test(selector));
+    if (!island.length || island.length === rule.selectors.length) return;
+    rule.cloneBefore({ selectors: island });
+    rule.selectors = rule.selectors.filter((selector) => !islands.test(selector));
+  });
+  let ignoring = false;
+  root.walk((node) => {
+    if (node.type === 'comment') {
+      if (node.text.trim() === 'rtl:begin:ignore') ignoring = true;
+      else if (node.text.trim() === 'rtl:end:ignore') ignoring = false;
+      return;
+    }
+    if (ignoring || node.type !== 'decl') return;
+    if (isIgnoreComment(node.prev(), 'rtl:ignore')) return;
+    for (let parent = node.parent; parent && parent.type !== 'root'; parent = parent.parent) {
+      if (isIgnoreComment(parent.prev(), 'rtl:ignore')) return;
+      if (parent.type === 'rule' && parent.selectors.every((selector) => islands.test(selector))) return;
+    }
+    flipDeclaration(node);
+  });
   return root.toString();
 }

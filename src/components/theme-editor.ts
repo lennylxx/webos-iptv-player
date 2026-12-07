@@ -678,7 +678,7 @@ export class ThemeEditor {
         ${step('l', t('theme.lightness'), `${Math.round(this.hsl.l * 100)}%`, 2)}
         <div class="theme-picker-hex">
           <span class="theme-picker-current" style="background:${value}"></span>
-          <input type="text" class="settings-input" data-focusable data-key="hex" data-theme-hex
+          <input dir="ltr" type="text" class="settings-input" data-focusable data-key="hex" data-theme-hex
                  maxlength="7" value="${value.toUpperCase()}" aria-label="${t('theme.colorCode')}">
           <span class="theme-picker-hint">${t('theme.colorCodeHint')}</span>
         </div>

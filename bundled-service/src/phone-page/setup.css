@@ -628,3 +628,13 @@ ul { list-style: none; padding: 0; margin: 0; }
 }
 .item .x:hover { background: #f0f2f7; color: #6c7488; }
 
+
+/* Addresses, accounts, and keys read left to right in every language. */
+input[type="url"],
+input[type="password"],
+input[name="username"],
+input[name="opensubtitlesUsername"],
+input[name="baseUrl"],
+input[name="aiModel"] {
+  direction: ltr;
+}

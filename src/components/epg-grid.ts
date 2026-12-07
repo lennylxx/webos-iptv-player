@@ -29,6 +29,7 @@ import {
   startOfDisplayDay,
   addDisplayDays,
   formatDuration,
+  joinTimeRange,
 } from '../utils/time';
 import {
   GuideTimeline,
@@ -1248,7 +1249,7 @@ export class EpgGrid {
     return html`
       ${when(html`
         <div class="epg-tl-range">
-          <span>${formatTime(p.start)} – ${formatTime(p.stop)}</span>
+          <span>${joinTimeRange(formatTime(p.start), formatTime(p.stop), ' – ')}</span>
           ${replay ? raw(REPLAY_ICON) : ''}
         </div>
         <div class="epg-tl-when-sub">${day.weekday} ${day.date} · ${formatDuration(stop - start)}</div>`)}

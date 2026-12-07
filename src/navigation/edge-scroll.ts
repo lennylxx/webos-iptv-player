@@ -1,5 +1,6 @@
 import { CONFIG } from '../config';
 import { withInstantScroll } from '../utils/dom';
+import { getScrollX, setScrollX } from '../utils/scroll-x';
 import { Focus, Tier, type FocusScope } from './focus-scope';
 import { InputMode } from './input-mode';
 
@@ -54,7 +55,7 @@ function trackBox(track: HTMLElement): { left: number; right: number; top: numbe
   };
 }
 
-// A native row scroller, through its scrollLeft.
+// A native row scroller, through its scroll offset from the left edge.
 function nativeScroller(track: HTMLElement): EdgeScroller {
   return {
     edgeAt: (x, y, atEnd) => {
@@ -64,17 +65,17 @@ function nativeScroller(track: HTMLElement): EdgeScroller {
       if (y < top || y >= bottom) return null;
       const zone = Math.min(N.EDGE_SCROLL_ZONE_PX, (right - left) / 3);
       const direction = x < left + zone ? -1 : x >= right - zone ? 1 : 0;
-      if (!direction || (!atEnd && (direction < 0 ? track.scrollLeft <= 0 : track.scrollLeft >= max - 1))) return null;
+      if (!direction || (!atEnd && (direction < 0 ? getScrollX(track) <= 0 : getScrollX(track) >= max - 1))) return null;
       return { axis: 'x', direction };
     },
     scroll: (_axis, direction, px) => {
-      const before = track.scrollLeft;
+      const before = getScrollX(track);
       const max = track.scrollWidth - track.clientWidth;
       if (direction < 0 ? before <= 0 : before >= max - 1) return 'end';
       const offset = Math.max(0, Math.min(max, before + direction * px));
       // Direct manipulation must not queue CSS smooth scrolls on every frame.
-      withInstantScroll([track], () => { track.scrollLeft = offset; });
-      return track.scrollLeft !== before ? 'moved' : 'still';
+      withInstantScroll([track], () => { setScrollX(track, offset); });
+      return getScrollX(track) !== before ? 'moved' : 'still';
     },
   };
 }

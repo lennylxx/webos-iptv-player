@@ -91,6 +91,7 @@ import {
   type PlayerOsdStreamInfo,
 } from './player-osd';
 import { PlayerTracks } from './player-tracks';
+import { flipForRtl } from '../i18n/direction';
 
 const log = createLogger('Player');
 
@@ -1420,10 +1421,9 @@ export class Player {
         else this.osd.toggle();
         break;
       case 'left':
-        this.scrubBy(-1);
-        break;
       case 'right':
-        this.scrubBy(1);
+        // The seek bar runs left to right in every language.
+        this.scrubBy(flipForRtl(action) === 'left' ? -1 : 1);
         break;
       case 'play':
         if (this.holdVodReconnect()) break;
@@ -3327,10 +3327,9 @@ export class Player {
         }
         break;
       case 'left':
-        this.scrubBy(-1);
-        break;
       case 'right':
-        this.scrubBy(1);
+        // The seek bar runs left to right in every language.
+        this.scrubBy(flipForRtl(action) === 'left' ? -1 : 1);
         break;
       case 'up':
       case 'channel_up':

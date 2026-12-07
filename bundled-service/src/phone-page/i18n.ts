@@ -3,6 +3,7 @@ import en from './messages/en.json';
 import de from './messages/de.json';
 import es from './messages/es.json';
 import fr from './messages/fr.json';
+import he from './messages/he.json';
 import it from './messages/it.json';
 import pl from './messages/pl.json';
 import ptBR from './messages/pt-BR.json';
@@ -16,7 +17,7 @@ type Text = typeof en;
 type Catalog = Record<string, string | Record<string, string>>;
 
 const MESSAGES = {
-  en, de, es, fr, it, pl, 'pt-BR': ptBR, ru, tr: tr_, uk, 'zh-CN': zhCN,
+  en, de, es, fr, he, it, pl, 'pt-BR': ptBR, ru, tr: tr_, uk, 'zh-CN': zhCN,
 } satisfies Record<SupportedLocale, Catalog>;
 
 export type Locale = SupportedLocale;
@@ -30,6 +31,7 @@ export const LOCALE_CODES: Record<Locale, string> = {
   de: 'DE',
   es: 'ES',
   fr: 'FR',
+  he: 'HE',
   it: 'IT',
   pl: 'PL',
   'pt-BR': 'PT',

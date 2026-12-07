@@ -35,6 +35,20 @@ describe('SubtitleOffsetOverlay', () => {
     expect(el.querySelector('.subs-offset-value')?.textContent).toBe('-0.25 s');
   });
 
+  it('keeps Left earlier and Right later in a right-to-left layout', async () => {
+    const { applyDirection } = await import('../i18n/direction');
+    const { onChange, overlay } = make();
+    overlay.open(0);
+    applyDirection(true);
+    try {
+      // KeyHandler hands the remote's Left over as "right" right to left.
+      overlay.handleAction('right');
+      expect(onChange).toHaveBeenLastCalledWith(-0.25);
+    } finally {
+      applyDirection(false);
+    }
+  });
+
   it('does not fire onChange past the clamp edge', () => {
     const { onChange, overlay } = make();
     overlay.open(60);

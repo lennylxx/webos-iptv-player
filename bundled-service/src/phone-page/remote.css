@@ -178,6 +178,8 @@
 .quick-nav-item.active { color: #315fc9; background: #eef4ff; border-color: #a9c0f5; }
 .quick-nav-item:disabled { opacity: 0.45; cursor: default; }
 .dpad {
+  /* Laid out as the TV remote's D-pad in every language. */
+  direction: ltr;
   position: relative;
   width: 232px;
   height: 232px;
@@ -279,7 +281,7 @@
 }
 .remote-key svg { flex: 0 0 20px; width: 20px; height: 20px; }
 .remote-key.accent { color: #315fc9; background: #eef4ff; border-color: #a9c0f5; }
-.color-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+.color-keys { direction: ltr; display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
 .color-key {
   height: 44px;
   background: #ffffff;
@@ -297,7 +299,7 @@
   border-radius: 4px;
   background: var(--key-color);
 }
-.rockers { display: grid; grid-template-columns: 1fr 0.9fr 1fr; gap: 10px; margin-top: 12px; }
+.rockers { direction: ltr; display: grid; grid-template-columns: 1fr 0.9fr 1fr; gap: 10px; margin-top: 12px; }
 .rocker {
   display: flex;
   flex-direction: column;
