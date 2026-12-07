@@ -317,6 +317,40 @@ describe('ChannelList edit mode', () => {
     expect(container.querySelector('.channel-hints')).toBeNull();
   });
 
+  it('keeps the EPG actions on the bar when the Tidy up label only rounds a pixel wider', () => {
+    const label = (el: Element): boolean => el.classList.contains('edit-tidy-label');
+    const restore: Array<() => void> = [];
+    const stub = <T extends object>(proto: T, name: string, descriptor: PropertyDescriptor): void => {
+      const own = Object.getOwnPropertyDescriptor(proto, name);
+      Object.defineProperty(proto, name, { configurable: true, ...descriptor });
+      restore.push(() => (own ? Object.defineProperty(proto, name, own) : delete (proto as Record<string, unknown>)[name]));
+    };
+    const box = (width: number): DOMRect => ({
+      x: 0, y: 0, top: 0, left: 0, bottom: 0, right: width, width, height: 0, toJSON: () => ({}),
+    });
+    let textWidth = 100.4;
+    stub(HTMLElement.prototype, 'scrollWidth', { get(this: Element) { return label(this) ? 101 : 0; } });
+    stub(HTMLElement.prototype, 'clientWidth', { get(this: Element) { return label(this) ? 100 : 0; } });
+    const elementRect = Element.prototype.getBoundingClientRect;
+    stub(Element.prototype, 'getBoundingClientRect', {
+      value(this: Element) { return label(this) ? box(100.4) : elementRect.call(this); },
+    });
+    stub(Range.prototype, 'getBoundingClientRect', { value: () => box(textWidth) });
+    try {
+      enterEdit();
+      expect(container.querySelector('[data-epg-action]')).not.toBeNull();
+      expect(container.querySelector('[data-epg-menu]')).toBeNull();
+
+      list.handleAction('yellow');
+      textWidth = 140;
+      enterEdit();
+      expect(container.querySelector('[data-epg-action]')).toBeNull();
+      expect(container.querySelector('[data-epg-menu]')).not.toBeNull();
+    } finally {
+      for (const undo of restore.reverse()) undo();
+    }
+  });
+
   describe('ChannelList favorite management', () => {
     function openFavorites(): void {
       data.favorites = data.channels.map(channelKey);
@@ -1656,6 +1690,37 @@ describe('ChannelList edit mode', () => {
       expect(document.activeElement).toBe(restored);
       expect(restored.value).toBe('l1');
       expect([restored.selectionStart, restored.selectionEnd]).toEqual([2, 2]);
+    });
+    it('drops a Tidy up plan that finishes under a prompt, and plans again on the next press', async () => {
+      data.raw[0].name = 'Alpha HD';
+      try {
+        playlistMock.applyCustomization();
+        enterEdit();
+        const tidy = container.querySelector<HTMLElement>('[data-tidy-action]')!;
+        hover(tidy);
+        list.handleAction('select');
+        Focus.push(prompt);
+        Focus.flush();
+        await vi.waitFor(() => {
+          expect(container.querySelector('[data-tidy-action]')?.textContent).toContain('Tidy up channels');
+        });
+        Focus.pop(prompt);
+        Focus.flush();
+        list.render();
+        await Promise.resolve();
+        expect(document.querySelector('.suggestion-review:not(.hidden)')).toBeNull();
+
+        hover(container.querySelector<HTMLElement>('[data-tidy-action]')!);
+        list.handleAction('select');
+        await vi.waitFor(() => {
+          expect(document.querySelector('.suggestion-review:not(.hidden) .suggestion-review-name')?.textContent)
+            .toBe('Alpha HD');
+        });
+        list.handleAction('yellow');
+      } finally {
+        data.raw[0].name = 'Alpha';
+        document.querySelector('.suggestion-review')?.remove();
+      }
     });
   });
 

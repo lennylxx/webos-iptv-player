@@ -23,6 +23,7 @@ import type {
 } from '../services/xtream-catalog-stream';
 import type { HeldWriteResult } from '../services/held-records';
 import type { HeldValueWriteRequest } from './held-values';
+import type { TidyChannel, TidySuggestion } from '../services/channel-tidy';
 
 export interface M3UWorkerRequest {
   url: string;
@@ -444,6 +445,10 @@ export interface MappingSimilarResponse {
 }
 
 export interface AppWorkerTasks {
+  'channel.tidy': {
+    request: { channels: TidyChannel[] };
+    response: TidySuggestion[];
+  };
   'm3u.load': {
     request: M3UWorkerRequest;
     response: M3UWorkerResponse;

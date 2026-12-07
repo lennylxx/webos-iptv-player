@@ -9,7 +9,7 @@ export const SCOPES = {
   'tabbar.accounts': [],
   'live.channels': [
     'browse', 'edit', 'favorites', 'rename', 'group-picker', 'new-group',
-    'guide-picker', 'guide-offset',
+    'guide-picker', 'guide-offset', 'epg-menu',
   ],
   'guide.grid': ['schedule', 'timeline'],
   'guide.groups': [],
@@ -33,6 +33,8 @@ export const SCOPES = {
   'prompt.settings': [],
   'prompt.parental': [],
   'prompt.parental-review': [],
+  'prompt.channel-tidy': [],
+  'prompt.channel-tidy-review': [],
   'prompt.parental_pin': [],
   'prompt.reminder': [],
   'prompt.reminder_manager': [],

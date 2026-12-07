@@ -256,6 +256,7 @@ function customizationRecords(data: ChannelCustomization): UserDataRecord[] {
       order: data.order,
       groupOrder: data.groupOrder,
       customGroups: data.customGroups,
+      ...(data.tidyDismissed?.length ? { tidyDismissed: data.tidyDismissed } : {}),
     }),
   ];
   for (const key of Object.keys(data.overrides)) {

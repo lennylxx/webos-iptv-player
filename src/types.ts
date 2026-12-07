@@ -259,6 +259,8 @@ export interface ChannelCustomization {
   groupOverrides: Record<string, GroupOverride>;
   /** User-created groups, so an empty one still lists and keeps its position. */
   customGroups: string[];
+  /** Tidy-up suggestions the user dismissed, by suggestion id, oldest first. */
+  tidyDismissed?: string[];
 }
 
 export type ParentalRuleValue = 'allow' | 'protect';

@@ -107,6 +107,14 @@ a new term after review, add a row here.
 | First-trailer notice confirm button | Open YouTube | 打开 YouTube |
 | Trailer launch failure (toast) | Couldn't open YouTube. | 无法打开 YouTube。 |
 | Live reconnect unlimited option | Unlimited | 无限制 |
+| Channel tidy-up (edit-mode action and its prompt title, verb + object like its neighbors; Settings AI intro: "channel tidy-up") | Tidy up channels | 整理频道 |
+| Tidy-up suggestion detail line | Rename to “{name}” / Duplicate of “{name}” / Move to “{group}” | 重命名为“{name}” / “{name}”的重复项 / 移动到“{group}” |
+| Tidy-up review actions, state, and bulk action | Apply / Applied; Apply all likely ({count}) | 应用 / 已应用；应用全部“很可能”项（{count}） |
+| Tidy-up AI check (an action in the review; reuses parental controls' Find with AI, its request count, and Checking with AI… / Stop) | Find with AI | 用 AI 查找 |
+| Tidy-up AI disclaimer | AI can make mistakes. Nothing changes until you choose Apply. | AI 可能会出错。选择“应用”前不会做任何更改。 |
+| Tidy-up failure (toast) | Couldn’t tidy up channels. Try again. | 无法整理频道，请重试。 |
+| Groups tidy-up creates by genre (only when no existing group is named for the genre, in any language) | the program genre labels (Movie, News, …) | 节目类型标签（电影、新闻…） |
+| Edit toolbar's folded EPG actions (menu button when the toolbar overflows; protocol name, untranslated) | EPG | EPG |
 
 ## Rejected wordings
 
@@ -165,3 +173,6 @@ Never reintroduce these for the concept named.
 | AI genre mark | an "AI" pill, "· AI" text | the ✦ AI icon before the genre |
 | Movie and series plot text | plot / synopsis / summary, 剧情简介 / 描述 / 情节 | description / 简介 |
 | Info translation action | Translate (doesn't say AI), AI translate (noun used as a verb), AI 翻译 (reads as the AI translation mark) | Translate with AI / 用 AI 翻译 |
+| Channel tidy-up | Clean up / 清理 / Bereinigen / Limpiar / Nettoyer (read as deleting), 一键整理, Auto-organize, Ordenar (es sort), Riordina (it reorder), Düzenle (tr Edit), a bare Tidy up / 整理 (doesn't say what), 频道整理 (a noun among verb buttons) | Tidy up channels / 整理频道 |
+| Tidy-up review actions | Accept / Accepted / 接受 (reads as accepting an offer) | Apply / Applied / 应用 |
+| Duplicate tag | a bare "Duplicate" (translated as the verb "copy"), Hide duplicate | Duplicate of “{name}” |

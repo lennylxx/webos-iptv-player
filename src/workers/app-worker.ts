@@ -9,6 +9,7 @@ import { SearchWorkerIndex } from './search-index';
 import { IdbSearchCacheReader } from './search-cache-reader';
 import { ScopedSearchIndex } from './scoped-search-index';
 import type { AppWorkerTasks } from './tasks';
+import { planTidy } from '../services/channel-tidy';
 
 const cacheDb = new IdbSearchCacheReader(typeof indexedDB === 'undefined' ? undefined : indexedDB);
 const searchIndex = new SearchWorkerIndex(cacheDb);
@@ -50,6 +51,7 @@ const handlers: WorkerTaskHandlers<AppWorkerTasks> = {
   'search.prewarm': request => searchIndex.prewarm(request),
   'search.persist': request => searchIndex.persist(request),
   'catalog.members': request => searchIndex.catalogMembers(request),
+  'channel.tidy': request => planTidy(request.channels),
   'list-search.index': request => scopedSearchIndex.indexList(request),
   'list-search.query': request => scopedSearchIndex.queryList(request),
   'list-search.release': request => scopedSearchIndex.releaseList(request),

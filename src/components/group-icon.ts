@@ -322,9 +322,10 @@ function keywordLanguage(label: string): SupportedLocale | null {
   return found;
 }
 
-function scoreGenres(group: string, lang: string | null): Map<Genre, number> {
+function scoreGenres(group: string, lang: string | null, brands = true): Map<Genre, number> {
   const scores = new Map<Genre, number>();
   for (const match of matchKeywords(group)) {
+    if (!brands && match.genre !== 'adult' && match.langs.length === 1 && match.langs[0] === 'other') continue;
     const score = match.score + (lang && match.langs.indexOf(lang) >= 0 ? LANGUAGE_BONUS : 0);
     scores.set(match.genre, Math.max(scores.get(match.genre) ?? 0, score));
   }
@@ -348,16 +349,29 @@ export function matchGroupIcon(group: string, playlistLang?: SupportedLocale | n
   return icon;
 }
 
-function scoreIcon(group: string, playlistLang: SupportedLocale | null): string | null {
-  const scores = scoreGenres(group, detectGroupLanguage(group) ?? playlistLang);
-  // A full adult keyword always shows the adult icon, never "Adult Cartoons" as kids.
-  if ((scores.get('adult') ?? 0) >= WORD) return GENRE_ICONS.adult;
+function bestGenre(name: string, playlistLang: SupportedLocale | null, minScore: number, brands = true): Genre | null {
+  const scores = scoreGenres(name, detectGroupLanguage(name) ?? playlistLang, brands);
+  // A full adult keyword always wins, never "Adult Cartoons" as kids.
+  if ((scores.get('adult') ?? 0) >= WORD) return 'adult';
   let best: Genre | null = null;
   for (const genre of GENRES) {
     const score = scores.get(genre) ?? 0;
-    if (score > (best ? scores.get(best) ?? 0 : 0)) best = genre;
+    if (score >= minScore && score > (best ? scores.get(best) ?? 0 : 0)) best = genre;
   }
-  return best ? GENRE_ICONS[best] : null;
+  return best;
+}
+
+function scoreIcon(group: string, playlistLang: SupportedLocale | null): string | null {
+  const genre = bestGenre(group, playlistLang, WEAK);
+  return genre ? GENRE_ICONS[genre] : null;
+}
+
+/**
+ * The genre a channel name states with a whole genre word; null when none.
+ * A brand keyword names a broadcaster, which airs more than one genre.
+ */
+export function statedGenre(name: string, playlistLang?: SupportedLocale | null): Genre | null {
+  return bestGenre(name, playlistLang ?? null, WORD, false);
 }
 
 const adultPrefixes: string[] = [];

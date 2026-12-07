@@ -1,7 +1,8 @@
-import type { Page } from '../helpers';
+import { routeFakeAi, type Page } from '../helpers';
+import { channelPlaylist } from '../fixtures/live';
 import { hover } from '../navigation-helpers';
 import {
-  TAB_BAR, channelKey, channelUrl, clickAt, openSettings, openTab, pressRemote, waitShown,
+  CONFIRM, TAB_BAR, channelKey, channelUrl, clickAt, openSettings, openTab, pressRemote, waitShown,
   type Surface,
 } from './shared';
 
@@ -31,8 +32,25 @@ const GROUP_PICKER = `${VIEW} > .group-picker:not(.epg-mapping-picker):not(.epg-
 const GROUP_LIST = `${GROUP_PICKER} > .group-picker-list`;
 // Whatever the walk left open over the list: a picker, a text field, or
 // favorites management.
-const LEFT_OPEN = `${VIEW} > .group-picker, ${VIEW} .edit-text-input, ${MANAGING}`;
+const EPG_MENU = `${VIEW} .edit-epg-menu`;
+const LEFT_OPEN = `${VIEW} > .group-picker, ${VIEW} .edit-text-input, ${EPG_MENU}, ${MANAGING}`;
 const DONE_EDITING = '[data-edit-action="yellow"]';
+const TIDY = '#view-channels [data-tidy-action]';
+const TIDY_PROMPT = '.confirmation-prompt:not(.hidden)';
+const TIDY_REVIEW = '.suggestion-review:not(.hidden)';
+const TIDY_AI = `${TIDY_REVIEW} [data-review-action]`;
+
+// Tidy up from edit mode opens its review.
+async function enterTidy(page: Page): Promise<void> {
+  if (!await page.locator(EDITING).isVisible()) await enterChannelEditor(page, undefined);
+  if (await clickAt(page, TIDY)) await waitShown(page, TIDY_REVIEW);
+}
+
+// Find with AI in the review asks to confirm the request count.
+async function enterTidyConfirm(page: Page): Promise<void> {
+  if (!await shown(page, TIDY_REVIEW)) await enterTidy(page);
+  if (await clickAt(page, TIDY_AI)) await waitShown(page, TIDY_PROMPT);
+}
 
 async function shown(page: Page, selector: string): Promise<boolean> {
   return page.locator(selector).first().isVisible().catch(() => false);
@@ -147,6 +165,27 @@ async function enterGuideOffset(page: Page): Promise<void> {
   await activate(page, '#view-channels [data-epg-offset-action]', '#view-channels .epg-offset-picker');
 }
 
+// The edit toolbar folds its EPG actions into a menu where its labels
+// overflow, as Russian does at text size 150.
+async function seedFoldedToolbar(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_locale', JSON.stringify('ru'));
+    localStorage.setItem('iptv_text_size', JSON.stringify('150'));
+  });
+}
+
+async function enterEpgMenu(page: Page): Promise<void> {
+  if (await shown(page, EPG_MENU)) return;
+  if (!await openLive(page)) return;
+  await closeLeftOpen(page);
+  if (!await shown(page, EDITING)) {
+    await clickAt(page, '#view-channels .group-item[data-key="g:builtin:all"]', 1000);
+    await pressRemote(page, 'Yellow');
+    if (!await waitShown(page, EDITING)) return;
+  }
+  await activate(page, '#view-channels [data-epg-menu]', EPG_MENU);
+}
+
 async function enterLiveCategoryAccounts(page: Page): Promise<void> {
   if (!await shown(page, '.live-category-picker')) await enterLiveCategories(page);
   await activate(page, '.live-category-picker [data-live-category-avatar]', '.live-category-picker .account-menu-item');
@@ -163,8 +202,38 @@ export const liveFuzzSurfaces: Record<string, Surface> = {
   'channel-editor': {
     scope: 'live.channels:edit',
     shows: '#view-channels .channel-view.editing',
-    from: TAB_BAR, needs: [], enter: enterChannelEditor, variants: ['live', 'settings'], avoid: [],
+    from: TAB_BAR, needs: [], enter: enterChannelEditor, variants: ['live', 'settings'],
+    // Tidy up's review and its Find with AI confirmation are families of their own.
+    avoid: [TIDY],
     keys: ['Red', 'Green', 'Blue', 'Yellow'],
+  },
+  'live-tidy-prompt': {
+    scope: 'prompt.channel-tidy',
+    shows: TIDY_PROMPT,
+    from: `${TIDY_REVIEW}, ${EDITING}, ${TAB_BAR}`,
+    needs: [],
+    // An AI for Find with AI in the review; the request count is never confirmed.
+    seed: async (page) => { await routeFakeAi(page, () => ({ names: [], genres: [], same: [] })); },
+    enter: enterTidyConfirm,
+    avoid: [CONFIRM],
+  },
+  'live-tidy-review': {
+    scope: 'prompt.channel-tidy-review',
+    shows: TIDY_REVIEW,
+    from: `${EDITING}, ${TAB_BAR}`,
+    needs: [],
+    // Names the rules clean, so the list scrolls and single decisions leave
+    // suggestions to reopen.
+    seed: async (page) => {
+      const playlist = channelPlaylist(40, { name: (i) => `Ch ${i} HD` });
+      await page.route('**/get.php*', (r) => r.fulfill({
+        status: 200, contentType: 'application/x-mpegurl', body: playlist,
+      }));
+    },
+    enter: enterTidy,
+    // Applying every suggestion at once would leave little to review; Find
+    // with AI is the confirmation's family.
+    avoid: ['[data-review-all]', '[data-review-action]'],
   },
   'live-categories': {
     scope: 'prompt.live_categories',
@@ -228,6 +297,13 @@ export const liveFuzzSurfaces: Record<string, Surface> = {
     scope: 'live.channels:guide-offset',
     shows: '#view-channels .epg-offset-picker',
     enter: enterGuideOffset,
+  },
+  'live-epg-menu': {
+    ...EDIT_OVERLAY,
+    scope: 'live.channels:epg-menu',
+    shows: EPG_MENU,
+    seed: seedFoldedToolbar,
+    enter: enterEpgMenu,
   },
   'live-categories-accounts': {
     scope: 'prompt.live_categories.accounts',

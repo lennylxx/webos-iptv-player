@@ -10,7 +10,7 @@ import type {
   EpgMappingCandidate,
   EpgMappingSearchEntry,
 } from '../services/epg-service';
-import { CHECK_ICON, CLOCK_ICON, GUIDE_ICON, SEARCH_ICON } from './icons';
+import { CHECK_ICON, CLOCK_ICON, GUIDE_ICON, SEARCH_ICON, TIDY_ICON } from './icons';
 import { backKey, doneHint, keyHint, okHint } from './key-hints';
 import { showToast } from './toast';
 import { t } from '../i18n';
@@ -25,6 +25,7 @@ import type { ScopeMode } from '../navigation/scope-ids';
 import { LlmError } from '../services/llm/client';
 import { LlmService } from '../services/llm/llm-service';
 import { EPG_MATCH_CANDIDATES, EPG_MATCH_FEATURE, suggestGuideMatches } from '../services/epg-ai-match';
+import { ChannelTidyFlow } from './channel-tidy-flow';
 
 const log = createLogger('ChannelEditor');
 
@@ -52,6 +53,8 @@ interface ChannelListEditorOptions {
   rowPosition: (key: string) => number;
   // Edit mode behind the parental guard; never call enterEditMode directly.
   requestEditMode: (group: ChannelGroupId) => void;
+  // The list's scope owns the keys: no prompt or menu is up over it.
+  ownsKeys: () => boolean;
 }
 
 const EPG_OPTION_HEIGHT = 72;
@@ -59,6 +62,20 @@ const EPG_VIEWPORT_HEIGHT = 420;
 const EPG_OVERSCAN = 3;
 // A Magic Remote OK wobbles the pointer a few pixels; only a longer move drags.
 const DRAG_START_DISTANCE = 8;
+
+// An ellipsized label hides some of its text. scrollWidth and clientWidth
+// round a fractional text width apart by a pixel, so the text's own width is
+// measured against the label's box.
+function labelCut(label: HTMLElement): boolean {
+  if (label.scrollWidth <= label.clientWidth) return false;
+  const range = document.createRange();
+  range.selectNodeContents(label);
+  if (typeof range.getBoundingClientRect !== 'function') return label.scrollWidth > label.clientWidth + 1;
+  const style = getComputedStyle(label);
+  const box = label.getBoundingClientRect().width
+    - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+  return range.getBoundingClientRect().width > box + 0.5;
+}
 
 export class ChannelListEditor {
   private favoriteSelection: Set<string> | null = null;
@@ -107,14 +124,44 @@ export class ChannelListEditor {
   // that follows the hover rechecks it.
   private pendingDragOver: HTMLElement | null = null;
   private readonly onDocumentMouseUp = (): void => this.finishPointerDrag();
+  // A click outside the channel list closes the EPG menu and still does its own thing.
+  private readonly onDocumentClick = (event: MouseEvent): void => {
+    if (this.epgMenuOpen && !(event.target instanceof Node && this.container.contains(event.target))) {
+      this.closeEpgMenu();
+    }
+  };
   private readonly stopPointerFollow: () => void;
   private suppressPointerClick = false;
   private pointerClickReset: ReturnType<typeof setTimeout> | null = null;
   private lastDragPlacement = '';
   private editActionTarget: EditTarget | null = null;
+  // When the toolbar's labels overflow its one row, the EPG actions fold into
+  // a menu until edit mode is next entered.
+  private epgCollapsed = false;
+  private epgMenuOpen = false;
+  private epgMenuLeft = 0;
   // The caret blurTextInput took, so a field given back keeps the draft's
   // selection instead of selecting it all again.
   private savedCaret: { input: HTMLInputElement; field: string; start: number; end: number } | null = null;
+  private readonly tidy = new ChannelTidyFlow({
+    channels: () => PlaylistService.getByGroup(
+      this.options.getCurrentGroup(),
+      this.options.getCurrentPlaylist() || undefined,
+    ).filter(channel => !ChannelCustomizationService.isChannelHidden(channel)),
+    groupKeys: () => this.editGroupKeys(),
+    listLabel: () => this.currentListLabel(),
+    playlistName: id => PlaylistService.playlistTabs.find(tab => tab.id === id)?.name ?? '',
+    idle: () => this.editing && !this.ownsInput && this.grabbed === null && this.options.ownsKeys(),
+    onChanged: () => {
+      this.applyEdit();
+      this.options.render();
+    },
+    render: () => this.options.render(),
+    refocus: () => {
+      this.refocus = 'edit:tidy';
+      this.options.render();
+    },
+  });
 
   constructor(
     private container: HTMLElement,
@@ -147,6 +194,8 @@ export class ChannelListEditor {
         region = input?.closest<HTMLElement>('.group-picker, [data-focusable]') ?? input;
       } else if (this.groupPickerFor || this.epgPickerFor || this.epgOffsetFor) {
         region = this.container.querySelector<HTMLElement>('.group-picker');
+      } else if (this.epgMenuOpen) {
+        region = this.container.querySelector<HTMLElement>('.edit-epg-menu');
       } else {
         return;
       }
@@ -168,9 +217,18 @@ export class ChannelListEditor {
       if (event.target instanceof HTMLElement) this.dragOver(event.target);
     });
     document.addEventListener('mouseup', this.onDocumentMouseUp);
+    document.addEventListener('click', this.onDocumentClick, true);
     this.stopPointerFollow = Focus.onPointer((x, y) => {
       const el = this.pendingDragOver;
       if (el) this.dragOver(el, { x, y });
+    });
+    // A click outside the open EPG menu only closes it.
+    this.container.addEventListener('click', (event: MouseEvent) => {
+      if (!this.epgMenuOpen) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest('.edit-epg-menu')) return;
+      event.stopImmediatePropagation();
+      this.closeEpgMenu();
     });
     this.container.addEventListener('click', (event: MouseEvent) => {
       const target = event.target;
@@ -299,6 +357,7 @@ export class ChannelListEditor {
     if (this.newGroupOpen) return 'new-group';
     if (this.groupPickerFor !== null) return 'group-picker';
     if (this.renaming !== null) return 'rename';
+    if (this.epgMenuOpen) return 'epg-menu';
     return this.favoriteSelection !== null ? 'favorites' : this.editing ? 'edit' : 'browse';
   }
 
@@ -309,7 +368,7 @@ export class ChannelListEditor {
   // A text field or picker takes every key, whatever row holds focus.
   get ownsInput(): boolean {
     return this.renaming !== null || this.newGroupOpen || this.groupPickerFor !== null
-      || this.epgPickerFor !== null || this.epgOffsetFor !== null;
+      || this.epgPickerFor !== null || this.epgOffsetFor !== null || this.epgMenuOpen;
   }
 
   get hasGroupPicker(): boolean {
@@ -340,6 +399,8 @@ export class ChannelListEditor {
       : null;
     this.editing = true;
     this.grabbed = null;
+    this.epgCollapsed = false;
+    this.epgMenuOpen = false;
     // Reveal hidden channels so they can be brought back.
     PlaylistService.setIncludeHidden(true);
     this.options.onChannelsChanged();
@@ -357,6 +418,7 @@ export class ChannelListEditor {
     this.editing = false;
     this.favoriteSelection = null;
     this.grabbed = null;
+    this.tidy.cancel();
     // A press still held would otherwise start a drag outside edit mode.
     this.dragCandidate = null;
     this.pendingDragOver = null;
@@ -364,6 +426,7 @@ export class ChannelListEditor {
     this.renameDraft = null;
     this.groupPickerFor = null;
     this.newGroupOpen = false;
+    this.epgMenuOpen = false;
     this.epgPickerFor = null;
     this.epgPickerChannel = null;
     this.epgOffsetFor = null;
@@ -395,6 +458,10 @@ export class ChannelListEditor {
   }
 
   handleBack(): boolean {
+    if (this.epgMenuOpen) {
+      this.closeEpgMenu();
+      return true;
+    }
     if (this.newGroupOpen) {
       this.newGroupOpen = false;
       this.options.render();
@@ -497,6 +564,7 @@ export class ChannelListEditor {
     if (this.pointerClickReset) clearTimeout(this.pointerClickReset);
     this.pointerClickReset = null;
     document.removeEventListener('mouseup', this.onDocumentMouseUp);
+    document.removeEventListener('click', this.onDocumentClick, true);
     document.removeEventListener('keyboardStateChange', this.onKeyboardStateChange);
     this.stopPointerFollow();
   }
@@ -538,6 +606,12 @@ export class ChannelListEditor {
         );
       }
       return this.container.querySelector<HTMLElement>('.epg-mapping-search');
+    }
+    if (this.epgMenuOpen) {
+      const options = Array.from(
+        this.container.querySelectorAll<HTMLElement>('.edit-epg-menu [data-focusable]'),
+      );
+      return options.find(option => option.dataset.key === previousKey) ?? options[0] ?? null;
     }
     if (this.groupPickerFor) {
       // The new-group field is the picker's only control while it is open.
@@ -706,8 +780,8 @@ export class ChannelListEditor {
   // untrapped move from its first/last option scores an item behind it. The
   // restriction is released straight after: the picker is re-morphed on every
   // render, so a held element goes stale.
-  private movePickerFocus(action: 'up' | 'down'): void {
-    const picker = this.container.querySelector<HTMLElement>('.group-picker');
+  private movePickerFocus(action: 'up' | 'down', selector = '.group-picker'): void {
+    const picker = this.container.querySelector<HTMLElement>(selector);
     this.nav.setRestrict(picker);
     this.nav.move(action);
     this.nav.setRestrict(null);
@@ -750,15 +824,40 @@ export class ChannelListEditor {
       }
       return true;
     }
+    if (this.epgMenuOpen) {
+      if (action === 'yellow') {
+        this.exitEditMode();
+        return true;
+      }
+      if (action === 'up' || action === 'down') {
+        this.movePickerFocus(action, '.edit-epg-menu');
+      } else if (action === 'select') {
+        // OK outside the menu (a pointer click) only closes it.
+        const focused = this.nav.focused;
+        const choice = focused?.closest('.edit-epg-menu') ? focused : null;
+        this.closeEpgMenu();
+        if (choice?.dataset.epgAction !== undefined) this.openEpgPicker();
+        else if (choice?.dataset.epgOffsetAction !== undefined) this.openEpgOffsetPicker();
+      }
+      return true;
+    }
 
     const buttonAction = this.nav.focused?.dataset.editAction as Action | undefined;
     if (action === 'select' && buttonAction) return this.handleEditAction(buttonAction);
+    if (action === 'select' && this.nav.focused?.dataset.epgMenu !== undefined) {
+      this.openEpgMenu(this.nav.focused);
+      return true;
+    }
     if (action === 'select' && this.nav.focused?.dataset.epgAction !== undefined) {
       this.openEpgPicker();
       return true;
     }
     if (action === 'select' && this.nav.focused?.dataset.epgOffsetAction !== undefined) {
       this.openEpgOffsetPicker();
+      return true;
+    }
+    if (action === 'select' && this.nav.focused?.dataset.tidyAction !== undefined) {
+      this.tidy.start();
       return true;
     }
 
@@ -786,6 +885,38 @@ export class ChannelListEditor {
       default:
         return false;
     }
+  }
+
+  private openEpgMenu(button: HTMLElement): void {
+    this.epgMenuLeft = button.offsetLeft;
+    this.epgMenuOpen = true;
+    this.options.render();
+  }
+
+  private closeEpgMenu(): void {
+    this.epgMenuOpen = false;
+    this.refocus = 'edit:epg-menu';
+    this.options.render();
+  }
+
+  // Called after each render: a bar whose labels overflow its one row folds
+  // its EPG actions into a menu. True when the list must render again;
+  // focus on a folded action moves to the menu's button.
+  fitToolbar(wantedKey: string | null): boolean {
+    if (!this.editing || this.epgCollapsed) return false;
+    const bar = this.container.querySelector<HTMLElement>('.edit-hints');
+    const last = bar?.lastElementChild;
+    if (!bar || !last) return false;
+    // Into the end padding counts: the bar's scroll width doesn't show it.
+    const end = bar.getBoundingClientRect().right - parseFloat(getComputedStyle(bar).paddingRight);
+    // The Tidy up label gives way before anything leaves the bar, so a cut one overflows too.
+    const label = bar.querySelector<HTMLElement>('.edit-tidy-label');
+    const cut = !!label && labelCut(label);
+    if (!cut && last.getBoundingClientRect().right <= end + 0.5) return false;
+    this.epgCollapsed = true;
+    this.refocus = wantedKey === 'edit:epg' || wantedKey === 'edit:epg-offset'
+      ? 'edit:epg-menu' : wantedKey;
+    return true;
   }
 
   private handleFavoriteAction(action: Action): boolean {
@@ -1612,6 +1743,14 @@ export class ChannelListEditor {
     this.options.onChannelsChanged();
   }
 
+  private currentListLabel(): string {
+    const group = this.options.getCurrentGroup();
+    if (group === 'builtin:all') return t('common.all');
+    if (group === 'builtin:favorites') return t('channel.favorites');
+    const key = group.slice('source:'.length);
+    return groupDisplayLabel(ChannelCustomizationService.groupLabel(key));
+  }
+
   private editGroupKeys(): string[] {
     const keys = new Set<string>();
     for (const channel of PlaylistService.getUnconcealedChannels()) {
@@ -1631,18 +1770,50 @@ export class ChannelListEditor {
         ${keyHint('green', t('channel.editHide'), 'edit:green', { 'data-edit-action': 'green' })}
         ${keyHint('blue', t('channel.editRename'), 'edit:blue', { 'data-edit-action': 'blue' })}
         ${keyHint('red', t('channel.editGroup'), 'edit:red', { 'data-edit-action': 'red' })}
-        <button class="edit-hint edit-action" data-key="edit:epg" data-focusable
-                data-epg-action>
-          <span class="edit-action-icon">${raw(GUIDE_ICON)}</span>
-          <span>${t('channel.editEpg')}</span>
-        </button>
-        <button class="edit-hint edit-action" data-key="edit:epg-offset" data-focusable
-                data-epg-offset-action>
-          <span class="edit-action-icon">${raw(CLOCK_ICON)}</span>
-          <span>${t('settings.timeCorrection')}</span>
+        ${this.epgCollapsed ? this.renderEpgMenu() : html`
+          <button class="edit-hint edit-action" data-key="edit:epg" data-focusable
+                  data-epg-action>
+            <span class="edit-action-icon">${raw(GUIDE_ICON)}</span>
+            <span>${t('channel.editEpg')}</span>
+          </button>
+          <button class="edit-hint edit-action" data-key="edit:epg-offset" data-focusable
+                  data-epg-offset-action>
+            <span class="edit-action-icon">${raw(CLOCK_ICON)}</span>
+            <span>${t('settings.timeCorrection')}</span>
+          </button>
+        `}
+        <button class="edit-hint edit-action" data-key="edit:tidy" data-focusable
+                data-tidy-action>
+          <span class="edit-action-icon">${raw(TIDY_ICON)}</span>
+          <span class="edit-tidy-label">${this.tidy.label}</span>
         </button>
         ${doneHint('edit:yellow', { 'data-edit-action': 'yellow' })}
       </div>
+    `;
+  }
+
+  // The EPG actions folded into one button, and its menu above it.
+  private renderEpgMenu(): Safe {
+    return html`
+      <button class="edit-hint edit-action" data-key="edit:epg-menu" data-focusable
+              data-epg-menu aria-haspopup="true" aria-expanded="${this.epgMenuOpen ? 'true' : 'false'}">
+        <span class="edit-action-icon">${raw(GUIDE_ICON)}</span>
+        <span>${t('channel.editEpgMenu')}</span>
+      </button>
+      ${this.epgMenuOpen ? html`
+        <div class="edit-epg-menu" data-key="edit:epg-menu-list" data-nav-container data-nav-straight
+             style="left:${this.epgMenuLeft}px">
+          <div class="group-picker-option" data-key="edit:epg" data-focusable data-epg-action>
+            <span class="edit-action-icon">${raw(GUIDE_ICON)}</span>
+            <span>${t('channel.editEpg')}</span>
+          </div>
+          <div class="group-picker-option" data-key="edit:epg-offset" data-focusable
+               data-epg-offset-action>
+            <span class="edit-action-icon">${raw(CLOCK_ICON)}</span>
+            <span>${t('settings.timeCorrection')}</span>
+          </div>
+        </div>
+      ` : ''}
     `;
   }
 

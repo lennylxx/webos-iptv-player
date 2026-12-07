@@ -97,7 +97,7 @@
 
 - **Search** — across channels, EPG programs, movies, and series, listing the 100 best matches of each, with direct live, catch-up, and reminder actions; recent searches drop down under the search box for one-press repeat searches; the search index is prebuilt in the background and cached, so Search is ready almost instantly
 - **Channel sidebar** — switch channels over the video with current-program info, organized by group
-- **Channel customization** — reorder, hide, rename, regroup, manage favorites, and correct per-channel EPG matching or timing
+- **Channel customization** — reorder, hide, rename, regroup, manage favorites, and correct per-channel EPG matching or timing; **Tidy up channels** suggests cleaner names, hides duplicate streams, and moves channels out of catch-all groups, each applied only after review
 - **Auto-play and genre group icons** for faster browsing
 - **Number-key channel entry** — press the remote's number keys to tune by channel number from the channel list or while watching, with on-screen digit feedback
 - **Full remote & Magic Remote** — spatial D-pad navigation and pointer control across every view
@@ -114,7 +114,7 @@ Off by default: turn on **Use AI features** and enter an OpenAI-compatible serve
 
 - **Translation** — subtitles (SRT, WebVTT, and ASS, keeping their styling), program info in the Guide, Live, Search, and the player, and movie and series descriptions
 - **AI search** — find channels, programs, movies, and series from a request such as "football tonight", with AI-enhanced multilingual search and AI program genres
-- **AI suggestions** — for EPG mapping and parental controls, and cleaner titles for online subtitle search
+- **AI suggestions** — for EPG mapping, parental controls, and channel tidy-up, and cleaner titles for online subtitle search
 - **Phone remote requests** — ask in your own words to find and play something, set a reminder, replay an aired program, seek or start over, switch episodes, or add favorites and Watchlist titles; most actions can be undone ([phone remote](docs/lan-service.md#phone-remote))
 - **Privacy** — each feature sends only the text it needs, never viewing history, login details, stream URLs, or hidden or locked items; daily limits cap usage
 

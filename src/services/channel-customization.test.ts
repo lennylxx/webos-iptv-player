@@ -262,4 +262,25 @@ describe('ChannelCustomizationService', () => {
     ChannelCustomizationService.reload();
     expect(ChannelCustomizationService.applyTo(fixture())[0].name).toBe('Alpha HD');
   });
+  it('looks dismissed tidy-up suggestions up without scanning the list', () => {
+    const ids = Array.from({ length: 50 }, (_, i) => `rename|k${i}|n`);
+    const stored = ids.slice(0, 40);
+    storageMock.getChannelCustomization.mockReturnValue({
+      version: CONFIG.CHANNEL_CUSTOMIZATION_VERSION, order: [], groupOrder: [], customGroups: [], overrides: {}, groupOverrides: {}, tidyDismissed: stored,
+    });
+    ChannelCustomizationService.reload();
+    const scan = vi.spyOn(stored, 'indexOf');
+    expect(ids.filter(id => ChannelCustomizationService.tidyDismissed(id))).toHaveLength(40);
+    expect(scan).not.toHaveBeenCalled();
+
+    const changed = ids.slice(30);
+    const changedScan = vi.spyOn(changed, 'indexOf');
+    ChannelCustomizationService.setTidyDismissed(changed, false);
+    expect(changedScan).not.toHaveBeenCalled();
+    expect(ids.filter(id => ChannelCustomizationService.tidyDismissed(id))).toEqual(ids.slice(0, 30));
+    ChannelCustomizationService.setTidyDismissed([ids[45]], true);
+    expect(ChannelCustomizationService.tidyDismissed(ids[45])).toBe(true);
+    ChannelCustomizationService.reset();
+    expect(ChannelCustomizationService.tidyDismissed(ids[0])).toBe(false);
+  });
 });

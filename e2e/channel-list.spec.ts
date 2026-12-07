@@ -1457,7 +1457,9 @@ test('Done from the edit hints returns to the row they acted on, in view', async
   const row = main.locator('[data-list-position="11"]');
   await expect(row).toHaveClass(/\bfocused\b/);
   await page.keyboard.press('ArrowDown');
-  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight');
+  // Right past every hint, so a new edit action doesn't move Done out of reach.
+  const hints = await page.locator('.edit-hints [data-focusable]').count();
+  for (let i = 0; i < hints; i++) await page.keyboard.press('ArrowRight');
   await expect(page.locator('.edit-hints [data-key="edit:yellow"]')).toHaveClass(/\bfocused\b/);
 
   await page.keyboard.press('Enter');

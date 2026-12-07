@@ -8,6 +8,8 @@ export const CONFIG = {
   // Versioned channel customization record (order, display, grouping, and EPG overrides).
   // Bump when its shape changes so an older payload is ignored, not misapplied.
   CHANNEL_CUSTOMIZATION_VERSION: 1,
+  // Dismissed tidy-up suggestions kept per customization record.
+  CHANNEL_TIDY_DISMISSED_LIMIT: 5000,
   PARENTAL_CONTROL_VERSION: 1,
   PARENTAL_PIN_LENGTH: 4,
   PARENTAL_ITEMS_DELAY_MS: 250,

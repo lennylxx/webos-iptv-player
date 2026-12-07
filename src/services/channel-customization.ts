@@ -27,6 +27,10 @@ function emptyRecord(): ChannelCustomization {
  */
 class ChannelCustomizationServiceImpl {
   private data: ChannelCustomization | null = null;
+  private batchDepth = 0;
+  private batchDirty = false;
+  // The record's tidyDismissed as a set, built on the first lookup.
+  private dismissed: Set<string> | null = null;
 
   private get record(): ChannelCustomization {
     if (!this.data) this.data = StorageService.getChannelCustomization() ?? emptyRecord();
@@ -34,12 +38,31 @@ class ChannelCustomizationServiceImpl {
   }
 
   private persist(): void {
+    if (this.batchDepth > 0) {
+      this.batchDirty = true;
+      return;
+    }
     if (this.data) StorageService.setChannelCustomization(this.data);
+  }
+
+  /** Runs many changes and saves them once: each save rewrites the whole record. */
+  batch(fn: () => void): void {
+    this.batchDepth++;
+    try {
+      fn();
+    } finally {
+      this.batchDepth--;
+      if (this.batchDepth === 0 && this.batchDirty) {
+        this.batchDirty = false;
+        this.persist();
+      }
+    }
   }
 
   /** Drop the memoized record so the next read comes from storage. */
   reload(): void {
     this.data = null;
+    this.dismissed = null;
   }
 
   /** False when nothing has been customized — the untouched-install fast path. */
@@ -54,6 +77,7 @@ class ChannelCustomizationServiceImpl {
 
   reset(): void {
     this.data = emptyRecord();
+    this.dismissed = null;
     StorageService.clearChannelCustomization();
     log.info('Customization reset');
   }
@@ -103,6 +127,10 @@ class ChannelCustomizationServiceImpl {
   /** True when the channel is hidden itself or sits in a hidden group. */
   isChannelHidden(ch: Channel): boolean {
     return this.isHidden(channelKey(ch)) || this.isGroupHidden(groupKeyOf(ch));
+  }
+
+  setHidden(key: string, hidden: boolean): void {
+    this.mutate(key, (ov) => { ov.hidden = hidden; });
   }
 
   toggleHidden(key: string): boolean {
@@ -205,10 +233,46 @@ class ChannelCustomizationServiceImpl {
     this.persist();
   }
 
+  /** Drops a user-created group no channel is moved into; false when one is. */
+  removeCustomGroupIfUnused(name: string): boolean {
+    const d = this.record;
+    const at = d.customGroups.indexOf(name);
+    if (at < 0) return false;
+    for (const key in d.overrides) {
+      if (d.overrides[key].group === name) return false;
+    }
+    d.customGroups.splice(at, 1);
+    d.groupOrder = d.groupOrder.filter(key => key !== name);
+    this.persist();
+    return true;
+  }
+
   /** Rank of a group key in the custom order; unlisted groups keep discovery order. */
   groupRank(groupKey: string, discoveryIndex: number): number {
     const at = this.record.groupOrder.indexOf(groupKey);
     return at >= 0 ? at : this.record.groupOrder.length + discoveryIndex;
+  }
+
+  // --- Tidy-up suggestions
+
+  tidyDismissed(id: string): boolean {
+    return this.dismissedSet().has(id);
+  }
+
+  private dismissedSet(): Set<string> {
+    return this.dismissed ?? (this.dismissed = new Set(this.record.tidyDismissed ?? []));
+  }
+
+  setTidyDismissed(ids: string[], dismissed: boolean): void {
+    const changed = new Set(ids);
+    const kept = (this.record.tidyDismissed ?? []).filter(id => !changed.has(id));
+    if (dismissed) kept.push(...ids);
+    // The oldest go first; a playlist rarely keeps that many suggestions.
+    const list = kept.slice(Math.max(0, kept.length - CONFIG.CHANNEL_TIDY_DISMISSED_LIMIT));
+    if (list.length) this.record.tidyDismissed = list;
+    else delete this.record.tidyDismissed;
+    this.dismissed = null;
+    this.persist();
   }
 
   // --- Reordering

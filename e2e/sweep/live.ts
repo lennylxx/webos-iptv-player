@@ -1,7 +1,7 @@
-import { expect, CONFIG, liveLoaded, type Page } from '../helpers';
+import { expect, CONFIG, liveLoaded, routeFakeAi, type Page } from '../helpers';
 import { channelPlaylist } from '../fixtures/live';
 import { hover } from '../navigation-helpers';
-import { channelKey, openTab, seedM3u, type Screen } from './shared';
+import { CONFIRMATION, channelKey, confirmationShown, openTab, seedM3u, type Screen } from './shared';
 
 const { RED, YELLOW, BLUE } = CONFIG.KEYS;
 
@@ -68,6 +68,25 @@ async function openEdit(page: Page): Promise<void> {
   await expect(row(page, 0)).toHaveClass(/\bfocused\b/);
   await pressCode(page, YELLOW);
   await expect(page.locator('#view-channels .channel-view.editing .edit-hints')).toBeVisible();
+}
+
+// Russian at text size 150, whose labels overflow the edit toolbar, so it
+// folds its EPG actions into a menu.
+async function seedFoldedToolbar(page: Page): Promise<void> {
+  const playlist = channelPlaylist(6);
+  await page.route('**/get.php*', (r) => r.fulfill({
+    status: 200, contentType: 'application/x-mpegurl', body: playlist,
+  }));
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_locale', JSON.stringify('ru'));
+    localStorage.setItem('iptv_text_size', JSON.stringify('150'));
+  });
+}
+
+async function openFoldedEdit(page: Page): Promise<void> {
+  await openEdit(page);
+  await expect(page.locator('#view-channels .edit-hints [data-epg-menu]')).toBeVisible();
+  await expect(page.locator('#view-channels .edit-hints [data-epg-action]')).toHaveCount(0);
 }
 
 // Edit mode with the first channel grabbed, as each of its pickers needs.
@@ -215,6 +234,108 @@ export const liveScreens: Screen[] = [
       }));
     },
     open: openEdit,
+  },
+  {
+    ...LIVE_FOOTER,
+    name: 'Live editing, EPG actions folded',
+    scope: 'live.channels:edit',
+    seed: seedFoldedToolbar,
+    open: openFoldedEdit,
+    async check(page) {
+      // One row, inside the bar's padding.
+      const bar = await page.locator('#view-channels .edit-hints').evaluate((el) => {
+        const boxes = Array.from(el.children).map((child) => child.getBoundingClientRect());
+        const middles = boxes.map((box) => (box.top + box.bottom) / 2);
+        const end = el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight);
+        return {
+          past: Math.max(...boxes.map((box) => box.right)) - end,
+          spread: Math.max(...middles) - Math.min(...middles),
+        };
+      });
+      expect(bar.past).toBeLessThanOrEqual(1);
+      expect(bar.spread).toBeLessThanOrEqual(1);
+    },
+  },
+  {
+    ...PICKER,
+    name: 'Live EPG menu',
+    scope: 'live.channels:epg-menu',
+    root: '#view-channels .edit-epg-menu',
+    seed: seedFoldedToolbar,
+    async open(page) {
+      await openFoldedEdit(page);
+      await hover(page.locator('#view-channels [data-epg-menu]'));
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#view-channels .edit-epg-menu [data-epg-action]')).toBeVisible();
+    },
+  },
+  {
+    ...CONFIRMATION,
+    name: 'Live tidy-up Find with AI confirmation',
+    scope: 'prompt.channel-tidy',
+    async seed(page) {
+      await routeFakeAi(page, () => ({ names: [], genres: [], same: [] }));
+    },
+    async open(page) {
+      await openEdit(page);
+      await hover(page.locator('#view-channels [data-tidy-action]'));
+      await page.keyboard.press('Enter');
+      await page.locator('.suggestion-review [data-review-action]').click();
+      await confirmationShown(page);
+    },
+  },
+  {
+    name: 'Live tidy-up review',
+    scope: 'prompt.channel-tidy-review',
+    root: '.suggestion-review',
+    focusables: '[data-focusable]',
+    columns: [['actions', '.suggestion-review-actions'], ['list', '.suggestion-review-list']],
+    tags: [],
+    cross: [],
+    followScroll: true,
+    async seed(page) {
+      // Names the rules clean, so the list scrolls; an AI puts Find with AI
+      // beside Apply all likely.
+      const playlist = channelPlaylist(40, { name: (i) => `Ch ${i} HD` });
+      await page.route('**/get.php*', (r) => r.fulfill({
+        status: 200, contentType: 'application/x-mpegurl', body: playlist,
+      }));
+      await routeFakeAi(page, () => ({ names: [], genres: [], same: [] }));
+    },
+    async open(page) {
+      await openEdit(page);
+      await hover(page.locator('#view-channels [data-tidy-action]'));
+      await page.keyboard.press('Enter');
+      await page.mouse.move(1, 1);
+      await expect(page.locator('.suggestion-review .focused')).toHaveCount(1);
+    },
+  },
+  {
+    name: 'Live tidy-up review, empty',
+    scope: 'prompt.channel-tidy-review',
+    root: '.suggestion-review',
+    focusables: '[data-focusable]',
+    columns: [['actions', '.suggestion-review-actions'], ['list', '.suggestion-review-list']],
+    tags: [],
+    cross: [],
+    followScroll: true,
+    async seed(page) {
+      // Clean names in their own groups: nothing to suggest, so only Find
+      // with AI and Done.
+      const playlist = channelPlaylist(6);
+      await page.route('**/get.php*', (r) => r.fulfill({
+        status: 200, contentType: 'application/x-mpegurl', body: playlist,
+      }));
+      await routeFakeAi(page, () => ({ names: [], genres: [], same: [] }));
+    },
+    async open(page) {
+      await openEdit(page);
+      await hover(page.locator('#view-channels [data-tidy-action]'));
+      await page.keyboard.press('Enter');
+      await page.mouse.move(1, 1);
+      await expect(page.locator('.suggestion-review .suggestion-review-empty')).toBeVisible();
+      await expect(page.locator('.suggestion-review .focused')).toHaveCount(1);
+    },
   },
   {
     ...LIVE_FOOTER,

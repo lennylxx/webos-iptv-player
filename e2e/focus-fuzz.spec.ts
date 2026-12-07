@@ -410,7 +410,7 @@ async function probe(page: Page, input: string, pointer: { x: number; y: number 
           inTabBar: !!f.closest('.tab-bar'),
           cssHover: !!f.closest('#epg-channels, #epg-dates, #view-epg .epg-filter-control') || (tlSurface && !tlCellUnder),
           behindMenu: !!document.querySelector('#view-epg .epg-group-button[aria-expanded="true"]')
-            || [...document.querySelectorAll('.dropdown.open .dropdown-menu, .channel-view > .group-picker')]
+            || [...document.querySelectorAll('.dropdown.open .dropdown-menu, .channel-view > .group-picker, .channel-view .edit-epg-menu')]
               .filter((menu) => api.visible(menu))
               .some((menu) => !menu.contains(f)),
           caret: document.activeElement instanceof HTMLInputElement && document.activeElement !== f
@@ -469,7 +469,8 @@ function violations(step: Step, p: Probe, pointerSinceKey: boolean): string[] {
     // A text box with the caret keeps the list ring dark; hover only tracks.
     // The guide's channel and date columns and its filters, like the tab
     // bar, show pointer hover with :hover, and its open group menu, like a
-    // catalog's open sort or filter menu, keeps the hover to itself.
+    // catalog's open sort or filter menu or the Live edit toolbar's EPG
+    // menu, keeps the hover to itself.
     const exempt = (p.modal && !u.inModal) || u.inTabBar || u.cssHover || u.behindMenu || u.caret;
     if (!exempt && !u.lit) out.push(`hover.not_lit: ${u.desc} (rings ${p.rings.map((r) => r.desc).join(' + ') || 'none'})`);
   }

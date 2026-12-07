@@ -49,6 +49,34 @@
   background: var(--bg-tertiary);
 }
 
+/* The EPG actions folded out of an overflowing edit toolbar, in a menu
+   drawn above the bar like the group picker's panel. */
+.edit-epg-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  min-width: 320px;
+  padding: 8px;
+  background: var(--bg-secondary);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
+.edit-epg-menu .group-picker-option {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+/* Grows with the option's text, which is larger than the bar's. */
+.edit-epg-menu .edit-action-icon {
+  flex-shrink: 0;
+  width: calc(22px * var(--font-scale));
+  height: calc(22px * var(--font-scale));
+  margin-right: 12px;
+}
+
 .channel-edit-btn img {
   display: block;
   width: 100%;
@@ -556,6 +584,23 @@
 
 .edit-action[data-edit-action="yellow"] {
   gap: 0;
+}
+
+/* A long AI check label is cut short rather than push Done off the bar. */
+.edit-action[data-tidy-action] {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.edit-action[data-tidy-action] > * {
+  flex-shrink: 0;
+}
+
+.edit-action[data-tidy-action] > .edit-tidy-label {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .edit-key-separator {

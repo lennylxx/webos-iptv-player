@@ -1,0 +1,152 @@
+import { describe, expect, it } from 'vitest';
+import { genreGroupKey, isGenericGroup, isSafeCleanup, nameParts, planTidy, type TidyChannel } from './channel-tidy';
+
+function ch(key: string, name: string, group = 'Uncategorized', tvgId = ''): TidyChannel {
+  return { key, name, group, tvgId, tvgShift: 0, playlist: 'p1' };
+}
+
+describe('nameParts', () => {
+  it.each([
+    ['|UK| Alpha News HD', 'Alpha News', 'UK', 2],
+    ['[FHD] Alpha News', 'Alpha News', '', 3],
+    ['UK: Alpha News ᴴᴰ', 'Alpha News', 'UK', 2],
+    ['★ Alpha News (UHD) ★', 'Alpha News', '', 4],
+    ['Alpha News [UK HD] HEVC', 'Alpha News', 'UK', 2],
+    ['Alpha News 4K', 'Alpha News', '', 4],
+    ['Alpha News SD', 'Alpha News', '', 0],
+    ['Alpha News backup 2', 'Alpha News', '', 1],
+  ])('%s', (name, core, country, quality) => {
+    const parts = nameParts(name);
+    expect(parts.core).toBe(core);
+    expect(parts.country).toBe(country);
+    expect(parts.quality).toBe(quality);
+  });
+
+  it('keeps words that only look like tags', () => {
+    expect(nameParts('Alpha Hd').core).toBe('Alpha Hd');
+    expect(nameParts('Alpha +1').core).toBe('Alpha +1');
+    expect(nameParts('Alpha 24').core).toBe('Alpha 24');
+    expect(nameParts('Radio Alt').core).toBe('Radio Alt');
+    expect(nameParts('HD').core).toBe('HD');
+  });
+
+  it('marks backups and keeps the leading country tag as written', () => {
+    expect(nameParts('Alpha (backup)').backup).toBe(true);
+    expect(nameParts('Alpha [alt]').backup).toBe(true);
+    expect(nameParts('|UK| Alpha HD').withCountry).toBe('|UK| Alpha');
+    expect(nameParts('UK: Alpha HD').withCountry).toBe('UK: Alpha');
+  });
+
+  it('reads a flag as the country', () => {
+    expect(nameParts('\ud83c\uddec\ud83c\udde7 Alpha').country).toBe('UK');
+    expect(nameParts('\ud83c\uddec\ud83c\udde7 Alpha').core).toBe('Alpha');
+  });
+});
+
+describe('planTidy', () => {
+  it('hides the lower-quality and backup streams of one channel and keeps the best', () => {
+    const plan = planTidy([
+      ch('a', 'Alpha News SD', 'News'),
+      ch('b', 'Alpha News FHD', 'News'),
+      ch('c', 'Alpha News FHD (backup)', 'News'),
+      ch('d', 'Beta News', 'News'),
+    ]);
+    expect(plan).toEqual([
+      { kind: 'hide', key: 'a', keeper: 'b' },
+      { kind: 'rename', key: 'b', name: 'Alpha News' },
+      { kind: 'hide', key: 'c', keeper: 'b' },
+    ]);
+  });
+
+  it('joins streams by guide id, but not a timeshift or another country', () => {
+    const plan = planTidy([
+      { ...ch('a', 'Alpha', 'News', 'alpha.id'), tvgShift: 0 },
+      { ...ch('b', 'Alpha One', 'News', 'alpha.id'), tvgShift: 0 },
+      { ...ch('c', 'Alpha +1', 'News', 'alpha.id'), tvgShift: 1 },
+      ch('d', 'UK: Bravo', 'News'),
+      ch('e', 'US: Bravo', 'News'),
+    ]);
+    expect(plan.filter(item => item.kind === 'hide')).toEqual([{ kind: 'hide', key: 'b', keeper: 'a' }]);
+  });
+
+  it('never joins channels of two playlists, by name or by guide id', () => {
+    const plan = planTidy([
+      ch('a', 'Alpha News FHD', 'News', 'alpha'),
+      { ...ch('b', 'Alpha News SD', 'News', 'alpha'), playlist: 'p2' },
+      { ...ch('c', 'Alpha News HD', 'News'), playlist: 'p2' },
+    ]);
+    expect(plan.filter(item => item.kind === 'hide')).toEqual([{ kind: 'hide', key: 'b', keeper: 'c' }]);
+  });
+
+  it('drops a country tag only where it says nothing', () => {
+    expect(planTidy([ch('a', 'UK: Alpha', 'News'), ch('b', 'UK: Bravo', 'News')])).toEqual([
+      { kind: 'rename', key: 'a', name: 'Alpha' },
+      { kind: 'rename', key: 'b', name: 'Bravo' },
+    ]);
+    // Countries mix in one group: the tag stays, the quality goes.
+    expect(planTidy([ch('a', 'UK: Alpha HD', 'News'), ch('b', 'US: Bravo', 'News')])).toEqual([
+      { kind: 'rename', key: 'a', name: 'UK: Alpha' },
+    ]);
+    // The group names the country already.
+    expect(planTidy([ch('a', 'UK: Alpha', 'UK News'), ch('b', 'US: Bravo', 'US News')])).toEqual([
+      { kind: 'rename', key: 'a', name: 'Alpha' },
+      { kind: 'rename', key: 'b', name: 'Bravo' },
+    ]);
+  });
+
+  it('moves channels out of a catch-all group by country while countries mix, else by stated genre', () => {
+    expect(planTidy([ch('a', 'UK: Alpha'), ch('b', 'US: Bravo')])).toEqual([
+      { kind: 'rename', key: 'a', name: 'Alpha' },
+      { kind: 'group', key: 'a', target: { country: 'UK' } },
+      { kind: 'rename', key: 'b', name: 'Bravo' },
+      { kind: 'group', key: 'b', target: { country: 'US' } },
+    ]);
+    expect(planTidy([ch('a', 'Alpha Sports'), ch('b', 'Bravo Kids', ''), ch('c', 'Charlie')])).toEqual([
+      { kind: 'group', key: 'a', target: { genre: 'sports' } },
+      { kind: 'group', key: 'b', target: { genre: 'kids' } },
+    ]);
+    // A real group is left alone.
+    expect(planTidy([ch('a', 'Alpha Sports', 'Favorites of mine')])).toEqual([]);
+  });
+
+  it('never files a channel under an adult genre', () => {
+    expect(planTidy([ch('a', 'Alpha XXX')])).toEqual([]);
+  });
+});
+
+describe('isGenericGroup', () => {
+  it.each(['', 'Uncategorized', 'OTHER', 'No group', '其他'])('%s is a catch-all', (group) => {
+    expect(isGenericGroup(group)).toBe(true);
+  });
+  it('a named group is not', () => expect(isGenericGroup('News')).toBe(false));
+});
+
+describe('genreGroupKey', () => {
+  const groups = (...labels: string[]) => labels.map((label, i) => ({ key: `k${String(i)}`, label }));
+
+  it('finds the group named for the genre, whatever the UI language calls it', () => {
+    expect(genreGroupKey('sports', groups('News', 'Sports', 'Movies'))).toBe('k1');
+  });
+  it('reads a group named in another language', () => {
+    expect(genreGroupKey('sports', groups('News', '体育'))).toBe('k1');
+  });
+  it('is null when no group states the genre', () => {
+    expect(genreGroupKey('sports', groups('News', 'Group 1', 'Movies'))).toBeNull();
+  });
+});
+
+describe('isSafeCleanup', () => {
+  it('accepts a name that only drops parts', () => {
+    expect(isSafeCleanup('◉ ALPHA ⁵⁰ᶠᵖˢ News ◉', 'ALPHA News')).toBe(true);
+    expect(isSafeCleanup('Alpha +1 [Multi]', 'Alpha +1')).toBe(true);
+  });
+
+  it('rejects a reworded, invented, or unchanged name, or a dropped number', () => {
+    expect(isSafeCleanup('Alpha News', 'Bravo News')).toBe(false);
+    expect(isSafeCleanup('Alpha News', 'Alpha News Channel')).toBe(false);
+    expect(isSafeCleanup('Alpha News', 'Alpha News')).toBe(false);
+    expect(isSafeCleanup('Alpha +1', 'Alpha')).toBe(false);
+    expect(isSafeCleanup('Alpha 24', 'Alpha')).toBe(false);
+    expect(isSafeCleanup('Alpha', 'A')).toBe(false);
+  });
+});

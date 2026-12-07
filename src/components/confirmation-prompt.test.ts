@@ -52,6 +52,16 @@ describe('ConfirmationPrompt', () => {
     expect(onCancel).not.toHaveBeenCalled();
   });
 
+  it('starts where the caller asks, whatever the action', () => {
+    prompt.show({
+      title: 'Find', message: 'About 5 requests', confirmLabel: 'Find', cancelLabel: 'Cancel',
+      danger: false, defaultFocus: 'cancel', onConfirm, onCancel,
+    });
+    prompt.handleAction('select');
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
   it('keeps focus on Cancel when a busy prompt turns ready, so OK still cancels', () => {
     prompt.show({
       title: 'Turn on?', message: 'Checking', confirmLabel: 'Turn on', cancelLabel: 'Cancel',

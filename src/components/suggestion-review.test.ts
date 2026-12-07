@@ -8,6 +8,7 @@ let review: SuggestionReview;
 let onDecide: Mock<ReviewOptions['onDecide']>;
 let onUndo: Mock<ReviewOptions['onUndo']>;
 let onClose: Mock<ReviewOptions['onClose']>;
+let onAction: Mock<NonNullable<ReviewOptions['onAction']>>;
 
 const items: ReviewItem[] = [
   { key: 'k1', title: 'Alpha', tags: [{ label: 'Adult' }, { label: 'Rules' }], high: true },
@@ -15,7 +16,7 @@ const items: ReviewItem[] = [
   { key: 'k3', title: 'Charlie', tags: [{ label: 'Adult' }, { label: 'AI' }, { label: 'High' }], high: true },
 ];
 
-function show(list: ReviewItem[] = items): void {
+function show(list: ReviewItem[] = items, extra: Partial<ReviewOptions> = {}): void {
   review.show({
     labels: {
       title: 'Review',
@@ -25,11 +26,13 @@ function show(list: ReviewItem[] = items): void {
       accepted: 'Locked',
       rejected: 'Dismissed',
       acceptAllHigh: count => `Lock all (${count})`,
+      empty: 'Nothing',
     },
     items: list,
     onDecide,
     onUndo,
     onClose,
+    ...extra,
   });
 }
 
@@ -42,6 +45,7 @@ beforeEach(() => {
   onDecide = vi.fn<ReviewOptions['onDecide']>();
   onUndo = vi.fn<ReviewOptions['onUndo']>();
   onClose = vi.fn<ReviewOptions['onClose']>();
+  onAction = vi.fn<NonNullable<ReviewOptions['onAction']>>();
 });
 
 afterEach(() => Focus.uninstall());
@@ -156,5 +160,88 @@ describe('SuggestionReview', () => {
     expect(focused()).toBe('a|a1');
     review.handleAction('up');
     expect(focused()).toBe('a|b2');
+  });
+
+  it('shows a detail line under the title on a taller row, and none without one', () => {
+    show([
+      { key: 'd1', title: 'Alpha', detail: 'Rename to <b>', tags: [{ label: 'Likely' }], high: true },
+      { key: 'd2', title: 'Bravo', detail: 'Move', tags: [], high: true },
+      { key: 'p1', title: 'Charlie', tags: [], high: true },
+    ]);
+    expect(row('d1').classList.contains('has-detail')).toBe(true);
+    expect(row('d1').querySelector('.suggestion-review-text .suggestion-review-detail')!.textContent).toBe('Rename to <b>');
+    expect(row('p1').classList.contains('has-detail')).toBe(false);
+    expect(row('p1').querySelector('.suggestion-review-text, .suggestion-review-detail')).toBeNull();
+    expect(row('p1').querySelector(':scope > .suggestion-review-name')!.textContent).toBe('Charlie');
+    // A 96px row with a detail line, 70px without, each plus an 8px gap.
+    const tops = ['d1', 'd2', 'p1'].map(key => parseFloat((row(key) as HTMLElement).style.top));
+    expect(tops).toEqual([0, 104, 208]);
+  });
+
+  it('puts the action beside accept all, steps to it, and runs it on OK', () => {
+    show(items, { action: { label: 'Find', ai: true }, onAction });
+    const button = document.querySelector('[data-review-action]')!;
+    expect(button.textContent).toContain('Find');
+    expect(button.querySelector('.ai-icon svg')).not.toBeNull();
+    review.handleAction('up');
+    expect(focused()).toBe('review:all');
+    review.handleAction('right');
+    expect(focused()).toBe('review:action');
+    review.handleAction('right');
+    expect(focused()).toBe('review:action');
+    review.handleAction('select');
+    expect(onAction).toHaveBeenCalledTimes(1);
+    review.handleAction('left');
+    expect(focused()).toBe('review:all');
+    review.handleAction('right');
+    review.handleAction('down');
+    expect(focused()).toBe('a|k1');
+  });
+
+  it('shows the empty state, starting on the action, with Done below it', () => {
+    show([], { action: { label: 'Find' }, onAction });
+    expect(document.querySelector('.suggestion-review-empty')!.textContent).toBe('Nothing');
+    expect(focused()).toBe('review:action');
+    review.handleAction('down');
+    expect(focused()).toBe('review:done');
+    review.handleAction('up');
+    expect(focused()).toBe('review:action');
+  });
+
+  it('updates in place, keeping decisions, scroll, and focus', () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ key: `k${i}`, title: `Group ${i}`, tags: [], high: false }));
+    show(many, { action: { label: 'Find', stop: 'Stop' }, onAction });
+    expect(document.querySelector('.suggestion-review-stop')!.textContent).toContain('Stop');
+    for (let i = 0; i < 12; i++) review.handleAction('down');
+    review.handleAction('select');
+    expect(focused()).toBe('a|k13');
+    const list = document.querySelector<HTMLElement>('[data-review-list]')!;
+    const offset = list.scrollTop;
+    review.update({
+      items: many.concat({ key: 'n1', title: 'New', tags: [], high: true }),
+      notice: 'Heads up',
+      action: { label: 'Find' },
+    });
+    expect(focused()).toBe('a|k13');
+    expect(list.scrollTop).toBe(offset);
+    expect(row('k12').classList.contains('is-accepted')).toBe(true);
+    expect(document.querySelector('.suggestion-review-notice')!.textContent).toBe('Heads up');
+    expect(document.querySelector('.suggestion-review-stop')).toBeNull();
+  });
+
+  it('moves focus on when an update takes away what it was on', () => {
+    show(items, { action: { label: 'Find' }, onAction });
+    review.handleAction('up');
+    review.handleAction('right');
+    expect(focused()).toBe('review:action');
+    review.update({ action: null });
+    expect(focused()).toBe('review:all');
+
+    review.handleAction('down');
+    review.handleAction('down');
+    review.handleAction('right');
+    expect(focused()).toBe('r|k2');
+    review.update({ items: [items[0]] });
+    expect(focused()).toBe('r|k1');
   });
 });

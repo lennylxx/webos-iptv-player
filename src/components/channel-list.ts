@@ -235,6 +235,7 @@ export class ChannelList {
       getCurrentGroup: () => this.currentGroup,
       getCurrentPlaylist: () => this.currentPlaylist,
       requestEditMode: group => this.enterEditMode(group),
+      ownsKeys: () => Focus.owner() === this.focusScope,
       rowPosition: key => this.rowPosition(key)?.position ?? -1,
       setLocation: (group, playlist) => {
         this.selectGroup(group);
@@ -487,6 +488,11 @@ export class ChannelList {
         ${this.editor.renderGroupPicker()}
       </div>
     `);
+    // Before paint, so an overflowing toolbar never shows.
+    if (this.editor.fitToolbar(wantedKey)) {
+      this.render(ensureFocus);
+      return;
+    }
     this.editor.syncEpgPickerScroll();
 
     // Restore focus on the reused node (or fall back to a sensible default).

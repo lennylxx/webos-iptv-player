@@ -51,6 +51,9 @@ html.q-no-flex-gap .series-seasons > .detail-icon-row { margin-right: 0; }
    margin, so its line ends where the modern engine's does. */
 html.q-no-flex-gap .series-seasons > .series-season-btn.season-line-end { margin-right: 0; }
 
+/* The edit toolbar's EPG menu sits out of the row's flow, so no gap. */
+html.q-no-flex-gap .edit-hints > .edit-epg-menu { margin-left: 0; }
+
 /*
  * The quirk class makes each generated margin more specific than the
  * component rule that pushes a child to the end with `margin-left: auto`.
