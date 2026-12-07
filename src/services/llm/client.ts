@@ -1,7 +1,7 @@
 import { FetchSession, FetchStopError } from '../../utils/fetch-session';
 import { schemaInstruction, stripThinking } from './json';
 import { exhaustedResetMs, hasQuotaCode, headerWaitMs, namesAccountLimit, namesMoney, namesQuota, rateVerdict } from './rate';
-import type { ChatMessage, LlmFailureReason, NamedSchema, ReasoningEffort, StructuredMode, TokenUsage } from './types';
+import type { ChatMessage, JsonSchema, LlmFailureReason, NamedSchema, ReasoningEffort, StructuredMode, TokenUsage } from './types';
 
 // What a failed response body revealed, so the body itself is never kept:
 // some servers echo part of the key in it.
@@ -431,6 +431,29 @@ async function send(endpoint: Endpoint, path: string, init: RequestInit, signal?
   }
 }
 
+/**
+ * The schema a server compiles into its output grammar: shapes and enums
+ * only. Array and number bounds sized to a batch blow a grammar past what
+ * some servers serve ("too many states"); the reply is still checked
+ * against the full schema, which drops or trims what breaks them.
+ */
+export function grammarSchema(schema: JsonSchema): JsonSchema {
+  switch (schema.type) {
+    case 'object': {
+      const properties: Record<string, JsonSchema> = {};
+      Object.keys(schema.properties).forEach((key) => { properties[key] = grammarSchema(schema.properties[key]); });
+      return { ...schema, properties };
+    }
+    case 'array':
+      return { type: 'array', items: grammarSchema(schema.items) };
+    case 'number':
+    case 'integer':
+      return { type: schema.type };
+    default:
+      return schema;
+  }
+}
+
 export function buildChatBody(request: ChatRequest): Record<string, unknown> {
   const messages = request.messages.map((m) => ({ role: m.role, content: m.content }));
   if (request.schema && request.mode !== 'json_schema' && request.mode !== 'text') {
@@ -448,7 +471,7 @@ export function buildChatBody(request: ChatRequest): Record<string, unknown> {
   if (request.schema && request.mode === 'json_schema') {
     body.response_format = {
       type: 'json_schema',
-      json_schema: { name: request.schema.name, schema: request.schema.schema, strict: true },
+      json_schema: { name: request.schema.name, schema: grammarSchema(request.schema.schema), strict: true },
     };
   } else if (request.mode === 'json_object') {
     body.response_format = { type: 'json_object' };

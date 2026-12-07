@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { recorded } from '../../test/llm-responses';
-import { buildChatBody, chatCompletion, classifyFailure, isErrorHint, listModels, listModelsDetailed, LlmError, propsContext, type ChatRequest, type Endpoint } from './client';
+import { buildChatBody, chatCompletion, grammarSchema, classifyFailure, isErrorHint, listModels, listModelsDetailed, LlmError, propsContext, type ChatRequest, type Endpoint } from './client';
 import {
   batchItemLimit,
   completeServerUrl,
@@ -28,6 +28,36 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 beforeEach(() => { vi.restoreAllMocks(); });
 
 describe('OpenAI-compatible client', () => {
+  it('sends a json_schema grammar without batch-sized bounds, which Gemini rejects as too many states', () => {
+    const bounded: NamedSchema = {
+      name: 'b1',
+      schema: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            maxItems: 200,
+            items: {
+              type: 'object',
+              properties: { i: { type: 'integer', minimum: 0, maximum: 199 }, g: { type: 'string', enum: ['l1', 'l2'] } },
+              required: ['i', 'g'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['items'],
+        additionalProperties: false,
+      },
+    };
+    const body = buildChatBody({ model: 'm1', messages: [], schema: bounded, mode: 'json_schema', maxTokens: 64 });
+    const sent = JSON.stringify(body.response_format);
+    expect(sent).not.toMatch(/maxItems|minimum|maximum/);
+    expect(sent).toContain('"enum":["l1","l2"]');
+    expect(grammarSchema(bounded.schema)).toEqual(JSON.parse(sent).json_schema.schema);
+    // The caller's schema, which validates the reply, keeps its bounds.
+    expect(JSON.stringify(bounded.schema)).toContain('"maxItems":200');
+  });
+
   it('asks for JSON per structured mode and adds thinking controls only when asked', () => {
     const base = { model: 'm1', messages: [{ role: 'user' as const, content: 'hi' }], schema: SCHEMA, maxTokens: 64 };
     const strict = buildChatBody({ ...base, mode: 'json_schema' });
