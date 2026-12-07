@@ -878,6 +878,24 @@ describe('Player catch-up completion', () => {
       video.dispatchEvent(new Event('playing'));
       expect(video.paused).toBe(true);
     });
+
+    it('leaves a movie played before the reloaded stream plays unpaused', async () => {
+      keepElement();
+      player.play(0, CATCHUP);
+      await flush();
+      player.showOSD();
+      player.handleAction('pause');
+      press('right', 1);
+      commitSeek();
+      player.playVod({
+        url: 'http://host/movie/u/p/10.ts', title: 'Movie One', poster: '', accountId: 'x1', itemId: '10',
+        kind: 'vod', resumeSecs: 0, subtitles: [], onBack: vi.fn(),
+      });
+      await flush();
+      void video.play();
+      video.dispatchEvent(new Event('playing'));
+      expect(video.paused).toBe(false);
+    });
   });
 
   it('a stall reload resumes bounded catch-up where it was', async () => {
@@ -3571,6 +3589,22 @@ describe('Player start over', () => {
       expect(load.mock.calls[0][0]).toBe('http://host/play/c1');
       expect(StorageService.setCatchupProgress).not.toHaveBeenCalled();
       expect(StorageService.clearCatchupProgress).toHaveBeenCalledWith(channelKey(CHANNEL as never), PROG_START * 1000);
+    });
+
+    it('leaves a movie played next to run on its own duration', async () => {
+      keepElement();
+      player.play(0, ON_AIR);
+      await flush();
+      player.playVod({
+        url: 'http://host/movie/u/p/10.ts', title: 'Movie One', poster: '', accountId: 'x1', itemId: '10',
+        kind: 'vod', resumeSecs: 0, subtitles: [], onBack: vi.fn(),
+      });
+      await flush();
+      Object.defineProperty(video, 'duration', { configurable: true, value: 100 });
+      video.currentTime = 10;
+      const internals = player as unknown as { playbackPosition(): number; playbackDuration(): number };
+      expect(internals.playbackDuration()).toBe(100);
+      expect(internals.playbackPosition()).toBe(10);
     });
 
     it('keeps where it was when LIVE leaves it', async () => {
