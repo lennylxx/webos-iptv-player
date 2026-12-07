@@ -1462,8 +1462,8 @@ export class Settings {
     this.enter();
     void this.refreshSetupInfo();
     // Sync uploads from the local service on every Settings open. Subsequent
-    // updates arrive via the Luna `serviceEvents` push channel (wired in
-    // app.ts → subscribeToServiceEvents) and call refreshUploads() directly.
+    // updates arrive via the Luna `serviceEvents` push channel (subscribed in
+    // BundledServiceLifecycle, handled by app.ts) and call refreshUploads().
     void this.refreshUploads();
     void this.loadCacheUsage();
   }

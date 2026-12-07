@@ -23,8 +23,7 @@ import type { CompanionSection, NavSection } from '../shared/companion';
 import { SearchIndexPrewarmer } from './services/search-index-store';
 import { CATALOG_STORE, EPG_STORE } from './services/idb-schema';
 import type { SearchPrewarmSource } from './workers/tasks';
-import { serviceBase, setServicePort } from './services/service-http';
-import { isLunaAvailable, lunaRequest, type LunaRequestHandle } from './services/luna';
+import { serviceBase } from './services/service-http';
 import { ChannelList } from './components/channel-list';
 import { Player } from './components/player';
 import { LivePreview } from './components/live-preview';
@@ -40,6 +39,7 @@ import { SearchHistoryDropdown } from './components/search-history-dropdown';
 import { showToast } from './components/toast';
 import { showNumberEntry, hideNumberEntry } from './components/number-entry';
 import { ReminderService } from './services/reminder-service';
+import { BundledServiceLifecycle } from './services/bundled-service-lifecycle';
 import { ReminderPrompt } from './components/reminder-prompt';
 import { ReminderManager } from './components/reminder-manager';
 import { ParentalControls } from './components/parental-controls';
@@ -105,11 +105,19 @@ class App {
   private companion: CompanionClient | null = null;
   private lastSearchQuery = '';
   private enterChannelsAfterUploadSync = false;
-  private remindersInitialized = false;
-  private bundledServiceStarting = false;
-  private restartBundledServiceAfterStart = false;
-  private serviceEventsSubscription: LunaRequestHandle | null = null;
   private deviceSetupSync = Promise.resolve();
+  private readonly bundledService = new BundledServiceLifecycle({
+    onBackground: () => { void this.flushUserData('background'); },
+    onStop: () => this.companion?.stop(),
+    onReady: () => this.syncAfterServiceStart(),
+    onSetupChanged: () => { void this.queueDeviceSetupSync(); },
+    onCompanionRequest: () => { void this.companion?.processRequests(); },
+    onUploadsChanged: () => {
+      void this.settings.refreshUploads()
+        .then(() => this.loadChannelsAfterFirstUpload())
+        .catch(err => log.error('Upload event refresh failed:', err));
+    },
+  });
   private readonly playlistRefresher = new PlaylistRefresher({
     loadGeneration: () => this.loadGeneration,
     loading: () => this.loadingData,
@@ -437,7 +445,7 @@ class App {
 
     done();
     this.enterChannelsAfterUploadSync = StorageService.getPlaylists().length === 0;
-    this.bindBundledServiceLifecycle();
+    this.bundledService.bindVisibility();
     this.bindReminderLifecycle();
     // Register a retail-safe callback immediately. If Developer Mode is
     // detected below, the same named activities are replaced with alerts.
@@ -449,48 +457,10 @@ class App {
     this.handleLaunchParams(this.coldLaunchParams());
     // Spawning the service process can synchronously stall Luna on a cold TV.
     // Keep LAN setup off the critical path so cached channels render first.
-    const bundledServiceReady = this.startBundledService();
+    const bundledServiceReady = this.bundledService.start();
     void bundledServiceReady
-      .then((started) => started ? this.finishBundledServiceInit() : undefined)
+      .then((started) => started ? this.bundledService.init() : undefined)
       .catch(err => log.error('Bundled service initialization failed:', err));
-  }
-
-  /**
-   * Tie the bundled service's lifetime to the app's foreground state. The
-   * service holds an open LAN HTTP port and a Luna keepAlive activity, so we
-   * stop it when the app is backgrounded (visibility → hidden) so neither
-   * the port nor the service process lingers across the rest of webOS. On
-   * visibility → visible we restart it and resubscribe.
-   *
-   * visibilitychange is reliable on this firmware (verified empirically; the
-   * Player module's suspend/resume listens to the same event).
-   */
-  private bindBundledServiceLifecycle(): void {
-    let lastVisibility = document.visibilityState;
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === lastVisibility) return;
-      lastVisibility = document.visibilityState;
-      if (document.visibilityState === 'hidden') {
-        void this.flushUserData('background');
-        log.info('App backgrounded — stopping bundled service');
-        // The service closes what a start in flight opens: start again once it settles.
-        if (this.bundledServiceStarting) this.restartBundledServiceAfterStart = true;
-        this.stopBundledService();
-      } else if (document.visibilityState === 'visible') {
-        if (this.bundledServiceStarting) {
-          log.info('App foregrounded while bundled service start is pending');
-          return;
-        }
-        this.restartBundledService();
-      }
-    });
-  }
-
-  private restartBundledService(): void {
-    log.info('App foregrounded — restarting bundled service');
-    void this.startBundledService()
-      .then((started) => started ? this.finishBundledServiceInit() : undefined)
-      .catch(err => log.error('Bundled service restart failed:', err));
   }
 
   private async flushUserData(reason: 'background' | 'exit'): Promise<boolean> {
@@ -521,130 +491,14 @@ class App {
       showToast(t('app.saveFailed'));
       return;
     }
-    this.stopBundledService();
+    this.bundledService.stop();
     window.close();
   }
 
-  private cancelServiceEventsSubscription(): void {
-    if (!this.serviceEventsSubscription) return;
-    try {
-      this.serviceEventsSubscription.cancel();
-    } catch (e) {
-      log.warn('serviceEvents cancellation threw:', e);
-    }
-    this.serviceEventsSubscription = null;
-  }
-
-  /**
-   * Fire-and-forget Luna call to gracefully shut down the bundled service.
-   * The service closes its HTTP listener, releases its keepAlive activity,
-   * and lets the Node process exit so neither the port nor the process
-   * persists in the background.
-   */
-  private stopBundledService(): void {
-    this.cancelServiceEventsSubscription();
-    this.companion?.stop();
-    if (!isLunaAvailable()) {
-      setServicePort(null);
-      return;
-    }
-    try {
-      lunaRequest(`luna://${CONFIG.SERVICE_ID}`, {
-        method: 'stop',
-        parameters: {},
-        onSuccess: (resp: unknown) => log.info('Bundled service stop onSuccess:', JSON.stringify(resp)),
-        onFailure: (err: unknown) => log.warn('Bundled service stop onFailure:', JSON.stringify(err)),
-      });
-    } catch (e) {
-      log.warn('stopBundledService threw:', e);
-    }
-    // Forget the runtime port — next start will set it again via setServicePort.
-    setServicePort(null);
-  }
-
-  /**
-   * Ask the webOS Luna service bus to start the bundled webOS JS service
-   * (see bundled-service/). On non-webOS environments (desktop preview, e2e)
-   * this is a no-op — the bundled service is only available on device.
-   *
-   * We log onSuccess/onFailure explicitly so device logs (ares-inspect or
-   * ares-monitor-log) show what happened, instead of guessing from silence.
-   */
-  private async startBundledService(): Promise<boolean> {
-    if (this.bundledServiceStarting) return false;
-    this.bundledServiceStarting = true;
-    if (!isLunaAvailable()) {
-      this.bundledServiceStarting = false;
-      log.debug('webOS Luna service bus not available — skipping bundled service start');
-      return false;
-    }
-    log.info('Calling luna://' + CONFIG.SERVICE_ID + '/start ...');
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      const finish = (started: boolean, why: string): void => {
-        if (settled) return;
-        settled = true;
-        this.bundledServiceStarting = false;
-        log.info('startBundledService settled:', why);
-        resolve(started);
-        if (this.restartBundledServiceAfterStart) {
-          this.restartBundledServiceAfterStart = false;
-          if (document.visibilityState === 'visible') setTimeout(() => this.restartBundledService(), 0);
-        }
-      };
-      const timer = setTimeout(() => finish(false, 'timeout after 3s'), 3000);
-      // NOTE: no trailing '/' on the URI — the Luna client appends '/' + method,
-      // so a trailing slash here produces 'luna://.../service//start' (double
-      // slash) which Luna treats as a missing method and returns onFailure.
-      try {
-        lunaRequest(`luna://${CONFIG.SERVICE_ID}`, {
-          method: 'start',
-          parameters: {},
-          onSuccess: (resp: unknown) => {
-            clearTimeout(timer);
-            const lateSuccess = settled;
-            if (document.visibilityState === 'hidden') {
-              log.info('Bundled service started after app was hidden — stopping it');
-              this.stopBundledService();
-              finish(false, 'stopped after app hidden');
-              return;
-            }
-            const reply = (resp && typeof resp === 'object' ? resp : {}) as { running?: unknown; port?: unknown };
-            log.info('Bundled service start onSuccess:', JSON.stringify(resp));
-            // A stop that landed mid-bind answers with the server closed.
-            if (reply.running !== true || typeof reply.port !== 'number') {
-              finish(false, 'not running');
-              return;
-            }
-            setServicePort(reply.port);
-            finish(true, 'onSuccess');
-            if (lateSuccess) {
-              void this.finishBundledServiceInit()
-                .catch(err => log.error('Late bundled service initialization failed:', err));
-            }
-          },
-          onFailure: (err: unknown) => {
-            clearTimeout(timer);
-            log.error('Bundled service start onFailure:', JSON.stringify(err));
-            finish(false, 'onFailure');
-          },
-        });
-      } catch (e) {
-        clearTimeout(timer);
-        log.error('Bundled service start threw:', e);
-        finish(false, 'threw');
-      }
-    });
-  }
-
-  private async finishBundledServiceInit(): Promise<void> {
-    if (document.visibilityState === 'hidden') return;
-    this.subscribeToServiceEvents();
-    if (!this.remindersInitialized) {
-      const initialized = await this.queryDevMode();
-      ReminderService.reschedulePending();
-      this.remindersInitialized = initialized;
-    }
+  // Applies phone setup queued before events were subscribed, refreshes the
+  // setup info and uploads the service serves, and loads a first upload's
+  // channels.
+  private async syncAfterServiceStart(): Promise<void> {
     await this.queueDeviceSetupSync();
     void SetupClient.publishState();
     await this.settings.refreshSetupInfo();
@@ -671,109 +525,6 @@ class App {
         StorageService.getPlaylists().length > 0) {
       this.enterChannelsAfterUploadSync = false;
       await this.loadData();
-    }
-  }
-
-  /**
-   * Ask the bundled service whether Developer Mode is on. In dev mode reminders
-   * fire an interactive system alert instead of the passive toast + in-app
-   * prompt. Guarded: with no Luna bus (desktop/e2e) dev-mode stays false and we
-   * keep the retail in-app path.
-   */
-  private async queryDevMode(): Promise<boolean> {
-    ReminderService.setDevMode(false);
-    if (!isLunaAvailable()) {
-      log.debug('Luna unavailable — dev-mode alert disabled, using in-app prompt');
-      return false;
-    }
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      const finish = (initialized: boolean): void => {
-        if (!settled) {
-          settled = true;
-          resolve(initialized);
-        }
-      };
-      const timer = setTimeout(() => finish(false), 3000);
-      try {
-        lunaRequest(`luna://${CONFIG.SERVICE_ID}`, {
-          method: 'getDevMode',
-          parameters: {},
-          onSuccess: (resp: unknown) => {
-            clearTimeout(timer);
-            const lateSuccess = settled;
-            if (document.visibilityState === 'hidden') {
-              finish(false);
-              return;
-            }
-            const dev = !!(resp && typeof resp === 'object' && (resp as { devmode?: unknown }).devmode);
-            ReminderService.setDevMode(dev);
-            log.info('getDevMode:', dev);
-            finish(true);
-            if (lateSuccess) {
-              this.remindersInitialized = true;
-              ReminderService.reschedulePending();
-            }
-          },
-          onFailure: (err: unknown) => {
-            clearTimeout(timer);
-            log.warn('getDevMode onFailure:', JSON.stringify(err));
-            finish(false);
-          },
-        });
-      } catch (e) {
-        clearTimeout(timer);
-        log.warn('getDevMode threw:', e);
-        finish(false);
-      }
-    });
-  }
-
-  /**
-   * Subscribe to the bundled service's `serviceEvents` push channel. Upload
-   * changes refresh the managed upload list; phone setup changes consume the
-   * queued Playlist, Xtream, or EPG action and reload channel data. No polling.
-   *
-   * Subscription is best-effort: if Luna isn't available (desktop/e2e) or
-   * the subscribe call fails, we silently fall back to the explicit
-   * refresh calls that bundled-service initialization runs on open.
-   */
-  private subscribeToServiceEvents(): void {
-    if (!isLunaAvailable()) {
-      log.debug('Luna unavailable — service event subscription skipped');
-      return;
-    }
-    this.cancelServiceEventsSubscription();
-    log.info('Subscribing to luna://' + CONFIG.SERVICE_ID + '/serviceEvents ...');
-    try {
-      this.serviceEventsSubscription = lunaRequest(`luna://${CONFIG.SERVICE_ID}`, {
-        method: 'serviceEvents',
-        subscribe: true,
-        parameters: {},
-        onSuccess: (resp: unknown) => {
-          log.info('serviceEvents push:', JSON.stringify(resp));
-          if (resp && typeof resp === 'object' &&
-              (resp as { subscribed?: unknown }).subscribed === true) return;
-          if (resp && typeof resp === 'object' &&
-              (resp as { event?: unknown }).event === 'setup-changed') {
-            void this.queueDeviceSetupSync();
-            return;
-          }
-          if (resp && typeof resp === 'object' &&
-              (resp as { event?: unknown }).event === 'companion-request') {
-            void this.companion?.processRequests();
-            return;
-          }
-          void this.settings.refreshUploads()
-            .then(() => this.loadChannelsAfterFirstUpload())
-            .catch(err => log.error('Upload event refresh failed:', err));
-        },
-        onFailure: (err: unknown) => {
-          log.warn('serviceEvents subscription failed:', JSON.stringify(err));
-        },
-      });
-    } catch (e) {
-      log.warn('serviceEvents subscribe threw:', e);
     }
   }
 
