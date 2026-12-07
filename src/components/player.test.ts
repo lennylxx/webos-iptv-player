@@ -93,6 +93,7 @@ import { DashSubtitles } from '../services/dash-subtitles';
 import { EpgService } from '../services/epg-service';
 import { XtreamArchiveService } from '../services/xtream-archive';
 import { noteConnectionLimit, resetConnectionLimits } from '../services/connection-limits';
+import type { LiveDvrClock } from './live-dvr-clock';
 
 const CHANNEL = {
   id: 'c1', name: 'Chan', logo: '', group: '', url: 'http://host/play/c1', extras: null,
@@ -3293,7 +3294,7 @@ describe('Player Luna suspend and resume', () => {
     player.resume();
     const { fresh } = reloaded(Infinity);
     fresh.dispatchEvent(new Event('playing'));
-    expect((player as unknown as { livePausedAt: number | null }).livePausedAt).not.toBeNull();
+    expect((player as unknown as { liveDvr: LiveDvrClock }).liveDvr.isPaused()).toBe(true);
   });
 
   function startProxied(duration: number, at: number) {
@@ -3653,7 +3654,7 @@ describe('Player start over', () => {
       const load = loads();
       expect(player.seekFromPhone(580)).toBe(true);
       expect(load.mock.calls.map(call => call[0])).toEqual(['http://host/play/c1']);
-      (player as unknown as { lastLiveDvr: unknown }).lastLiveDvr = { key: channelKey(CHANNEL as never), length: 600 };
+      (player as unknown as { liveDvr: LiveDvrClock }).liveDvr.rememberWindow(channelKey(CHANNEL as never), 600);
       player.play(0, ON_AIR);
       await flush();
       expect(player.seekFromPhone(580)).toBe(true);
@@ -3663,7 +3664,7 @@ describe('Player start over', () => {
     it('carries on in the live DVR window once it comes within it', async () => {
       const info = vi.spyOn(console, 'log').mockImplementation(() => {});
       keepElement();
-      (player as unknown as { lastLiveDvr: unknown }).lastLiveDvr = { key: channelKey(CHANNEL as never), length: 600 };
+      (player as unknown as { liveDvr: LiveDvrClock }).liveDvr.rememberWindow(channelKey(CHANNEL as never), 600);
       player.play(0, { ...ON_AIR, resumeSecs: 400 });
       await flush();
       const load = loads();
