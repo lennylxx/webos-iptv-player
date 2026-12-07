@@ -49,6 +49,7 @@ import { StorageService } from '../services/storage-service';
 import type { AspectRatio } from '../services/aspect-ratio';
 import { PlayerAspect } from './player-aspect';
 import { CatchupSession } from './catchup-session';
+import { LiveAudio } from './live-audio';
 import { qualityRule, tierIndex, type QualityOverride, type QualityTier } from '../utils/video-quality';
 import type { QualityMenuState } from './player-menu';
 import { CONFIG } from '../config';
@@ -232,15 +233,11 @@ export class Player {
   // at this position (0 for live) and pauses again once playing.
   private lunaResume: LunaResume | null = null;
   private lunaRestore: LunaResume | null = null;
-  // The user's mute while a paused restore plays silently, until it pauses.
-  private lunaRestoreMute: boolean | null = null;
   private liveSessionActive = false;
   private playbackActive = false;
   private livePreviewMode = false;
   private livePlaybackStatus: LivePlaybackStatus = 'loading';
-  private liveMuted = false;
-  private liveVolume = 1;
-  private previewMuteOverride: boolean | null = null;
+  private readonly liveAudio = new LiveAudio();
   private readonly aspect = new PlayerAspect(
     () => this.videoEl,
     () => aspectPreferenceKey(this.currentChannel, this.vod),
@@ -621,18 +618,13 @@ export class Player {
       }
       // Luna answers its pause command asynchronously; unmute after it lands.
       const paused = el.pause() as unknown;
-      void Promise.resolve(paused).then(() => this.endLunaRestoreMute(el));
+      void Promise.resolve(paused).then(() => {
+        if (el === this.videoEl) this.liveAudio.endRestoreMute(el);
+      });
     }
     log.info('Playback restored after a Luna suspend', 'event=playback.luna.resume',
       this.playbackLabel(), `atS=${secondsBucket(el.currentTime)}`, `paused=${restore.paused ? 1 : 0}`,
       `path=${this.pipeline.isLunaActive() ? 'luna' : 'native'}`);
-  }
-
-  private endLunaRestoreMute(el: HTMLVideoElement): void {
-    const muted = this.lunaRestoreMute;
-    if (muted === null || el !== this.videoEl) return;
-    this.lunaRestoreMute = null;
-    el.muted = muted;
   }
 
   private playbackLabel(load = this.pipeline.currentLoadToken()): string {
@@ -1185,16 +1177,7 @@ export class Player {
       this.setCatchupOffset(session, Math.max(0, Math.min(this.pendingResumeSecs, this.catchupDuration())));
     }
     this.vod = null;
-    this.videoEl.muted = this.livePreviewMode && this.previewMuteOverride !== null
-      ? this.previewMuteOverride
-      : this.liveMuted;
-    this.lunaRestoreMute = null;
-    if (this.lunaRestore?.paused) {
-      // Luna plays a moment before it can pause again; keep that silent.
-      this.lunaRestoreMute = this.videoEl.muted;
-      this.videoEl.muted = true;
-    }
-    this.videoEl.volume = this.liveVolume;
+    this.liveAudio.apply(this.videoEl, this.livePreviewMode, !!this.lunaRestore?.paused);
     this.catchupCheckpointAt = Date.now();
     this.osd.clearFailedIcons();
     StorageService.setLastChannel({
@@ -1300,7 +1283,7 @@ export class Player {
     if (this.liveSessionActive) this.rememberLiveAudio();
     this.playbackActive = true;
     this.livePreviewMode = false;
-    this.restoreLiveMute();
+    this.liveAudio.restore(this.videoEl);
     this.liveSessionActive = false;
     this.stallWatchdog.stop();
     if (!this.videoEl) { log.warn('playVod ignored — no video element'); return; }
@@ -1630,7 +1613,7 @@ export class Player {
     if (this.liveSessionActive) this.rememberLiveAudio();
     this.liveSessionActive = false;
     this.livePreviewMode = false;
-    this.restoreLiveMute();
+    this.liveAudio.restore(this.videoEl);
     this.playbackActive = false;
     this.wasPlayingBeforeHide = false;
     this.userPaused = false;
@@ -2196,7 +2179,7 @@ export class Player {
   enterLivePreview(): void {
     if (this.livePreviewMode) return;
     if (this.liveSessionActive) this.rememberLiveAudio();
-    this.previewMuteOverride = null;
+    this.liveAudio.enterPreview();
     this.livePreviewMode = true;
     this.dropScrub();
     this.hideOSD();
@@ -2235,7 +2218,7 @@ export class Player {
   exitLivePreview(): void {
     if (!this.livePreviewMode) return;
     this.livePreviewMode = false;
-    this.restoreLiveMute();
+    this.liveAudio.restore(this.videoEl);
     if (this.liveFailure) this.showOSD();
   }
 
@@ -2243,7 +2226,7 @@ export class Player {
     if (!this.liveSessionActive || !this.currentChannel || !this.videoEl || this.vod || this.catchupInfo) return null;
     return {
       channel: this.currentChannel,
-      muted: this.lunaRestoreMute ?? this.videoEl.muted,
+      muted: this.liveAudio.isMuted(this.videoEl),
       status: this.livePlaybackStatus,
       failure: this.liveFailure ? t(this.liveFailure) : null,
     };
@@ -2251,25 +2234,12 @@ export class Player {
 
   togglePreviewMute(): void {
     if (!this.livePreviewMode || !this.liveSessionActive || !this.videoEl) return;
-    this.previewMuteOverride = !(this.lunaRestoreMute ?? this.videoEl.muted);
-    // A restore still silenced until its pause takes the choice when it ends.
-    if (this.lunaRestoreMute !== null) this.lunaRestoreMute = this.previewMuteOverride;
-    else this.videoEl.muted = this.previewMuteOverride;
+    this.liveAudio.togglePreview(this.videoEl);
     this.onPlaybackStateChanged();
   }
 
   private rememberLiveAudio(): void {
-    if (!this.videoEl) return;
-    const muted = this.lunaRestoreMute ?? !!this.videoEl.muted;
-    if (this.livePreviewMode) this.previewMuteOverride = muted;
-    else this.liveMuted = muted;
-    this.liveVolume = Number.isFinite(this.videoEl.volume) ? this.videoEl.volume : 1;
-  }
-
-  private restoreLiveMute(): void {
-    this.lunaRestoreMute = null;
-    this.previewMuteOverride = null;
-    if (this.videoEl) this.videoEl.muted = this.liveMuted;
+    if (this.videoEl) this.liveAudio.remember(this.videoEl, this.livePreviewMode);
   }
 
   /** The live DVR window (seekable timeshift) when playing live with a usable
