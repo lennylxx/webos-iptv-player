@@ -9,11 +9,9 @@ import type {
   LivePlaybackStatus,
   NumberEvent,
   Programme,
-  ResumeEntry,
   SubtitleTrackOption,
   TranslationLanguageOption,
   VodPlayback,
-  VodQueueItem,
   XtreamCatchupSource,
 } from '../types';
 import {
@@ -50,6 +48,15 @@ import type { AspectRatio } from '../services/aspect-ratio';
 import { PlayerAspect } from './player-aspect';
 import { CatchupSession } from './catchup-session';
 import { LiveAudio } from './live-audio';
+import {
+  advanceSeriesResume,
+  EpisodeSkip,
+  finishVod,
+  sameParentalItem,
+  skippedEpisode,
+  UpNextCountdown,
+  upNextPlayback,
+} from './vod-queue';
 import { qualityRule, tierIndex, type QualityOverride, type QualityTier } from '../utils/video-quality';
 import type { QualityMenuState } from './player-menu';
 import { CONFIG } from '../config';
@@ -135,12 +142,8 @@ export class Player {
   private currentScope: ChannelScope | null = null;
   private catchupInfo: CatchupInfo | null = null;
   private vod: VodPlayback | null = null;
-  private upNextSeconds = 0;
-  private upNextTimer: ReturnType<typeof setInterval> | null = null;
-  // A CH skip waits to settle; the episode playing when it began decides the PIN.
-  private skipTimer: ReturnType<typeof setTimeout> | null = null;
-  private skipOrigin: VodPlayback | null = null;
-  private upNextAuthorized = false;
+  private readonly upNext = new UpNextCountdown();
+  private readonly episodeSkip = new EpisodeSkip();
   private vodTracksLatePending = false;
   private pendingResumeSecs = 0;
   private pendingSeekTarget: number | null = null;
@@ -672,11 +675,8 @@ export class Player {
   suspend(): void {
     this.hidden = true;
     this.startupWatchdog.stop();
-    // A pending skip waits for resume(); skipOrigin marks it.
-    if (this.skipTimer) {
-      clearTimeout(this.skipTimer);
-      this.skipTimer = null;
-    }
+    // A pending skip waits for resume(); its kept origin marks it.
+    this.episodeSkip.hold();
     if (!this.videoEl || !this.currentChannel) return;
     if (this.wasPlayingBeforeHide) return; // already suspended
     // A Luna pipeline lives outside the page, so hiding always unloads it,
@@ -797,8 +797,8 @@ export class Player {
       const reload = this.vodRetry.takeResumeReload();
       // A fresh element, as after any VOD reconnect; it resumes at pendingResumeSecs.
       if (reload) this.recreateVideoEl();
-      const skipped = this.skipOrigin !== null || reload;
-      this.clearSkipTimer();
+      const skipped = this.episodeSkip.origin !== null || reload;
+      this.episodeSkip.clear();
       this.reauthorizeVod(this.vod, this.videoEl, skipped, outage);
       return;
     }
@@ -1237,8 +1237,8 @@ export class Player {
   // Right opens the VOD menu unless it can seek (OSD up with a usable
   // duration), or the subtitle search overlay or up-next countdown owns the key.
   vodRightOpensMenu(): boolean {
-    return !this.canSeek() && !this.tracks.isSubtitleSearchOpen() && this.upNextTimer === null
-      && this.skipTimer === null;
+    return !this.canSeek() && !this.tracks.isSubtitleSearchOpen() && !this.upNext.isRunning()
+      && !this.episodeSkip.isSettling();
   }
 
   // Back hides the OSD of a stream the user paused before it stops playback:
@@ -1249,7 +1249,7 @@ export class Player {
   hideOsdForBack(): boolean {
     if (!this.userPaused || !this.videoEl?.paused || !this.osd.isVisible()
         || this.osd.showsMessage() || this.tracks.isSubtitleSearchOpen()
-        || this.upNextTimer !== null || InputMode.keyAfterPointer) return false;
+        || this.upNext.isRunning() || InputMode.keyAfterPointer) return false;
     // Back skips handleAction, which drops a stale pointer before OK seeks to it.
     this.osd.clearPointer();
     this.osd.hide();
@@ -1279,7 +1279,7 @@ export class Player {
 
   private playVodResolved(v: VodPlayback, outage: VodOutage | null = null): void {
     this.saveChannelResume();
-    this.clearSkipTimer();
+    this.episodeSkip.clear();
     if (this.liveSessionActive) this.rememberLiveAudio();
     this.playbackActive = true;
     this.livePreviewMode = false;
@@ -1337,7 +1337,7 @@ export class Player {
     // Leaving in the credits finishes the episode as `ended` would.
     if (advance && v.kind === 'episode' && v.watchlistOwner
         && position >= dur - CONFIG.XTREAM.RESUME_FINISH_PAD) {
-      this.advanceSeriesResume(v);
+      advanceSeriesResume(v);
       return;
     }
     StorageService.setResume({
@@ -1406,7 +1406,7 @@ export class Player {
 
   private handleVodAction(action: Action): void {
     if (this.tracks.handleAction(action)) return;
-    if (this.upNextTimer) {
+    if (this.upNext.isRunning()) {
       if (action === 'select' || action === 'play') this.playNextItem();
       else if (action === 'back' || action === 'stop') this.cancelNextItem();
       return;
@@ -1529,18 +1529,11 @@ export class Player {
     if (this.vod) {
       const v = this.vod;
       this.vod = null; // before stop(), so it doesn't re-save a resume point for a finished movie
-      if (v.kind === 'episode' && v.watchlistOwner) {
-        this.advanceSeriesResume(v);
-      } else {
-        StorageService.setCatalogMark(v.accountId, v.kind, v.itemId, { watched: true });
-        StorageService.clearResume(v.accountId, v.kind, v.itemId);
-        if (v.kind === 'vod') StorageService.removeWatchlist(v.accountId, 'vod', v.itemId);
-      }
+      finishVod(v);
       this.stop();
-      const queue = v.kind === 'episode' ? v.episodeQueue : v.watchlistQueue;
-      const next = queue?.[0];
+      const next = upNextPlayback(v);
       if (next) {
-        this.startNextItem(next, queue?.slice(1) ?? [], v.kind === 'episode', v.onBack, v);
+        this.startNextItem(next, v);
         return;
       }
       v.onBack();
@@ -1620,8 +1613,8 @@ export class Player {
     this.lunaResume = null;
     this.lunaRestore = null;
     this.startPlaybackGeneration();
-    this.clearUpNextTimer();
-    this.clearSkipTimer();
+    this.upNext.clear();
+    this.episodeSkip.clear();
     if (this.vod) this.saveVodResume();
     this.saveCatchupProgress(); // save before the video element is torn down
     this.movieFile = false;
@@ -1665,90 +1658,25 @@ export class Player {
     this.pipeline.destroy();
   }
 
-  // A finished episode moves its series' place on: its point and the series'
-  // earlier ones go, a later episode keeps its progress, and the next episode
-  // holds the place even before it reaches RESUME_MIN_SECS. The final episode
-  // takes the series off Watchlist.
-  private advanceSeriesResume(finished: VodPlayback): void {
-    StorageService.setCatalogMark(finished.accountId, 'episode', finished.itemId, { watched: true });
-    const owner = finished.watchlistOwner!;
-    const at = finished.searchMeta;
-    const next = finished.episodeQueue?.[0];
-    let saved: ResumeEntry | null = null;
-    for (const entry of StorageService.getResumeList(finished.accountId)) {
-      if (entry.kind !== 'episode' || entry.watchlistOwner?.itemId !== owner.itemId) continue;
-      if (entry.itemId === finished.itemId) continue;
-      if (next && entry.itemId === next.itemId) {
-        saved = entry;
-        continue;
-      }
-      const later = at?.season !== undefined
-        && at.episode !== undefined && entry.season !== undefined && entry.episode !== undefined
-        && (entry.season > at.season || (entry.season === at.season && entry.episode > at.episode));
-      if (!later) StorageService.clearResume(entry.accountId, 'episode', entry.itemId);
-    }
-    StorageService.clearResume(finished.accountId, 'episode', finished.itemId);
-    if ((finished.episodeQueue?.length ?? 0) === 0) {
-      StorageService.removeWatchlist(finished.accountId, owner.kind, owner.itemId);
-    }
-    if (!next || next.watchlistOwner?.itemId !== owner.itemId) return;
-    StorageService.setResume({
-      accountId: next.accountId, kind: 'episode', itemId: next.itemId,
-      name: next.title, poster: next.poster, ext: extFromUrl(next.url),
-      position: saved?.position ?? 0, duration: saved?.duration ?? 0, updatedAt: Date.now(),
-      episodeQueue: finished.episodeQueue!.slice(1),
-      watchlistOwner: next.watchlistOwner,
-      season: next.searchMeta?.season,
-      episode: next.searchMeta?.episode,
-      imdbId: next.searchMeta?.imdbId,
-      tmdbId: next.searchMeta?.tmdbId,
-      categoryId: next.categoryId,
-    }, { keepStart: true });
-  }
-
-  private startNextItem(
-    next: VodQueueItem,
-    remaining: VodQueueItem[],
-    isEpisodeQueue: boolean,
-    onBack: () => void,
-    finished: VodPlayback,
-  ): void {
+  private startNextItem(next: VodPlayback, finished: VodPlayback): void {
     this.recreateVideoEl();
-    // The PIN unlocked the whole series, so its next episode continues.
-    this.upNextAuthorized = isEpisodeQueue && sameParentalItem(finished, next);
-    this.vod = {
-      ...next,
-      resumeSecs: 0,
-      episodeQueue: isEpisodeQueue ? remaining : undefined,
-      previousEpisodes: isEpisodeQueue ? [...(finished.previousEpisodes ?? []), queueItem(finished)] : undefined,
-      watchlistQueue: isEpisodeQueue ? undefined : remaining,
-      holdsSeriesPlace: isEpisodeQueue && !!next.watchlistOwner,
-      onBack,
-    };
-    this.upNextSeconds = CONFIG.PLAYER.UP_NEXT_COUNTDOWN;
+    this.vod = next;
+    this.upNext.start(
+      finished.kind === 'episode' && sameParentalItem(finished, next),
+      () => this.osd.render(),
+      () => this.playNextItem(),
+    );
     this.osd.show();
     show(this.container);
-    this.upNextTimer = setInterval(() => {
-      this.upNextSeconds--;
-      if (this.upNextSeconds <= 0) this.playNextItem();
-      else this.osd.render();
-    }, 1000);
-  }
-
-  private clearUpNextTimer(): void {
-    this.upNextAuthorized = false;
-    if (this.upNextTimer) clearInterval(this.upNextTimer);
-    this.upNextTimer = null;
-    this.upNextSeconds = 0;
   }
 
   private playNextItem(): void {
     const next = this.vod;
-    if (!next || !this.upNextTimer) return;
-    const authorized = this.upNextAuthorized;
+    if (!next || !this.upNext.isRunning()) return;
+    const authorized = this.upNext.authorized;
     log.debug('Up next starting', 'event=parental.upnext', `kind=${next.kind}`,
       `sameItem=${String(authorized)}`);
-    this.clearUpNextTimer();
+    this.upNext.clear();
     if (authorized) {
       this.playVodResolved(next);
       return;
@@ -1765,30 +1693,16 @@ export class Player {
     const v = this.vod;
     if (!v || v.kind !== 'episode') return false;
     // Counting down to the next episode: forward starts it now.
-    if (this.upNextTimer) {
+    if (this.upNext.isRunning()) {
       if (step < 0) return false;
       this.playNextItem();
       return true;
     }
-    const after = v.episodeQueue ?? [];
-    const before = v.previousEpisodes ?? [];
-    const target = step > 0 ? after[0] : before[before.length - 1];
-    if (!target) return false;
-    const current = queueItem(v);
-    const saved = StorageService.getResume(target.accountId, 'episode', target.itemId);
-    const next: VodPlayback = {
-      ...target,
-      resumeSecs: saved?.position ?? 0,
-      episodeQueue: step > 0 ? after.slice(1) : [current, ...after],
-      previousEpisodes: step > 0 ? [...before, current] : before.slice(0, -1),
-      holdsSeriesPlace: true,
-      onBack: v.onBack,
-    };
+    const next = skippedEpisode(v, step);
+    if (!next) return false;
     // The first press leaves the episode at once; later ones only move the
     // target, so a run of presses opens one stream.
-    if (this.skipTimer) {
-      clearTimeout(this.skipTimer);
-    } else {
+    if (!this.episodeSkip.isSettling()) {
       this.saveVodResume({ advance: step > 0 });
       this.releaseStream();
       this.pendingResumeSecs = 0;
@@ -1796,18 +1710,18 @@ export class Player {
       this.vodInfo = null;
       this.vodRetry.reset();
       this.recreateVideoEl();
-      this.skipOrigin = v;
+      this.episodeSkip.origin = v;
     }
     this.vod = next;
     this.showOSD();
-    this.skipTimer = setTimeout(() => this.startSkippedEpisode(), CONFIG.PLAYER.EPISODE_SKIP_SETTLE_MS);
+    this.episodeSkip.settle(() => this.startSkippedEpisode());
     return true;
   }
 
   private startSkippedEpisode(): void {
     const next = this.vod;
-    const origin = this.skipOrigin;
-    this.clearSkipTimer();
+    const origin = this.episodeSkip.origin;
+    this.episodeSkip.clear();
     if (!next || !origin) return;
     if (sameParentalItem(origin, next)) {
       this.playVodResolved(next);
@@ -1818,12 +1732,6 @@ export class Player {
       this.stop();
       next.onBack();
     }
-  }
-
-  private clearSkipTimer(): void {
-    if (this.skipTimer) clearTimeout(this.skipTimer);
-    this.skipTimer = null;
-    this.skipOrigin = null;
   }
 
   private cancelNextItem(): void {
@@ -2349,7 +2257,7 @@ export class Player {
    *  sought; 'loading' while a movie, an episode, or a catch-up has no
    *  length yet. One whose length never ends, or that failed, can't be. */
   seekState(): { position: number; start: number; end: number; live: boolean; atLive: boolean } | 'loading' | null {
-    if (!this.playbackActive || this.upNextTimer) return null;
+    if (!this.playbackActive || this.upNext.isRunning()) return null;
     this.warmArchive();
     const v = this.videoEl;
     const seek = this.liveSeek();
@@ -2940,8 +2848,8 @@ export class Player {
       movieFile: this.isMovieFile(),
       vodTitle: this.vod ? vodHeading(this.vod).title : null,
       vodDetail: this.vod ? vodHeading(this.vod).detail : '',
-      upNextSeconds: this.upNextSeconds,
-      upNext: this.vod && this.upNextSeconds > 0 ? upNextCard(this.vod) : null,
+      upNextSeconds: this.upNext.seconds,
+      upNext: this.vod && this.upNext.seconds > 0 ? upNextCard(this.vod) : null,
       episodeNav: this.vod?.kind === 'episode' ? {
         previous: (this.vod.previousEpisodes?.length ?? 0) > 0,
         next: (this.vod.episodeQueue?.length ?? 0) > 0,
@@ -3542,18 +3450,4 @@ function sameParentalScope(a: Channel, b: Channel): boolean {
     return [request.target, ...request.parents].map(parentalTargetKey).sort().join('\n');
   };
   return scope(a) === scope(b);
-}
-
-function queueItem(v: VodPlayback): VodQueueItem {
-  return {
-    url: v.url, title: v.title, poster: v.poster, accountId: v.accountId, itemId: v.itemId,
-    kind: v.kind, categoryId: v.categoryId, parentalItemId: v.parentalItemId,
-    subtitles: v.subtitles, searchMeta: v.searchMeta, episodeTitle: v.episodeTitle,
-    watchlistOwner: v.watchlistOwner,
-  };
-}
-
-function sameParentalItem(a: VodQueueItem, b: VodQueueItem): boolean {
-  return a.accountId === b.accountId && a.kind === b.kind && !!a.parentalItemId
-    && a.parentalItemId === b.parentalItemId && a.categoryId === b.categoryId;
 }

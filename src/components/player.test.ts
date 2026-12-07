@@ -4998,14 +4998,14 @@ describe('Player VOD mode', () => {
     expect(player.vodRightOpensMenu()).toBe(false);
     const internals = player as unknown as {
       tracks: { subsOverlay: { visible: boolean } | null };
-      upNextTimer: ReturnType<typeof setInterval> | null;
+      upNext: { isRunning(): boolean };
     };
     internals.tracks.subsOverlay = { visible: true };
     expect(player.hideOsdForBack()).toBe(false);
     internals.tracks.subsOverlay = null;
-    internals.upNextTimer = 1 as unknown as ReturnType<typeof setInterval>;
+    const counting = vi.spyOn(internals.upNext, 'isRunning').mockReturnValue(true);
     expect(player.hideOsdForBack()).toBe(false);
-    internals.upNextTimer = null;
+    counting.mockRestore();
     expect(player.hideOsdForBack()).toBe(true);
     expect(video.paused).toBe(true);
     expect(player.vodRightOpensMenu()).toBe(true);
@@ -5528,12 +5528,12 @@ describe('Player VOD mode', () => {
         const video = document.querySelector<HTMLVideoElement>('video')!;
         video.currentTime = 1800;
         video.dispatchEvent(new Event('ended'));
-        const internals = player as unknown as { upNextTimer: unknown };
-        expect(internals.upNextTimer).not.toBeNull();
+        const internals = player as unknown as { upNext: { isRunning(): boolean } };
+        expect(internals.upNext.isRunning()).toBe(true);
         expect(player.skipEpisode(-1)).toBe(false);
-        expect(internals.upNextTimer).not.toBeNull();
+        expect(internals.upNext.isRunning()).toBe(true);
         expect(player.skipEpisode(1)).toBe(true);
-        expect(internals.upNextTimer).toBeNull();
+        expect(internals.upNext.isRunning()).toBe(false);
         expect(playing()?.itemId).toBe('e2');
       } finally {
         vi.useRealTimers();
