@@ -784,6 +784,18 @@ describe('Series detail', () => {
     }
   });
 
+  it('shows an episode shorter than a minute as 1 min, not 0', async () => {
+    catalogMock.loadSeriesInfo.mockResolvedValue({
+      ...SERIES_INFO,
+      episodesBySeason: { ...SERIES_INFO.episodesBySeason, 1: [{ ...SERIES_INFO.episodesBySeason[1][0], durationSecs: 40 }] },
+    });
+    const { view } = await openWith();
+    await openDetail(view);
+    const row = container.querySelector('.episode-row[data-episode-id="e1"]')?.textContent ?? '';
+    expect(row).toContain('1 min');
+    expect(row).not.toContain('0 min');
+  });
+
   it('renders a season selector and the first season\'s episodes, and plays from the start', async () => {
     catalogMock.loadSeriesInfo.mockResolvedValue(SERIES_INFO);
     const { view, handlers } = await openWith();

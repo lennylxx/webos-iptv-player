@@ -1117,6 +1117,22 @@ describe('Player catch-up completion', () => {
     expect(container.querySelector('#player-osd .osd-message')?.textContent).toBe(t('player.streamError'));
   });
 
+  it('logs a catch-up stall\'s recovery as the stream\'s, not a live stream\'s', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Object.assign(video, { readyState: 0, networkState: 2 });
+    player = new Player(container, vi.fn());
+    player.init(video);
+    const internals = player as unknown as { stallWatchdog: { start(monitor: boolean, max: number): void } };
+    player.play(0, CATCHUP);
+    await flush();
+    internals.stallWatchdog.start(true, 0);
+    vi.advanceTimersByTime(CONFIG.PLAYER.STALL_POLL_MS * (CONFIG.PLAYER.STALL_FREEZE_TICKS + 1));
+    const logged = error.mock.calls.map(call => call.join(' ')).filter(line => line.includes('event=playback.recovery.exhausted'));
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).not.toMatch(/live/i);
+  });
+
   it('resumes the channel live stream when the catch-up programme ends', async () => {
     HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
     HTMLMediaElement.prototype.pause = vi.fn();
@@ -5541,6 +5557,28 @@ describe('Player VOD mode', () => {
       }
     });
 
+    it('starts the next episode on CH+ while its countdown runs, as its skip control does', () => {
+      vi.useFakeTimers();
+      try {
+        player.playVod(req({ ...ep(1), resumeSecs: 0, episodeQueue: [ep(2)] }));
+        const video = document.querySelector<HTMLVideoElement>('video')!;
+        video.currentTime = 1800;
+        video.dispatchEvent(new Event('ended'));
+        const internals = player as unknown as { upNext: { isRunning(): boolean } };
+        player.handleAction('channel_down');
+        expect(internals.upNext.isRunning()).toBe(true);
+        const wheel = vi.spyOn(KeyHandler, 'isWheelAction').mockReturnValue(true);
+        player.handleAction('channel_up');
+        wheel.mockRestore();
+        expect(internals.upNext.isRunning()).toBe(true);
+        player.handleAction('channel_up');
+        expect(internals.upNext.isRunning()).toBe(false);
+        expect(playing()?.itemId).toBe('e2');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('opens one stream for a run of presses, once they settle', async () => {
       vi.useFakeTimers();
       try {
@@ -5623,7 +5661,7 @@ describe('Player VOD mode', () => {
         expect.objectContaining({ itemId: 'e3', position: 1790 }), { keepStart: false });
     });
 
-    it('stays put at the series\' ends, on a movie, and during the up-next countdown', () => {
+    it('stays put at the series\' ends, on a movie, and on CH- during the up-next countdown', () => {
       player.playVod(req({ ...ep(1), resumeSecs: 0, episodeQueue: [] }));
       player.handleAction('channel_down');
       player.handleAction('channel_up');
@@ -5637,7 +5675,7 @@ describe('Player VOD mode', () => {
       document.querySelector<HTMLVideoElement>('video')!.dispatchEvent(new Event('ended'));
       expect(playing()?.itemId).toBe('e2');
       expect(ids(playing()?.previousEpisodes)).toEqual(['e1']);
-      player.handleAction('channel_up');
+      player.handleAction('channel_down');
       expect(playing()?.itemId).toBe('e2');
       expect(container.textContent).toContain('Starts in 10 seconds');
     });

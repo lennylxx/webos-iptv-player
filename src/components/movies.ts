@@ -2,6 +2,7 @@ import { syncTabBarOverArt } from './tab-bar';
 import type { PlaylistEntry, VodCategory, VodItem, VodInfo, ResumeKind, WatchlistEntry, VodQueueItem } from '../types';
 import { html, raw, Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
+import { runtimeMinutes } from '../utils/time';
 import { StorageService } from '../services/storage-service';
 import { loadVodCategories, loadVodStreams, loadVodInfo } from '../services/xtream-catalog';
 import { xtreamVodUrl } from '../utils/xtream-url';
@@ -307,7 +308,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
     const poster = info?.poster || vod.poster;
     const year = info ? (info.releaseDate.match(/\d{4}/) || [''])[0] : '';
     const mins = info && info.durationSecs > 0
-      ? t('catalog.minutes', { count: Math.floor(info.durationSecs / 60) })
+      ? t('catalog.minutes', { count: runtimeMinutes(info.durationSecs) })
       : '';
     const meta = [year, mins, info?.genre, vod.rating].filter((s) => !!s);
     const watchlisted = StorageService.isWatchlisted(a.id, 'vod', vod.streamId);

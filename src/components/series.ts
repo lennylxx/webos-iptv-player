@@ -2,6 +2,7 @@ import { syncTabBarOverArt } from './tab-bar';
 import type { Action, PlaylistEntry, SeriesCategory, SeriesItem, SeriesInfo, Episode, ResumeEntry, ResumeKind, SearchMeta, VodPlayback, VodQueueItem, WatchlistEntry } from '../types';
 import { html, raw, Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
+import { runtimeMinutes } from '../utils/time';
 import { StorageService } from '../services/storage-service';
 import { loadSeriesCategories, loadSeries, loadSeriesInfo } from '../services/xtream-catalog';
 import { xtreamEpisodeUrl, type XtreamCredentials } from '../utils/xtream-url';
@@ -582,7 +583,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
   private episodeRow(accountId: string, ep: Episode, source: TranslationSource | null): Safe {
     const saved = StorageService.getResume(accountId, 'episode', ep.id);
     const view = programView(source, episodeText(ep));
-    const mins = ep.durationSecs > 0 ? t('catalog.minutes', { count: Math.floor(ep.durationSecs / 60) }) : '';
+    const mins = ep.durationSecs > 0 ? t('catalog.minutes', { count: runtimeMinutes(ep.durationSecs) }) : '';
     return html`
       <div class="episode-row" data-focusable data-key="ep:${ep.id}" data-episode-id="${ep.id}">
         <span class="episode-badge">${raw(PLAY_ICON)}</span>

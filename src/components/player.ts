@@ -356,14 +356,14 @@ export class Player {
         };
       },
       onReload: recovery => {
-        log.warn('Reconnecting live stream',
+        log.warn('Reconnecting the stream',
           'event=playback.recovery.reload', this.playbackLabel(),
           `cause=${recovery.cause}`,
           this.recoveryState(recovery));
         this.reloadCurrentStream();
       },
       onEscalate: recovery => {
-        log.error('Live stream recovery exhausted; stopping on the channel',
+        log.error('Stream recovery exhausted',
           'event=playback.recovery.exhausted', this.playbackLabel(),
           `cause=${recovery.cause}`,
           this.recoveryState(recovery),
@@ -1396,6 +1396,9 @@ export class Player {
     if (this.upNext.isRunning()) {
       if (action === 'select' || action === 'play') this.playNextItem();
       else if (action === 'back' || action === 'stop') this.cancelNextItem();
+      else if ((action === 'channel_up' || action === 'channel_down') && !KeyHandler.isWheelAction()) {
+        this.skipEpisode(action === 'channel_up' ? 1 : -1);
+      }
       return;
     }
     switch (action) {

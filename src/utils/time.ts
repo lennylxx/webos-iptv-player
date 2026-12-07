@@ -167,6 +167,11 @@ export function formatPosition(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
 
+// A runtime in whole minutes; one shorter than a minute still shows 1, not 0.
+export function runtimeMinutes(secs: number): number {
+  return Math.max(1, Math.floor(secs / 60));
+}
+
 export function formatDuration(ms: number): string {
   const totalMin = Math.floor(ms / 60000);
   const h = Math.floor(totalMin / 60);
