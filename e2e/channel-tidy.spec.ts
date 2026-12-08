@@ -254,11 +254,11 @@ function manyChannels(): string {
 }
 
 test('each answered request adds its rows while the action counts on, and OK on it stops the check', async ({ page }) => {
-  let release: () => void = () => undefined;
+  const releases: Array<() => void> = [];
   let calls = 0;
   const server = await routeFakeAi(page, async (user) => {
     calls++;
-    if (calls === 2) await new Promise<void>((resolve) => { release = resolve; });
+    if (calls >= 2) await new Promise<void>((resolve) => { releases.push(resolve); });
     const items = (JSON.parse(user) as { items: Array<{ i: number; n: string }> }).items;
     return { names: items.map(item => ({ i: item.i, n: item.n.slice(0, -5), c: 'high' })), genres: [], same: [] };
   });
@@ -275,7 +275,8 @@ test('each answered request adds its rows while the action counts on, and OK on 
   await expect(action).toHaveClass(/focused/);
   await key(page, ENTER);
   await page.locator('.confirmation-prompt [data-confirm-action="confirm"]').click();
-  await expect.poll(() => calls).toBe(2);
+  // A remote server takes two at once: the first answers, the next two wait.
+  await expect.poll(() => calls).toBe(3);
   await expect(action).toContainText(/Checking with AI… 1\/[3-9]/);
   await expect(action.locator('.edit-key.key-ok')).toHaveCount(1);
   await expect(action).toContainText('Stop');
@@ -285,10 +286,10 @@ test('each answered request adds its rows while the action counts on, and OK on 
   await expect(action).toHaveClass(/focused/);
 
   await key(page, ENTER);
-  release();
+  releases.forEach(release => release());
   await expect(action).toHaveText('Find with AI');
   await expect(action).toHaveClass(/focused/);
-  expect(server.sent).toHaveLength(2);
+  expect(server.sent).toHaveLength(3);
 });
 
 test('closing the review stops the AI check, and what it would have found never shows', async ({ page }) => {

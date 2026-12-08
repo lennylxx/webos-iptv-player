@@ -133,7 +133,11 @@ export function failureReason(error: unknown): LlmFailureReason {
 }
 
 /** Asks the AI model for one batch's genres; an item it leaves out has none. */
-export async function classifyBatch(batch: readonly GenreItem[], signal?: AbortSignal): Promise<GenreBatchResult> {
+export async function classifyBatch(
+  batch: readonly GenreItem[],
+  signal?: AbortSignal,
+  maxTokens = genreReplyTokens(batch.length),
+): Promise<GenreBatchResult> {
   const outcome = await LlmService.run<Reply>({
     feature: PROGRAM_GENRES_FEATURE,
     priority: 'background',
@@ -141,7 +145,8 @@ export async function classifyBatch(batch: readonly GenreItem[], signal?: AbortS
     user: JSON.stringify({ genres: PROGRAM_GENRES, items: batch.map(sentItem) }),
     schema: schemaFor(batch.length),
     promptVersion: PROMPT_VERSION,
-    maxTokens: genreReplyTokens(batch.length),
+    maxTokens,
+    raisedBudget: maxTokens > genreReplyTokens(batch.length),
     splittable: batch.length > 1,
     signal,
   });

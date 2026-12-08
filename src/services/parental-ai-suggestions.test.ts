@@ -134,6 +134,18 @@ describe('suggestAdultGroups', () => {
     expect(result.failure).toBeNull();
   });
 
+  it('splits a batch whose reply ran past its budget with no output cap known, and finishes', async () => {
+    const groups = Array.from({ length: 150 }, (_, i) => group(`Group ${1000 + i}`));
+    run.mockRejectedValueOnce(new LlmError('context', 'Reply is over its budget', 0, 0, 'output-cap', 0, 0, 7000))
+      .mockResolvedValue(reply([]));
+    const result = await suggestAdultGroups('live', groups);
+    expect(run.mock.calls.length).toBe(3);
+    // Each part gets more than its share of the budget the whole was cut off at.
+    expect(task(1).maxTokens * 2).toBeGreaterThan(7000);
+    expect(result.checked).toHaveLength(150);
+    expect(result.failure).toBeNull();
+  });
+
   it('plans the later batches for a Context size an overflow lowered, so they don\'t overflow first', async () => {
     const groups = Array.from({ length: 450 }, (_, i) => group(`Group ${1000 + i}`));
     let context = 16000;

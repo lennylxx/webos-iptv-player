@@ -907,6 +907,185 @@ describe('LlmService capability ladders', () => {
     expect(LlmService.contextTokens()).toBe(32000);
   });
 
+  it('sends a splittable reply cut off partway once more with twice the budget, and uses it', async () => {
+    save({ capabilities: caps('json_schema') });
+    const spy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(recorded.reply('{"genre":', {}, 'length'))
+      .mockImplementation(async () => reply('{"genre":"news"}'));
+    await expect(LlmService.run({ ...task, splittable: true })).resolves.toMatchObject({ value: { genre: 'news' } });
+    expect(spy.mock.calls.map((call) => bodyOf(call).max_tokens)).toEqual([100, 200]);
+  });
+
+  it('fails a splittable reply still cut off at twice the budget as too long, and splits it at once next time', async () => {
+    save({ capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => recorded.reply('{"genre":', {}, 'length'));
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', hint: 'output-cap' });
+    expect(spy.mock.calls.map((call) => bodyOf(call).max_tokens)).toEqual([100, 200]);
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', hint: 'output-cap' });
+    expect(spy).toHaveBeenCalledTimes(2);
+    // A single item is never split, so it asks again.
+    await expect(LlmService.run(task)).rejects.toMatchObject({ reason: 'schema' });
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it('sends a request split before again once it would be given more than it was cut off at', async () => {
+    save({ capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const spy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(recorded.reply('{"genre":', {}, 'length'))
+      .mockResolvedValueOnce(recorded.reply('{"genre":', {}, 'length'))
+      .mockImplementation(async () => reply('{"genre":"news"}'));
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ replyBudget: 200 });
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', replyBudget: 200 });
+    expect(spy).toHaveBeenCalledTimes(2);
+    await expect(LlmService.run({ ...task, maxTokens: 150, splittable: true })).resolves.toMatchObject({ value: { genre: 'news' } });
+    expect(bodyOf(spy.mock.calls[2]).max_tokens).toBe(150);
+  });
+
+  it('keeps Context size and splits when the server refuses the grown budget', async () => {
+    save({ contextTokens: 32000, capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(recorded.reply('{"genre":', {}, 'length'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'This model\'s maximum context length was exceeded' } }), { status: 400 }));
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', hint: 'output-cap', replyBudget: 100 });
+    expect(LlmService.contextTokens()).toBe(32000);
+    // Asked again, it splits at once: the larger budget it would get was refused.
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', replyBudget: 100 });
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', replyBudget: 100 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('splits a reply cut off when the larger attempt runs out of time, and splits at once next time', async () => {
+    save({ capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const spy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(recorded.reply('{"genre":', {}, 'length'))
+      .mockResolvedValueOnce(new Response('Gateway Timeout', { status: 504 }));
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', replyBudget: 100 });
+    const sent = spy.mock.calls.length;
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', replyBudget: 100 });
+    expect(spy).toHaveBeenCalledTimes(sent);
+  });
+
+  it('judges the time to grow by the request that answered, not by waits before it', async () => {
+    vi.useFakeTimers();
+    try {
+      save({ capabilities: caps('json_schema') });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(Math, 'random').mockReturnValue(0);
+      const spy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('{"error":"slow down"}', { status: 429, headers: { 'retry-after': '60' } }))
+        .mockImplementationOnce(async () => {
+          vi.setSystemTime(Date.now() + 10_000);
+          return recorded.reply('{"genre":', {}, 'length');
+        })
+        .mockImplementation(async () => reply('{"genre":"news"}'));
+      const pending = LlmService.run({ ...task, splittable: true });
+      await vi.advanceTimersByTimeAsync(61_000);
+      await expect(pending).resolves.toMatchObject({ value: { genre: 'news' } });
+      expect(spy.mock.calls.map((call) => bodyOf(call).max_tokens)).toEqual([100, 100, 200]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('splits at once a batch whose request ran out of time before, instead of waiting it out again', async () => {
+    save({ capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('Gateway Timeout', { status: 504 }));
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'timeout' });
+    const sent = spy.mock.calls.length;
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', hint: 'output-cap' });
+    expect(spy).toHaveBeenCalledTimes(sent);
+  });
+
+  it('splits at once instead of growing when writing twice as much would run past the timeout', async () => {
+    save({ capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      now += 60_000;
+      return recorded.reply('{"genre":', {}, 'length');
+    });
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', replyBudget: 100 });
+    expect(spy).toHaveBeenCalledTimes(1);
+    // Nor is it sent again next time, to be cut off once more.
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', replyBudget: 100 });
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Context size and splits when the server refuses a budget the caller raised', async () => {
+    save({ contextTokens: 32000, capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'This model\'s maximum context length was exceeded' } }), { status: 400 }));
+    await expect(LlmService.run({ ...task, maxTokens: 300, raisedBudget: true, splittable: true }))
+      .rejects.toMatchObject({ reason: 'context', hint: 'output-cap' });
+    expect(LlmService.contextTokens()).toBe(32000);
+  });
+
+  it('grows from the budget complete() already doubled for an empty reply, not sending it twice', async () => {
+    save({ capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const spy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(recorded.reply('', {}, 'length'))
+      .mockImplementation(async () => recorded.reply('{"genre":', {}, 'length'));
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', replyBudget: 200 });
+    expect(spy.mock.calls.map((call) => bodyOf(call).max_tokens)).toEqual([100, 200]);
+  });
+
+  it('reports an output cap another request learned during the larger attempt as the budget it was cut off at', async () => {
+    save({ capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(recorded.reply('{"genre":', {}, 'length'))
+      .mockImplementationOnce(async () => {
+        save({ capabilities: { ...caps('json_schema'), maxOutputTokens: 150 } });
+        return recorded.reply('{"genre":', {}, 'length');
+      });
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', replyBudget: 200 });
+  });
+
+  it('splits when the server refuses the grown budget with an error it doesn\'t explain', async () => {
+    save({ capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(recorded.reply('{"genre":', {}, 'length'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Bad request' } }), { status: 400 }));
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', replyBudget: 100 });
+  });
+
+  it('grows the budget of a cut-off reply only up to a known output cap, and asks again once the cap is raised', async () => {
+    save({ capabilities: { ...caps('json_schema'), maxOutputTokens: 150 } });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => recorded.reply('{"genre":', {}, 'length'));
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context', hint: 'output-cap' });
+    expect(spy.mock.calls.map((call) => bodyOf(call).max_tokens)).toEqual([100, 150]);
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context' });
+    expect(spy).toHaveBeenCalledTimes(2);
+    save({ capabilities: { ...caps('json_schema'), maxOutputTokens: 400 } });
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'context' });
+    expect(spy.mock.calls.slice(2).map((call) => bodyOf(call).max_tokens)).toEqual([100, 200]);
+  });
+
+  it('sends a foreground reply cut off partway again with a larger budget, not the same one, without JSON schema', async () => {
+    save({ capabilities: caps('json_object') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => recorded.reply('{"genre":', {}, 'length'));
+    await expect(LlmService.run({ ...task, priority: 'foreground', splittable: true })).rejects.toMatchObject({ reason: 'context' });
+    expect(spy.mock.calls.map((call) => bodyOf(call).max_tokens)).toEqual([100, 200]);
+  });
+
+  it('fails a splittable reply cut off with nothing written as a schema failure, not one to split', async () => {
+    save({ capabilities: caps('json_schema') });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => recorded.reply('', {}, 'length'));
+    await expect(LlmService.run({ ...task, splittable: true })).rejects.toMatchObject({ reason: 'schema' });
+  });
+
   it('gives a single item cut off at the output cap its cut-off reply, not a failure to split', async () => {
     save({ capabilities: caps('json_schema') });
     vi.spyOn(console, 'warn').mockImplementation(() => {});

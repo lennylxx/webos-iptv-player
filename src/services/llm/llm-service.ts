@@ -57,6 +57,9 @@ interface LlmTaskBase {
 
 export interface LlmTask extends LlmTaskBase {
   schema: NamedSchema;
+  // The caller raised maxTokens past its plan after a reply was cut off: a server
+  // refusing it splits the batch instead of lowering Context size.
+  raisedBudget?: boolean;
 }
 
 export interface LlmTextTask extends LlmTaskBase {
@@ -100,6 +103,9 @@ const PROBE_SCHEMA: NamedSchema = {
   },
 };
 const PROBE_PROMPT = 'Return ok=true and word="bravo".';
+// Kept in the cache for a batch whose reply didn't fit one request, so the next
+// run splits it at once instead of falling back the same way again.
+const SPLIT_FIELDS = { cut: 'llmSplitAt', refused: 'llmRefusedAt', timedOut: 'llmTimedOutAt' } as const;
 const LADDER: readonly StructuredMode[] = ['json_schema', 'json_object', 'prompt'];
 const EFFORTS: readonly ReasoningEffort[] = ['none', 'minimal', 'low'];
 // Room for a model that thinks before it answers.
@@ -333,11 +339,12 @@ function attemptOnce(
   keepContext = false,
 ): Promise<ChatResult> {
   const sent = !request.signal || !request.signal.aborted;
+  const started = Date.now();
   // Usage is recorded before the queue frees the slot, so the next request sees it.
   return chatCompletion(endpointOf(config), { ...request, model: config.model.trim() }).then((result) => {
     StorageService.setLlmUsage(addUsage(readUsage(), feature, result.usage));
     if (result.pauseMs) queueFor(config).pause(result.pauseMs);
-    return result;
+    return { ...result, elapsedMs: Date.now() - started };
   }, (error: unknown) => {
     // The server answered, or got the request before it was stopped: it counts toward the day.
     const reached = error instanceof LlmError && (error.status > 0
@@ -550,6 +557,76 @@ function learnOutputCap(config: LlmConfig, tokens: number): void {
   StorageService.setLlmConfig({ ...latest, capabilities: { ...saved, maxOutputTokens: tokens } });
 }
 
+// What a batch's reply did at each budget; 0 where it didn't happen.
+interface SplitMarker {
+  // The largest budget the reply was cut off at.
+  cut: number;
+  // A larger budget the server refused, or that would run past the timeout.
+  refused: number;
+  // A budget the request ran out of time at.
+  timedOut: number;
+}
+
+function readSplitMarker(hit: unknown): SplitMarker | null {
+  const fields = hit && typeof hit === 'object' ? hit as Record<string, unknown> : {};
+  const read = (name: string): number => {
+    const value = fields[name];
+    return typeof value === 'number' && value > 0 ? value : 0;
+  };
+  const marker = { cut: read(SPLIT_FIELDS.cut), refused: read(SPLIT_FIELDS.refused), timedOut: read(SPLIT_FIELDS.timedOut) };
+  return marker.cut || marker.timedOut ? marker : null;
+}
+
+function writeSplitMarker(marker: SplitMarker): Record<string, number> {
+  const fields: Record<string, number> = {};
+  (Object.keys(SPLIT_FIELDS) as Array<keyof SplitMarker>).forEach((name) => {
+    if (marker[name] > 0) fields[SPLIT_FIELDS[name]] = marker[name];
+  });
+  return fields;
+}
+
+// Whether this run would fall back the same way the marked one did.
+function splitsAtOnce(config: LlmConfig, maxTokens: number, marker: SplitMarker): boolean {
+  const largest = largestBudget(config, maxTokens);
+  return (marker.cut > 0 && largest <= marker.cut)
+    || (marker.refused > 0 && largest >= marker.refused)
+    || (marker.timedOut > 0 && maxTokens >= marker.timedOut);
+}
+
+// The most a cut-off reply is sent again with: twice its budget, within the output cap.
+function largestBudget(config: LlmConfig, budget: number): number {
+  const saved = config.capabilities;
+  const own = saved && saved.signature === capabilitySignature(config) ? saved.maxOutputTokens : 0;
+  const learned = storedOutputCap(config);
+  const cap = own > 0 && learned > 0 ? Math.min(own, learned) : own || learned;
+  return cap > 0 ? Math.min(budget * 2, cap) : budget * 2;
+}
+
+function overBudget(budget: number): LlmError {
+  return new LlmError('context', 'Reply is over its budget', 0, 0, 'output-cap', 0, 0, budget);
+}
+
+// Where a failed send of a splittable task goes in its fallback chain; marks what the next run skips.
+function fallBack(task: LlmTask, error: unknown, step: 1 | 2, budget: number, cutAt: number, marker: SplitMarker): unknown {
+  // Cut off at an output cap another request learned meanwhile: that cap is the budget.
+  if (!(error instanceof LlmError) || !task.splittable || (error.hint === 'output-cap' && error.replyBudget > 0)) return error;
+  const timedOut = error.reason === 'timeout';
+  const refused = error.reason === 'context' || (error.reason === 'http' && (error.status === 400 || error.status === 422));
+  // Step 2 refused, or too slow writing that much: step 3, from the budget step 1 was cut off at.
+  if (step === 2 && (refused || timedOut)) {
+    marker.refused = budget;
+    return overBudget(cutAt);
+  }
+  // The budget asked for ran out of time: the caller decides; the next run splits at once.
+  if (timedOut) {
+    marker.timedOut = budget;
+    return error;
+  }
+  // A budget the caller raised past its plan, refused: step 3, Context size kept.
+  if (refused && task.raisedBudget) return new LlmError('context', 'Reply budget refused', 0, 0, 'output-cap');
+  return error;
+}
+
 /** The output cap saved for this server, model, and key; 0 when none. */
 function storedOutputCap(config: LlmConfig): number {
   const latest = StorageService.getLlmConfig();
@@ -659,7 +736,9 @@ async function complete(
   task: LlmTaskBase,
   exchange: Exchange,
   ignoreCap: boolean,
-): Promise<{ result: ChatResult; caps: LlmCapabilities }> {
+  // A budget the caller chose larger: a server refusing it must not lower Context size.
+  keepContext = false,
+): Promise<{ result: ChatResult; caps: LlmCapabilities; sentTokens: number; elapsedMs: number }> {
   let current = caps;
   // The cap these capabilities carry, or one another request learned since, read before every send.
   const cap = (): number => {
@@ -672,6 +751,8 @@ async function complete(
   let stepped = false;
   let capped = false;
   let enlarged: ChatResult | null = null;
+  let enlargedAt = 0;
+  let enlargedMs = 0;
   for (;;) {
     maxTokens = fit(maxTokens);
     let result: ChatResult;
@@ -684,7 +765,7 @@ async function complete(
         maxCompletionTokens: current.maxCompletionTokens,
         maxTokens,
         signal: task.signal,
-      }, { ignoreCap, finishStarted: task.finishStarted, keepContext: !!enlarged });
+      }, { ignoreCap, finishStarted: task.finishStarted, keepContext: keepContext || !!enlarged });
     } catch (error) {
       // Over the model's output cap, which /models didn't report: learn it, and send once more within it.
       if (!capped && error instanceof LlmError && error.hint === 'output-cap' && error.outputTokens > 0
@@ -694,13 +775,13 @@ async function complete(
         saveCapabilities(current);
         log.warn('AI reply budget over the model output cap; retrying within it', 'event=llm.output.capped',
           `feature=${task.feature}`, `max_tokens=${maxTokens}`, `cap=${error.outputTokens}`);
-        if (enlarged) return { result: enlarged, caps: current };
+        if (enlarged) return { result: enlarged, caps: current, sentTokens: enlargedAt, elapsedMs: enlargedMs };
         maxTokens = error.outputTokens;
         continue;
       }
       // The doubled budget is more than the server allows: the empty reply stands, as without the retry.
       if (enlarged && error instanceof LlmError && (error.reason === 'context' || (error.reason === 'http' && (error.status === 400 || error.status === 422)))) {
-        return { result: enlarged, caps: current };
+        return { result: enlarged, caps: current, sentTokens: enlargedAt, elapsedMs: enlargedMs };
       }
       const lower = stepped ? null : stepDown(config, current, error, !!exchange.schema);
       if (!lower) throw error;
@@ -718,15 +799,17 @@ async function complete(
     // Cut short at the output cap: the request asks more than one reply may hold.
     // A batching caller sends it again in smaller parts; nothing is lowered.
     if (task.splittable && result.finishReason === 'length' && fit(task.maxTokens) < task.maxTokens) {
-      throw new LlmError('context', 'Reply is over the output cap', 0, 0, 'output-cap');
+      throw new LlmError('context', 'Reply is over the output cap', 0, 0, 'output-cap', 0, 0, maxTokens);
     }
     const larger = fit(maxTokens * 2);
     if (enlarged || result.text.trim() || result.finishReason !== 'length' || larger <= maxTokens) {
-      return { result, caps: current };
+      return { result, caps: current, sentTokens: maxTokens, elapsedMs: result.elapsedMs ?? 0 };
     }
     log.warn('AI reply cut off before any answer; retrying with a larger budget', 'event=llm.reply.truncated',
       `feature=${task.feature}`, `max_tokens=${maxTokens}`, `retry_max_tokens=${larger}`);
     enlarged = result;
+    enlargedAt = maxTokens;
+    enlargedMs = result.elapsedMs ?? 0;
     maxTokens = larger;
   }
 }
@@ -772,6 +855,11 @@ export const LlmService = {
     return caps && caps.signature === capabilitySignature(config) ? caps.maxOutputTokens : 0;
   },
 
+  /** How many requests the endpoint takes at once. */
+  concurrency(): number {
+    return endpointProfile(StorageService.getLlmConfig().baseUrl).concurrency;
+  },
+
   /** The prompt budget batching features should stay within. */
   contextTokens(): number {
     return effectiveContextTokens(StorageService.getLlmConfig());
@@ -784,21 +872,40 @@ export const LlmService = {
   async run<T>(task: LlmTask): Promise<LlmOutcome<T>> {
     const config = StorageService.getLlmConfig();
     const ignoreCap = task.ignoreCap === true;
+    const key = contentHash([endpointSignature(config), task.feature, String(task.promptVersion), task.system, task.user]);
+    const marker: SplitMarker = { cut: 0, refused: 0, timedOut: 0 };
     try {
       gate(config, task.feature, true);
-      const key = contentHash([endpointSignature(config), task.feature, String(task.promptVersion), task.system, task.user]);
       const hit = await getCachedLlmResult(key);
-      if (hit !== undefined) {
+      const kept = readSplitMarker(hit);
+      if (kept && task.splittable && splitsAtOnce(config, task.maxTokens, kept)) {
+        Object.assign(marker, kept);
+        throw kept.cut ? overBudget(kept.cut) : new LlmError('context', 'Reply took too long', 0, 0, 'output-cap');
+      }
+      if (hit !== undefined && !kept) {
         const checked = validate(task.schema.schema, hit);
         if (checked) return { value: checked.value as T, dropped: 0, cached: true };
       }
       gate(config, task.feature, ignoreCap);
       let caps = await capabilitiesFor(config, task.signal, ignoreCap);
+      // A splittable reply too long for its budget falls back, in order:
+      //   1. the budget asked for;
+      //   2. once, twice that, within the output cap and the timeout;
+      //   3. an output-cap error the batching caller splits the batch on.
+      // An empty cut-off reply is a budget spent on thinking, which neither 2 nor 3 fixes.
+      let step: 1 | 2 = 1;
+      let budget = task.maxTokens;
+      let cutAt = 0;
       for (let attempt = 1; ; attempt++) {
-        const sent = await complete(config, caps, task, {
-          messages: [{ role: 'system', content: task.system }, { role: 'user', content: task.user }],
-          schema: task.schema,
-        }, ignoreCap);
+        let sent: { result: ChatResult; caps: LlmCapabilities; sentTokens: number; elapsedMs: number };
+        try {
+          sent = await complete(config, caps, { ...task, maxTokens: budget }, {
+            messages: [{ role: 'system', content: task.system }, { role: 'user', content: task.user }],
+            schema: task.schema,
+          }, ignoreCap, step === 2 || task.raisedBudget === true);
+        } catch (error) {
+          throw fallBack(task, error, step, budget, cutAt, marker);
+        }
         const result = sent.result;
         caps = sent.caps;
         const attempts = task.priority === 'foreground' && caps.structured !== 'json_schema' ? 2 : 1;
@@ -809,9 +916,29 @@ export const LlmService = {
           if (result.finishReason !== 'length') await setCachedLlmResult(key, checked.value).catch(() => undefined);
           return { value: checked.value as T, dropped: checked.dropped, cached: false };
         }
+        if (task.splittable && result.finishReason === 'length' && stripThinking(result.text).trim()) {
+          // complete() may already have doubled it for an empty reply.
+          const target = largestBudget(config, task.maxTokens);
+          if (step === 1 && sent.sentTokens < target) {
+            const tooSlow = sent.elapsedMs * (target / sent.sentTokens) > endpointProfile(config.baseUrl).timeoutMs;
+            if (!tooSlow) {
+              step = 2;
+              cutAt = sent.sentTokens;
+              budget = target;
+              attempt--;
+              continue;
+            }
+            marker.refused = target;
+          }
+          throw overBudget(sent.sentTokens);
+        }
         if (attempt >= attempts) throw new LlmError('schema', 'Reply did not match the schema');
       }
     } catch (error) {
+      if (task.splittable && error instanceof LlmError) {
+        if (error.hint === 'output-cap' && error.replyBudget > 0) marker.cut = error.replyBudget;
+        if (marker.cut || marker.timedOut) await setCachedLlmResult(key, writeSplitMarker(marker)).catch(() => undefined);
+      }
       logUnlessExpected(task.feature, error);
       throw error;
     }

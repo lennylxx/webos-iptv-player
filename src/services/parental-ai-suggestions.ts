@@ -1,5 +1,5 @@
 import type { ParentalAiVerdict } from '../types';
-import { batchItemLimit, replanAfterOverflow } from './llm/config';
+import { batchItemLimit, replanAfterOverflow, ReplyBudget } from './llm/config';
 import { LlmService } from './llm/llm-service';
 import { LlmError } from './llm/client';
 import type { LlmFailureReason, NamedSchema } from './llm/types';
@@ -147,6 +147,7 @@ export async function suggestAdultGroups(
   let planned = LlmService.contextTokens();
   const plan = (items: readonly ParentalAiGroup[], contextTokens: number) => planBatches(items, contextTokens, LlmService.outputCap());
   const batches = plan(groups, planned);
+  const reply = new ReplyBudget(count => REPLY_OVERHEAD_TOKENS + REPLY_TOKENS_PER_ITEM * count);
   const result: ParentalAiResult = {
     checked: [],
     flagged: {},
@@ -179,7 +180,8 @@ export async function suggestAdultGroups(
         user: JSON.stringify({ kind, items: batch.map(sentItem) }),
         schema: schemaFor(batch.length),
         promptVersion: PROMPT_VERSION,
-        maxTokens: REPLY_OVERHEAD_TOKENS + REPLY_TOKENS_PER_ITEM * batch.length,
+        maxTokens: reply.tokens(batch.length),
+        raisedBudget: reply.raised(batch.length),
         splittable: batch.length > 1,
         signal: options.signal,
       });
@@ -198,6 +200,7 @@ export async function suggestAdultGroups(
     } catch (error) {
       // Too long for the model: the same groups go again in smaller batches, and so do the later ones.
       if (error instanceof LlmError && error.reason === 'context' && batch.length > 1) {
+        reply.cutOff(error.replyBudget, batch.length);
         sent -= batch.length;
         batches[index] = batch;
         planned = replanAfterOverflow(batches, index, planned, LlmService.contextTokens(), plan);

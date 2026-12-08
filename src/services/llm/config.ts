@@ -138,6 +138,36 @@ export function replanAfterOverflow<T>(
 }
 
 /**
+ * A batch job's reply budget: the planned one, raised for every later batch
+ * once a reply was cut off at a budget the planned one would have repeated.
+ * Batches stay planned at the planned budget, so a later run makes the same
+ * batches and hits their cached replies.
+ */
+const MAX_REPLY_RAISE = 2.5;
+
+export class ReplyBudget {
+  private perItem = 0;
+
+  constructor(private readonly planned: (count: number) => number) {}
+
+  tokens(count: number): number {
+    const planned = this.planned(count);
+    // At most enough for one more doubling: a model writing on and on doesn't
+    // raise the budget again at every split.
+    return Math.max(planned, Math.min(Math.ceil(this.perItem * count), Math.ceil(planned * MAX_REPLY_RAISE)));
+  }
+
+  raised(count: number): boolean {
+    return this.tokens(count) > this.planned(count);
+  }
+
+  /** A batch of `count` items was cut off at `budget`: its parts, and later batches, get more. */
+  cutOff(budget: number, count: number): void {
+    if (budget > 0 && count > 0) this.perItem = Math.max(this.perItem, (budget * 1.1) / count);
+  }
+}
+
+/**
  * The most items a batch of a background job holds: 200 at 16k, more in step
  * with a larger context, while their replies stay within MAX_REPLY_TOKENS.
  */

@@ -291,6 +291,18 @@ describe('ProgramGenres', () => {
     expect(ProgramGenres.status).toMatchObject({ state: 'done' });
   });
 
+  it('sends a batch whose reply ran past its budget with no output cap known again in smaller batches', async () => {
+    state.guide = { ch1: Array.from({ length: 200 }, (_, i) => programme(`Title ${1000 + i}`, 1)) };
+    state.run.mockImplementationOnce(() => Promise.reject(new LlmError('context', 'Reply is over its budget', 0, 0, 'output-cap', 0, 0, 6000)))
+      .mockImplementation(() => Promise.resolve({ value: { items: [] }, dropped: 0, cached: false }));
+    await ProgramGenres.run();
+    expect(state.run.mock.calls.length).toBe(3);
+    const budgets = state.run.mock.calls.map(call => (call[0] as { maxTokens: number }).maxTokens);
+    expect(budgets.slice(1).every(tokens => tokens * 2 > 6000)).toBe(true);
+    expect(sentTitles().slice(1).map(titles => titles.length)).toEqual([100, 100]);
+    expect(ProgramGenres.status).toMatchObject({ state: 'done' });
+  });
+
   it('skips a single title whose reply is unusable and goes on, but stops at an unusable batch of several', async () => {
     state.guide = { ch1: Array.from({ length: 3 }, (_, i) => programme(`Title ${1000 + i}`, 1)) };
     state.cap = 64 + 14;

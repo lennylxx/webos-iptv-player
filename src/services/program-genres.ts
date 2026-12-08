@@ -6,7 +6,7 @@ import { runInFrameSlices } from '../utils/frame-slices';
 import { EpgService } from './epg-service';
 import { getCachedLlmResult, setCachedLlmResult } from './idb-cache';
 import { LlmService } from './llm/llm-service';
-import { featureEnabled, replanAfterOverflow } from './llm/config';
+import { featureEnabled, replanAfterOverflow, ReplyBudget } from './llm/config';
 import { LlmError } from './llm/client';
 import { ParentalControlService, liveParentalRequest } from './parental-control';
 import { PlaylistService } from './playlist-service';
@@ -294,6 +294,7 @@ async function runJob(signal: AbortSignal): Promise<void> {
   let planned = LlmService.contextTokens();
   const plan = (items: readonly GenreItem[], contextTokens: number) => planGenreBatches(items, contextTokens, LlmService.outputCap());
   const batches = plan(work.items, planned);
+  const reply = new ReplyBudget(genreReplyTokens);
   // Nothing new since a run that counted: the count stands.
   if (!batches.length && status.state === 'done') return;
   let cached = 0;
@@ -319,7 +320,7 @@ async function runJob(signal: AbortSignal): Promise<void> {
     }
     setStatus({ state: 'running', done: index, total: batches.length });
     try {
-      const result = await classifyBatch(batches[index], signal);
+      const result = await classifyBatch(batches[index], signal, reply.tokens(batches[index].length));
       // Stopped meanwhile (turned off, cache cleared): keep nothing.
       if (signal.aborted) return;
       if (result.cached) cached++;
@@ -340,6 +341,7 @@ async function runJob(signal: AbortSignal): Promise<void> {
     } catch (error) {
       // Too long for the model: the same titles go again in smaller batches, and so do the later ones.
       if (error instanceof LlmError && error.reason === 'context' && batches[index].length > 1) {
+        reply.cutOff(error.replyBudget, batches[index].length);
         planned = replanAfterOverflow(batches, index, planned, LlmService.contextTokens(), plan);
         index--;
         continue;

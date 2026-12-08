@@ -40,6 +40,8 @@ export class LlmError extends Error {
     public readonly contextTokens = 0,
     // For an 'output-cap' failure, the most the server lets a reply be.
     public readonly outputTokens = 0,
+    // For a reply cut off at its budget, that budget: the parts of a split need more each.
+    public readonly replyBudget = 0,
   ) {
     super(message);
     this.name = 'LlmError';
@@ -80,6 +82,8 @@ export interface ChatResult {
   pauseMs: number;
   // The model still thought (reasoning beside or inside the reply), for diagnostics only.
   thought: boolean;
+  // How long the request that answered took, without time spent waiting in line or between retries.
+  elapsedMs?: number;
 }
 
 const THINKING_FIELDS = { chat_template_kwargs: { enable_thinking: false } };
