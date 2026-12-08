@@ -3178,20 +3178,36 @@ export async function runBenchmarkSuites(options) {
     key('Backspace', 461);
     await waitFor('#view-channels:not(.hidden)');
 
+    // Browse is open once its rails have settled; the fixture's rails are all
+    // empty, so the populated category is reached through All Categories.
+    const openCatalog = async (view) => {
+      await waitFor(`#view-${view}:not(.hidden)`);
+      await waitFor(`#view-${view} [data-all-categories]`);
+      const started = Date.now();
+      while (document.querySelector(`#view-${view} [data-rail-pending]`)) {
+        if (Date.now() - started > 30_000) throw new Error(`${view} rails never settled`);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    };
+    const openCategorySidebar = async (view) => {
+      click(`#view-${view} [data-all-categories]`);
+      await waitFor(`#view-${view} .catalog-sidebar-item[data-sidebar-key="side:c:13"]`);
+    };
+
     const moviesStarted = performance.now();
     click('[data-section="movies"]');
-    await waitFor('#view-movies:not(.hidden)');
-    await waitFor('#view-movies .catalog-cat[data-category-id="13"]');
+    await openCatalog('movies');
     const moviesOpenMs = round(performance.now() - moviesStarted);
+    await openCategorySidebar('movies');
     const movieCategoryRendered = document.querySelectorAll(
-      '#view-movies .catalog-category-rail-cell',
+      '#view-movies .catalog-sidebar-slot',
     ).length;
     const movieCategoryTotalSize = pixelSize(
-      '#view-movies .catalog-category-rail-spacer',
-      'width',
+      '#view-movies .catalog-sidebar-track',
+      'height',
     );
     const moviesGridStarted = performance.now();
-    click('#view-movies .catalog-cat[data-category-id="13"]');
+    click('#view-movies .catalog-sidebar-item[data-sidebar-key="side:c:13"]');
     await waitFor('#view-movies .catalog-grid-cell');
     const movies = {
       openMs: moviesOpenMs,
@@ -3208,11 +3224,11 @@ export async function runBenchmarkSuites(options) {
 
     const seriesStarted = performance.now();
     click('[data-section="series"]');
-    await waitFor('#view-series:not(.hidden)');
-    await waitFor('#view-series .catalog-cat[data-category-id="13"]');
+    await openCatalog('series');
     const seriesOpenMs = round(performance.now() - seriesStarted);
+    await openCategorySidebar('series');
     const seriesGridStarted = performance.now();
-    click('#view-series .catalog-cat[data-category-id="13"]');
+    click('#view-series .catalog-sidebar-item[data-sidebar-key="side:c:13"]');
     await waitFor('#view-series .catalog-grid-cell');
     const seriesGridLoadMs = round(performance.now() - seriesGridStarted);
     const detailStarted = performance.now();
@@ -3545,11 +3561,12 @@ export function assertBenchmarkScale(report, scale, options = {}) {
   closeTo(report.sidebar.totalSize, scale * 88);
   closeTo(report.epg.channelTotalSize, scale * 72);
   closeTo(report.epg.programTotalSize, scale * 80, 2048);
-  // Every category is a tile: once a rail is missing, All Categories is the
-  // complete index of the catalog, empty categories included.
-  closeTo(report.movies.categoryTotalSize, scale * 320, 32);
-  closeTo(report.movies.totalSize, Math.ceil(scale / 7) * 395, 32);
-  closeTo(report.series.totalSize, Math.ceil(scale / 7) * 395, 32);
+  // All Categories lists every category in the grid sidebar, empty ones
+  // included: a 60px row plus its 6px gap each.
+  closeTo(report.movies.categoryTotalSize, scale * 66, 66);
+  // Beside the sidebar the grid fits six columns of 395px rows.
+  closeTo(report.movies.totalSize, Math.ceil(scale / 6) * 395, 32);
+  closeTo(report.series.totalSize, Math.ceil(scale / 6) * 395, 32);
   closeTo(report.series.episodes.totalSize, scale * 138);
   closeTo(report.search.programTotalSize, scale * 109);
 }
