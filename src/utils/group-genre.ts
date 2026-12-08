@@ -313,14 +313,39 @@ const SIXTH_RE = /^sext(?:a|as|o|os|ou|eto|etos)$/;
 exactWords.forEach((match, text) => { if (match.genre === 'adult') adultPrefixes.push(text); });
 stems.forEach((match, text) => { if (match.genre === 'adult') adultPrefixes.push(text); });
 
+// A parental source classifies tens of thousands of names, so each list is
+// one alternation a name runs once, not a loop over its keywords; an empty
+// list matches nothing.
+function anyOf(texts: readonly string[], wrap: (alternation: string) => string): RegExp {
+  if (!texts.length) return /(?!)/;
+  return new RegExp(wrap(texts.map(text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')));
+}
+const ADULT_PREFIX_RE = anyOf(adultPrefixes, alternation => `^(?:${alternation})`);
+const ADULT_PHRASE_RE = anyOf(adultPhrases, alternation => ` (?:${alternation}) `);
+const ADULT_SUBSTRING_RE = anyOf(adultSubstrings, alternation => alternation);
+
+// Reopening a parental source asks again for the same names.
+const ADULT_CACHE_LIMIT = 100_000;
+const adultCache = new Map<string, boolean>();
+
 // Adult regardless of the other genres, so "Kids XXX" still counts, and by
 // token prefix ("Erwachsenenfilme", "BrazzersTV").
 export function isAdultGroupName(group: string): boolean {
+  const cached = adultCache.get(group);
+  if (cached !== undefined) return cached;
+  if (adultCache.size >= ADULT_CACHE_LIMIT) adultCache.clear();
+  const adult = classifyAdult(group);
+  adultCache.set(group, adult);
+  return adult;
+}
+
+function classifyAdult(group: string): boolean {
   const folded = fold(group);
   const tokens = tokenize(folded);
-  if (tokens.some(token => !SIXTH_RE.test(token)
-    && adultPrefixes.some(prefix => token.indexOf(prefix) === 0))) return true;
-  const spaced = ` ${tokens.join(' ')} `;
-  if (adultPhrases.some(text => spaced.indexOf(` ${text} `) >= 0)) return true;
-  return adultSubstrings.some(text => containsKeyword(folded, text));
+  if (tokens.some(token => ADULT_PREFIX_RE.test(token) && !SIXTH_RE.test(token))) return true;
+  if (ADULT_PHRASE_RE.test(` ${tokens.join(' ')} `)) return true;
+  // The alternation only screens: containsKeyword also rejects a numeric
+  // keyword inside a longer number ("2018+").
+  return ADULT_SUBSTRING_RE.test(folded)
+    && adultSubstrings.some(text => containsKeyword(folded, text));
 }
