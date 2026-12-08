@@ -1,6 +1,7 @@
-// Per-language genre keywords for channel-group icons. Group titles come from
-// the playlist, not the UI language, so every lexicon is always active; each
-// UI locale must cover every genre (group-icon.test.ts enforces it).
+// Per-language genre keywords and language hints for group-genre.ts. Group
+// titles come from the playlist, not the UI language, so every lexicon is
+// always active; each UI locale must cover every genre (group-icon.test.ts
+// enforces it).
 //
 // Authoring: Latin keywords lowercase without accents, other scripts in
 // their native form. A bare word matches a whole token only, so a short word
@@ -369,4 +370,31 @@ export const WEAK_KEYWORDS: readonly string[] = [
 export const ADULT_HINTS: readonly string[] = [
   'penthouse', 'hardcore', 'softcore', 'fetish', 'nude', 'brasileirinhas', 'шалун',
   'русская ночь', 'ню арт', 'private tv',
+];
+
+// Language hints: the UI language a country code in a group title's prefix
+// or flag names, and letters only one UI language uses.
+export const PREFIX_LANGS: Readonly<Record<string, SupportedLocale>> = {
+  en: 'en', uk: 'en', gb: 'en', us: 'en', usa: 'en', ca: 'en', au: 'en', ie: 'en', nz: 'en',
+  de: 'de', ger: 'de', at: 'de',
+  fr: 'fr', fra: 'fr',
+  it: 'it', ita: 'it',
+  es: 'es', esp: 'es', mx: 'es', co: 'es', cl: 'es', pe: 'es', lat: 'es',
+  br: 'pt-BR', pt: 'pt-BR', bra: 'pt-BR',
+  pl: 'pl', pol: 'pl',
+  tr: 'tr', tur: 'tr',
+  ru: 'ru', rus: 'ru',
+  ua: 'uk', ukr: 'uk',
+  cn: 'zh-CN', zh: 'zh-CN', chn: 'zh-CN',
+};
+
+export const SCRIPT_LANGS: ReadonlyArray<readonly [RegExp, SupportedLocale]> = [
+  [/[іїєґ]/, 'uk'],
+  [/[ыэъё]/, 'ru'],
+  [/[\u4e00-\u9fff]/, 'zh-CN'],
+  [/[şğı]/, 'tr'],
+  [/[łąęśźżń]/, 'pl'],
+  [/ß/, 'de'],
+  [/[ãõ]/, 'pt-BR'],
+  [/[ñ¿¡]/, 'es'],
 ];

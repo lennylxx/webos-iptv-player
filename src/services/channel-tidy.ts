@@ -2,8 +2,8 @@
 // streams of one channel, and move channels out of catch-all groups. Pure:
 // the caller supplies the channels and applies what the viewer accepts.
 
-import { statedGenre } from '../components/group-icon';
-import type { Genre } from '../components/group-icon-lexicon';
+import { statedGenre } from '../utils/group-genre';
+import type { Genre } from '../utils/group-genre-lexicon';
 import { LANGUAGE_CODES } from './subtitle-search/title-cleanup';
 import { foldNonAsciiSearchText, splitLetterNumberPlusTokens } from '../utils/unicode-text';
 import type { ProgramGenre } from './program-genre-ai';

@@ -49,7 +49,7 @@ import { lockBadge } from './parental-badge';
 import { sourceToggle, toggleGroup } from './toggle-controls';
 import { ConfirmationPrompt } from './confirmation-prompt';
 import { showToast } from './toast';
-import { isAdultGroupName } from './group-icon';
+import { isAdultGroupName } from '../utils/group-genre';
 import { ChannelCustomizationService } from '../services/channel-customization';
 import { SuggestionReview, type ReviewDecision, type ReviewItem } from './suggestion-review';
 import { LlmService } from '../services/llm/llm-service';
