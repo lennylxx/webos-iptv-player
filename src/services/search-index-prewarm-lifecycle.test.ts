@@ -124,7 +124,7 @@ describe('SearchIndexPrewarmer worker lifetime', () => {
 
   it('keeps the worker an open Search built in until its index is stored', async () => {
     cacheMock.reserveDelayMs = CONFIG.WORKER_IDLE_TERMINATION_MS + 500;
-    const response = runAppWorkerTask('search.index', { sessionId: 1 });
+    const response = runAppWorkerTask('search.index', { owner: 'search', sessionId: 1 });
     await vi.advanceTimersByTimeAsync(1);
     const persisted = persistSearchIndexes((await response).persist);
     await vi.advanceTimersByTimeAsync(cacheMock.reserveDelayMs + 10);
@@ -140,7 +140,7 @@ describe('SearchIndexPrewarmer worker lifetime', () => {
     expect(appWorkerGeneration()).toBeNull();
     const release = retainAppWorker();
     try {
-      const first = runAppWorkerTask('search.index', { sessionId: 1 });
+      const first = runAppWorkerTask('search.index', { owner: 'search', sessionId: 1 });
       const generation = appWorkerGeneration();
       expect(generation).not.toBeNull();
       await vi.advanceTimersByTimeAsync(1);
@@ -149,7 +149,7 @@ describe('SearchIndexPrewarmer worker lifetime', () => {
 
       terminateAppWorker();
       expect(appWorkerGeneration()).toBeNull();
-      const second = runAppWorkerTask('search.index', { sessionId: 2 });
+      const second = runAppWorkerTask('search.index', { owner: 'search', sessionId: 2 });
       const next = appWorkerGeneration();
       expect(next).not.toBeNull();
       expect(next).not.toBe(generation);
@@ -160,7 +160,7 @@ describe('SearchIndexPrewarmer worker lifetime', () => {
       FakeWorker.last?.crash();
       expect(appWorkerGeneration()).toBeNull();
       expect(error.mock.calls.some(call => call.includes('event=worker.lifecycle.failed'))).toBe(true);
-      const third = runAppWorkerTask('search.index', { sessionId: 3 });
+      const third = runAppWorkerTask('search.index', { owner: 'search', sessionId: 3 });
       const restarted = appWorkerGeneration();
       expect(restarted).not.toBeNull();
       expect([generation, next]).not.toContain(restarted);

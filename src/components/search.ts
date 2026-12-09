@@ -223,7 +223,7 @@ export class Search {
       },
       reopen: () => this.reopen(),
       released: () => this.clearResults(),
-    });
+    }, 'search');
   }
 
   get active(): boolean {
@@ -549,9 +549,9 @@ export class Search {
       return;
     }
     // Keep the partial results on screen, and their focus, until the fuller set replaces them.
-    this.engine.completingPartial = generation;
+    this.engine.beginCompletion(generation);
     void this.startQuery(generation, true).then(() => {
-      if (this.engine.completingPartial === generation) this.engine.completingPartial = null;
+      this.engine.endCompletion(generation);
       if (generation !== this.queryGeneration) return;
       this.applyPendingFocus();
     });
@@ -1003,8 +1003,7 @@ export class Search {
       }
     }
     this.queryPending = false;
-    // The latest query's results are the fullest; no older partial one is pending.
-    if (generation === this.queryGeneration) this.engine.completingPartial = null;
+    if (generation === this.queryGeneration) this.engine.clearCompletion();
     if (!preserveOffsets) this.resetVirtualOffsets();
     // Measured right before the render, so a key pressed while it ranked counts.
     const anchor = generation === this.expansionGeneration ? this.focusAnchor() : null;

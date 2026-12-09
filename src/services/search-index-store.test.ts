@@ -347,6 +347,67 @@ describe('SearchIndexPrewarmer', () => {
     expect(mocks.run).toHaveBeenCalledWith('search.prewarm', { sources: [SOURCE] });
   });
 
+  it('hands an index Search declined on closing to a prewarm that stores it', async () => {
+    const prewarm = new SearchIndexPrewarmer(() => [SOURCE]);
+    const stop = prewarm.watchSourceWrites();
+    try {
+      expect(await persistSearchIndexes([candidate('a')], () => false)).toBe(false);
+      expect(mocks.reserve).not.toHaveBeenCalled();
+      await flushIdle();
+      expect(mocks.run.mock.calls.map(call => call[0])).toEqual(['search.prewarm', 'search.persist']);
+      expect(mocks.run.mock.calls[0][1]).toEqual({ sources: [SOURCE], reoffer: ['a'] });
+    } finally {
+      stop();
+    }
+  });
+
+  it('holds a declined index for the prewarm until playback stops blocking it', async () => {
+    let blocked = true;
+    const prewarm = new SearchIndexPrewarmer(() => [SOURCE], () => blocked);
+    const stop = prewarm.watchSourceWrites();
+    try {
+      await persistSearchIndexes([candidate('a')], () => false);
+      await flushIdle();
+      expect(mocks.run).not.toHaveBeenCalled();
+      expect(mocks.reserve).not.toHaveBeenCalled();
+
+      blocked = false;
+      prewarm.unblocked();
+      await flushIdle();
+      expect(mocks.run.mock.calls.map(call => call[0])).toEqual(['search.prewarm', 'search.persist']);
+      expect(mocks.run.mock.calls[0][1]).toEqual({ sources: [SOURCE], reoffer: ['a'] });
+    } finally {
+      stop();
+    }
+  });
+
+  it('runs no third prewarm once the repeat stored what the first declined', async () => {
+    let blockOnce = false;
+    let builds = 0;
+    mocks.run.mockImplementation(async (task: string) => {
+      if (task !== 'search.prewarm') return { written: ['a'] };
+      if (++builds === 1) blockOnce = true;
+      return { persist: [candidate('a')] };
+    });
+    const prewarm = new SearchIndexPrewarmer(() => [SOURCE], () => {
+      if (!blockOnce) return false;
+      blockOnce = false;
+      return true;
+    });
+    const stop = prewarm.watchSourceWrites();
+    try {
+      prewarm.schedule('startup');
+      await flushIdle();
+      expect(mocks.run.mock.calls.map(call => call[0])).toEqual(['search.prewarm', 'search.prewarm', 'search.persist']);
+
+      prewarm.unblocked();
+      await flushIdle();
+      expect(builds).toBe(2);
+    } finally {
+      stop();
+    }
+  });
+
   it('re-indexes after a playlist, guide, or Search catalog cache write', async () => {
     mocks.playlistListeners.length = 0;
     mocks.catalogListeners.length = 0;

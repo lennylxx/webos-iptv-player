@@ -156,6 +156,9 @@ export type XMLTVWorkerChunk =
 
 export type SearchIndexSource = 'channels' | 'programmes' | 'movies' | 'series';
 
+/** Who a worker search session belongs to; each owner has its own session. */
+export type SearchOwner = 'search' | 'companion';
+
 export interface SearchCacheRecord {
   store: 'playlist-cache' | 'epg-cache' | 'catalog-cache';
   key: string;
@@ -264,6 +267,7 @@ export interface SearchIndexChunk {
 }
 
 export interface SearchIndexRequest {
+  owner: SearchOwner;
   sessionId: number;
   reset?: boolean;
   chunk?: SearchIndexChunk;
@@ -339,6 +343,7 @@ export interface SearchPrewarmResponse {
 }
 
 export interface SearchQueryRequest {
+  owner: SearchOwner;
   sessionId: number;
   query: string;
   limit: number;
@@ -354,6 +359,12 @@ export interface SearchQueryRequest {
   strict?: boolean;
   /** The catalog items the page kept from earlier answers. */
   delivered?: SearchDeliveredCount;
+}
+
+/** Drops an owner's session, so the records only it ranked can go. */
+export interface SearchReleaseRequest {
+  owner: SearchOwner;
+  sessionId: number;
 }
 
 export interface SearchDeliveredCount {
@@ -511,6 +522,10 @@ export interface AppWorkerTasks {
   'search.query': {
     request: SearchQueryRequest;
     response: SearchQueryResponse | null;
+  };
+  'search.release': {
+    request: SearchReleaseRequest;
+    response: SearchIndexResponse;
   };
   'search.prewarm': {
     request: SearchPrewarmRequest;

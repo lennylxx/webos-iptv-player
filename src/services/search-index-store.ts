@@ -15,6 +15,7 @@ const log = createLogger('SearchIndex');
 let persistChain: Promise<void> = Promise.resolve();
 // Index keys declined unstored, which the worker may offer again.
 const declined = new Set<string>();
+const declineListeners = new Set<() => void>();
 
 // The keys declined since the last call, for the next index or prewarm request.
 export function takeDeclinedIndexes(): string[] | undefined {
@@ -27,6 +28,7 @@ export function takeDeclinedIndexes(): string[] | undefined {
 
 function decline(candidates: SearchIndexCandidate[]): false {
   for (const candidate of candidates) declined.add(candidate.key);
+  declineListeners.forEach(listener => listener());
   return false;
 }
 
@@ -164,9 +166,19 @@ export class SearchIndexPrewarmer {
     this.schedule('deferred');
   }
 
-  /** Re-index whenever a source cache record is stored. */
+  /**
+   * Re-index whenever a source cache record is stored, or an index built for
+   * one was declined, as when Search closed before storing it: the worker
+   * that built it offers it again, once nothing blocks the store. That needs
+   * the worker still alive when the idle callback runs; it idles out after
+   * a second, so after Search then playback the prewarm usually rebuilds
+   * from the source records instead, as it always has.
+   */
   watchSourceWrites(): () => void {
+    const onDecline = (): void => this.schedule('declined');
+    declineListeners.add(onDecline);
     const stops = [
+      () => { declineListeners.delete(onDecline); },
       onPlaylistCacheWritten(() => this.schedule('playlist')),
       onEpgCacheWritten(() => this.schedule('epg')),
       onCatalogListWritten((key) => {
@@ -189,6 +201,8 @@ export class SearchIndexPrewarmer {
         this.deferred = true;
         return;
       }
+      // This run covers whatever a block put off.
+      this.deferred = false;
       const done = (): void => {
         this.running = null;
         if (!this.again) return;

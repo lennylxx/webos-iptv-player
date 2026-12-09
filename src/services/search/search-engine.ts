@@ -43,6 +43,7 @@ import type {
   SearchIndexChunk,
   SearchIndexRequest,
   SearchIndexSource,
+  SearchOwner,
   SearchProgrammeRuns,
   SearchQueryRequest,
   SearchQueryResponse,
@@ -254,8 +255,8 @@ function sameCatalogSource(left: SearchCachedNames | null, right: SearchCachedNa
 // channels, guide, and an account's whole catalogs indexed in the app worker
 // (or ranked on this thread when it fails), and the queries against them.
 export class SearchSession {
-  account: PlaylistEntry | null = null;
-  active = false;
+  private openAccount: PlaylistEntry | null = null;
+  private isActive = false;
   private allVod: VodItem[] = [];
   private allSeries: SeriesItem[] = [];
   private programIndex: ProgramResult[] = [];
@@ -300,7 +301,7 @@ export class SearchSession {
     movies?: { sessionId: number; result: Promise<RecordFallback> };
     series?: { sessionId: number; result: Promise<RecordFallback> };
   } = {};
-  catalogLoading = false;
+  private loadingCatalog = false;
   // Settles once this session's channels and programs are indexed.
   private catalogGate: Promise<unknown> = Promise.resolve();
   // A catalog load a reopen shares waits for the newest session's gate.
@@ -311,12 +312,10 @@ export class SearchSession {
       await gate;
     } while (gate !== this.catalogGate);
   };
-  // The generation of the full query that replaces partial results, while in flight.
-  completingPartial: number | null = null;
+  private completion: number | null = null;
   // A playlist load is running; refreshChannels() ends it once the load is done.
   private channelLoad = false;
-  // Until every source is indexed, queries wait and the results show a hint.
-  pendingIndex: PendingIndex | null = null;
+  private pendingSources: PendingIndex | null = null;
   // The worker's channels are empty until a channels-only repost lands.
   private channelRepost: { sessionId: number; done: Promise<void> } | null = null;
   private programIndexGeneration = 0;
@@ -360,11 +359,13 @@ export class SearchSession {
   private workerIndexedVod: VodItem[] | null = null;
   private workerIndexedSeries: SeriesItem[] | null = null;
   private releaseWorker: (() => void) | null = null;
+  // The session the worker indexed for this engine, until it is released.
+  private workerHeld: { sessionId: number; generation: number | null } | null = null;
   private askNameCache: { key: string; list: Channel[]; channels: Channel[]; genres: string[] } | null = null;
   private readonly unsubscribe: () => void;
   private disposed = false;
 
-  constructor(private readonly host: SearchSessionHost) {
+  constructor(private readonly host: SearchSessionHost, private readonly owner: SearchOwner) {
     this.unsubscribe = onCatalogListRefreshed((key, changed) => this.onCatalogRefreshed(key, changed));
   }
 
@@ -376,16 +377,52 @@ export class SearchSession {
     this.deactivate();
     this.abortCatalogLoad();
     this.unsubscribe();
+    this.releaseWorkerSession();
   }
 
   get session(): number {
     return this.workerSession;
   }
 
+  get account(): PlaylistEntry | null {
+    return this.openAccount;
+  }
+
+  get active(): boolean {
+    return this.isActive;
+  }
+
+  get catalogLoading(): boolean {
+    return this.loadingCatalog;
+  }
+
+  // Until every source is indexed, queries wait and the results show a hint.
+  get pendingIndex(): Readonly<PendingIndex> | null {
+    return this.pendingSources;
+  }
+
+  // The generation of the full query that replaces partial results, while in flight.
+  get completingPartial(): number | null {
+    return this.completion;
+  }
+
+  beginCompletion(generation: number): void {
+    this.completion = generation;
+  }
+
+  endCompletion(generation: number): void {
+    if (this.completion === generation) this.completion = null;
+  }
+
+  // The latest query's results are the fullest; no older partial one is pending.
+  clearCompletion(): void {
+    this.completion = null;
+  }
+
   // Opens on `account`; true when the worker's index serves it as it is.
   prepare(account: PlaylistEntry | null): boolean {
     if (this.disposed) return false;
-    this.active = true;
+    this.isActive = true;
     // Another task may have started a new, empty worker since the index was built.
     const generation = appWorkerGeneration();
     if (generation === null || generation !== this.workerIndexedGeneration) {
@@ -404,8 +441,8 @@ export class SearchSession {
       this.loadedFor = null;
       this.catalogExpiresAt = 0;
     }
-    this.account = account;
-    if (!reuseWorkerIndex) this.pendingIndex = { channels: true, programmes: true, catalog: !!account };
+    this.openAccount = account;
+    if (!reuseWorkerIndex) this.pendingSources = { channels: true, programmes: true, catalog: !!account };
     return reuseWorkerIndex;
   }
 
@@ -429,7 +466,7 @@ export class SearchSession {
     this.invalidateWorkerIndex();
     this.workerIndexLost = false;
     this.lostSources = null;
-    this.completingPartial = null;
+    this.completion = null;
     this.recoveryRetry = null;
     const now = Date.now();
     this.indexStats = { startedAt: now, hintAt: query.trim() ? now : 0, persisted: 0, built: 0, posted: 0 };
@@ -442,7 +479,9 @@ export class SearchSession {
         }
         // Indexes declined while the worker was not ours are offered again.
         const reoffer = takeDeclinedIndexes();
-        this.indexWorker(reoffer ? { sessionId, reset: true, reoffer } : { sessionId, reset: true }).then(resolve, reject);
+        const reset: SearchIndexRequest = { owner: this.owner, sessionId, reset: true };
+        if (reoffer) reset.reoffer = reoffer;
+        this.indexWorker(reset).then(resolve, reject);
       });
     });
     const primary = this.indexChannelsAndProgrammes(sessionId, workerReset).catch((error: unknown) => {
@@ -452,7 +491,7 @@ export class SearchSession {
       this.indexLost(sessionId, 'error', 'channels', 'programmes');
     });
     if (account) {
-      this.catalogLoading = true;
+      this.loadingCatalog = true;
       this.catalogGate = primary;
       // A list the page loads and posts holds the UI thread for seconds, so
       // channels and programs get indexed, and answer, first. The worker
@@ -471,14 +510,14 @@ export class SearchSession {
       });
       const settled = (indexed: boolean): void => {
         if (sessionId !== this.workerSession) return;
-        this.catalogLoading = false;
+        this.loadingCatalog = false;
         if (indexed) this.indexSettled(sessionId, 'catalog');
         else this.indexLost(sessionId, this.active ? 'rejected' : 'closed', 'catalog');
         if (this.active) this.host.catalogSettled();
       };
       catalogIndexed.then(settled, () => {
         if (sessionId !== this.workerSession) return;
-        this.catalogLoading = false;
+        this.loadingCatalog = false;
         this.indexLost(sessionId, 'error', 'catalog');
         if (this.active) this.host.catalogSettled();
       });
@@ -517,7 +556,7 @@ export class SearchSession {
       log.error('Search program index failed', 'event=search.worker.index.failed', 'scope=programmes', error);
       this.indexLost(sessionId, 'error', 'programmes');
     }
-    if (!requeried && this.active && sessionId === this.workerSession && !this.pendingIndex) {
+    if (!requeried && this.active && sessionId === this.workerSession && !this.pendingSources) {
       await this.host.programmesRefreshed();
     }
   }
@@ -537,8 +576,8 @@ export class SearchSession {
     }
     // A channel build in flight or a lost index starts over; a catalog or
     // guide still indexing carries on and settles the index itself.
-    if (this.pendingIndex?.channels || this.workerIndexLost
-      || (!this.pendingIndex && !this.workerIndexReady)) {
+    if (this.pendingSources?.channels || this.workerIndexLost
+      || (!this.pendingSources && !this.workerIndexReady)) {
       await this.host.reopen();
       return;
     }
@@ -555,9 +594,10 @@ export class SearchSession {
   }
 
   invalidateCatalog(): void {
+    this.releaseWorkerSession();
     this.abortCatalogLoad();
-    this.pendingIndex = null;
-    this.completingPartial = null;
+    this.pendingSources = null;
+    this.completion = null;
     this.workerSession++;
     this.recoveryRetry = null;
     this.allVod = [];
@@ -573,16 +613,17 @@ export class SearchSession {
 
   // An open that failed lets go of all it began, so the next one starts afresh.
   abandon(): void {
+    this.releaseWorkerSession();
     this.workerSession++;
-    this.pendingIndex = null;
-    this.completingPartial = null;
-    this.catalogLoading = false;
+    this.pendingSources = null;
+    this.completion = null;
+    this.loadingCatalog = false;
     this.invalidateWorkerIndex();
     this.deactivate();
   }
 
   deactivate(): void {
-    this.active = false;
+    this.isActive = false;
     // The catalog download stops with the session, so the worker it runs on
     // can idle out; the next open downloads it again.
     this.abortCatalogLoad();
@@ -611,11 +652,12 @@ export class SearchSession {
   // The worker's answer to `query`; the caller keeps its delivered items.
   queryWorker(sessionId: number, query: string): { pending: Promise<SearchQueryResponse | null>; worker: number | null } {
     const pending = runAppWorkerTask('search.query', this.queryRequest({
+      owner: this.owner,
       sessionId,
       query,
       limit: CONFIG.SEARCH.RESULTS,
-      includeCatalog: !!this.account && !this.pendingIndex?.catalog && !this.lostSources?.catalog,
-      includeProgrammes: !this.pendingIndex?.programmes && !this.lostSources?.programmes,
+      includeCatalog: !!this.account && !this.pendingSources?.catalog && !this.lostSources?.catalog,
+      includeProgrammes: !this.pendingSources?.programmes && !this.lostSources?.programmes,
     }));
     return { pending, worker: appWorkerGeneration() };
   }
@@ -640,7 +682,7 @@ export class SearchSession {
 
   // Programs or the catalog still land after the channels.
   partialIndex(): boolean {
-    const pending = this.pendingIndex;
+    const pending = this.pendingSources;
     if (!pending || pending.channels || !(pending.programmes || pending.catalog)) return false;
     return !this.workerIndexLost || (!!this.lostSources && !this.lostSources.channels);
   }
@@ -666,7 +708,7 @@ export class SearchSession {
     const cachedChannels = cachedChannelsRequest(channels, PlaylistService.getChannelCacheSource());
     this.workerChannelsCached = false;
     const channelsIndexed = cachedChannels
-      ? await this.indexWorkerFromCache({ sessionId, cachedChannels }, postChannels)
+      ? await this.indexWorkerFromCache({ owner: this.owner, sessionId, cachedChannels }, postChannels)
       : await postChannels();
     if (!channelsIndexed) {
       this.indexLost(sessionId, this.active ? 'rejected' : 'closed', 'channels', 'programmes');
@@ -683,10 +725,11 @@ export class SearchSession {
   // Closed over a guide or playlist since replaced, Search cannot reuse its
   // index on reopen, so it lets the old programmes and channels go.
   private releasePrograms(): void {
+    this.releaseWorkerSession();
     // The build the close abandoned left its sources pending; a late settle
     // of the old session must not land on the next one.
-    this.pendingIndex = null;
-    this.completingPartial = null;
+    this.pendingSources = null;
+    this.completion = null;
     this.workerSession++;
     this.invalidateWorkerIndex();
     this.programIndex = [];
@@ -723,7 +766,7 @@ export class SearchSession {
       programs = await this.buildProgramIndex(true, sessionId);
     }
     if (sessionId !== this.workerSession || programs === null) return;
-    if (this.pendingIndex) {
+    if (this.pendingSources) {
       this.programIndexDone(sessionId, programs);
       return;
     }
@@ -818,7 +861,7 @@ export class SearchSession {
   private abortCatalogLoad(): void {
     this.abortRecordFallback();
     SearchCatalogSources.abort(this);
-    this.catalogLoading = false;
+    this.loadingCatalog = false;
   }
 
   // A stale catalog was served at once and has now been re-fetched: index the
@@ -840,7 +883,7 @@ export class SearchSession {
     this.loadedFor = null;
     this.catalogExpiresAt = 0;
     this.abortCatalogLoad();
-    if (!this.active || this.pendingIndex) return;
+    if (!this.active || this.pendingSources) return;
     this.refreshCatalogIndex(account);
   }
 
@@ -890,7 +933,7 @@ export class SearchSession {
       );
     }
     this.workerIndexLost = true;
-    if (this.pendingIndex) {
+    if (this.pendingSources) {
       this.lostSources = { ...this.lostSources };
       for (const source of sources) this.lostSources[source] = true;
     }
@@ -931,7 +974,7 @@ export class SearchSession {
   }
 
   private indexSettled(sessionId: number, ...sources: Array<keyof PendingIndex>): void {
-    const pending = this.pendingIndex;
+    const pending = this.pendingSources;
     if (!pending || sessionId !== this.workerSession) return;
     const wasPartial = this.partialIndex();
     for (const source of sources) pending[source] = false;
@@ -944,7 +987,7 @@ export class SearchSession {
       }
       return;
     }
-    this.pendingIndex = null;
+    this.pendingSources = null;
     this.logIndexReady(this.indexMode());
     if (!this.workerIndexLost) this.markWorkerIndexReady(this.account);
     if (!this.active) return;
@@ -957,7 +1000,7 @@ export class SearchSession {
   channelsArriving(): boolean {
     return this.channelLoad
       || this.channelRepost?.sessionId === this.workerSession
-      || this.completingPartial !== null;
+      || this.completion !== null;
   }
 
   private async buildProgramIndex(force: boolean, sessionId: number): Promise<boolean | null> {
@@ -998,6 +1041,7 @@ export class SearchSession {
     let response;
     try {
       response = await runAppWorkerTask('search.index', {
+        owner: this.owner,
         sessionId,
         guideProgrammes: { sources, mappings: channelMappings(), samples },
       });
@@ -1150,7 +1194,7 @@ export class SearchSession {
       )
       : null;
     return cachedProgrammes
-      ? this.indexWorkerFromCache({ sessionId, cachedProgrammes }, postProgrammes)
+      ? this.indexWorkerFromCache({ owner: this.owner, sessionId, cachedProgrammes }, postProgrammes)
       : postProgrammes();
   }
 
@@ -1177,8 +1221,8 @@ export class SearchSession {
             const record = group === 'movies' ? this.vodRecord : this.seriesRecord;
             if (!record) return false;
             const retry: SearchIndexRequest = group === 'movies'
-              ? { sessionId, catalogMovies: record }
-              : { sessionId, catalogSeries: record };
+              ? { owner: this.owner, sessionId, catalogMovies: record }
+              : { owner: this.owner, sessionId, catalogSeries: record };
             if (!await this.indexWorkerFromCache(retry, post, adopt)) return false;
             continue;
           }
@@ -1197,7 +1241,7 @@ export class SearchSession {
       }
       return true;
     };
-    const request: SearchIndexRequest = { sessionId };
+    const request: SearchIndexRequest = { owner: this.owner, sessionId };
     const posted: SearchIndexSource[] = [];
     if (movies && this.vodRecord) request.catalogMovies = this.vodRecord;
     else if (movies && this.vodCache) request.cachedMovies = this.vodCache;
@@ -1285,6 +1329,8 @@ export class SearchSession {
     const pending = runAppWorkerTask('search.index', request);
     // Record the worker that took the reset, not whichever one runs when the index is marked ready.
     const generation = appWorkerGeneration();
+    // Held from the send: a session left before the reply still gets released.
+    if (request.reset) this.workerHeld = { sessionId: request.sessionId, generation };
     const response = await pending;
     const accepted = response.accepted && request.sessionId === this.workerSession;
     if (accepted && request.reset) {
@@ -1340,7 +1386,7 @@ export class SearchSession {
     documentAt: (index: number) => string[] | string,
   ): Promise<boolean> {
     const previous = this.sourcePosts[source];
-    if (total && this.pendingIndex && sessionId === this.workerSession) this.indexStats.posted++;
+    if (total && this.pendingSources && sessionId === this.workerSession) this.indexStats.posted++;
     let sent = (): void => undefined;
     const post: SourcePost = {
       id: ++this.sourcePostId,
@@ -1398,7 +1444,7 @@ export class SearchSession {
         for (let index = start; index < end; index++) documents.push(documentAt(index) as string[]);
         chunk.documents = documents;
       }
-      posts.push(this.indexWorker({ sessionId, chunk }));
+      posts.push(this.indexWorker({ owner: this.owner, sessionId, chunk }));
       start = end;
     } while (start < total);
     return posts;
@@ -1521,6 +1567,7 @@ export class SearchSession {
       }
       if (!await recovery.done || !this.active) return null;
       const pending = runAppWorkerTask('search.query', this.queryRequest({
+        owner: this.owner,
         sessionId,
         query,
         limit: CONFIG.SEARCH.RESULTS,
@@ -1578,7 +1625,7 @@ export class SearchSession {
     };
     // The rebuild settles the programmes it superseded only when it
     // succeeds; the lost index answers from the page instead.
-    if (this.pendingIndex?.programmes) this.indexSettled(sessionId, 'programmes');
+    if (this.pendingSources?.programmes) this.indexSettled(sessionId, 'programmes');
   }
 
   private async rebuildWorkerIndex(sessionId: number): Promise<boolean> {
@@ -1590,7 +1637,7 @@ export class SearchSession {
     this.workerIndexLost = true;
     this.lostSources = null;
     this.workerChannelsCached = false;
-    if (!await this.indexWorker({ sessionId, reset: true })) return false;
+    if (!await this.indexWorker({ owner: this.owner, sessionId, reset: true })) return false;
     // Any list may be replaced meanwhile, and a newer post of a source may
     // carry an older list: post until the worker holds the current lists,
     // each from this rebuild's own post.
@@ -1647,7 +1694,7 @@ export class SearchSession {
     this.workerChannelsComplete = channelsComplete;
     this.markWorkerIndexReady(this.account);
     // A worker match it superseded never settles the programmes itself.
-    if (this.pendingIndex?.programmes) this.indexSettled(sessionId, 'programmes');
+    if (this.pendingSources?.programmes) this.indexSettled(sessionId, 'programmes');
     return true;
   }
 
@@ -1704,6 +1751,16 @@ export class SearchSession {
       `movies=${String(this.allVod.length)}`,
       `series=${String(this.allSeries.length)}`,
     );
+  }
+
+  // The worker drops a session this engine left for good, so the catalog
+  // records only it ranked can go. A worker since replaced holds nothing.
+  private releaseWorkerSession(): void {
+    const held = this.workerHeld;
+    this.workerHeld = null;
+    if (!held || held.generation === null || held.generation !== appWorkerGeneration()) return;
+    void runAppWorkerTask('search.release', { owner: this.owner, sessionId: held.sessionId })
+      .catch(() => undefined);
   }
 
   private invalidateWorkerIndex(): void {
@@ -1875,11 +1932,12 @@ export class SearchSession {
       if (!this.workerIndexLost) {
         try {
           const pending = runAppWorkerTask('search.query', this.queryRequest({
+            owner: this.owner,
             sessionId,
             query: keyword,
             limit: CONFIG.SEARCH.RESULTS,
-            includeCatalog: !!this.account && !this.pendingIndex?.catalog && !this.lostSources?.catalog,
-            includeProgrammes: !this.pendingIndex?.programmes && !this.lostSources?.programmes,
+            includeCatalog: !!this.account && !this.pendingSources?.catalog && !this.lostSources?.catalog,
+            includeProgrammes: !this.pendingSources?.programmes && !this.lostSources?.programmes,
             strict: true,
           }));
           const worker = appWorkerGeneration();

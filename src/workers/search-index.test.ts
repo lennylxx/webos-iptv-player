@@ -15,12 +15,13 @@ function post(index: SearchWorkerIndex, sessionId: number, sources: PostedSource
   const take = (response: unknown): void => {
     if (!(response as { accepted?: boolean }).accepted) accepted = false;
   };
-  if (reset) take(index.index({ sessionId, reset: true }));
+  if (reset) take(index.index({ owner: 'search', sessionId, reset: true }));
   for (const source of ['channels', 'programmes', 'movies', 'series'] as const) {
     const documents = sources[source];
     if (!documents) continue;
     const named = source === 'movies' || source === 'series';
     take(index.index({
+      owner: 'search',
       sessionId,
       chunk: named
         ? { source, start: 0, total: documents.length, names: documents as string[] }
@@ -48,6 +49,7 @@ describe('SearchWorkerIndex', () => {
     })).toBe(true);
 
     expect(query(index, {
+      owner: 'search',
       sessionId: 1,
       query: 'alpha',
       limit: 10,
@@ -68,7 +70,7 @@ describe('SearchWorkerIndex', () => {
       movies: ['Smarsh', 'Mars Trip'],
       series: [],
     });
-    const ask = (q: string, strict: boolean) => query(index, { sessionId: 1, query: q, limit: 10, includeCatalog: true, strict });
+    const ask = (q: string, strict: boolean) => query(index, { owner: 'search', sessionId: 1, query: q, limit: 10, includeCatalog: true, strict });
     expect(ask('mars', false)?.programmes.indices).toEqual([1, 0]);
     expect(ask('mars', true)?.programmes.indices).toEqual([1]);
     expect(ask('mars', true)?.movies.indices).toEqual([1]);
@@ -82,12 +84,14 @@ describe('SearchWorkerIndex', () => {
 
     expect(post(index, 1, { channels: [['Bravo']] }, false)).toBe(false);
     expect(query(index, {
+      owner: 'search',
       sessionId: 1,
       query: 'alpha',
       limit: 10,
       includeCatalog: false,
     })).toBeNull();
     expect(query(index, {
+      owner: 'search',
       sessionId: 2,
       query: 'alpha',
       limit: 10,
@@ -100,6 +104,7 @@ describe('SearchWorkerIndex', () => {
     post(index, 1, { movies: ['Alpha 1', 'Alpha 2', 'Alpha 3'] });
 
     expect(query(index, {
+      owner: 'search',
       sessionId: 1,
       query: 'alpha',
       limit: 2,
@@ -113,7 +118,7 @@ describe('SearchWorkerIndex', () => {
     const index = new SearchWorkerIndex();
     post(index, 1, { channels: [...buried, ['Alhpa', 'Drama']], programmes: [...buried, ['Alhpa', 'Drama']] });
 
-    const response = query(index, { sessionId: 1, query: 'alpha', limit: 100, includeCatalog: false });
+    const response = query(index, { owner: 'search', sessionId: 1, query: 'alpha', limit: 100, includeCatalog: false });
     expect(response?.channels.indices).toContain(150);
     expect(response?.programmes.indices).toContain(150);
   });
@@ -121,15 +126,17 @@ describe('SearchWorkerIndex', () => {
   it('assembles a source from ordered chunks and serves it only once complete', () => {
     const index = new SearchWorkerIndex();
     post(index, 1, { channels: [['Old Alpha']] });
-    const ask = () => query(index, { sessionId: 1, query: 'alpha', limit: 10, includeCatalog: false });
+    const ask = () => query(index, { owner: 'search', sessionId: 1, query: 'alpha', limit: 10, includeCatalog: false });
 
     expect(index.index({
+      owner: 'search',
       sessionId: 1,
       chunk: { source: 'channels', start: 0, total: 3, documents: [['Alpha 1'], ['Bravo']] },
     })).toEqual({ accepted: true });
     // The old channel list is gone while the new one is still arriving.
     expect(ask()?.channels.indices).toEqual([]);
     expect(index.index({
+      owner: 'search',
       sessionId: 1,
       chunk: { source: 'channels', start: 2, total: 3, documents: [['Alpha 3']] },
     })).toEqual({ accepted: true });
@@ -139,14 +146,16 @@ describe('SearchWorkerIndex', () => {
   it('keeps serving the previous catalog until a refresh post completes', () => {
     const index = new SearchWorkerIndex();
     post(index, 1, { movies: ['Alpha Movie'], series: ['Alpha Series'] });
-    const ask = () => query(index, { sessionId: 1, query: 'alpha', limit: 10, includeCatalog: true });
+    const ask = () => query(index, { owner: 'search', sessionId: 1, query: 'alpha', limit: 10, includeCatalog: true });
 
     index.index({
+      owner: 'search',
       sessionId: 1,
       chunk: { source: 'movies', start: 0, total: 3, names: ['Bravo Movie', 'Alpha Movie'] },
     });
     expect(ask()?.movies.indices).toEqual([0]);
     expect(index.index({
+      owner: 'search',
       sessionId: 1,
       chunk: { source: 'movies', start: 5, total: 3, names: ['Alpha Two'] },
     })).toEqual({ accepted: false });
@@ -155,23 +164,26 @@ describe('SearchWorkerIndex', () => {
     expect(ask()?.series.indices).toEqual([0]);
 
     index.index({
+      owner: 'search',
       sessionId: 1,
       chunk: { source: 'movies', start: 0, total: 3, names: ['Bravo Movie', 'Alpha Movie'] },
     });
-    index.index({ sessionId: 1, chunk: { source: 'movies', start: 2, total: 3, names: ['Alpha Two'] } });
+    index.index({ owner: 'search', sessionId: 1, chunk: { source: 'movies', start: 2, total: 3, names: ['Alpha Two'] } });
     expect(ask()?.movies.indices.slice().sort()).toEqual([1, 2]);
   });
 
   it('rejects a chunk that skips or overruns the staged documents', () => {
     const index = new SearchWorkerIndex();
-    index.index({ sessionId: 1, reset: true });
-    index.index({ sessionId: 1, chunk: { source: 'movies', start: 0, total: 3, names: ['Alpha 1'] } });
+    index.index({ owner: 'search', sessionId: 1, reset: true });
+    index.index({ owner: 'search', sessionId: 1, chunk: { source: 'movies', start: 0, total: 3, names: ['Alpha 1'] } });
 
     expect(index.index({
+      owner: 'search',
       sessionId: 1,
       chunk: { source: 'movies', start: 2, total: 3, names: ['Alpha 3'] },
     })).toEqual({ accepted: false });
     expect(index.index({
+      owner: 'search',
       sessionId: 1,
       chunk: { source: 'series', start: 0, total: 1, names: ['Alpha 1', 'Alpha 2'] },
     })).toEqual({ accepted: false });
@@ -179,11 +191,12 @@ describe('SearchWorkerIndex', () => {
 
   it('drops staged chunks when a new session resets the index', () => {
     const index = new SearchWorkerIndex();
-    index.index({ sessionId: 1, reset: true });
-    index.index({ sessionId: 1, chunk: { source: 'series', start: 0, total: 2, names: ['Alpha 1'] } });
-    index.index({ sessionId: 2, reset: true });
+    index.index({ owner: 'search', sessionId: 1, reset: true });
+    index.index({ owner: 'search', sessionId: 1, chunk: { source: 'series', start: 0, total: 2, names: ['Alpha 1'] } });
+    index.index({ owner: 'search', sessionId: 2, reset: true });
 
     expect(index.index({
+      owner: 'search',
       sessionId: 2,
       chunk: { source: 'series', start: 1, total: 2, names: ['Alpha 2'] },
     })).toEqual({ accepted: false });
@@ -198,6 +211,7 @@ describe('SearchWorkerIndex', () => {
       series: [],
     });
     const response = query(index, {
+      owner: 'search',
       sessionId: 1, query: 'zorb', limit: 10, includeCatalog: true, alternatives: ['quix'],
     });
     expect(response?.channels.indices).toEqual([1, 0]);
@@ -205,19 +219,19 @@ describe('SearchWorkerIndex', () => {
     expect(response?.programmes.indices).toEqual([0]);
     expect(response?.expanded).toEqual(['quix']);
 
-    expect(query(index, { sessionId: 1, query: 'shorka', limit: 10, includeCatalog: true })?.channels.indices).toEqual([]);
-    const shorka = query(index, { sessionId: 1, query: 'shorka', limit: 10, includeCatalog: true, settled: true });
+    expect(query(index, { owner: 'search', sessionId: 1, query: 'shorka', limit: 10, includeCatalog: true })?.channels.indices).toEqual([]);
+    const shorka = query(index, { owner: 'search', sessionId: 1, query: 'shorka', limit: 10, includeCatalog: true, settled: true });
     expect(shorka?.channels.indices).toEqual([2]);
     expect(shorka?.expanded).toEqual(['шорка']);
-    expect(query(index, { sessionId: 1, query: 'shorka', limit: 10, includeCatalog: true })?.moreWhenSettled).toBe(true);
+    expect(query(index, { owner: 'search', sessionId: 1, query: 'shorka', limit: 10, includeCatalog: true })?.moreWhenSettled).toBe(true);
     expect(shorka?.moreWhenSettled).toBeUndefined();
-    expect(query(index, { sessionId: 1, query: 'zorb', limit: 10, includeCatalog: true })?.expanded).toBeUndefined();
+    expect(query(index, { owner: 'search', sessionId: 1, query: 'zorb', limit: 10, includeCatalog: true })?.expanded).toBeUndefined();
   });
 
   it('says a settled ranking adds nothing for a Latin query when no list uses Cyrillic', () => {
     const index = new SearchWorkerIndex();
     post(index, 1, { channels: [['Alpha', 'News']], programmes: [['Bravo Report', 'News']], movies: [], series: [] });
-    expect(query(index, { sessionId: 1, query: 'zorb', limit: 10, includeCatalog: true })?.moreWhenSettled).toBeUndefined();
-    expect(query(index, { sessionId: 1, query: 'kids', limit: 10, includeCatalog: true })?.moreWhenSettled).toBe(true);
+    expect(query(index, { owner: 'search', sessionId: 1, query: 'zorb', limit: 10, includeCatalog: true })?.moreWhenSettled).toBeUndefined();
+    expect(query(index, { owner: 'search', sessionId: 1, query: 'kids', limit: 10, includeCatalog: true })?.moreWhenSettled).toBe(true);
   });
 });

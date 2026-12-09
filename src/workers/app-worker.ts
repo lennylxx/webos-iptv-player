@@ -48,6 +48,7 @@ const handlers: WorkerTaskHandlers<AppWorkerTasks> = {
   },
   'search.index': request => searchIndex.index(request),
   'search.query': request => searchIndex.query(request),
+  'search.release': request => searchIndex.release(request),
   'search.prewarm': request => searchIndex.prewarm(request),
   'search.persist': request => searchIndex.persist(request),
   'catalog.members': request => searchIndex.catalogMembers(request),

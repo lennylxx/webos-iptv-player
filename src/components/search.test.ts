@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import type { PlaylistEntry, Programme } from '../types';
-import type { SearchIndexPersistRequest, SearchIndexRequest, SearchQueryRequest, SearchQueryResponse } from '../workers/tasks';
+import type {
+  SearchIndexPersistRequest,
+  SearchIndexRequest,
+  SearchQueryRequest,
+  SearchQueryResponse,
+  SearchReleaseRequest,
+} from '../workers/tasks';
 
 const {
   catalogMock,
@@ -141,6 +147,7 @@ vi.mock('../workers/app-worker-client', async () => {
     workerMock.running = true;
     if (task === 'search.index') return index.index(payload as SearchIndexRequest);
     if (task === 'search.query') return index.query(payload as SearchQueryRequest);
+    if (task === 'search.release') return index.release(payload as SearchReleaseRequest);
     if (task === 'search.persist') return index.persist(payload as SearchIndexPersistRequest);
     throw new Error(`Unexpected worker task: ${task}`);
   });
@@ -2411,8 +2418,8 @@ describe('Search', () => {
     playlistMock.channels = [chan('Alpha')];
     const { view } = await openWith();
     await view.setQuery('report');
-    const internals = engineOf(view) as { pendingIndex: unknown; workerIndexLost: boolean };
-    internals.pendingIndex = { channels: false, programmes: true, catalog: false };
+    const internals = engineOf(view) as { pendingSources: unknown; workerIndexLost: boolean };
+    internals.pendingSources = { channels: false, programmes: true, catalog: false };
     internals.workerIndexLost = true;
     epgMock.programmes = { Alpha: [prog('Late Report', Date.now() + 3600000, Date.now() + 7200000)] };
     workerMock.run.mockClear();
@@ -4955,7 +4962,7 @@ describe('SearchSession', () => {
   });
 
   function mkSession(calls: string[]): SearchSession {
-    const session = new SearchSession(mkHost(calls));
+    const session = new SearchSession(mkHost(calls), 'search');
     sessions.push(session);
     return session;
   }
@@ -5018,6 +5025,92 @@ describe('SearchSession', () => {
     expect(calls).toEqual([]);
   });
 
+  it('releases its worker session when it leaves the index for good, not when it closes', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    catalogMock.loadAllVodStreams.mockResolvedValue([]);
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    const releases = (): unknown[] => workerMock.run.mock.calls
+      .filter(([task]) => task === 'search.release')
+      .map(([, payload]) => payload);
+    const session = mkSession([]);
+    session.prepare(account);
+    await session.start('');
+    await vi.waitFor(() => expect(session.pendingIndex).toBeNull());
+    const indexed = session.session;
+    workerMock.run.mockClear();
+
+    session.deactivate();
+    expect(releases()).toEqual([]);
+    session.invalidateCatalog();
+    expect(releases()).toEqual([{ owner: 'search', sessionId: indexed }]);
+    expect(await workerMock.run('search.query', {
+      owner: 'search', sessionId: indexed, query: 'alpha', limit: 10, includeCatalog: false,
+    })).toBeNull();
+
+    session.prepare(account);
+    await session.start('');
+    await vi.waitFor(() => expect(session.pendingIndex).toBeNull());
+    const reopened = session.session;
+    workerMock.run.mockClear();
+    session.dispose();
+    expect(releases()).toEqual([{ owner: 'search', sessionId: reopened }]);
+  });
+
+  function releasesPosted(): unknown[] {
+    return workerMock.run.mock.calls
+      .filter(([task]) => task === 'search.release')
+      .map(([, payload]) => payload);
+  }
+
+  async function indexedSession(): Promise<SearchSession> {
+    playlistMock.channels = [chan('Alpha')];
+    catalogMock.loadAllVodStreams.mockResolvedValue([]);
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    const session = mkSession([]);
+    session.prepare(account);
+    await session.start('');
+    await vi.waitFor(() => expect(session.pendingIndex).toBeNull());
+    workerMock.run.mockClear();
+    return session;
+  }
+
+  it('releases a worker session whose reset an abandoned open is still waiting for', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    catalogMock.loadAllVodStreams.mockResolvedValue([]);
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    // A running worker, which the real client starts as the reset is sent.
+    workerMock.restart();
+    const hold = holdWorkerTask((task, payload) => task === 'search.index' && !!payload.reset);
+    try {
+      const session = mkSession([]);
+      session.prepare(account);
+      void session.start('');
+      await vi.waitFor(() => expect(hold.held).toBe(true));
+      const sent = session.session;
+      session.abandon();
+      expect(releasesPosted()).toEqual([{ owner: 'search', sessionId: sent }]);
+    } finally {
+      hold.release();
+      hold.restore();
+    }
+  });
+
+  it('releases its worker session when a closed session lets its programs go', async () => {
+    const session = await indexedSession();
+    const indexed = session.session;
+    session.deactivate();
+    epgMock.programmes = { Alpha: [] };
+    await session.refreshPrograms();
+    expect(releasesPosted()).toEqual([{ owner: 'search', sessionId: indexed }]);
+  });
+
+  it('posts no release to a worker that replaced the one holding its session', async () => {
+    const session = await indexedSession();
+    workerMock.restart();
+    session.invalidateCatalog();
+    expect(releasesPosted()).toEqual([]);
+  });
+
   it('stops its catalog load and refresh subscription once disposed', async () => {
     const unsubscribe = vi.fn();
     catalogMock.onCatalogListRefreshed.mockReturnValueOnce(unsubscribe);
@@ -5027,7 +5120,7 @@ describe('SearchSession', () => {
       return new Promise(() => undefined);
     });
     playlistMock.channels = [chan('Alpha')];
-    const session = new SearchSession(mkHost([]));
+    const session = new SearchSession(mkHost([]), 'search');
     session.prepare(account);
     void session.start('');
     await vi.waitFor(() => expect(signal).toBeDefined());
