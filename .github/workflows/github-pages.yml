@@ -9,6 +9,7 @@ on:
       - package.json
       - assets/icon.svg
       - assets/icon130.png
+      - scripts/github-pages-html.mjs
       - scripts/render-github-pages.mjs
       - .github/workflows/github-pages.yml
   workflow_dispatch:

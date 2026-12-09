@@ -211,10 +211,15 @@ ${alternateLocales}
       border-bottom: 1px solid #d0d7de;
     }
     a { color: #0969da; }
+    code, pre, kbd, samp {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      font-size: 85%;
+    }
     pre {
       max-width: 100%;
       padding: 16px;
       overflow-x: auto;
+      line-height: 1.45;
       background: #f6f8fa;
       border-radius: 6px;
     }
@@ -225,6 +230,7 @@ ${alternateLocales}
     }
     pre code {
       padding: 0;
+      font-size: 100%;
       background: transparent;
     }
     markdown-accessiblity-table {
