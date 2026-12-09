@@ -210,6 +210,98 @@ export async function neuterVideo(page: Page): Promise<void> {
   });
 }
 
+/** VOD that stays up in the player: a neutered <video> that reports enough
+ *  data, so neither an error nor the startup watchdog ejects it. */
+export async function holdVideoReady(page: Page): Promise<void> {
+  await neuterVideo(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(HTMLMediaElement.prototype, 'readyState', { configurable: true, get: () => 4 });
+  });
+}
+
+/** Records the tasks the page posts to its workers, as `workerTasks` on the
+ *  window: every task posted, and how many Search tasks still await an answer,
+ *  counted per worker and forgotten with a worker that is terminated. While
+ *  holdSearchReplies() holds them, Search answers wait for their release. */
+export async function trackWorkerTasks(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const open = new Map<Worker, Set<number>>();
+    const posted: string[] = [];
+    const openSearch = (): number => {
+      let count = 0;
+      open.forEach((ids) => { count += ids.size; });
+      return count;
+    };
+    const hold = { on: false, queue: [] as Array<() => void> };
+    const release = (): void => {
+      hold.on = false;
+      for (const deliver of hold.queue.splice(0)) deliver();
+    };
+    (window as unknown as { workerTasks: unknown }).workerTasks = {
+      posted, openSearch, hold: () => { hold.on = true; }, release,
+    };
+    const listen = Worker.prototype.addEventListener as (this: Worker, ...args: unknown[]) => void;
+    Worker.prototype.addEventListener = function (this: Worker, ...args: unknown[]): void {
+      const [type, listener] = args;
+      if (type !== 'message' || typeof listener !== 'function') {
+        listen.apply(this, args);
+        return;
+      }
+      const worker = this;
+      const deliver = (event: MessageEvent<{ kind?: string; id?: number }>): void => {
+        const { kind, id } = event.data ?? {};
+        const answer = (kind === 'success' || kind === 'failure') && id !== undefined && !!open.get(worker)?.has(id);
+        if (hold.on && answer) hold.queue.push(() => (listener as (event: MessageEvent) => void).call(worker, event));
+        else (listener as (event: MessageEvent) => void).call(worker, event);
+      };
+      listen.apply(this, [type, deliver, ...args.slice(2)]);
+    } as Worker['addEventListener'];
+    const post = Worker.prototype.postMessage as (this: Worker, ...args: unknown[]) => void;
+    const terminate = Worker.prototype.terminate;
+    Worker.prototype.terminate = function (this: Worker): void {
+      open.delete(this);
+      terminate.call(this);
+    };
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]): void {
+      let ids = open.get(this);
+      if (!ids) {
+        const own = new Set<number>();
+        ids = own;
+        open.set(this, own);
+        this.addEventListener('message', (event: MessageEvent<{ kind?: string; id?: number }>) => {
+          const { kind, id } = event.data ?? {};
+          if ((kind === 'success' || kind === 'failure') && id !== undefined) own.delete(id);
+        });
+      }
+      const { kind, id, task } = (args[0] ?? {}) as { kind?: string; id?: number; task?: string };
+      const search = kind === 'request' && id !== undefined && !!task?.startsWith('search.');
+      if (kind === 'request' && task) posted.push(task);
+      if (search) ids.add(id as number);
+      try {
+        post.apply(this, args);
+      } catch (error) {
+        if (search) ids.delete(id as number);
+        throw error;
+      }
+    } as Worker['postMessage'];
+  });
+}
+
+export function holdSearchReplies(page: Page): Promise<void> {
+  return page.evaluate(() => (window as unknown as { workerTasks: { hold(): void } }).workerTasks.hold());
+}
+
+export function releaseSearchReplies(page: Page): Promise<void> {
+  return page.evaluate(() => (window as unknown as { workerTasks: { release(): void } }).workerTasks.release());
+}
+
+export function workerTasks(page: Page): Promise<{ posted: string[]; openSearch: number }> {
+  return page.evaluate(() => {
+    const tracked = (window as unknown as { workerTasks: { posted: string[]; openSearch(): number } }).workerTasks;
+    return { posted: tracked.posted.slice(), openSearch: tracked.openSearch() };
+  });
+}
+
 /** End the playing title with Up Next's countdown held on its first second, so
  *  the card stays up and reads the same whenever it is sampled. */
 export async function endHoldingUpNext(page: Page): Promise<void> {

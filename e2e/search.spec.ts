@@ -1,4 +1,7 @@
 import {
+  holdVideoReady,
+  trackWorkerTasks,
+  workerTasks,
   liveLoaded,
   test,
   expect,
@@ -265,6 +268,453 @@ test('unified search matches channels, movies, and series; a channel result play
     .evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+});
+
+interface WorkerEvent {
+  event: 'created' | 'terminated';
+  generation: number;
+}
+
+// The app worker idles out only once nothing, Search included, retains it.
+function workerLifecycle(page: import('@playwright/test').Page): WorkerEvent[] {
+  const events: WorkerEvent[] = [];
+  page.on('console', (msg) => {
+    const text = msg.text();
+    const event = /event=worker\.lifecycle\.(created|terminated)/.exec(text);
+    const generation = /generation=(\d+)/.exec(text);
+    if (event && generation) {
+      events.push({ event: event[1] as WorkerEvent['event'], generation: Number(generation[1]) });
+    }
+  });
+  return events;
+}
+
+// The worker generation alive now, which Search holds.
+function heldWorker(lifecycle: WorkerEvent[]): number {
+  const last = lifecycle[lifecycle.length - 1];
+  expect(last?.event).toBe('created');
+  return last.generation;
+}
+
+async function workerEnded(lifecycle: WorkerEvent[], generation: number): Promise<void> {
+  await expect.poll(() => lifecycle.some(e => e.event === 'terminated' && e.generation === generation)).toBe(true);
+}
+
+// Every worker created has ended: nothing holds one any more.
+async function noWorkerAlive(lifecycle: WorkerEvent[]): Promise<void> {
+  await expect.poll(() => lifecycle.filter(e => e.event === 'created')
+    .filter(c => !lifecycle.some(e => e.event === 'terminated' && e.generation === c.generation)).length).toBe(0);
+}
+
+async function pressKey(page: import('@playwright/test').Page, keyCode: number): Promise<void> {
+  await page.evaluate((code) => {
+    const target = document.activeElement ?? document.body;
+    target.dispatchEvent(new KeyboardEvent('keydown', { keyCode: code, bubbles: true }));
+  }, keyCode);
+}
+
+for (const [key, name, view] of [[403, 'red', '#view-epg'], [406, 'blue', '#view-settings']] as const) {
+  test(`a channel played from Search lets the app worker go, and ${name} from playback keeps it gone`, async ({ page }) => {
+    const lifecycle = workerLifecycle(page);
+    await seedSearch(page);
+    await routeLiveManifest(page);
+    await trackWorkerTasks(page);
+    await page.goto('/');
+    await liveLoaded(page);
+    await enterSearch(page);
+    await page.locator('.tab-bar-search-input').fill('one');
+    const tile = page.locator('#view-search .catalog-tile[data-channel-index="0"]');
+    await expect(tile).toContainText('Channel One');
+    await page.locator('.tab-bar-search-input').press('ArrowDown');
+    await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+    const held = heldWorker(lifecycle);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#view-player')).toBeVisible();
+    // The worker Search held ends with playback.
+    await workerEnded(lifecycle, held);
+
+    const before = (await workerTasks(page)).posted.length;
+    await pressKey(page, key);
+    await expect(page.locator(view)).toBeVisible();
+    // The destination's own refresh and idle work runs its course: whatever
+    // worker it starts, Search asks nothing of it and holds none.
+    await page.waitForLoadState('networkidle');
+    await page.evaluate(() => new Promise(resolve => {
+      (window as unknown as { requestIdleCallback(cb: () => void, o: { timeout: number }): void })
+        .requestIdleCallback(() => setTimeout(resolve, 0), { timeout: 10_000 });
+    }));
+    await noWorkerAlive(lifecycle);
+    const after = (await workerTasks(page)).posted.slice(before);
+    expect(after.filter(task => task === 'search.index' || task === 'search.query')).toEqual([]);
+  });
+}
+
+// Regression: leaving Search for playback left its catalog download running
+// on the worker, which kept it from idling out; anything the download later
+// brought back was then posted for a closed Search.
+test('a catalog download Search started stops when a channel it found plays', async ({ page }) => {
+  const lifecycle = workerLifecycle(page);
+  await seedSearch(page);
+  await routeLiveManifest(page);
+  await trackWorkerTasks(page);
+  let releaseCatalog!: () => void;
+  const catalogHeld = new Promise<void>((resolve) => { releaseCatalog = resolve; });
+  await page.route(/get_vod_streams/, async (route) => {
+    await catalogHeld;
+    await route.fallback().catch(() => undefined);
+  });
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterSearch(page);
+  await page.locator('.tab-bar-search-input').fill('one');
+  const tile = page.locator('#view-search .catalog-tile[data-channel-index="0"]');
+  await expect(tile).toContainText('Channel One');
+  await expect(page.locator('#view-search .search-loading-more')).toBeVisible();
+  await page.locator('.tab-bar-search-input').press('ArrowDown');
+  await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#view-player')).toBeVisible();
+
+  // The catalog response is still held, yet the worker idles out.
+  await noWorkerAlive(lifecycle);
+  const before = (await workerTasks(page)).posted.length;
+  releaseCatalog();
+  await page.evaluate(() => new Promise(resolve => {
+    (window as unknown as { requestIdleCallback(cb: () => void, o: { timeout: number }): void })
+      .requestIdleCallback(() => setTimeout(resolve, 0), { timeout: 10_000 });
+  }));
+  await noWorkerAlive(lifecycle);
+  const during = (await workerTasks(page)).posted.slice(before);
+  expect(during.filter(task => task.startsWith('search.') || task.startsWith('xtream.'))).toEqual([]);
+});
+
+test('Back from a movie played from Search returns to its results and focus', async ({ page }) => {
+  const lifecycle = workerLifecycle(page);
+  await seedSearch(page);
+  await routeLiveManifest(page);
+  await holdVideoReady(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterSearch(page);
+  await page.locator('.tab-bar-search-input').fill('one');
+  const tile = page.locator('#view-search .catalog-tile[data-stream-id="10"]');
+  await expect(tile).toContainText('Movie One');
+  await page.locator('.tab-bar-search-input').press('ArrowDown');
+  await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#view-movies .detail-plot')).toContainText('Movie plot.');
+
+  const held = heldWorker(lifecycle);
+  await page.locator('#view-movies .detail-btn-primary').click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  // Playback released Search's hold on the worker.
+  await workerEnded(lifecycle, held);
+
+  await expect(page.locator('#view-player')).toBeVisible();
+  await pressKey(page, 461);
+  await expect(page.locator('#view-movies .detail-plot')).toBeVisible();
+  await pressKey(page, 461);
+  await expect(page.locator('#view-search')).toBeVisible();
+  await expect(tile).toContainText('Movie One');
+  await expect(page.locator('#view-search .catalog-tile[data-channel-index="0"]')).toContainText('Channel One');
+  await expect(tile).toHaveClass(/focused/);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#view-movies .detail-plot')).toContainText('Movie plot.');
+});
+
+// Regression: a detail Search opened, shown again under an emptied box,
+// returned to a blank Search, where Back went to Live, and built a whole
+// index for nothing; it returns to where Search opened, as closing the box does.
+test('Back from a Search-opened detail after its box closed empty returns to Live and builds no index', async ({ page }) => {
+  const lifecycle = workerLifecycle(page);
+  await seedSearch(page);
+  await routeLiveManifest(page);
+  await holdVideoReady(page);
+  await trackWorkerTasks(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterSearch(page);
+  await page.locator('.tab-bar-search-input').fill('one');
+  const tile = page.locator('#view-search .catalog-tile[data-stream-id="10"]');
+  await expect(tile).toContainText('Movie One');
+  await page.locator('.tab-bar-search-input').press('ArrowDown');
+  await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+  await page.keyboard.press('Enter');
+  const plot = page.locator('#view-movies .detail-plot');
+  await expect(plot).toContainText('Movie plot.');
+
+  // Playback closes the box; the magnifier opens a new one over the detail,
+  // and closing it shows the detail again.
+  await page.locator('#view-movies .detail-btn-primary').click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  await pressKey(page, 461);
+  await expect(plot).toBeVisible();
+  await enterSearch(page);
+  await pressKey(page, 461);
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(0);
+  await expect(plot).toBeVisible();
+  await noWorkerAlive(lifecycle);
+
+  const before = (await workerTasks(page)).posted.length;
+  await pressKey(page, 40);
+  await pressKey(page, 461);
+  await expect(page.locator('#view-channels')).toBeVisible();
+  await expect(page.locator('#view-search')).toBeHidden();
+  // A new index's reset would be posted on the next frame.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect((await workerTasks(page)).posted.slice(before).filter(task => task === 'search.index')).toEqual([]);
+});
+
+// A phone remote over a faked bundled service: send() delivers a command
+// the way the service does, by an event that has the app fetch it.
+async function fakePhone(page: import('@playwright/test').Page): Promise<{ send(command: object): Promise<void> }> {
+  let queued: unknown[] = [];
+  let id = 0;
+  // Registered first: Playwright tries the latest route first.
+  await page.route('http://127.0.0.1:16888/**', route => route.fulfill({
+    status: 200, contentType: 'application/json', body: '{}',
+  }));
+  await page.route('http://127.0.0.1:16888/info', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      ip: '192.0.2.10', port: 16888, setupUrl: 'http://192.0.2.10:16888/?token=t1',
+      manualUrl: 'http://192.0.2.10:16888', pairingCode: '1234',
+    }),
+  }));
+  await page.route('http://127.0.0.1:16888/companion/requests', (route) => {
+    const list = queued;
+    queued = [];
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(list) });
+  });
+  await page.addInitScript(() => {
+    class FakePalmServiceBridge {
+      onservicecallback: ((message: string) => void) | null = null;
+      call(uri: string): void {
+        const method = uri.slice(uri.lastIndexOf('/') + 1);
+        if (method === 'serviceEvents') {
+          (window as unknown as { serviceEvent(message: object): void }).serviceEvent =
+            (message: object) => this.onservicecallback?.(JSON.stringify(message));
+        }
+        const response = method === 'start' ? { running: true, port: 16888 }
+          : method === 'serviceEvents' ? { subscribed: true }
+            : { returnValue: false, errorText: 'unmocked method: ' + method };
+        setTimeout(() => this.onservicecallback?.(JSON.stringify(response)), 0);
+      }
+      cancel(): void { this.onservicecallback = null; }
+    }
+    (window as unknown as { PalmServiceBridge?: unknown }).PalmServiceBridge = FakePalmServiceBridge;
+  });
+  return {
+    async send(command: object): Promise<void> {
+      queued.push({ id: ++id, command });
+      await expect.poll(() => page.evaluate(() =>
+        typeof (window as unknown as { serviceEvent?: unknown }).serviceEvent === 'function')).toBe(true);
+      await page.evaluate(() => (window as unknown as { serviceEvent(message: object): void })
+        .serviceEvent({ event: 'companion-request' }));
+      await expect.poll(() => queued.length).toBe(0);
+    },
+  };
+}
+
+// Regression: the phone opening the section the box was open over dropped
+// the box but left Search open behind it, holding the worker.
+test('the phone opening the section under the Search box ends that Search', async ({ page }) => {
+  const lifecycle = workerLifecycle(page);
+  const phone = await fakePhone(page);
+  await seedSearch(page);
+  await page.addInitScript(() => localStorage.setItem('iptv_search_history', JSON.stringify(['one'])));
+  await routeLiveManifest(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterSearch(page);
+  const history = page.locator('.search-history-dropdown .search-history-tile');
+  await expect(history).toBeVisible();
+  await expect.poll(() => lifecycle[lifecycle.length - 1]?.event).toBe('created');
+  const held = heldWorker(lifecycle);
+
+  await phone.send({ type: 'section', section: 'live' });
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(0);
+  await expect(page.locator('#view-channels')).toBeVisible();
+  // Recent searches went with the box: Live takes the keys.
+  await expect(history).toBeHidden();
+  await pressKey(page, 40);
+  await expect(page.locator('#view-channels .focused')).toHaveCount(1);
+  await workerEnded(lifecycle, held);
+});
+
+// Regression: Blue from Search results opened Settings under the box still
+// open, so Search kept its session and the worker.
+test('Blue from Search results opens Settings, closing the box and letting the worker go', async ({ page }) => {
+  const lifecycle = workerLifecycle(page);
+  await seedSearch(page);
+  await routeLiveManifest(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterSearch(page);
+  await page.locator('.tab-bar-search-input').fill('one');
+  const tile = page.locator('#view-search .catalog-tile[data-channel-index="0"]');
+  await expect(tile).toContainText('Channel One');
+  await page.locator('.tab-bar-search-input').press('ArrowDown');
+  await expect(page.locator('#view-search .focused')).toHaveCount(1);
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(1);
+  const held = heldWorker(lifecycle);
+
+  await pressKey(page, 406);
+  await expect(page.locator('#view-settings')).toBeVisible();
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(0);
+  await expect(page.locator('.tab-bar-item[data-section="settings"].active')).toHaveCount(1);
+  await workerEnded(lifecycle, held);
+});
+
+// The phone opening Movies over a detail Search opened chooses Movies, as
+// OK on its tab does: Back then goes to the Movies browse.
+test('the phone opening Movies over a Search-opened detail makes Back go to Movies', async ({ page }) => {
+  const phone = await fakePhone(page);
+  await seedSearch(page);
+  await routeLiveManifest(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterSearch(page);
+  await page.locator('.tab-bar-search-input').fill('one');
+  const tile = page.locator('#view-search .catalog-tile[data-stream-id="10"]');
+  await expect(tile).toContainText('Movie One');
+  await page.locator('.tab-bar-search-input').press('ArrowDown');
+  await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+  await page.keyboard.press('Enter');
+  const plot = page.locator('#view-movies .detail-plot');
+  await expect(plot).toContainText('Movie plot.');
+
+  await phone.send({ type: 'section', section: 'movies' });
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(0);
+  await expect(plot).toBeVisible();
+  await pressKey(page, 461);
+  await expect(page.locator('#view-movies .catalog-browse')).toBeVisible();
+  await expect(page.locator('#view-search')).toBeHidden();
+});
+
+// Search opens Movie One's detail and plays it; Back from playback shows the
+// detail, its box closed, under the Movies tab; then the keys go up to the bar.
+async function detailUnderBar(page: import('@playwright/test').Page): Promise<import('@playwright/test').Locator> {
+  await seedSearch(page);
+  await routeLiveManifest(page);
+  await holdVideoReady(page);
+  await trackWorkerTasks(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterSearch(page);
+  await page.locator('.tab-bar-search-input').fill('one');
+  const tile = page.locator('#view-search .catalog-tile[data-stream-id="10"]');
+  await expect(tile).toContainText('Movie One');
+  await page.locator('.tab-bar-search-input').press('ArrowDown');
+  await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+  await page.keyboard.press('Enter');
+  const plot = page.locator('#view-movies .detail-plot');
+  await expect(plot).toContainText('Movie plot.');
+  await page.locator('#view-movies .detail-btn-primary').click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  await pressKey(page, 461);
+  await expect(plot).toBeVisible();
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(0);
+  // A first key may only show the ring.
+  const barFocused = page.locator('.tab-bar .focused');
+  await expect.poll(async () => {
+    if (!await barFocused.count()) await pressKey(page, 38);
+    return barFocused.count();
+  }).toBe(1);
+  await expect(barFocused).toContainText('Movies');
+  return plot;
+}
+
+// Regression: choosing the Movies tab over a detail Search opened left the
+// detail's Back on Search, which came back on a stale query and rebuilt its
+// index.
+test('Back from a Search-opened detail goes to Movies once OK chose the Movies tab', async ({ page }) => {
+  const plot = await detailUnderBar(page);
+  await pressKey(page, 13);
+  await expect(page.locator('.tab-bar .focused')).toHaveCount(0);
+  await expect(plot).toBeVisible();
+  const before = (await workerTasks(page)).posted.length;
+  await pressKey(page, 461);
+  await expect(page.locator('#view-movies .catalog-browse')).toBeVisible();
+  await expect(page.locator('#view-search')).toBeHidden();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect((await workerTasks(page)).posted.slice(before).filter(task => task === 'search.index')).toEqual([]);
+});
+
+// A peek at the bar is not a choice of its tab: the detail stays Search's.
+test('Back from a Search-opened detail still returns to Search after a peek at the bar', async ({ page }) => {
+  const plot = await detailUnderBar(page);
+  await pressKey(page, 40);
+  await expect(page.locator('.tab-bar .focused')).toHaveCount(0);
+  await expect(plot).toBeVisible();
+  await pressKey(page, 461);
+  await expect(page.locator('#view-search')).toBeVisible();
+  await expect(page.locator('#view-search .catalog-tile[data-stream-id="10"]')).toContainText('Movie One');
+});
+
+// Regression: moving onto the Search tab opened a Search session, and held
+// the worker, behind a box that never opened.
+test('highlighting the Search tab with its box closed starts no Search', async ({ page }) => {
+  await seedSearch(page);
+  await routeLiveManifest(page);
+  await trackWorkerTasks(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'settings');
+  await expect(page.locator('#view-settings')).toBeVisible();
+  const barFocused = page.locator('.tab-bar .focused');
+  await expect.poll(async () => {
+    if (!await barFocused.count()) await pressKey(page, 38);
+    return barFocused.count();
+  }).toBe(1);
+  await expect(barFocused).toContainText('Settings');
+  const before = (await workerTasks(page)).posted.length;
+  await pressKey(page, 39);
+  await expect(page.locator('.tab-bar .search-icon.focused')).toHaveCount(1);
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(0);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect((await workerTasks(page)).posted.slice(before).filter(task => task.startsWith('search.'))).toEqual([]);
+});
+
+// Never visited, Movies showed blank after Search closed over a second movie
+// it opened over the first one's detail.
+test('emptying the box over a second Search-opened detail shows the Movies browse', async ({ page }) => {
+  await seedSearch(page);
+  await page.route('**/player_api.php*', (route) => {
+    if (!route.request().url().includes('get_vod_streams')) return route.fallback();
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([
+      { stream_id: 10, name: 'Movie One', stream_icon: '', container_extension: 'mp4', category_id: '1' },
+      { stream_id: 11, name: 'Movie Two', stream_icon: '', container_extension: 'mp4', category_id: '1' },
+    ]) });
+  });
+  await routeLiveManifest(page);
+  await holdVideoReady(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  const input = page.locator('.tab-bar-search-input');
+  const open = async (id: string): Promise<void> => {
+    const tile = page.locator(`#view-search .catalog-tile[data-stream-id="${id}"]`);
+    await expect(tile).toBeVisible();
+    await input.press('ArrowDown');
+    await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#view-movies .detail-plot')).toContainText('Movie plot.');
+  };
+  await enterSearch(page);
+  await input.fill('one');
+  await open('10');
+  await page.locator('#view-movies .detail-btn-primary').click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  await pressKey(page, 461);
+  await expect(page.locator('#view-movies .detail-plot')).toBeVisible();
+
+  await enterSearch(page);
+  await input.fill('two');
+  await open('11');
+  await input.fill('');
+  await expect(page.locator('#view-movies')).toBeVisible();
+  await expect(page.locator('#view-movies .catalog-browse')).toBeVisible();
 });
 
 test('a query typed while the catalog indexes shows partial results, then all', async ({ page }) => {

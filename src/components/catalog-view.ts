@@ -1012,9 +1012,10 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       this.renderBrowse();
       return;
     }
-    // The deep link aborted a browse load (or switched accounts). Reload it
-    // only if the section is shown again (ensureLoaded), not behind Search.
-    this.browseStale = !!this.layers.browse.querySelector('.catalog-loading');
+    // The deep link aborted a browse load, switched accounts, or opened
+    // before the section ever loaded. Load it only if the section is shown
+    // again (ensureLoaded), not behind Search.
+    this.browseStale = true;
     this.showLayer('browse');
     // Nothing to land on until browse loads; the detail's key is gone.
     if (parseKey(this.focusScope.focusKey)?.mode !== 'browse') this.focusScope.track(null);
@@ -1040,6 +1041,15 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       `reason=${this.browseStale ? 'stale' : 'account'}`,
     );
     void this.open(account);
+  }
+
+  // The section was entered over a detail Search opened, which it keeps:
+  // Back from it goes to the section's own grid or browse, not to Search.
+  adoptDeepLink(): void {
+    if (!this.deepLinkBack) return;
+    this.deepLinkBack = () => {
+      if (this.account) this.ensureLoaded(this.account);
+    };
   }
 
   // Search is closing over this section: drop a deep-linked detail it left

@@ -134,7 +134,10 @@ class App {
     () => this.epgSources(),
     () => this.refreshEpgDependentViews(),
   );
-  private readonly searchPrewarm = new SearchIndexPrewarmer(() => this.searchPrewarmSources());
+  private readonly searchPrewarm = new SearchIndexPrewarmer(
+    () => this.searchPrewarmSources(),
+    () => this.searchPrewarmBlocked(),
+  );
 
   async init(): Promise<void> {
     const done = log.time('init');
@@ -359,7 +362,7 @@ class App {
         this.tabBar.blur();
         this.searchDetailViews.add('movies');
         this.showView('movies');
-        this.movies.openItem(account, vod, () => this.showView('search'))
+        this.movies.openItem(account, vod, () => this.returnToSearch())
           .catch((err) => log.error(
             'Open movie failed',
             'event=xtream.view.open.failed',
@@ -371,7 +374,7 @@ class App {
         this.tabBar.blur();
         this.searchDetailViews.add('series');
         this.showView('series');
-        this.series.openItem(account, series, () => this.showView('search'))
+        this.series.openItem(account, series, () => this.returnToSearch())
           .catch((err) => log.error(
             'Open series failed',
             'event=xtream.view.open.failed',
@@ -393,7 +396,7 @@ class App {
     });
     this.tabBar = new TabBar({
       onSwitch: (section) => this.switchSection(section),
-      onEnter: (section, via) => this.enterSection(section, via),
+      onEnter: (section, via, chosen) => this.enterSection(section, via, chosen),
       onSearchQuery: (query) => this.handleSearchQuery(query),
       onSearchLeave: () => {
         if (this.lastSearchQuery.trim()) {
@@ -880,6 +883,7 @@ class App {
     // player / EPG, which render edge-to-edge.
     const section = sectionForView(name);
     this.tabBar.setShown(section !== null);
+    this.syncSearchSession(name);
 
     // Focus the channel entry point on entry — but not while the tab bar holds
     // focus (a live Left/Right preview updates the view beneath it without
@@ -895,6 +899,34 @@ class App {
     this.livePreview?.refresh();
     if (name === 'channels') this.showLiveCategoryNotices();
     this.companion?.notify();
+    // Playback or Search may have stopped holding off a Search prewarm.
+    this.searchPrewarm.unblocked();
+  }
+
+  // A color key goes to another section: the box Search was open in closes
+  // with it, as choosing that section's tab does, so Search lets go too.
+  private leaveSearchBoxFor(section: Section): void {
+    if (this.tabBar.searchOpen) this.tabBar.setActive(section);
+  }
+
+  // Back from a result's detail: to Search, or to Live once its box closed
+  // on an emptied query, leaving nothing in Search to return to.
+  private returnToSearch(): void {
+    if (this.search.hasQuery || this.tabBar.searchOpen) this.showView('search');
+    else this.goLive();
+  }
+
+  // Search holds the app worker only while it shows, its box stays open, or a
+  // result's detail it returns to shows; playback, the guide, or Settings
+  // release it, and a return to Search opens it again.
+  private syncSearchSession(name: ViewName): void {
+    if (name === 'search') {
+      // A blank Search, as a detail it opened can return to, needs no index.
+      if (!this.search.active && this.search.hasQuery) void this.search.resume(this.activeXtreamAccount());
+      return;
+    }
+    const resultDetail = (name === 'movies' || name === 'series') && this.searchDetailViews.has(name);
+    if (this.search.active && !this.tabBar.searchOpen && !resultDetail) this.search.deactivate();
   }
 
   // Map a tab-bar section to its view and show it (Live = the channels view).
@@ -902,7 +934,11 @@ class App {
     if (section !== 'live' && this.channelList.isEditing) this.channelList.exitEditMode();
     if (section !== 'movies' && section !== 'search') this.movies.deactivate();
     if (section !== 'series' && section !== 'search') this.series.deactivate();
-    if (section !== 'search') this.search.deactivate();
+    if (section !== 'search') {
+      this.search.deactivate();
+      // Nothing shown now returns to Search.
+      this.searchDetailViews.clear();
+    }
     if (section === 'live') {
       if (!this.livePreview.returnFromFullscreen(false)) {
         this.player.stop();
@@ -948,6 +984,8 @@ class App {
       this.showView('settings');
       return;
     }
+    // Only highlighted, its box still closed: nothing to search yet.
+    if (!this.tabBar.searchOpen) return;
     // Search: keep the current view, under the recent-searches dropdown; the
     // results view covers it once a query is typed (handleSearchQuery).
     // Remember where to return to.
@@ -1113,8 +1151,16 @@ class App {
 
   // Down/Select/Back from the bar, or a click on a tab: switch to the section
   // and drop focus into content.
-  private enterSection(section: Section, via: 'key' | 'pointer'): void {
+  private enterSection(section: Section, via: 'key' | 'pointer', chosen = false): void {
+    const boxOpen = this.tabBar.searchOpen;
     this.tabBar.setActive(section);
+    // A section command, as from the phone, dropped the box Search was under:
+    // its recent searches go with it, and Search lets go of the worker.
+    if (boxOpen && !this.tabBar.searchOpen) {
+      this.historyDropdown.close('dismiss');
+      this.search.deactivate();
+      this.searchPrewarm.unblocked();
+    }
     // Back into the shown section: re-opening it would drop unsaved edits and
     // the position the ring comes back to.
     if (via === 'key' && sectionForView(this.viewStack[this.viewStack.length - 1]) === section) {
@@ -1125,7 +1171,16 @@ class App {
       // The catalog resumes its tile even when a wheel-scrolled rail no
       // longer renders it; enter('resume') would fall back to the first.
       if (section === 'movies' || section === 'series') {
-        (section === 'movies' ? this.movies : this.series).resumeFocus();
+        const view = section === 'movies' ? this.movies : this.series;
+        if (chosen && this.searchDetailViews.has(section)) {
+          // Choosing the section's tab takes over the detail Search opened:
+          // Back now goes to the section's own browse, not to Search. A key
+          // that only goes back down from the bar leaves it Search's.
+          this.searchDetailViews.delete(section);
+          view.adoptDeepLink();
+          this.search.deactivate();
+        }
+        view.resumeFocus();
         return;
       }
       // A view scope without keys of its own (a plain `view.*`) has nothing to resume.
@@ -1152,9 +1207,14 @@ class App {
   }
 
   // Sources the next Search open will read; an open Search stores its own.
-  private searchPrewarmSources(): SearchPrewarmSource[] {
+  // An open Search stores its own index, and playback keeps the worker free:
+  // the build waits until neither shows.
+  private searchPrewarmBlocked(): boolean {
     const current = this.viewStack[this.viewStack.length - 1];
-    if (current === 'search' || this.tabBar.searchOpen) return [];
+    return current === 'player' || current === 'search' || this.tabBar.searchOpen || this.search.active;
+  }
+
+  private searchPrewarmSources(): SearchPrewarmSource[] {
     const sources: SearchPrewarmSource[] = [];
     const playlist = PlaylistService.getChannelCacheSource()?.record;
     if (playlist) sources.push({ ...playlist });
@@ -1217,6 +1277,12 @@ class App {
 
   private reopenAccountSection(account: PlaylistEntry): void {
     const current = this.viewStack[this.viewStack.length - 1];
+    if ((current === 'movies' || current === 'series') && this.searchDetailViews.has(current)
+      && !this.tabBar.searchOpen) {
+      // The section replaces the detail Search opened, which no longer returns to it.
+      this.searchDetailViews.delete(current);
+      this.search.deactivate();
+    }
     if (current === 'movies') {
       this.movies.open(account)
         .catch((err) => log.error(
@@ -1237,8 +1303,7 @@ class App {
     // Recent searches keep the box open over Live/Guide, so the stack may not
     // say 'search' even though the box will search the new account next.
     if (current === 'search' || this.tabBar.searchOpen) {
-      this.search.open(account)
-        .then(() => this.search.setQuery(this.lastSearchQuery))
+      this.search.reopenOn(account, this.lastSearchQuery)
         .catch((err) => log.error(
           'Search reopen failed',
           'event=xtream.view.open.failed',
@@ -1261,8 +1326,9 @@ class App {
     if (current === 'channels') this.channelList.render();
     else if (current === 'epg') this.epgGrid.render();
     else if (current === 'settings' && concealmentChanged) this.settings.refreshCollectionCounts();
-    // The search box can be open over another view, with Search still live behind it.
-    if (current === 'search' || this.tabBar.searchOpen) {
+    // The search box can be open over another view, or a result's detail over
+    // Search, with Search still live behind it.
+    if (current === 'search' || this.tabBar.searchOpen || this.search.active) {
       if (concealmentChanged) void this.search.refreshConcealment();
       else this.search.refreshLocks();
     }
@@ -1375,9 +1441,10 @@ class App {
     return result;
   }
 
+  // A section the phone opens is chosen, as OK on its tab chooses it.
   private openCompanionSection(section: NavSection | 'settings'): void {
     this.tabBar.blur();
-    this.enterSection(section, 'key');
+    this.enterSection(section, 'key', true);
   }
 
   // A title the phone opens leaves whatever showed, as a section switch does.
@@ -1387,6 +1454,7 @@ class App {
     if (section !== 'movies') this.movies.deactivate();
     if (section !== 'series') this.series.deactivate();
     this.search.deactivate();
+    this.searchDetailViews.clear();
     this.player.stop();
     this.tabBar.setActive(section);
     this.showView(section);
@@ -1545,6 +1613,7 @@ class App {
       this.sidebar.hide();
       this.menu.hide();
       this.player.stop();
+      this.leaveSearchBoxFor('epg');
       this.openEpg();
       return;
     }
@@ -1553,6 +1622,7 @@ class App {
       this.sidebar.hide();
       this.menu.hide();
       this.player.stop();
+      this.leaveSearchBoxFor('settings');
       this.settings.render();
       this.showView('settings');
       return;

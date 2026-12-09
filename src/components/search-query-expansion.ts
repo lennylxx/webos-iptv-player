@@ -18,6 +18,8 @@ export class SearchQueryExpansion {
   private alternatives: string[] = [];
   private timer: number | null = null;
   private abort: AbortController | null = null;
+  // A pause stopped the wait or the AI request before the query's expansion was in.
+  private interrupted = false;
 
   // onReady gets the normalized query whose ranking should run again;
   // settlingAdds says whether its settled ranking would try more.
@@ -28,10 +30,21 @@ export class SearchQueryExpansion {
 
   plan(query: string): void {
     const key = expansionQuery(query);
-    if (key === this.key) return;
+    if (key === this.key) {
+      // What the pause stopped starts again; what came in before it stays.
+      if (this.interrupted && key !== null) {
+        this.interrupted = false;
+        this.schedule(query, key);
+      }
+      return;
+    }
     this.cancel();
     this.key = key;
     if (key === null) return;
+    this.schedule(query, key);
+  }
+
+  private schedule(query: string, key: string): void {
     const ai = LlmService.isReady(SEARCH_EXPANSION_FEATURE);
     const cached = ai ? cachedExpansion(query) : undefined;
     if (cached) this.alternatives = cached;
@@ -63,11 +76,22 @@ export class SearchQueryExpansion {
     return this.settled && expansionQuery(query) === this.key;
   }
 
+  // Stops the wait and the AI request, keeping what the query already has,
+  // so plan() of the same query picks up from there.
+  pause(): void {
+    this.interrupted = this.interrupted || this.timer !== null || this.abort !== null;
+    if (this.timer !== null) window.clearTimeout(this.timer);
+    this.timer = null;
+    this.abort?.abort();
+    this.abort = null;
+  }
+
   cancel(): void {
     if (this.timer !== null) window.clearTimeout(this.timer);
     this.timer = null;
     this.abort?.abort();
     this.abort = null;
+    this.interrupted = false;
     this.key = null;
     this.settled = false;
     this.alternatives = [];

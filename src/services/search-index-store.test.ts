@@ -36,7 +36,7 @@ vi.mock('./epg-service', () => ({
   },
 }));
 
-import { persistSearchIndexes, SearchIndexPrewarmer } from './search-index-store';
+import { persistSearchIndexes, SearchIndexPrewarmer, takeDeclinedIndexes } from './search-index-store';
 
 const candidate = (key: string): SearchIndexCandidate => ({ key, prefix: `${key}|`, bytes: 10 });
 const reservation = { generation: 0, evicted: 1, fields: { cacheCategory: 'search', byteSize: 10 } };
@@ -56,6 +56,8 @@ type IdleWindow = Window & {
 describe('persistSearchIndexes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Keys an earlier test declined must not ride along.
+    takeDeclinedIndexes();
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     mocks.settle.mockResolvedValue(undefined);
@@ -125,6 +127,42 @@ describe('persistSearchIndexes', () => {
     expect(logged(vi.mocked(console.log), 'search.index.persist.completed')).toEqual([]);
   });
 
+  it('takes no indexes their builder no longer wants', async () => {
+    await persistSearchIndexes([candidate('a')], () => false);
+    expect(mocks.reserve).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it('gives the room back, writing nothing, once their builder stops wanting them', async () => {
+    let wanted = true;
+    mocks.reserve.mockImplementation(async () => {
+      wanted = false;
+      return reservation;
+    });
+
+    await persistSearchIndexes([candidate('a')], () => wanted);
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(mocks.settle).toHaveBeenCalledWith('a', reservation, false);
+  });
+
+  it('reserves nothing for a batch its builder stopped wanting while an earlier one wrote', async () => {
+    let finish!: () => void;
+    mocks.reserve.mockImplementation(async (item: SearchIndexCandidate) => {
+      if (item.key === 'a') await new Promise<void>(resolve => { finish = resolve; });
+      return reservation;
+    });
+    mocks.run.mockResolvedValue({ written: ['a'] });
+    let wanted = true;
+    const first = persistSearchIndexes([candidate('a')]);
+    const second = persistSearchIndexes([candidate('b'), candidate('c')], () => wanted);
+    await vi.waitFor(() => expect(mocks.reserve).toHaveBeenCalledTimes(1));
+    wanted = false;
+    finish();
+    await first;
+    expect(await second).toBe(false);
+    expect(mocks.reserve.mock.calls.map(call => (call[0] as SearchIndexCandidate).key)).toEqual(['a']);
+  });
+
   it('runs one persist at a time', async () => {
     let release: () => void = () => undefined;
     mocks.reserve.mockResolvedValue(reservation);
@@ -148,6 +186,8 @@ describe('SearchIndexPrewarmer', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // Keys an earlier test declined must not ride along.
+    takeDeclinedIndexes();
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     idle = [];
@@ -184,6 +224,73 @@ describe('SearchIndexPrewarmer', () => {
     expect(logged(vi.mocked(console.log), 'search.index.prewarm.completed')).toEqual([
       expect.stringMatching(/reason=startup sources=1 built=1 skipped=0 elapsedMs=\d+$/),
     ]);
+  });
+
+  it('puts off a build the app blocks, and runs it once unblocked', async () => {
+    let blocked = true;
+    const prewarm = new SearchIndexPrewarmer(() => [SOURCE], () => blocked);
+    prewarm.schedule('catalog');
+    await flushIdle();
+    expect(mocks.run).not.toHaveBeenCalled();
+    // Still blocked: nothing runs yet, and the build stays put off.
+    prewarm.unblocked();
+    await flushIdle();
+    expect(mocks.run).not.toHaveBeenCalled();
+
+    blocked = false;
+    prewarm.unblocked();
+    await flushIdle();
+    expect(mocks.run.mock.calls.map(call => call[0])).toEqual(['search.prewarm', 'search.persist']);
+  });
+
+  it('keeps a build put off when the block returns before its idle turn', async () => {
+    let blocked = true;
+    const prewarm = new SearchIndexPrewarmer(() => [SOURCE], () => blocked);
+    prewarm.schedule('catalog');
+    await flushIdle();
+    blocked = false;
+    prewarm.unblocked();
+    blocked = true;
+    await flushIdle();
+    expect(mocks.run).not.toHaveBeenCalled();
+
+    blocked = false;
+    prewarm.unblocked();
+    await flushIdle();
+    expect(mocks.run.mock.calls.map(call => call[0])).toEqual(['search.prewarm', 'search.persist']);
+  });
+
+  it('builds again, offering what it declined, once a block that stopped its store lifts', async () => {
+    let blocked = false;
+    let builds = 0;
+    mocks.run.mockImplementation(async (task: string) => {
+      if (task !== 'search.prewarm') return { written: ['a'] };
+      if (++builds === 1) blocked = true;
+      return { persist: [candidate('a')] };
+    });
+    const prewarm = new SearchIndexPrewarmer(() => [SOURCE], () => blocked);
+    prewarm.schedule('catalog');
+    await flushIdle();
+    expect(mocks.run.mock.calls.map(call => call[0])).toEqual(['search.prewarm']);
+
+    blocked = false;
+    prewarm.unblocked();
+    await flushIdle();
+    expect(mocks.run.mock.calls.map(call => call[0])).toEqual(['search.prewarm', 'search.prewarm', 'search.persist']);
+    expect(mocks.run.mock.calls[1][1]).toEqual({ sources: [SOURCE], reoffer: ['a'] });
+  });
+
+  it('stores nothing a build finished once the app blocked it', async () => {
+    let blocked = false;
+    mocks.run.mockImplementation(async (task: string) => {
+      if (task !== 'search.prewarm') return { written: ['a'] };
+      blocked = true;
+      return { persist: [candidate('a')] };
+    });
+    const prewarm = new SearchIndexPrewarmer(() => [SOURCE], () => blocked);
+    prewarm.schedule('catalog');
+    await flushIdle();
+    expect(mocks.run.mock.calls.map(call => call[0])).toEqual(['search.prewarm']);
   });
 
   it('logs each skipped source and a failed prewarm', async () => {

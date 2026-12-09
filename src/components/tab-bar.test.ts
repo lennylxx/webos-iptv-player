@@ -106,7 +106,7 @@ describe('TabBar', () => {
     bar.focus();
     press('right');   // → guide (live switch)
     press('select');
-    expect(onEnter).toHaveBeenCalledWith('epg', 'key');
+    expect(onEnter).toHaveBeenCalledWith('epg', 'key', true);
     expect(bar.focused).toBe(false);
     expect(focusedLabel()).toBe(null);
   });

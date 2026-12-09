@@ -619,6 +619,22 @@ describe('SearchWorkerIndex with persisted source indexes', () => {
     expect((await index.query(query(2, 'alpha')))?.movies.indices).toEqual([0, 1]);
   });
 
+  it('offers an index the page declined again to the next index that asks for it back', async () => {
+    const memory = reader();
+    const index = new SearchWorkerIndex(memory);
+    index.index({ sessionId: 1, reset: true });
+    const names = vod.map(item => item.name);
+    const first = await index.index({ sessionId: 1, cachedMovies: cachedNames(null, names) });
+    const key = first.persist![0].key;
+    // The page declined it, as when playback took the worker.
+    index.index({ sessionId: 2, reset: true });
+    expect((await index.index({ sessionId: 2, cachedMovies: cachedNames(null, names) })).persist).toBeUndefined();
+
+    index.index({ sessionId: 3, reset: true, reoffer: [key] });
+    const offered = await index.index({ sessionId: 3, cachedMovies: cachedNames(null, names) });
+    expect(offered.persist?.map(candidate => candidate.key)).toEqual([key]);
+  });
+
   it('writes only the entries the page reserved, with the reserved fields', async () => {
     const memory = reader();
     const index = new SearchWorkerIndex(memory);

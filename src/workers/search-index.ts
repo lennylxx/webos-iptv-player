@@ -127,6 +127,7 @@ export class SearchWorkerIndex {
   // A catalog record is read outside that order, so queries keep ranking the
   // other sources meanwhile, and only its swap-in waits for its turn.
   index(request: SearchIndexRequest): SearchIndexResponse | Promise<SearchIndexResponse> {
+    this.forgetOffers(request.reoffer);
     const catalogs = catalogReads(request);
     if (!catalogs.length) return this.serialize(() => this.applyIndex(request));
     let tickets: number[] = [];
@@ -148,6 +149,7 @@ export class SearchWorkerIndex {
 
   // One source per turn, so a Search open waits behind at most one build.
   async prewarm(request: SearchPrewarmRequest): Promise<SearchPrewarmResponse> {
+    this.forgetOffers(request.reoffer);
     const persist: SearchIndexCandidate[] = [];
     const skipped: NonNullable<SearchPrewarmResponse['skipped']> = [];
     for (const source of request.sources) {
@@ -344,6 +346,8 @@ export class SearchWorkerIndex {
     const known = this.sources.get(sourceIndexPrefix(ref.store, ref.key));
     if (known && known.sourceTimestamp === ref.timestamp) {
       loaded.persisted++;
+      // Built here but declined by the page: offered once more.
+      if (!this.offered.has(known.key)) this.offer(known, persist);
       return known;
     }
     const stored = parseSourceIndex(ref, await readOptional(read, sourceIndexKey(ref)));
@@ -520,6 +524,12 @@ export class SearchWorkerIndex {
     while (this.catalogRecords.size > CATALOG_RECORD_LIMIT) {
       this.catalogRecords.delete(this.catalogRecords.keys().next().value as string);
     }
+  }
+
+  // The page declined to store these, as when playback took the worker: the
+  // next index or prewarm that reaches them offers them again.
+  private forgetOffers(keys: string[] | undefined): void {
+    for (const key of keys ?? []) this.offered.delete(key);
   }
 
   private offer(index: SourceIndex, persist: SearchIndexCandidate[]): void {

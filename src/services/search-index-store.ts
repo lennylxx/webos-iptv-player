@@ -13,25 +13,57 @@ import { onCatalogListWritten } from './xtream-catalog';
 
 const log = createLogger('SearchIndex');
 let persistChain: Promise<void> = Promise.resolve();
+// Index keys declined unstored, which the worker may offer again.
+const declined = new Set<string>();
+
+// The keys declined since the last call, for the next index or prewarm request.
+export function takeDeclinedIndexes(): string[] | undefined {
+  if (!declined.size) return undefined;
+  const keys: string[] = [];
+  declined.forEach(key => keys.push(key));
+  declined.clear();
+  return keys;
+}
+
+function decline(candidates: SearchIndexCandidate[]): false {
+  for (const candidate of candidates) declined.add(candidate.key);
+  return false;
+}
 
 // The page reserves room for each index the worker built, then the worker
 // writes the ones that fit. A failed write is dropped, never retried. The
 // built indexes live only in that worker, so it must outlast the reservation.
-export function persistSearchIndexes(candidates: SearchIndexCandidate[] | undefined): Promise<void> {
-  if (!candidates?.length) return persistChain;
+// `wanted` says whether whoever built them still wants them stored: asked
+// before taking them, before each reservation (which may evict), and before
+// the worker is woken to write them. Resolves false when they were declined.
+export function persistSearchIndexes(
+  candidates: SearchIndexCandidate[] | undefined,
+  wanted: () => boolean = () => true,
+): Promise<boolean> {
+  if (!candidates?.length) return persistChain.then(() => true);
+  if (!wanted()) return Promise.resolve(decline(candidates));
   const release = retainAppWorker();
-  const run = () => persistNow(candidates);
-  persistChain = persistChain.then(run, run);
+  const run = () => persistNow(candidates, wanted);
+  const result = persistChain.then(run, run);
+  persistChain = result.then(() => undefined, () => undefined);
   void persistChain.then(release, release);
-  return persistChain;
+  return result;
 }
 
-async function persistNow(candidates: SearchIndexCandidate[]): Promise<void> {
+async function persistNow(candidates: SearchIndexCandidate[], wanted: () => boolean): Promise<boolean> {
   const reserved: Array<{
     candidate: SearchIndexCandidate;
     reservation: SearchIndexReservation;
   }> = [];
+  const cancel = async (): Promise<false> => {
+    // The room reserved goes back; nothing is written.
+    for (const { candidate, reservation } of reserved) {
+      await settleSearchIndex(candidate.key, reservation, false).catch(() => undefined);
+    }
+    return decline(candidates);
+  };
   for (const candidate of candidates) {
+    if (!wanted()) return cancel();
     try {
       const reservation = await reserveSearchIndex(candidate);
       if (reservation) reserved.push({ candidate, reservation });
@@ -45,7 +77,8 @@ async function persistNow(candidates: SearchIndexCandidate[]): Promise<void> {
       );
     }
   }
-  if (!reserved.length) return;
+  if (!wanted()) return cancel();
+  if (!reserved.length) return true;
   let written: string[] = [];
   let failed: Array<{ key: string; reason: string }> = [];
   try {
@@ -90,6 +123,7 @@ async function persistNow(candidates: SearchIndexCandidate[]): Promise<void> {
       `evicted=${String(evicted)}`,
     );
   }
+  return true;
 }
 
 interface IdleWindow {
@@ -114,8 +148,21 @@ export class SearchIndexPrewarmer {
   private scheduled = false;
   private running: Promise<void> | null = null;
   private again = false;
+  // A build `blocked` put off, until unblocked() finds it free to run.
+  private deferred = false;
 
-  constructor(private readonly sources: () => SearchPrewarmSource[]) {}
+  // `blocked`: playback or Search wants the worker to itself for now.
+  constructor(
+    private readonly sources: () => SearchPrewarmSource[],
+    private readonly blocked: () => boolean = () => false,
+  ) {}
+
+  // What blocked the build may have stopped: one it put off runs now.
+  unblocked(): void {
+    if (!this.deferred || this.blocked()) return;
+    this.deferred = false;
+    this.schedule('deferred');
+  }
 
   /** Re-index whenever a source cache record is stored. */
   watchSourceWrites(): () => void {
@@ -138,6 +185,10 @@ export class SearchIndexPrewarmer {
     this.scheduled = true;
     whenIdle(() => {
       this.scheduled = false;
+      if (this.blocked()) {
+        this.deferred = true;
+        return;
+      }
       const done = (): void => {
         this.running = null;
         if (!this.again) return;
@@ -153,7 +204,8 @@ export class SearchIndexPrewarmer {
     if (!sources.length) return;
     const startedAt = Date.now();
     try {
-      const response = await runAppWorkerTask('search.prewarm', { sources });
+      const reoffer = takeDeclinedIndexes();
+      const response = await runAppWorkerTask('search.prewarm', reoffer ? { sources, reoffer } : { sources });
       const skipped = response.skipped ?? [];
       for (const entry of skipped) {
         log.info(
@@ -172,7 +224,8 @@ export class SearchIndexPrewarmer {
         `skipped=${String(skipped.length)}`,
         `elapsedMs=${String(Date.now() - startedAt)}`,
       );
-      await persistSearchIndexes(response.persist);
+      // Declined once blocked: the build runs again when it no longer is.
+      if (!await persistSearchIndexes(response.persist, () => !this.blocked())) this.deferred = true;
     } catch (error) {
       log.warn(
         'Search index prewarm failed',

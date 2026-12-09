@@ -284,6 +284,8 @@ export const CONFIG = {
     // AI query expansion waits for typing to pause this long.
     EXPANSION_DELAY_MS: 700,
     EXPANSION_MAX: 6,           // AI alternatives kept per query
+    // Longest a resumed Search waits to give the remote its result back.
+    RESUME_FOCUS_WAIT_MS: 10_000,
   },
 
   NETWORK: {

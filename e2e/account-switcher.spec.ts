@@ -1,4 +1,7 @@
-import { test, expect, routeLiveManifest, SAMPLE_M3U, enterTab, type Page, liveLoaded, afterQueuedTasks, ageCachedPlaylist, xmltvTime } from './helpers';
+import {
+  test, expect, routeLiveManifest, SAMPLE_M3U, enterTab, type Page, liveLoaded, afterQueuedTasks, ageCachedPlaylist,
+  xmltvTime, holdVideoReady, trackWorkerTasks, holdSearchReplies, releaseSearchReplies, workerTasks,
+} from './helpers';
 
 // Two Xtream accounts on distinct hosts so player_api.php can serve a different
 // catalog per account: Alpha (a1) -> "Alpha Movie" under "Cat Alpha"; Bravo (a2)
@@ -701,4 +704,116 @@ test('a switch onto an overdue list refreshes it though the stopped refresh is s
   } finally {
     releaseAlpha();
   }
+});
+
+// Regression: a result detail opened from a resumed Search (its box closed by
+// playback) kept Search's hold on the app worker after an account switch
+// replaced the detail with the new account's browse.
+test('switching accounts on a detail opened from Search lets the app worker go', async ({ page }) => {
+  const lifecycle: Array<{ event: string; generation: number }> = [];
+  page.on('console', (msg) => {
+    const event = /event=worker\.lifecycle\.(created|terminated)/.exec(msg.text());
+    const generation = /generation=(\d+)/.exec(msg.text());
+    if (event && generation) lifecycle.push({ event: event[1], generation: Number(generation[1]) });
+  });
+  await seedTwoAccounts(page);
+  await routeLiveManifest(page);
+  await holdVideoReady(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'search');
+  const input = page.locator('.tab-bar-search-input');
+  await input.fill('movie');
+  const tile = page.locator('#view-search .catalog-tile[data-stream-id="10"]');
+  await expect(tile).toBeVisible();
+  await input.press('ArrowDown');
+  await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+  await page.keyboard.press('Enter');
+  const play = page.locator('#view-movies .detail-btn-primary');
+  await expect(play).toBeVisible();
+
+  // Playback closes the box; Back twice resumes Search over its results.
+  await play.click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  const back = () => page.evaluate(() => {
+    const target = document.activeElement ?? document.body;
+    target.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true }));
+  });
+  await back();
+  await expect(play).toBeVisible();
+  await back();
+  await expect(page.locator('#view-search')).toBeVisible();
+  await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+  await page.keyboard.press('Enter');
+  await expect(play).toBeVisible();
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(0);
+
+  // The resumed Search holds the worker it started.
+  await expect.poll(() => lifecycle[lifecycle.length - 1]?.event).toBe('created');
+  const held = lifecycle[lifecycle.length - 1].generation;
+  await openAccountMenu(page);
+  await pickAccount(page, 'a2');
+  await expect(page.locator('#view-movies')).toContainText('Bravo Movie');
+  await expect.poll(() => lifecycle.some(e => e.event === 'terminated' && e.generation === held)).toBe(true);
+});
+
+test('emptying the box after switching accounts on a Search result detail returns to where Search opened', async ({ page }) => {
+  await seedTwoAccounts(page);
+  await routeLiveManifest(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'search');
+  const input = page.locator('.tab-bar-search-input');
+  await input.fill('movie');
+  const tile = page.locator('#view-search .catalog-tile[data-stream-id="10"]');
+  await expect(tile).toBeVisible();
+  await input.press('ArrowDown');
+  await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#view-movies .detail-btn-primary')).toBeVisible();
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(1);
+
+  await openAccountMenu(page);
+  await pickAccount(page, 'a2');
+  await expect(page.locator('#view-movies')).toContainText('Bravo Movie');
+  await input.fill('');
+  await expect(page.locator('#view-channels')).toBeVisible();
+});
+
+// Regression: switching accounts with Search open replayed its query once the
+// new account's index came in, even after Search had closed, which opened it
+// again offscreen to hold the worker.
+test('closing Search before the switched-to account indexes opens it no more', async ({ page }) => {
+  const lifecycle: Array<{ event: string; generation: number }> = [];
+  page.on('console', (msg) => {
+    const event = /event=worker\.lifecycle\.(created|terminated)/.exec(msg.text());
+    const generation = /generation=(\d+)/.exec(msg.text());
+    if (event && generation) lifecycle.push({ event: event[1], generation: Number(generation[1]) });
+  });
+  await seedTwoAccounts(page);
+  await routeLiveManifest(page);
+  await trackWorkerTasks(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'search');
+  const input = page.locator('.tab-bar-search-input');
+  await input.fill('movie');
+  await expect(page.locator('#view-search .catalog-tile[data-stream-id="10"]')).toBeVisible();
+
+  // The new account's index waits; Search closes meanwhile.
+  await holdSearchReplies(page);
+  await openAccountMenu(page);
+  await pickAccount(page, 'a2');
+  await expect.poll(async () => (await workerTasks(page)).openSearch).toBeGreaterThan(0);
+  await input.press('Escape');
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(0);
+  const before = (await workerTasks(page)).posted.length;
+  await releaseSearchReplies(page);
+
+  await expect.poll(async () => (await workerTasks(page)).openSearch).toBe(0);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const after = (await workerTasks(page)).posted.slice(before);
+  expect(after.filter(task => task === 'search.index' || task === 'search.query')).toEqual([]);
+  await expect.poll(() => lifecycle.filter(e => e.event === 'created')
+    .filter(c => !lifecycle.some(e => e.event === 'terminated' && e.generation === c.generation)).length).toBe(0);
 });

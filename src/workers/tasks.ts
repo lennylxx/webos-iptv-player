@@ -274,6 +274,8 @@ export interface SearchIndexRequest {
   cachedSeries?: SearchCachedNames;
   catalogMovies?: SearchCatalogRecord;
   catalogSeries?: SearchCatalogRecord;
+  // Index keys the page declined to store: they may be offered again.
+  reoffer?: string[];
 }
 
 export interface SearchIndexUnresolved {
@@ -327,6 +329,8 @@ export interface SearchPrewarmSource {
 
 export interface SearchPrewarmRequest {
   sources: SearchPrewarmSource[];
+  // Index keys the page declined to store: they may be offered again.
+  reoffer?: string[];
 }
 
 export interface SearchPrewarmResponse {

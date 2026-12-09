@@ -14,10 +14,11 @@ import { XtreamArchiveService } from '../services/xtream-archive';
 import { catchupNeedsId, hasCatchup } from '../utils/catchup-url';
 import { SearchQueryExpansion } from './search-query-expansion';
 import { expansionQuery } from '../services/search-expansion';
-import { channelKey } from '../utils/channel';
+import { channelExactStreamKey, channelKey } from '../utils/channel';
 import { formatDayLabel, formatTime } from '../utils/time';
 import { showToast } from './toast';
 import { CatchupResumePrompt } from './catchup-resume-prompt';
+import { CONFIG } from '../config';
 import { createLogger } from '../utils/logger';
 import { t } from '../i18n';
 import { VirtualList } from '../utils/virtual-list';
@@ -83,6 +84,14 @@ export interface SearchHandlers {
   onOpenSeries: (account: PlaylistEntry, series: SeriesItem) => void;
 }
 
+// The result the remote was on, by what it shows rather than where it sat:
+// a channel's or programme's place in the list can change while Search is away.
+interface FocusTarget {
+  key: string;
+  // The result's data-focus-id: null when it had none, as for the AI action.
+  id: string | null;
+}
+
 // Ask mode: an AI search for the query, its filter shown above its results.
 type AskView =
   | { phase: 'idle' }
@@ -104,6 +113,8 @@ export class Search {
   private query = '';
   // The query whose catalog results are shown; only the worker ranks a record.
   private catalogQuery: string | null = null;
+  // The query the results shown answer.
+  private resultsQuery: string | null = null;
   private visibleChannels: Channel[] = [];
   private visiblePrograms: ProgramResult[] = [];
   private visibleMovies: VodItem[] = [];
@@ -138,6 +149,16 @@ export class Search {
   // Down/Enter handed focus over before the results existed; focus them once a query renders.
   private focusPending = false;
   private focusWaitingInBox = false;
+  // Resumed over the results it kept: they and their focus stand until the
+  // rebuilt index reruns the query.
+  private keptForResume = false;
+  // A pending focus that waits without handing the keys to the search box,
+  // for the result the remote was on when Search was left, if it comes back.
+  private focusQuietly = false;
+  private quietFocus: FocusTarget | null = null;
+  private quietTimer: number | null = null;
+  // The result the remote was on when Search was left.
+  private leftFocus: FocusTarget | null = null;
   private readonly scrollGuard = new VirtualScrollGuard();
   private ask: AskView = { phase: 'idle' };
   // Bumped by each AI search and each way out of one, so a late reply is dropped.
@@ -156,6 +177,8 @@ export class Search {
       leaveFor: { up: 'tabbar' },
       defaultKey: () => this.navKey(),
       resolve: (key) => this.resolveKey(key),
+      // The keys went elsewhere: a result waited for no longer comes.
+      onRelease: () => this.viewerMoved(),
     });
     this.nav = new SpatialNav(container, undefined, { scope: this.focusScope });
     // Activate the result under the pointer by coordinate hit-test, so it lands
@@ -164,9 +187,20 @@ export class Search {
     this.container.setAttribute('data-self-activate', '');
     this.container.addEventListener('click', (e: MouseEvent) => this.onPointerRelease(e.clientX, e.clientY));
     this.container.addEventListener('scroll', (e: Event) => this.onVirtualScroll(e), true);
+    this.container.addEventListener('nav:hover', () => this.viewerMoved());
+    // The wheel scrolls the results pane itself, which no virtual list sees.
+    this.container.addEventListener('nav:wheel', () => this.viewerMoved());
     this.engine = new SearchSession({
       expansion: this.expansion,
       indexChanged: (wasPartial, settled) => {
+        if (this.keptForResume) {
+          if (!settled) return;
+          this.keptForResume = false;
+          if (this.query.trim()) {
+            void this.startQuery(++this.queryGeneration, true);
+            return;
+          }
+        }
         if (this.query.trim()) this.requery(wasPartial);
         else if (settled) this.render();
       },
@@ -192,8 +226,12 @@ export class Search {
     });
   }
 
-  private get active(): boolean {
+  get active(): boolean {
     return this.engine.active;
+  }
+
+  get hasQuery(): boolean {
+    return !!this.query.trim();
   }
 
   private get account(): PlaylistEntry | null {
@@ -203,6 +241,7 @@ export class Search {
   private onPointerRelease(x: number, y: number): void {
     const el = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-focusable]');
     if (!el || !this.container.contains(el)) return;
+    if (this.focusQuietly) this.cancelPendingFocus();
     this.nav.focus(el, 'pointer');
     this.onSelect();
   }
@@ -232,6 +271,8 @@ export class Search {
       const reuseWorkerIndex = this.engine.prepare(account);
       this.cancelScheduledQuery();
       if (!keep) this.cancelAsk();
+      // A focus handoff waiting for the last query's results is not for this one.
+      if (query.trim() !== this.query.trim()) this.cancelPendingFocus();
       this.query = query;
       if (!reuseWorkerIndex) this.clearResults();
       this.render();
@@ -245,6 +286,100 @@ export class Search {
     }
   }
 
+  // Shown again after leaving for something it does not return from, such as
+  // playback: the session opens again over the query and results it kept.
+  resume(account: PlaylistEntry | null): Promise<void> {
+    let mode = 'kept';
+    const query = this.query;
+    let session = this.engine.session;
+    // Results the session could not reopen over must not stand for it.
+    const failed = (error: unknown): void => {
+      log.error('Search resume failed', 'event=search.resume.failed', `mode=${mode}`, error);
+      // A newer open or query took over since: the failure is not its own.
+      if (this.engine.session !== session || this.query !== query) return;
+      this.cancelPendingFocus();
+      this.keptForResume = false;
+      // Nothing this attempt began stays pending or holds the worker; the next
+      // showing of Search tries again.
+      this.engine.abandon();
+      this.clearResults();
+      try {
+        this.render();
+      } catch {
+        // The failure above is already reported; nothing more is shown.
+      }
+    };
+    try {
+      // The query's expansion picks up where leaving stopped it.
+      this.expansion.plan(this.query);
+      // Results kept for another query than the one now in the box, as one
+      // typed but not run before leaving, are no answer to show for it.
+      const shown = this.resultsQuery === this.query.trim()
+        && (this.visibleChannels.length > 0 || this.visiblePrograms.length > 0
+          || this.visibleMovies.length > 0 || this.visibleSeries.length > 0);
+      // Results cleared or out of date while away: search again from the start.
+      if (!this.query.trim() || !shown || !this.engine.canReuseWorkerIndex(account)) {
+        mode = 'fresh';
+        const target = this.leftFocus;
+        this.queryPending = !!this.query.trim();
+        const opened = this.open(account, this.query);
+        session = this.engine.session;
+        // A reused index settles nothing that would run the query.
+        if (this.query.trim() && !this.engine.pendingIndex) void this.startQuery(++this.queryGeneration);
+        if (target) {
+          // The remote was on a result: it, or else the first new one, takes the focus.
+          this.focusPending = true;
+          this.focusWaitingInBox = false;
+          this.focusQuietly = true;
+          this.quietFocus = target;
+          this.quietTimer = window.setTimeout(() => {
+            this.quietTimer = null;
+            if (this.focusQuietly) this.quietWaitExpired();
+          }, CONFIG.SEARCH.RESUME_FOCUS_WAIT_MS);
+        }
+        return opened.catch(failed);
+      }
+      const reuse = this.engine.prepare(account);
+      this.keptForResume = !reuse;
+      // Locks and translations may have changed while away.
+      this.render();
+      if (!reuse) {
+        const started = this.engine.start(this.query);
+        session = this.engine.session;
+        return started.catch(failed);
+      }
+      this.engine.reuse();
+      // The results kept may answer an older query, or one a lock changed
+      // since: the query runs again over them, keeping their place and focus.
+      void this.startQuery(++this.queryGeneration, true);
+      return Promise.resolve();
+    } catch (error) {
+      failed(error);
+      return Promise.resolve();
+    }
+  }
+
+  // Opens on an account the viewer switched to, over the query the box holds:
+  // it runs once the new index is in, or at once on an index reused.
+  reopenOn(account: PlaylistEntry | null, query: string): Promise<void> {
+    this.expansion.plan(query);
+    const opened = this.open(account, query);
+    if (query.trim() && this.active && !this.engine.pendingIndex) void this.startQuery(++this.queryGeneration);
+    return opened;
+  }
+
+  // Typing reached a Search whose session ended, as a failed resume leaves
+  // it: the session opens again, and the query runs once its index is in.
+  private reopenForTyping(query: string): void {
+    if (this.active || !query.trim()) return;
+    this.open(this.account, query).catch((err: unknown) => log.error(
+      'Search open failed',
+      'event=xtream.view.open.failed',
+      'operation=search_typing',
+      err,
+    ));
+  }
+
   // The index starts over on the same account and query, which stays pending.
   private reopen(): Promise<void> {
     this.queryPending = !!this.query.trim();
@@ -253,7 +388,9 @@ export class Search {
 
   /** The tab bar's search box drives the query; re-render the results for it. */
   async setQuery(query: string): Promise<void> {
+    this.reopenForTyping(query);
     this.focusPending = false;
+    this.keptForResume = false;
     this.cancelScheduledQuery();
     this.leaveAskFor(query);
     this.query = query;
@@ -267,7 +404,9 @@ export class Search {
   }
 
   scheduleQuery(query: string): void {
+    this.reopenForTyping(query);
     this.focusPending = false;
+    this.keptForResume = false;
     this.leaveAskFor(query);
     this.query = query;
     this.expansion.plan(query);
@@ -337,17 +476,36 @@ export class Search {
   }
 
   deactivate(): void {
+    if (this.active) this.leftFocus = this.focusTarget(this.focusScope.focusKey);
+    // A query typed but not yet run has no session to run on.
+    if (this.queryFrame !== null) this.cancelScheduledQuery();
     this.engine.deactivate();
+    this.keptForResume = false;
     this.releaseTranslation();
-    this.expansion.cancel();
-    this.cancelAsk();
-    this.focusPending = false;
+    this.expansion.pause();
+    // Shown AI results stay for a return to them; one still running stops.
+    if (this.ask.phase === 'shown') {
+      this.askController?.abort();
+      this.askController = null;
+    } else {
+      this.cancelAsk();
+    }
+    this.cancelPendingFocus();
     this.queryPending = false;
   }
 
   handleAction(action: Action): void {
     const wasPending = this.focusPending;
     this.focusPending = false;
+    // Keys while a resumed Search waits for results with nothing to move to
+    // keep waiting for them, rather than send the remote up to the tab bar.
+    if (wasPending && this.focusQuietly && !this.firstResult() && !this.resumePrompt.visible
+      && (action === 'down' || action === 'left' || action === 'right' || action === 'select')) {
+      this.focusPending = true;
+      return;
+    }
+    // Any other key is the viewer's own move: the result waited for no longer comes.
+    if (wasPending && this.focusQuietly) this.cancelPendingFocus();
     if (this.resumePrompt.visible) {
       this.resumePrompt.handleAction(action);
       return;
@@ -361,7 +519,7 @@ export class Search {
       case 'down':
         if (!this.nav.move('down') && !this.firstResult()
           && (this.queryPending || this.engine.pendingIndex || this.engine.catalogLoading || this.engine.channelsArriving())) {
-          if (wasPending && this.focusWaitingInBox) this.focusPending = true;
+          if (wasPending && (this.focusWaitingInBox || this.focusQuietly)) this.focusPending = true;
           else this.focusFirstResult();
         }
         return;
@@ -447,6 +605,8 @@ export class Search {
   focusFirstResult(): void {
     this.focusPending = true;
     this.focusWaitingInBox = false;
+    this.focusQuietly = false;
+    this.quietFocus = null;
     if (this.queryFrame !== null) {
       this.cancelScheduledQuery();
       void this.startQuery(this.queryGeneration);
@@ -465,20 +625,32 @@ export class Search {
   // the latest query with something to focus completes the handoff.
   private applyPendingFocus(): void {
     if (!this.focusPending || !this.active) return;
+    // The viewer moved on from Search while it waited quietly.
+    if (this.focusQuietly && Focus.owner() !== this.focusScope) {
+      this.cancelPendingFocus();
+      return;
+    }
     if (this.queryPending) {
       // Wait in the search box, not on a blank screen, while the query runs.
-      this.waitInSearchBox();
+      if (!this.focusQuietly) this.waitInSearchBox();
       return;
     }
     const first = this.firstResult();
     if (!first && (this.engine.catalogLoading || this.engine.pendingIndex || this.engine.channelsArriving())) {
       // Wait in the search box, not on a blank screen, for the catalog or channels.
-      this.waitInSearchBox();
+      if (!this.focusQuietly) this.waitInSearchBox();
       return;
     }
     const waited = this.focusWaitingInBox;
-    this.focusWaitingInBox = false;
-    this.focusPending = false;
+    const target = this.focusQuietly ? this.quietFocus : null;
+    let kept: HTMLElement | null = null;
+    if (target && first) {
+      const key = this.currentKey(target);
+      kept = key ? this.revealFocusedKey(key) : null;
+      // Its source still indexes, or the answer with it is on its way.
+      if (!kept && this.targetPending(target.key)) return;
+    }
+    this.cancelPendingFocus();
     // Nothing matched: keep the remote in the search box, not on a blank screen.
     if (!first) {
       if (!waited) this.handlers.onRevealTabBar();
@@ -489,7 +661,70 @@ export class Search {
       if (!document.activeElement?.classList.contains('tab-bar-search-input')) return;
       this.handlers.onReleaseTabBar();
     }
-    this.nav.focus(first);
+    this.nav.focus(kept ?? first);
+  }
+
+  private cancelPendingFocus(): void {
+    this.focusPending = false;
+    this.focusWaitingInBox = false;
+    this.focusQuietly = false;
+    this.quietFocus = null;
+    if (this.quietTimer !== null) window.clearTimeout(this.quietTimer);
+    this.quietTimer = null;
+  }
+
+  // The pointer, a scroll, or the keys left the wait: what they reached stays.
+  private viewerMoved(): void {
+    if (this.focusQuietly) this.cancelPendingFocus();
+  }
+
+  // Waited long enough: the first result takes the focus Search still owns,
+  // or, with none, the keys go up to the bar as from an empty search.
+  private quietWaitExpired(): void {
+    const first = this.firstResult();
+    const owns = this.active && Focus.owner() === this.focusScope;
+    this.cancelPendingFocus();
+    if (!owns) return;
+    if (first) this.nav.focus(first);
+    else this.handlers.onRevealTabBar();
+  }
+
+  // What the result rendered for `key` is, read from what it showed, so a
+  // list that changes position under it cannot change the answer.
+  private focusTarget(key: string | null): FocusTarget | null {
+    if (!key) return null;
+    return { key, id: this.resolveKey(key)?.getAttribute('data-focus-id') ?? null };
+  }
+
+  // The key the target has among the results shown; null when it is gone or
+  // more than one result now claims it.
+  private currentKey(target: FocusTarget): string | null {
+    const id = target.id;
+    if (!id) return null;
+    const one = <T>(matches: T[]): T | null => (matches.length === 1 ? matches[0] : null);
+    if (id.startsWith('ch|')) {
+      const channel = one(this.visibleChannels.filter(ch => channelFocusId(ch) === id));
+      return channel ? `ch:${String(PlaylistService.indexOf(channel))}` : null;
+    }
+    if (id.startsWith('p|')) {
+      const result = one(this.visiblePrograms.filter(r => programFocusId(r) === id));
+      return result ? `p:${String(result.channelIndex)}:${String(result.programme.start.getTime())}` : null;
+    }
+    if (id.startsWith('v|')) {
+      const vod = one(this.visibleMovies.filter(v => vodFocusId(v) === id));
+      return vod ? `v:${vod.streamId}` : null;
+    }
+    const series = one(this.visibleSeries.filter(s => seriesFocusId(s) === id));
+    return series ? `s:${series.seriesId}` : null;
+  }
+
+  // Results of the target's kind may still arrive.
+  private targetPending(key: string): boolean {
+    const engine = this.engine;
+    if (engine.completingPartial !== null) return true;
+    if (key.startsWith('v:') || key.startsWith('s:')) return !!engine.pendingIndex?.catalog || engine.catalogLoading;
+    if (key.startsWith('p:')) return !!engine.pendingIndex?.programmes;
+    return !!engine.pendingIndex?.channels || engine.channelsArriving();
   }
 
   private posterCell(name: string, poster: string): ReturnType<typeof html> {
@@ -576,6 +811,7 @@ export class Search {
     const idx = PlaylistService.indexOf(ch);
     return html`
       <div class="catalog-tile search-channel-tile" data-focusable data-key="ch:${String(idx)}"
+           data-focus-id="${channelFocusId(ch)}"
            data-channel-index="${String(idx)}">
         <div class="catalog-poster-wrap">${this.posterCell(ch.name, ch.logo)}${
           raw(channelLockBadge(ch))}</div>
@@ -586,7 +822,8 @@ export class Search {
 
   private movieTile(v: VodItem): ReturnType<typeof html> {
     return html`
-      <div class="catalog-tile" data-focusable data-key="v:${v.streamId}" data-stream-id="${v.streamId}">
+      <div class="catalog-tile" data-focusable data-key="v:${v.streamId}" data-stream-id="${v.streamId}"
+           data-focus-id="${vodFocusId(v)}">
         <div class="catalog-poster-wrap">${this.posterCell(v.name, v.poster)}${
           raw(vodLockBadge(v))}</div>
         <div class="catalog-tile-name">${v.name}</div>
@@ -596,7 +833,8 @@ export class Search {
 
   private seriesTile(s: SeriesItem): ReturnType<typeof html> {
     return html`
-      <div class="catalog-tile" data-focusable data-key="s:${s.seriesId}" data-series-id="${s.seriesId}">
+      <div class="catalog-tile" data-focusable data-key="s:${s.seriesId}" data-series-id="${s.seriesId}"
+           data-focus-id="${seriesFocusId(s)}">
         <div class="catalog-poster-wrap">${this.posterCell(s.name, s.poster)}${
           raw(seriesLockBadge(s))}</div>
         <div class="catalog-tile-name">${s.name}</div>
@@ -653,6 +891,8 @@ export class Search {
   }
 
   private async runWorkerQuery(generation: number, preserveOffsets: boolean): Promise<void> {
+    // A closed session has no worker to ask; reopening it runs the query.
+    if (!this.active) return;
     const repost = this.engine.pendingRepost();
     if (repost) {
       // A new query must not leave the last one's results up to be picked.
@@ -661,14 +901,15 @@ export class Search {
         this.render();
       }
       await repost;
-      if (generation !== this.queryGeneration) return;
+      if (generation !== this.queryGeneration || !this.active) return;
     }
     const query = this.query;
     const engine = this.engine;
     const sessionId = engine.session;
     if (!query.trim()) return;
     const partial = engine.partialIndex();
-    if (engine.pendingIndex && !partial) {
+    // Kept results stand until the whole index is back, as the hint would.
+    if (engine.pendingIndex && (!partial || this.keptForResume)) {
       // The ready index runs this query; until then the hint stands in.
       engine.hintShown();
       this.render();
@@ -851,6 +1092,7 @@ export class Search {
   }
 
   private showResults(results: ResultLists): void {
+    this.resultsQuery = this.query.trim();
     this.visibleChannels = results.channels;
     this.visiblePrograms = results.programs;
     this.visibleMovies = results.movies;
@@ -858,6 +1100,8 @@ export class Search {
   }
 
   private clearResults(): void {
+    this.resultsQuery = null;
+    this.keptForResume = false;
     this.catalogQuery = null;
     this.moreWhenSettled = null;
     this.expandedTerms = [];
@@ -883,7 +1127,7 @@ export class Search {
     return html`
       <div class="search-program-row state-${state}" data-focusable
            data-key="p:${String(result.channelIndex)}:${String(programme.start.getTime())}"
-           data-program-index="${String(index)}">
+           data-focus-id="${programFocusId(result)}" data-program-index="${String(index)}">
         <div class="search-program-time">${day.weekday} ${day.date}<br>${formatTime(programme.start)}</div>
         <div class="search-program-body">
           <div class="search-program-title">${programTitle(programView(liveSource(channel), programme))}</div>
@@ -1052,7 +1296,7 @@ export class Search {
         ? (hasResults ? html`${sectionsShown()}` : html`<p class="catalog-hint search-empty">${
             this.engine.pendingIndex || this.queryPending ? t('search.preparing') : t('search.empty')
           }</p>`)
-      : this.engine.pendingIndex && (!partial || (!hasResults && !this.queryPending))
+      : this.engine.pendingIndex && !this.keptForResume && (!partial || (!hasResults && !this.queryPending))
         ? html`<p class="catalog-hint search-empty">${t('search.preparing')}</p>`
       : this.queryPending
         ? html``
@@ -1164,6 +1408,7 @@ export class Search {
       : 'vertical';
     const offset = this.scrollGuard.readUserOffset(target, axis);
     if (offset === null) return;
+    this.viewerMoved();
     virtualizer.setScrollOffset(offset);
     if (this.scrollFrame !== null) return;
     this.scrollFrame = requestAnimationFrame(() => {
@@ -1463,6 +1708,24 @@ export class Search {
     if (this.queryFrame !== null) cancelAnimationFrame(this.queryFrame);
     this.queryFrame = null;
   }
+}
+
+// What each result is, apart from where it sits in a list: a channel by its
+// exact stream, so a copy on another account or with another token differs.
+function channelFocusId(channel: Channel): string {
+  return `ch|${channelExactStreamKey(channel)}`;
+}
+
+function programFocusId(result: ProgramResult): string {
+  return `p|${channelExactStreamKey(result.channel)}|${String(result.programme.start.getTime())}`;
+}
+
+function vodFocusId(vod: VodItem): string {
+  return `v|${vod.accountId}|${vod.streamId}`;
+}
+
+function seriesFocusId(series: SeriesItem): string {
+  return `s|${series.accountId}|${series.seriesId}`;
 }
 
 // A query that led to PIN-guarded content stays out of recent searches, which

@@ -13,6 +13,9 @@ import {
   seedPlaylist,
   scrollAndRender,
   afterQueuedTasks,
+  holdVideoReady,
+  trackWorkerTasks,
+  workerTasks,
 } from './helpers';
 import type { Page, Request } from '@playwright/test';
 import { startFaultServer } from './fixtures/fault-server';
@@ -2376,4 +2379,65 @@ test('a likely tag keeps its spacing whatever the stylesheet order', async ({ pa
   // The shared badge rule, loaded again after this dialog's stylesheet.
   await page.addStyleTag({ content: '.epg-mapping-ai, .suggestion-review-tags em.is-accent { margin-right: 10px; }' });
   expect(await tag.evaluate(el => getComputedStyle(el).marginRight)).toBe('0px');
+});
+
+// Regression: relocking on a detail a resumed Search opened (its box closed by
+// playback) left that Search's tiles showing the title unlocked on Back.
+test('relocking on a detail Search opened shows the title locked back in Search', async ({ page }) => {
+  await holdVideoReady(page);
+  await routeLiveManifest(page);
+  await seedVodAccount(page);
+  await trackWorkerTasks(page);
+  await page.goto('/');
+  await createPinFromSettings(page);
+  await page.locator('#view-parental-controls #parental-kind [data-value="vod"]').click();
+  const group = page.locator('#view-parental-controls [data-parental-group]').filter({ hasText: 'Cat A' });
+  await group.click();
+  await expect(group).toContainText('Locked');
+  await chooseOption(page, 'parental-duration', '5-minutes');
+  await page.locator('[data-parental-back]').click();
+
+  await enterTab(page, 'search');
+  const input = page.locator('.tab-bar-search-input');
+  // A query without other spellings: no settled expansion reruns it later.
+  await input.fill('one');
+  const tile = page.locator('#view-search .catalog-tile[data-stream-id="10"]');
+  await expect(tile.locator('.lock-badge.is-unlocked')).toHaveCount(1);
+  const open = async (): Promise<void> => {
+    await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+    await page.keyboard.press('Enter');
+  };
+  await input.press('ArrowDown');
+  await open();
+  const play = page.locator('#view-movies .detail-btn-primary');
+  await expect(play).toBeVisible();
+  const ended: string[] = [];
+  page.on('console', (msg) => { if (msg.text().includes('event=worker.lifecycle.terminated')) ended.push(msg.text()); });
+  await play.click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  // Playback let the worker go, so the resumed Search rebuilds its index
+  // and then posts its query once more.
+  await expect.poll(() => ended.length).toBeGreaterThan(0);
+  await remoteKey(page, 461);
+  await expect(play).toBeVisible();
+  const before = (await workerTasks(page)).posted.length;
+  await remoteKey(page, 461);
+  await expect(page.locator('#view-search')).toBeVisible();
+  // That query answered and its results rendered: a lock change finds
+  // nothing else about to repaint the tiles.
+  await expect.poll(async () => (await workerTasks(page)).posted.slice(before)).toContain('search.query');
+  await expect.poll(async () => (await workerTasks(page)).openSearch).toBe(0);
+  await expect(page.locator('#view-search .search-view[data-search-partial="false"]')).toHaveCount(1);
+  await expect(tile.locator('.lock-badge.is-unlocked')).toHaveCount(1);
+  await open();
+  await expect(play).toBeVisible();
+  await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(0);
+
+  await page.locator('[data-lock-now]').click();
+  await expect(page.locator('[data-lock-now]')).toHaveCount(0);
+  await remoteKey(page, 40);
+  await remoteKey(page, 461);
+  await expect(page.locator('#view-search')).toBeVisible();
+  // Read at once: a later repaint must not be what shows the lock.
+  expect(await tile.locator('.lock-badge.is-locked').count()).toBe(1);
 });

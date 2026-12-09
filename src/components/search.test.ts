@@ -19,7 +19,7 @@ const {
   translateMock,
 } = vi.hoisted(() => ({
   llmMock: { isReady: vi.fn((_feature?: string) => false), run: vi.fn() },
-  persistMock: vi.fn(async (_candidates?: Array<{ key: string; prefix: string }>) => undefined),
+  persistMock: vi.fn(async (_candidates?: Array<{ key: string; prefix: string }>, _wanted?: () => boolean) => undefined),
   catalogMock: {
     getSearchCatalogExpiresAt: vi.fn(),
     loadVodCategories: vi.fn(async (): Promise<unknown[]> => []),
@@ -107,7 +107,10 @@ vi.mock('../services/storage-service', () => ({ StorageService: storageMock }));
 vi.mock('../services/xtream-archive', () => ({ XtreamArchiveService: archiveMock }));
 vi.mock('./toast', () => ({ showToast: toastMock }));
 vi.mock('../services/llm/llm-service', () => ({ LlmService: llmMock }));
-vi.mock('../services/search-index-store', () => ({ persistSearchIndexes: persistMock }));
+vi.mock('../services/search-index-store', () => ({
+  persistSearchIndexes: persistMock,
+  takeDeclinedIndexes: () => undefined,
+}));
 vi.mock('../services/idb-cache', async importOriginal => ({
   ...await importOriginal<typeof import('../services/idb-cache')>(),
   cacheRecordRef: (value: object) => cacheMock.refs.get(value) ?? null,
@@ -1586,8 +1589,9 @@ describe('Search', () => {
       await view.refreshPrograms();
       hold.release();
       await query;
-      // The rebuild posted the program index of the old guide data.
-      await vi.waitFor(() => expect(diagEvents(info, 'search.worker.index.ready')).toHaveLength(1));
+      // Closed, the rebuild posts nothing more, so it marks no index ready.
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(diagEvents(info, 'search.worker.index.ready')).toEqual([]);
 
       info.mockClear();
       await view.open(account);
@@ -1614,8 +1618,13 @@ describe('Search', () => {
     await view.open(account);
     view.deactivate();
     playlistMock.channels = [chan('Bravo')];
+    // The closed session caches the catalog but posts none of it, and notes
+    // the catalog it left unindexed as no failure.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     finishVod([]);
-    await vi.waitFor(() => expect(diagEvents(info, 'search.worker.index.ready')).toHaveLength(1));
+    await vi.waitFor(() => expect(diagEvents(info, 'search.index.lost'))
+      .toEqual([expect.stringMatching(/source=catalog reason=closed/)]));
+    expect(diagEvents(warn, 'search.index.lost')).toEqual([]);
 
     info.mockClear();
     await view.open(account);
@@ -2559,7 +2568,7 @@ describe('Search', () => {
     await openWith();
     expect(persistMock).toHaveBeenCalledWith([
       expect.objectContaining({ key: `playlist-cache|offer|4|v${SEARCH_INDEX_FORMAT}`, prefix: 'playlist-cache|offer|' }),
-    ]);
+    ], expect.any(Function));
   });
 
   describe('guide matching in the worker', () => {
@@ -3670,23 +3679,23 @@ describe('Search', () => {
     expect(handlers.onBack).toHaveBeenCalled();
   });
 
-  it('keeps a catalog load running across close and reopen', async () => {
+  it('stops a catalog load when Search closes, and loads it again when it reopens', async () => {
     playlistMock.channels = [chan('Alpha')];
-    let finish!: (items: unknown[]) => void;
-    catalogMock.loadAllVodStreams.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    catalogMock.loadAllVodStreams.mockReturnValueOnce(new Promise(() => undefined));
+    catalogMock.loadAllVodStreams.mockResolvedValue([vod('10', 'Alpha Movie')]);
     catalogMock.loadAllSeries.mockResolvedValue([]);
     const view = mkSearch(mkHandlers());
     await view.open(account);
     await vi.waitFor(() => expect(catalogMock.loadAllVodStreams).toHaveBeenCalled());
     const signal = catalogMock.loadAllVodStreams.mock.calls[0][1] as AbortSignal;
 
+    // The download stops with the session, so its worker can idle out.
     view.deactivate();
-    expect(signal.aborted).toBe(false);
+    expect(signal.aborted).toBe(true);
     await view.open(account, 'alpha');
-    finish([vod('10', 'Alpha Movie')]);
 
     await vi.waitFor(() => expect(container.textContent).toContain('Alpha Movie'));
-    expect(catalogMock.loadAllVodStreams).toHaveBeenCalledTimes(1);
+    expect(catalogMock.loadAllVodStreams).toHaveBeenCalledTimes(2);
   });
 
   it('aborts a catalog load when Search reopens for another account', async () => {
@@ -4257,6 +4266,38 @@ describe('Search AI search', () => {
     await view.setQuery('alpha bravo');
     expect(askButton()).toBeNull();
   });
+
+  for (const workerLost of [false, true]) {
+    it(`keeps shown AI results across leaving and resuming Search${workerLost ? ' on a new worker' : ''}`, async () => {
+      const now = Date.now();
+      playlistMock.channels = [grouped('ch1', 'Group A'), grouped('ch2', 'Group B')];
+      playlistMock.indexOf.mockImplementation((ch: { name: string }) => (ch.name === 'ch1' ? 0 : 1));
+      epgMock.programmes = {
+        ch1: [prog('Alpha Cup', now + hour, now + 2 * hour)],
+        ch2: [prog('Alpha News', now + hour, now + 2 * hour)],
+      };
+      askMock.mockResolvedValue(reply({ types: ['program'], groups: ['Group A'], keywords: ['alpha'] }));
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const { view } = await openReady();
+      await view.setQuery('alpha');
+      pressAsk(view);
+      await asked(view, 'shown');
+      const rows = () => Array.from(container.querySelectorAll('.search-program-title'), el => el.textContent);
+      expect(rows()).toEqual(['Alpha Cup']);
+
+      view.deactivate();
+      if (workerLost) workerMock.terminate();
+      await view.resume(null);
+      await indexReady(view);
+      await asked(view, 'shown');
+      await vi.waitFor(() => expect(rows()).toEqual(['Alpha Cup']));
+      expect(askMock).toHaveBeenCalledTimes(1);
+
+      view.handleAction('back');
+      await asked(view, 'idle');
+      await vi.waitFor(() => expect(rows()).toEqual(['Alpha Cup', 'Alpha News']));
+    });
+  }
 
   it('shows the filtered programs with the filter, and Back returns to all results', async () => {
     const now = Date.now();
@@ -5018,5 +5059,554 @@ describe('Search open', () => {
     let opened: Promise<void> | undefined;
     expect(() => { opened = view.open(account); }).not.toThrow();
     await expect(opened).rejects.toThrow('boom');
+  });
+});
+
+describe('Search resume', () => {
+  const hour = 60 * 60 * 1000;
+  const preparing = () => container.querySelector('.search-results .search-empty')?.textContent;
+
+  async function shownFor(query: string) {
+    const now = Date.now();
+    playlistMock.channels = [chan('ch1')];
+    epgMock.programmes = { ch1: [prog('Alpha Show', now + hour, now + 2 * hour)] };
+    const { view } = await openWith();
+    await view.setQuery(query);
+    expect(container.textContent).toContain('Alpha Show');
+    return view;
+  }
+
+  it('searches again, showing no stale results, when the guide changed while away', async () => {
+    const view = await shownFor('alpha');
+    view.deactivate();
+    const now = Date.now();
+    epgMock.programmes = { ch1: [prog('Alpha Late', now + 3 * hour, now + 4 * hour)] };
+    await view.refreshPrograms();
+
+    const resumed = view.resume(account);
+    expect(container.textContent).not.toContain('Alpha Show');
+    expect(preparing()).toBe('Preparing search…');
+    await resumed;
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.textContent).toContain('Alpha Late'));
+    expect(container.textContent).not.toContain('Alpha Show');
+  });
+
+  it('searches again, showing no stale results, when concealment changed while away', async () => {
+    const view = await shownFor('alpha');
+    view.deactivate();
+    view.invalidateCatalog();
+
+    const resumed = view.resume(account);
+    expect(container.querySelector('.search-program-row')).toBeNull();
+    expect(preparing()).toBe('Preparing search…');
+    await resumed;
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.textContent).toContain('Alpha Show'));
+  });
+
+  const quixReply = {
+    value: { alternatives: [{ text: 'quix', lang: 'l1', kind: 'translation' }] }, dropped: 0, cached: false,
+  };
+  const queries = () => workerMock.run.mock.calls.filter(([task]) => task === 'search.query').length;
+
+  it('keeps the AI alternatives of the query when it resumes on a rebuilt index', async () => {
+    playlistMock.channels = [chan('Bravo Quix'), chan('Alpha Zorb')];
+    llmMock.isReady.mockReturnValue(true);
+    llmMock.run.mockResolvedValue(quixReply);
+    const { view } = await openWith();
+    await view.setQuery('zorb');
+    await vi.waitFor(() => expect(container.textContent).toContain('Bravo Quix'), { timeout: 3000 });
+
+    view.deactivate();
+    workerMock.terminate();
+    const before = queries();
+    await view.resume(account);
+    await indexReady(view);
+    await vi.waitFor(() => expect(queries()).toBeGreaterThan(before));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(container.textContent).toContain('Alpha Zorb');
+    expect(container.textContent).toContain('Bravo Quix');
+    expect(container.querySelector('.search-expanded')?.textContent).toContain('quix');
+  });
+
+  it('finishes the expansion leaving interrupted once Search resumes', async () => {
+    playlistMock.channels = [chan('Bravo Quix'), chan('Alpha Zorb')];
+    llmMock.isReady.mockReturnValue(true);
+    llmMock.run.mockResolvedValue(quixReply);
+    const { view } = await openWith();
+    await view.setQuery('zorb');
+    view.deactivate();
+    await new Promise(resolve => setTimeout(resolve, CONFIG.SEARCH.EXPANSION_DELAY_MS + 50));
+    expect(llmMock.run).not.toHaveBeenCalled();
+
+    await view.resume(account);
+    await vi.waitFor(() => expect(container.textContent).toContain('Bravo Quix'), { timeout: 3000 });
+    expect(container.textContent).toContain('Alpha Zorb');
+  });
+
+  it('runs the query again when it resumes on a reused index with nothing shown', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    const { view } = await openWith();
+    await view.setQuery('zulu');
+    expect(container.textContent).toContain('No results found.');
+    view.deactivate();
+
+    await view.resume(account);
+    await vi.waitFor(() => expect(container.querySelector('.search-view')?.getAttribute('data-search-pending')).toBe('false'));
+    await vi.waitFor(() => expect(container.textContent).toContain('No results found.'));
+  });
+
+  it('focuses the first new result when it resumes from scratch after the remote was on one', async () => {
+    const view = await shownFor('alpha');
+    Focus.setBase(() => view.focusScope);
+    view.focusFirstResult();
+    Focus.flush();
+    expect(container.querySelector('.search-program-row.focused')).not.toBeNull();
+    view.deactivate();
+    view.invalidateCatalog();
+
+    await view.resume(account);
+    await indexReady(view);
+    await vi.waitFor(() => {
+      Focus.flush();
+      expect(container.querySelector('.search-program-row.focused')).not.toBeNull();
+    });
+  });
+
+  // Two shows, the remote on the given row, then Search left and its results
+  // cleared, so resuming rebuilds them from scratch.
+  async function leftFromRow(row: number) {
+    const now = Date.now();
+    playlistMock.channels = [chan('ch1')];
+    epgMock.programmes = { ch1: [
+      prog('Alpha Show', now + hour, now + 2 * hour),
+      prog('Alpha Late', now + 3 * hour, now + 4 * hour),
+    ] };
+    const { view, handlers } = await openWith();
+    await view.setQuery('alpha');
+    Focus.setBase(() => view.focusScope);
+    const nav = (view as unknown as { nav: { focus(el: HTMLElement): void; focused: HTMLElement | null } }).nav;
+    nav.focus(container.querySelectorAll<HTMLElement>('.search-program-row')[row]);
+    Focus.flush();
+    const key = view.focusScope.focusKey;
+    view.deactivate();
+    view.invalidateCatalog();
+    return { view, handlers, nav, key };
+  }
+
+  for (const action of ['down', 'left'] as const) {
+    it(`keeps waiting for results when ${action} is pressed while a resumed Search rebuilds`, async () => {
+      const { view, handlers } = await leftFromRow(0);
+      const resumed = view.resume(account);
+      view.handleAction(action);
+      await resumed;
+      await indexReady(view);
+      await vi.waitFor(() => {
+        Focus.flush();
+        expect(container.querySelector('.search-program-row.focused')).not.toBeNull();
+      });
+      expect(handlers.onRevealTabBar).not.toHaveBeenCalled();
+    });
+  }
+
+  it('gives up the focus it waited for once the keys left Search', async () => {
+    const { view, nav } = await leftFromRow(0);
+    const resumed = view.resume(account);
+    Focus.setBase(() => null);
+    await resumed;
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.querySelector('.search-program-row')).not.toBeNull());
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(nav.focused && container.contains(nav.focused)).toBeFalsy();
+  });
+
+  it('drops the focus it waited for when Search opens again on a new query', async () => {
+    const { view, handlers } = await leftFromRow(0);
+    void view.resume(account);
+    await view.open(account);
+    await indexReady(view);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(handlers.onRevealTabBar).not.toHaveBeenCalled();
+  });
+
+  it('focuses the result the remote was on again when it resumes from scratch', async () => {
+    const { view, key } = await leftFromRow(1);
+    expect(key).toMatch(/^p:/);
+    await view.resume(account);
+    await indexReady(view);
+    await vi.waitFor(() => {
+      Focus.flush();
+      expect(container.querySelector('.search-program-row.focused')?.getAttribute('data-key')).toBe(key);
+    });
+  });
+
+  it('waits for the movie the remote was on while the catalog indexes after the channels', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    const { view } = await openWith({ vod: [vod('10', 'Alpha Movie')] });
+    await view.setQuery('alpha');
+    Focus.setBase(() => view.focusScope);
+    const nav = (view as unknown as { nav: { focus(el: HTMLElement): void } }).nav;
+    nav.focus(container.querySelector<HTMLElement>('.catalog-tile[data-key="v:10"]')!);
+    Focus.flush();
+    view.deactivate();
+    view.invalidateCatalog();
+    let release: (() => void) | undefined;
+    catalogMock.loadAllVodStreams.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve([vod('10', 'Alpha Movie')]);
+    }));
+
+    await view.resume(account);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    await vi.waitFor(() => expect(container.querySelector('.search-channel-tile')).not.toBeNull());
+    await new Promise(resolve => setTimeout(resolve, 20));
+    Focus.flush();
+    expect(container.querySelector('.focused')).toBeNull();
+
+    release!();
+    await indexReady(view);
+    await vi.waitFor(() => {
+      Focus.flush();
+      expect(container.querySelector('.catalog-tile.focused')?.getAttribute('data-key')).toBe('v:10');
+    });
+  });
+
+  it('focuses the channel the remote was on again after a reload moved it', async () => {
+    playlistMock.channels = [chan('Alpha One'), chan('Alpha Two')];
+    playlistMock.indexOf.mockImplementation((channel: { name: string }) => playlistMock.channels.indexOf(channel));
+    const { view } = await openWith();
+    await view.setQuery('alpha');
+    Focus.setBase(() => view.focusScope);
+    const nav = (view as unknown as { nav: { focus(el: HTMLElement): void } }).nav;
+    nav.focus(container.querySelector<HTMLElement>('.search-channel-tile[data-key="ch:1"]')!);
+    Focus.flush();
+    view.deactivate();
+    // A reload puts the other match where the focused one was.
+    playlistMock.channels = [chan('Alpha Two'), chan('Alpha One')];
+
+    await view.resume(account);
+    await indexReady(view);
+    await vi.waitFor(() => {
+      Focus.flush();
+      const focused = container.querySelector('.search-channel-tile.focused');
+      expect(focused?.textContent).toContain('Alpha Two');
+      expect(focused?.getAttribute('data-key')).toBe('ch:0');
+    });
+  });
+
+  it('hands the keys back once a resumed Search has waited too long', async () => {
+    const { view, handlers } = await leftFromRow(0);
+    const settings = CONFIG.SEARCH as unknown as { RESUME_FOCUS_WAIT_MS: number };
+    const wait = settings.RESUME_FOCUS_WAIT_MS;
+    settings.RESUME_FOCUS_WAIT_MS = 50;
+    onTestFinished(() => { settings.RESUME_FOCUS_WAIT_MS = wait; });
+    const originalRun = workerMock.run.getMockImplementation()!;
+    // The rebuild never answers.
+    workerMock.run.mockImplementation((task: string, payload: unknown) =>
+      task === 'search.index' ? new Promise(() => undefined) : originalRun(task, payload));
+    onTestFinished(() => { workerMock.run.mockImplementation(originalRun); });
+
+    void view.resume(account);
+    view.handleAction('down');
+    expect(handlers.onRevealTabBar).not.toHaveBeenCalled();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    view.handleAction('down');
+    expect(handlers.onRevealTabBar).toHaveBeenCalled();
+  });
+
+  it('reports a resume that fails and shows none of the results it kept', async () => {
+    const view = await shownFor('alpha');
+    view.deactivate();
+    vi.spyOn(engineOf(view) as { prepare(account: PlaylistEntry | null): boolean }, 'prepare')
+      .mockImplementation(() => { throw new Error('boom'); });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await view.resume(account);
+    expect(diagEvents(error, 'search.resume.failed')).toEqual([expect.stringContaining('mode=kept')]);
+    expect(container.querySelector('.search-program-row')).toBeNull();
+  });
+
+  // Movie Ten focused and Search left with its results cleared; resuming
+  // indexes the channels first while the catalog waits for release().
+  async function leftOnMovie() {
+    playlistMock.channels = [chan('Alpha')];
+    const { view, handlers } = await openWith({ vod: [vod('10', 'Alpha Movie')] });
+    await view.setQuery('alpha');
+    Focus.setBase(() => view.focusScope);
+    const nav = (view as unknown as { nav: { focus(el: HTMLElement): void; focused: HTMLElement | null } }).nav;
+    nav.focus(container.querySelector<HTMLElement>('.catalog-tile[data-key="v:10"]')!);
+    Focus.flush();
+    view.deactivate();
+    view.invalidateCatalog();
+    let release: (() => void) | undefined;
+    catalogMock.loadAllVodStreams.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve([vod('10', 'Alpha Movie')]);
+    }));
+    const resumed = view.resume(account);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    await vi.waitFor(() => expect(container.querySelector('.search-channel-tile')).not.toBeNull());
+    return { view, handlers, nav, resumed, release: () => release!() };
+  }
+
+  it('leaves the focus where the pointer moved it while the result it waited for came', async () => {
+    const { view, nav, release } = await leftOnMovie();
+    const channel = container.querySelector<HTMLElement>('.search-channel-tile')!;
+    channel.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+    expect(nav.focused).toBe(channel);
+    release();
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.querySelector('.catalog-tile[data-key="v:10"]')).not.toBeNull());
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(nav.focused?.getAttribute('data-key')).toBe(channel.getAttribute('data-key'));
+  });
+
+  it('gives up the result it waited for once the keys left and came back', async () => {
+    const { view, release } = await leftOnMovie();
+    Focus.setBase(() => null);
+    Focus.owner();
+    Focus.setBase(() => view.focusScope);
+    Focus.owner();
+    release();
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.querySelector('.catalog-tile[data-key="v:10"]')).not.toBeNull());
+    await new Promise(resolve => setTimeout(resolve, 20));
+    Focus.flush();
+    expect(container.querySelector('.catalog-tile.focused')).toBeNull();
+  });
+
+  it('focuses the first result shown once the wait for another one runs out', async () => {
+    const settings = CONFIG.SEARCH as unknown as { RESUME_FOCUS_WAIT_MS: number };
+    const wait = settings.RESUME_FOCUS_WAIT_MS;
+    settings.RESUME_FOCUS_WAIT_MS = 300;
+    onTestFinished(() => { settings.RESUME_FOCUS_WAIT_MS = wait; });
+    await leftOnMovie();
+    Focus.flush();
+    expect(container.querySelector('.focused')).toBeNull();
+    await vi.waitFor(() => {
+      Focus.flush();
+      expect(container.querySelector('.search-channel-tile.focused')).not.toBeNull();
+    });
+  });
+
+  it('keeps the kept results while an expansion reruns the query during the rebuild', async () => {
+    playlistMock.channels = [chan('Alpha Zorb')];
+    llmMock.isReady.mockReturnValue(true);
+    llmMock.run.mockResolvedValue(quixReply);
+    const { view } = await openWith({ vod: [vod('10', 'Zorb Movie')] });
+    await view.setQuery('zorb');
+    const movie = () => container.querySelector('.catalog-tile[data-key="v:10"]');
+    expect(movie()).not.toBeNull();
+    // Left before typing settled, so the expansion resumes with Search.
+    view.deactivate();
+    workerMock.terminate();
+    const hold = holdWorkerTask((task, payload) => task === 'search.index'
+      && !!(payload.cachedMovies || payload.catalogMovies || payload.chunk?.names));
+    onTestFinished(() => { hold.release(); hold.restore(); });
+    void view.resume(account);
+    await new Promise(resolve => setTimeout(resolve, CONFIG.SEARCH.EXPANSION_DELAY_MS + 200));
+    expect(llmMock.run).toHaveBeenCalled();
+    expect(movie()).not.toBeNull();
+
+    hold.release();
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.textContent).toContain('Zorb Movie'));
+  });
+
+  it('focuses the copy of a channel the remote was on, not another copy with its name', async () => {
+    const copy = (token: string, name = 'Alpha') => ({ ...chan(name), url: `http://host/a?token=${token}` });
+    playlistMock.channels = [copy('1'), copy('2')];
+    playlistMock.indexOf.mockImplementation((channel: { name: string }) => playlistMock.channels.indexOf(channel));
+    const { view } = await openWith();
+    await view.setQuery('alpha');
+    Focus.setBase(() => view.focusScope);
+    const nav = (view as unknown as { nav: { focus(el: HTMLElement): void } }).nav;
+    nav.focus(container.querySelector<HTMLElement>('.search-channel-tile[data-key="ch:1"]')!);
+    Focus.flush();
+    view.deactivate();
+    playlistMock.channels = [copy('1'), { ...chan('Alpha Beta') }, copy('2')];
+
+    await view.resume(account);
+    await indexReady(view);
+    await vi.waitFor(() => {
+      Focus.flush();
+      expect(container.querySelector('.search-channel-tile.focused')?.getAttribute('data-key')).toBe('ch:2');
+    });
+  });
+
+  it('lets go of a resume that failed after holding the worker, and tries again on the next', async () => {
+    const view = await shownFor('alpha');
+    view.deactivate();
+    workerMock.terminate();
+    const engine = engineOf(view) as { start(query: string): Promise<void> };
+    const start = vi.spyOn(engine, 'start').mockRejectedValueOnce(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const holds = workerMock.retain.mock.results.length;
+
+    await view.resume(account);
+    expect(workerMock.retain.mock.results.length).toBe(holds + 1);
+    expect(workerMock.retain.mock.results[holds].value).toHaveBeenCalled();
+    expect(view.active).toBe(false);
+    expect(container.textContent).not.toContain('Preparing search…');
+
+    start.mockRestore();
+    await view.resume(account);
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.textContent).toContain('Alpha Show'));
+  });
+
+  it('posts nothing more of an index once Search closes in the middle of posting it', async () => {
+    const settings = CONFIG.SEARCH as unknown as { INDEX_CHUNK_SIZE: number };
+    const size = settings.INDEX_CHUNK_SIZE;
+    settings.INDEX_CHUNK_SIZE = 1;
+    onTestFinished(() => { settings.INDEX_CHUNK_SIZE = size; });
+    playlistMock.channels = [chan('Alpha'), chan('Bravo'), chan('Charlie')];
+    const queue: FrameRequestCallback[] = [];
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      queue.push(callback);
+      return queue.length;
+    });
+    onTestFinished(() => frame.mockRestore());
+    const flush = (): void => queue.splice(0).forEach(callback => callback(performance.now()));
+    const chunks = () => workerMock.run.mock.calls.filter(([task, payload]) =>
+      task === 'search.index' && (payload as SearchIndexRequest).chunk?.source === 'channels');
+    const view = mkSearch(mkHandlers());
+    void view.open(null);
+    flush();
+    await vi.waitFor(() => expect(chunks()).toHaveLength(1));
+
+    const info = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    view.deactivate();
+    for (let i = 0; i < 4; i++) {
+      flush();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    expect(chunks()).toHaveLength(1);
+    // Leaving is no failure: the channels it left unindexed are only noted.
+    await vi.waitFor(() => expect(diagEvents(info, 'search.index.lost')).toEqual([
+      expect.stringMatching(/source=channels reason=closed/),
+      expect.stringMatching(/source=programmes reason=closed/),
+    ]));
+    expect(diagEvents(warn, 'search.index.lost')).toEqual([]);
+  });
+
+  it('runs no query typed just before Search closed', async () => {
+    const view = await shownFor('alpha');
+    const queries = () => workerMock.run.mock.calls.filter(([task]) => task === 'search.query').length;
+    const holds = holdFrames();
+    view.scheduleQuery('alp');
+    const before = queries();
+    view.deactivate();
+    holds.release();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(queries()).toBe(before);
+  });
+
+  it('opens its session again when typing reaches it after a failed resume', async () => {
+    const view = await shownFor('alpha');
+    view.deactivate();
+    workerMock.terminate();
+    vi.spyOn(engineOf(view) as { start(query: string): Promise<void> }, 'start')
+      .mockRejectedValueOnce(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await view.resume(account);
+    expect(view.active).toBe(false);
+
+    await view.setQuery('alpha');
+    expect(view.active).toBe(true);
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.textContent).toContain('Alpha Show'));
+  });
+
+  it('leaves the focus alone once the wheel scrolled the results while it waited', async () => {
+    const { view, nav, release } = await leftOnMovie();
+    container.querySelector('.search-view')!.dispatchEvent(new CustomEvent('nav:wheel', { bubbles: true, cancelable: true }));
+    release();
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.querySelector('.catalog-tile[data-key="v:10"]')).not.toBeNull());
+    await new Promise(resolve => setTimeout(resolve, 20));
+    Focus.flush();
+    expect(container.querySelector('.catalog-tile.focused')).toBeNull();
+    expect(nav.focused && container.contains(nav.focused) ? nav.focused.dataset.key : null).not.toBe('v:10');
+  });
+
+  it('stores no index from a reply that lands once Search closed', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    playlistMock.getChannelCacheSource.mockReturnValue({
+      record: { store: 'playlist-cache', key: 'k', timestamp: 1 },
+      length: 1,
+      selection: new Uint32Array([0]),
+    });
+    const originalRun = workerMock.run.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    workerMock.run.mockImplementation(async (task: string, payload: SearchIndexRequest) => {
+      if (task !== 'search.index' || !payload.cachedChannels) return originalRun(task, payload);
+      await held;
+      return { accepted: true, persist: [{ key: 'k', prefix: 'k|', bytes: 1 }] };
+    });
+    onTestFinished(() => { workerMock.run.mockImplementation(originalRun); });
+    const view = mkSearch(mkHandlers());
+    void view.open(null);
+    await vi.waitFor(() => expect(workerMock.run.mock.calls.some(([task, payload]) =>
+      task === 'search.index' && !!(payload as SearchIndexRequest).cachedChannels)).toBe(true));
+
+    view.deactivate();
+    release();
+    await vi.waitFor(() => expect(persistMock).toHaveBeenCalled());
+    const [candidates, wanted] = persistMock.mock.calls[persistMock.mock.calls.length - 1];
+    expect(candidates).toEqual([{ key: 'k', prefix: 'k|', bytes: 1 }]);
+    expect(wanted?.()).toBe(false);
+  });
+
+  it('runs the query the box holds again when it resumes on the index it kept', async () => {
+    const view = await shownFor('alpha');
+    view.scheduleQuery('zulu');
+    view.deactivate();
+    expect(container.textContent).toContain('Alpha Show');
+
+    await view.resume(account);
+    await vi.waitFor(() => expect(container.textContent).toContain('No results found.'));
+    expect(container.textContent).not.toContain('Alpha Show');
+  });
+
+  it('shows no results of an older query while the one typed before leaving reruns', async () => {
+    const view = await shownFor('alpha');
+    view.scheduleQuery('zulu');
+    view.deactivate();
+    const hold = holdWorkerTask(task => task === 'search.query');
+    onTestFinished(() => { hold.release(); hold.restore(); });
+
+    void view.resume(account);
+    await vi.waitFor(() => expect(hold.held).toBe(true));
+    expect(container.querySelector('.search-program-row')).toBeNull();
+    expect(container.querySelector('.search-view')?.getAttribute('data-search-pending')).toBe('true');
+    hold.release();
+    await vi.waitFor(() => expect(container.textContent).toContain('No results found.'));
+  });
+
+  it('finishes an expansion that two leaves in a row interrupted', async () => {
+    playlistMock.channels = [chan('Bravo Quix'), chan('Alpha Zorb')];
+    llmMock.isReady.mockReturnValue(true);
+    llmMock.run.mockResolvedValue(quixReply);
+    const { view } = await openWith();
+    await view.setQuery('zorb');
+    view.deactivate();
+    view.deactivate();
+    await new Promise(resolve => setTimeout(resolve, CONFIG.SEARCH.EXPANSION_DELAY_MS + 50));
+
+    await view.resume(account);
+    await vi.waitFor(() => expect(container.textContent).toContain('Bravo Quix'), { timeout: 3000 });
+  });
+
+  it('shows what changed while away on the results it kept', async () => {
+    const view = await shownFor('alpha');
+    expect(container.querySelector('.search-program-action')?.textContent).toBe('Set reminder');
+    view.deactivate();
+    reminderMock.has.mockReturnValue(true);
+
+    const resumed = view.resume(account);
+    expect(container.querySelector('.search-program-action')?.textContent).toBe('Reminder set');
+    await resumed;
   });
 });
