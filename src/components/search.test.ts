@@ -28,7 +28,7 @@ const {
     loadSeries: vi.fn(async (): Promise<unknown[]> => []),
     loadAllVodStreams: vi.fn(),
     loadAllSeries: vi.fn(),
-    onCatalogListRefreshed: vi.fn(),
+    onCatalogListRefreshed: vi.fn((_listener: (key: string, changed?: boolean) => void) => (): void => undefined),
     syncAllVodStreams: vi.fn(),
     syncAllSeries: vi.fn(),
   },
@@ -149,6 +149,8 @@ vi.mock('../workers/app-worker-client', async () => {
 });
 
 import { Search } from './search';
+import { SearchSession, type SearchSessionHost } from '../services/search/search-engine';
+import { SearchCatalogSources } from '../services/search/search-catalog-sources';
 import { CONFIG } from '../config';
 import { Focus } from '../navigation/focus-scope';
 import { ParentalControlService } from '../services/parental-control';
@@ -215,10 +217,15 @@ function mkHandlers() {
   };
 }
 
+// The view's SearchSession, whose internals some tests drive.
+function engineOf(view: Search): unknown {
+  return (view as unknown as { engine: unknown }).engine;
+}
+
 // Every source has reached the worker, so a query runs at once.
 async function indexReady(view: Search): Promise<void> {
   await vi.waitFor(() => {
-    expect((view as unknown as { pendingIndex: unknown }).pendingIndex).toBeNull();
+    expect((engineOf(view) as { pendingIndex: unknown }).pendingIndex).toBeNull();
   }, { timeout: 3000 });
 }
 
@@ -230,7 +237,7 @@ function diagEvents(spy: { mock: { calls: unknown[][] } }, event: string): strin
 
 // The catalog refresh replaced the movie list and settled.
 async function refreshLanded(view: Search, name: string): Promise<void> {
-  const internals = view as unknown as { allVod: Array<{ name: string }> };
+  const internals = engineOf(view) as { allVod: Array<{ name: string }> };
   await vi.waitFor(() => expect(internals.allVod[0]?.name).toBe(name));
   await new Promise(resolve => setTimeout(resolve, 0));
 }
@@ -1321,7 +1328,7 @@ describe('Search', () => {
     playlistMock.channels = [chan('Alpha')];
     const { view } = await openWith({ vod: [vod('10', 'Alpha Movie'), vod('11', 'Bravo Movie')] });
     workerMock.restart();
-    const internals = view as unknown as {
+    const internals = engineOf(view) as {
       workerSession: number;
       postSource(sessionId: number, source: string, total: number, documentAt: (index: number) => string): Promise<boolean>;
     };
@@ -1358,7 +1365,7 @@ describe('Search', () => {
     // Two chunks, so the first refresh's post waits a frame between them.
     const fillers = Array.from({ length: CONFIG.SEARCH.INDEX_CHUNK_SIZE }, (_, i) => vod(`f${i}`, `Filler ${i}`));
     const refreshed = catalogMock.onCatalogListRefreshed.mock.calls[0][0] as (key: string) => void;
-    const internals = view as unknown as { sourcePosts: Record<string, unknown> };
+    const internals = engineOf(view) as { sourcePosts: Record<string, unknown> };
     const frames = holdFrames();
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -1399,7 +1406,7 @@ describe('Search', () => {
     // Two chunks, so the first refresh's post waits a frame between them.
     const fillers = Array.from({ length: CONFIG.SEARCH.INDEX_CHUNK_SIZE }, (_, i) => vod(`f${i}`, `Filler ${i}`));
     const refreshed = catalogMock.onCatalogListRefreshed.mock.calls[0][0] as (key: string) => void;
-    const internals = view as unknown as { sourcePosts: Record<string, unknown> };
+    const internals = engineOf(view) as { sourcePosts: Record<string, unknown> };
     const frames = holdFrames();
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
@@ -1427,7 +1434,7 @@ describe('Search', () => {
     const { view } = await openWith({ vod: [vod('10', 'Alpha Movie')], series: [ser('s1', 'Alpha Show')] });
     const fillers = Array.from({ length: CONFIG.SEARCH.INDEX_CHUNK_SIZE }, (_, i) => vod(`f${i}`, `Filler ${i}`));
     const refreshed = catalogMock.onCatalogListRefreshed.mock.calls[0][0] as (key: string) => void;
-    const internals = view as unknown as {
+    const internals = engineOf(view) as {
       sourcePosts: Record<string, unknown>;
       indexedSeries: unknown;
       allSeries: unknown;
@@ -1470,7 +1477,7 @@ describe('Search', () => {
     const { view } = await openWith({ vod: [vod('10', 'Alpha Movie')], series: [ser('s1', 'Alpha Show')] });
     const fillers = Array.from({ length: CONFIG.SEARCH.INDEX_CHUNK_SIZE }, (_, i) => vod(`f${i}`, `Filler ${i}`));
     const refreshed = catalogMock.onCatalogListRefreshed.mock.calls[0][0] as (key: string) => void;
-    const internals = view as unknown as { sourcePosts: Record<string, unknown> };
+    const internals = engineOf(view) as { sourcePosts: Record<string, unknown> };
     const originalRun = workerMock.run.getMockImplementation()!;
     let rejectSeries!: () => void;
     const seriesRejected = new Promise<void>(resolve => { rejectSeries = resolve; });
@@ -1527,7 +1534,7 @@ describe('Search', () => {
     playlistMock.channels = [chan('Alpha')];
     const { view } = await openWith({ series: [ser('s1', 'Alpha Show')] });
     const refreshed = catalogMock.onCatalogListRefreshed.mock.calls[0][0] as (key: string) => void;
-    const internals = view as unknown as { allSeries: Array<{ name: string }> };
+    const internals = engineOf(view) as { allSeries: Array<{ name: string }> };
     const olderSeries = [ser('s2', 'Alpha Old Show')];
     const newerSeries = [ser('s3', 'Alpha New Show')];
     // The older record is gone from IndexedDB, so its cached load falls back to a post.
@@ -1779,7 +1786,7 @@ describe('Search', () => {
   it('does not rebuild the index for a session dropped under a failing query', async () => {
     playlistMock.channels = [chan('Alpha')];
     const { view } = await openWith();
-    const internals = view as unknown as { workerSession: number };
+    const internals = engineOf(view) as { workerSession: number };
     const originalRun = workerMock.run.getMockImplementation()!;
     let fail!: () => void;
     const failing = new Promise<void>(resolve => { fail = resolve; });
@@ -2374,13 +2381,13 @@ describe('Search', () => {
       void view.setQuery('evening report');
       await new Promise(resolve => setTimeout(resolve, 30));
       expect(resets).toBe(1);
-      expect((view as unknown as { workerIndexReady: boolean }).workerIndexReady).toBe(false);
+      expect((engineOf(view) as { workerIndexReady: boolean }).workerIndexReady).toBe(false);
 
       held.splice(0).forEach(release => release());
       await vi.waitFor(() => expect(container.querySelector('.search-program-row')?.textContent)
         .toContain('Evening Report'));
       expect(resets).toBe(1);
-      expect((view as unknown as { workerIndexReady: boolean }).workerIndexReady).toBe(true);
+      expect((engineOf(view) as { workerIndexReady: boolean }).workerIndexReady).toBe(true);
       await view.setQuery('alpha');
       expect(container.textContent).toContain('Alpha');
       expect(resets).toBe(1);
@@ -2395,7 +2402,7 @@ describe('Search', () => {
     playlistMock.channels = [chan('Alpha')];
     const { view } = await openWith();
     await view.setQuery('report');
-    const internals = view as unknown as { pendingIndex: unknown; workerIndexLost: boolean };
+    const internals = engineOf(view) as { pendingIndex: unknown; workerIndexLost: boolean };
     internals.pendingIndex = { channels: false, programmes: true, catalog: false };
     internals.workerIndexLost = true;
     epgMock.programmes = { Alpha: [prog('Late Report', Date.now() + 3600000, Date.now() + 7200000)] };
@@ -2708,7 +2715,7 @@ describe('Search', () => {
 
     it('waits for the newest session before a shared catalog load lands on the page', async () => {
       const view = mkSearch(mkHandlers());
-      const internals = view as unknown as { catalogGate: Promise<unknown>; awaitCatalogGate(): Promise<void> };
+      const internals = engineOf(view) as { catalogGate: Promise<unknown>; awaitCatalogGate(): Promise<void> };
       let first!: () => void;
       let second!: () => void;
       internals.catalogGate = new Promise<void>(resolve => { first = resolve; });
@@ -2744,7 +2751,7 @@ describe('Search', () => {
 
     it('forgets the stale verdict once the channel list it was for is replaced', async () => {
       const { view } = await staleMiss();
-      const internals = view as unknown as { pageProgrammesFor: unknown };
+      const internals = engineOf(view) as { pageProgrammesFor: unknown };
       expect(internals.pageProgrammesFor).not.toBeNull();
       playlistMock.channels = [...playlistMock.channels];
       await view.refreshPrograms();
@@ -2835,7 +2842,7 @@ describe('Search', () => {
       const { programmes } = guideSetup();
       matchAll(programmes);
       const { view } = await openWith();
-      const internals = view as unknown as {
+      const internals = engineOf(view) as {
         workerSession: number;
         collectProgramIndex(): Promise<boolean>;
         rebuildWorkerIndex(sessionId: number): Promise<boolean>;
@@ -2849,12 +2856,11 @@ describe('Search', () => {
       matchAll(programmes);
       const { view } = await openWith();
       await view.setQuery('bravo');
-      const internals = view as unknown as {
+      const engine = engineOf(view) as {
         buildProgramIndex(force: boolean, sessionId: number): Promise<boolean | null>;
-        startQuery(generation: number): Promise<void>;
       };
-      vi.spyOn(internals, 'buildProgramIndex').mockResolvedValueOnce(null);
-      const query = vi.spyOn(internals, 'startQuery');
+      vi.spyOn(engine, 'buildProgramIndex').mockResolvedValueOnce(null);
+      const query = vi.spyOn(view as unknown as { startQuery(generation: number): Promise<void> }, 'startQuery');
       await view.refreshPrograms();
       expect(query).not.toHaveBeenCalled();
     });
@@ -2863,7 +2869,7 @@ describe('Search', () => {
       const { programmes } = guideSetup();
       matchAll(programmes);
       const { view } = await openWith();
-      const internals = view as unknown as {
+      const internals = engineOf(view) as {
         workerSession: number;
         catalogGate: Promise<unknown>;
         fallBack(sessionId: number, source: 'movies' | 'series'): Promise<unknown>;
@@ -2884,7 +2890,7 @@ describe('Search', () => {
       const { programmes } = guideSetup();
       matchAll(programmes);
       const { view } = await openWith();
-      const internals = view as unknown as { collectProgramIndex(): Promise<boolean> };
+      const internals = engineOf(view) as { collectProgramIndex(): Promise<boolean> };
       // Enough channels that each build takes several frames.
       playlistMock.channels = Array.from({ length: 20000 }, (_, i) => chan(i % 2 ? 'Alpha' : 'Bravo'));
       // As a channel repost and a recovery rebuild each retry a build that was replaced.
@@ -2929,7 +2935,7 @@ describe('Search', () => {
       const { programmes } = guideSetup();
       matchAll(programmes);
       const { view } = await openWith();
-      const internals = view as unknown as {
+      const internals = engineOf(view) as {
         workerSession: number;
         workerIndexReady: boolean;
         rebuildWorkerIndex(sessionId: number): Promise<boolean>;
@@ -3030,7 +3036,7 @@ describe('Search', () => {
     const view = mkSearch(mkHandlers());
     await view.open(null);
     await indexReady(view);
-    const internals = view as unknown as {
+    const internals = engineOf(view) as {
       workerSession: number;
       postSource(sessionId: number, source: string, total: number, at: (i: number) => string[]): Promise<boolean>;
     };
@@ -3958,7 +3964,7 @@ describe('Search with worker-held catalog records', () => {
   it('shares one fallback between two indexings that both lost the record', async () => {
     syncRecords([vod('10', 'Alpha Movie')]);
     const { view } = await openWith();
-    const internals = view as unknown as {
+    const internals = engineOf(view) as {
       workerSession: number;
       vodRecord: { record: typeof vodRef } | null;
       indexCatalog(sessionId: number, movies: boolean, series: boolean): Promise<boolean>;
@@ -4010,7 +4016,7 @@ describe('Search with worker-held catalog records', () => {
   it('does not adopt a list that a newer refresh replaced while the worker read it', async () => {
     syncRecords([vod('10', 'Alpha Movie')]);
     const { view } = await openWith();
-    const internals = view as unknown as {
+    const internals = engineOf(view) as {
       workerSession: number;
       allVod: unknown[];
       indexedVod: unknown[];
@@ -4885,5 +4891,132 @@ describe('Search AI search', () => {
     Focus.flush();
     expect(view.focusScope.focusKey).toBe('v:11');
     expect(container.querySelector('.catalog-tile.focused')?.getAttribute('data-key')).toBe('v:11');
+  });
+});
+
+describe('SearchSession', () => {
+  function mkHost(calls: string[]): SearchSessionHost {
+    return {
+      expansion: { alternativesFor: () => undefined, settledOn: () => false },
+      indexChanged: (wasPartial, settled) => { calls.push(`index partial=${String(wasPartial)} settled=${String(settled)}`); },
+      catalogSettled: () => { calls.push('catalog'); },
+      catalogRefreshed: async () => { calls.push('catalogRefreshed'); },
+      programmesRefreshed: async () => { calls.push('programmesRefreshed'); },
+      channelsRefreshed: (reindexed) => { calls.push(`channels reindexed=${String(reindexed)}`); },
+      reopen: async () => { calls.push('reopen'); },
+      released: () => { calls.push('released'); },
+    };
+  }
+
+  const sessions: SearchSession[] = [];
+  afterEach(() => {
+    for (const session of sessions.splice(0)) session.dispose();
+  });
+
+  function mkSession(calls: string[]): SearchSession {
+    const session = new SearchSession(mkHost(calls));
+    sessions.push(session);
+    return session;
+  }
+
+  it('reports channels, then programs, then the catalog, and settles the catalog once a session', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    catalogMock.loadAllVodStreams.mockResolvedValue([vod('1', 'Alpha Movie')]);
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    const calls: string[] = [];
+    const session = mkSession(calls);
+    expect(session.prepare(account)).toBe(false);
+    await session.start('alpha');
+    await vi.waitFor(() => expect(session.pendingIndex).toBeNull());
+    expect(calls).toEqual([
+      'index partial=false settled=false',
+      'index partial=true settled=false',
+      'index partial=true settled=true',
+      'catalog',
+    ]);
+
+  });
+
+  it('settles the catalog of only the newest session when an older load lands late', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    catalogMock.loadAllVodStreams.mockResolvedValue([]);
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    let release!: () => void;
+    catalogMock.syncAllVodStreams.mockImplementationOnce(
+      () => new Promise(resolve => { release = () => resolve(null); }),
+    );
+    const calls: string[] = [];
+    const session = mkSession(calls);
+    session.prepare(account);
+    await session.start('alpha');
+    await vi.waitFor(() => expect(release).toBeDefined());
+    expect(calls).not.toContain('catalog');
+
+    session.invalidateCatalog();
+    session.prepare(account);
+    await session.start('alpha');
+    await vi.waitFor(() => expect(session.pendingIndex).toBeNull());
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(calls.filter(call => call === 'catalog')).toEqual(['catalog']);
+    expect(calls[calls.length - 1]).toBe('catalog');
+  });
+
+  it('reports nothing for sources that settle after the session closed', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    catalogMock.loadAllVodStreams.mockResolvedValue([]);
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    const calls: string[] = [];
+    const session = mkSession(calls);
+    session.prepare(account);
+    const started = session.start('');
+    session.deactivate();
+    await started;
+    await vi.waitFor(() => expect(session.catalogLoading).toBe(false));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(calls).toEqual([]);
+  });
+
+  it('stops its catalog load and refresh subscription once disposed', async () => {
+    const unsubscribe = vi.fn();
+    catalogMock.onCatalogListRefreshed.mockReturnValueOnce(unsubscribe);
+    let signal: AbortSignal | undefined;
+    catalogMock.syncAllVodStreams.mockImplementation((_account: unknown, loadSignal: AbortSignal) => {
+      signal = loadSignal;
+      return new Promise(() => undefined);
+    });
+    playlistMock.channels = [chan('Alpha')];
+    const session = new SearchSession(mkHost([]));
+    session.prepare(account);
+    void session.start('');
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    expect(SearchCatalogSources.loadingOther(session, 'x2')).toBe(true);
+
+    session.dispose();
+    expect(signal!.aborted).toBe(true);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(SearchCatalogSources.loadingOther(session, 'x2')).toBe(false);
+    expect(workerMock.retain.mock.results[0].value).toHaveBeenCalledTimes(1);
+
+    workerMock.retain.mockClear();
+    expect(session.prepare(account)).toBe(false);
+    await session.start('');
+    expect(workerMock.retain).not.toHaveBeenCalled();
+    expect(session.active).toBe(false);
+  });
+});
+
+describe('Search open', () => {
+  afterEach(() => {
+    for (const view of openViews.splice(0)) view.deactivate();
+  });
+
+  it('rejects, rather than throws, when opening fails before the index build', async () => {
+    const view = mkSearch(mkHandlers());
+    vi.spyOn(engineOf(view) as { prepare(account: PlaylistEntry | null): boolean }, 'prepare')
+      .mockImplementation(() => { throw new Error('boom'); });
+    let opened: Promise<void> | undefined;
+    expect(() => { opened = view.open(account); }).not.toThrow();
+    await expect(opened).rejects.toThrow('boom');
   });
 });

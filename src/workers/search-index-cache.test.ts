@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG } from '../config';
-import { cachedChannelsRequest, ProgrammeRuns, sampleDocuments } from '../components/search-cache-source';
+import { cachedChannelsRequest, ProgrammeRuns, sampleDocuments } from '../services/search/search-cache-source';
 import type { Channel } from '../types';
 import type { CachedRecord, SearchCacheKey, SearchCacheReader } from './search-cache-reader';
 import { SearchCacheError } from './search-cache-reader';

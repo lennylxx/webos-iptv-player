@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Channel } from '../types';
+import type { Channel } from '../../types';
 
 const refs = vi.hoisted(() => new WeakMap<object, unknown>());
-vi.mock('../services/idb-cache', () => ({
+vi.mock('../idb-cache', () => ({
   cacheRecordRef: (value: object) => refs.get(value) ?? null,
 }));
 

@@ -1,14 +1,14 @@
-import type { Channel } from '../types';
-import { cacheRecordRef } from '../services/idb-cache';
-import type { ChannelCacheSource } from '../services/playlist-service';
-import type { ProgrammeCacheOrigin } from '../services/epg-service';
+import type { Channel } from '../../types';
+import { cacheRecordRef } from '../idb-cache';
+import type { ChannelCacheSource } from '../playlist-service';
+import type { ProgrammeCacheOrigin } from '../epg-service';
 import type {
   SearchCacheRecord,
   SearchCachedChannels,
   SearchCachedNames,
   SearchCachedProgrammes,
   SearchDocumentSamples,
-} from '../workers/tasks';
+} from '../../workers/tasks';
 
 // Builds the compact selections that let the app worker read Search documents
 // from IndexedDB instead of receiving every string through postMessage.

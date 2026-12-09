@@ -34,7 +34,7 @@ vi.mock('../services/channel-customization', () => ({
 
 import { EpgService } from '../services/epg-service';
 import { getCachedEpg } from '../services/idb-cache';
-import { cachedChannelsRequest } from '../components/search-cache-source';
+import { cachedChannelsRequest } from '../services/search/search-cache-source';
 import { channelKey } from '../utils/channel-identity';
 import { guideChannelKey } from '../services/epg-channel-match';
 import { buildSourceIndex } from './search-source-index';
