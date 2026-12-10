@@ -15,6 +15,7 @@ import { channelKey, groupDisplayLabel } from '../utils/channel';
 import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
 import { StorageService } from '../services/storage-service';
+import { catchupProgramme, findCatchupProgress, isSameCatchupProgramme } from '../utils/catchup-progress';
 import { themeRevision } from '../services/theme-service';
 import { ReminderService } from '../services/reminder-service';
 import { XtreamArchiveService } from '../services/xtream-archive';
@@ -773,6 +774,10 @@ export class EpgGrid {
       const entries = StorageService.getCatchupProgressList(chKey);
       progressMap = new Map(entries.map(e => [e.progStart, e]));
     }
+    const progressOf = (p: Programme): CatchupProgressEntry | undefined => {
+      const entry = progressMap?.get(p.start.getTime());
+      return entry && isSameCatchupProgramme(entry, catchupProgramme(p)) ? entry : undefined;
+    };
 
     morph(this.container, html`
       <div class="epg-view" data-key="epg-schedule">
@@ -852,7 +857,7 @@ export class EpgGrid {
                     const catchupAvailable = state === 'past' && channel
                       ? XtreamArchiveService.isAvailable(channel, startMs, now, p.catchupId)
                       : false;
-                    const progress = catchupAvailable && channelHasCatchup ? progressMap!.get(startMs) : undefined;
+                    const progress = catchupAvailable && channelHasCatchup ? progressOf(p) : undefined;
                     const view = programView(liveSource(channel), p);
                     return html`
                       <div class="epg-programme-item
@@ -2256,12 +2261,12 @@ export class EpgGrid {
             showToast(t('epg.catchupUnavailable'));
             return;
           }
-          if (resumeSecs === undefined) StorageService.clearCatchupProgress(chKey, startMs);
+          if (resumeSecs === undefined) StorageService.clearCatchupProgress(chKey, catchupProgramme(prog));
           this.playProgramme(channelIndex, prog, resumeSecs, true);
         });
       };
-      const entry = StorageService.getCatchupProgressList(chKey)
-        .find(e => e.progStart === startMs && !e.completed);
+      const found = findCatchupProgress(StorageService.getCatchupProgressList(chKey), catchupProgramme(prog));
+      const entry = found && !found.completed ? found : undefined;
       this.resumePrompt.showLive(prog.title, entry?.position ?? 0, startMs, {
         // Not playProgramme: the program may have ended while this asked.
         onLive: () => this.onChannelSelect(channelIndex, undefined, this.currentScope()),
@@ -2289,14 +2294,13 @@ export class EpgGrid {
     if (isPast && channel
         && XtreamArchiveService.isAvailable(channel, startMs, Date.now(), prog.catchupId)) {
       const chKey = channelKey(channel);
-      const entries = StorageService.getCatchupProgressList(chKey);
-      const entry = entries.find(e => e.progStart === startMs);
+      const entry = findCatchupProgress(StorageService.getCatchupProgressList(chKey), catchupProgramme(prog));
       if (entry && !entry.completed) {
         // Partial entry — show resume prompt
         this.resumePrompt.show(prog.title, entry.position, {
           onResume: () => { this.playProgramme(channelIndex, prog, entry.position); },
           onStartOver: () => {
-            StorageService.clearCatchupProgress(chKey, startMs);
+            StorageService.clearCatchupProgress(chKey, catchupProgramme(prog));
             this.playProgramme(channelIndex, prog);
           },
           onCancel: () => { /* leave EPG unchanged */ },

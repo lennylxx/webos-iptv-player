@@ -3604,6 +3604,32 @@ describe('Search', () => {
     expect(storageMock.addSearchHistory).toHaveBeenCalledWith('past');
   });
 
+  it('does not resume another catch-up program that starts at the same time', async () => {
+    const now = Date.now();
+    const start = now - 120000;
+    const channel = { ...chan('Alpha'), catchupSource: '{utc}' };
+    playlistMock.channels = [channel];
+    epgMock.programmes = { Alpha: [prog('Past Report', start, now - 60000)] };
+    storageMock.getCatchupProgressList.mockReturnValue([{
+      channelKey: 'key',
+      progStart: start,
+      progEnd: now - 90000,
+      title: 'Other',
+      position: 20,
+      duration: 30,
+      updatedAt: now,
+      completed: false,
+    }]);
+    const { view, handlers } = await openWith();
+    await view.setQuery('past');
+    const row = container.querySelector('.search-program-row') as HTMLElement;
+    row.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+    view.handleAction('select');
+    expect(document.querySelector('.catchup-resume-prompt:not(.hidden)')).toBeNull();
+    expect(handlers.onPlayChannel).toHaveBeenCalledWith(0, expect.objectContaining({ title: 'Past Report' }));
+    expect(handlers.onPlayChannel.mock.calls[0][1]?.resumeSecs).toBeUndefined();
+  });
+
   it('does not play an Xtream program whose has_archive flag is false', async () => {
     const now = Date.now();
     const channel = {

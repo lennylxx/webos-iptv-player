@@ -948,7 +948,13 @@ export class Player {
     const info = this.catchupInfo;
     if (!info || !channel) return;
     if (keep) this.saveCatchupProgress();
-    else StorageService.clearCatchupProgress(channelKey(channel), info.start * 1000);
+    else {
+      StorageService.clearCatchupProgress(channelKey(channel), {
+        start: info.start * 1000,
+        title: info.title,
+        ...(info.catchupId ? { catchupId: info.catchupId } : {}),
+      });
+    }
     const idx = this.currentIndex;
     this.catchupInfo = null; // before play(), which would save it again at 0
     this.recreateVideoEl();

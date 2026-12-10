@@ -1,6 +1,7 @@
 import { CONFIG } from '../config';
 import type { CatchupInfo, CatchupProgressEntry, Channel } from '../types';
 import { catchupNeedsId } from '../utils/catchup-url';
+import { catchupProgramme, isSameCatchupProgramme } from '../utils/catchup-progress';
 import { EpgService } from './epg-service';
 import { PlaylistService } from './playlist-service';
 import { StorageService } from './storage-service';
@@ -31,18 +32,30 @@ interface CatchupIdLookup {
   known: boolean;
 }
 
-// Progress saved before catch-up ids were kept takes the guide's, for the
-// channels whose URL needs one.
+// Progress saved before catch-up ids were kept takes the id of the guide
+// program it was saved from, for the channels whose URL needs one.
 function savedCatchupId(channel: Channel, progress: CatchupProgressEntry): CatchupIdLookup {
   if (progress.catchupId || !catchupNeedsId(channel)) return { id: progress.catchupId, known: true };
   const epgId = EpgService.findChannelId(channel);
   if (!epgId || !EpgService.catchupIdsKnown(channel)) return { known: false };
-  const programme = EpgService.getProgrammeAtStart(epgId, progress.progStart);
-  return programme ? { id: programme.catchupId, known: true } : { known: false };
+  // A later row of the same program may carry the id an earlier one lacks.
+  let matched = false;
+  for (let ordinal = 0; ; ordinal++) {
+    const programme = EpgService.getProgrammeAtStart(epgId, progress.progStart, ordinal);
+    if (!programme) return matched ? { known: true } : { known: false };
+    if (isSameCatchupProgramme(progress, catchupProgramme(programme))) {
+      if (programme.catchupId) return { id: programme.catchupId, known: true };
+      matched = true;
+    }
+  }
 }
 
 function removeUnavailable(progress: CatchupProgressEntry): void {
-  StorageService.clearCatchupProgress(progress.channelKey, progress.progStart);
+  StorageService.clearCatchupProgress(progress.channelKey, {
+    start: progress.progStart,
+    title: progress.title,
+    ...(progress.catchupId ? { catchupId: progress.catchupId } : {}),
+  });
 }
 
 export const RecentlyWatchedService = {

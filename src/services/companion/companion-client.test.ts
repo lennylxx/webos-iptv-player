@@ -18,7 +18,7 @@ const { state, pageLoads } = vi.hoisted(() => ({
     recent: [] as string[],
     favorites: [] as string[],
     archive: [] as string[],
-    progress: [] as Array<{ progStart: number; position: number; completed: boolean }>,
+    progress: [] as Array<{ progStart: number; position: number; completed: boolean; title?: string; catchupId?: string }>,
   },
 }));
 
@@ -671,6 +671,30 @@ describe('CompanionClient commands', () => {
     state.channels = [a];
     expect(await client.execute({ type: 'replay', ...row })).toEqual({ ok: false, error: 'missing' });
     expect(host.playCatchup).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not resume another program that started at the same time', async () => {
+    const aired = NOW - 3 * HOUR;
+    state.guide.ch1.unshift({ ...programme('Match before', aired, NOW - 2 * HOUR), catchupId: 'p2' });
+    state.archive = ['ch1'];
+    state.progress = [{ progStart: aired, position: 600, completed: false, title: 'Other', catchupId: 'p1' }];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    const row = { key: 'ch1', cid: cidAt('ch1'), start: aired, pid: pidOf('Match before', aired, 'p2') };
+    expect(await client.execute({ type: 'replay', ...row })).toEqual({ ok: true });
+    expect(host.playCatchup.mock.calls[0][1]).not.toHaveProperty('resumeSecs');
+  });
+
+  it('resumes a program that started at the same time under the same title', async () => {
+    const aired = NOW - 3 * HOUR;
+    state.guide.ch1.unshift({ ...programme('Match before', aired, NOW - 2 * HOUR), catchupId: 'p2' });
+    state.archive = ['ch1'];
+    state.progress = [{ progStart: aired, position: 600, completed: false, title: 'Match before', catchupId: 'p1' }];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    const row = { key: 'ch1', cid: cidAt('ch1'), start: aired, pid: pidOf('Match before', aired, 'p2') };
+    expect(await client.execute({ type: 'replay', ...row })).toEqual({ ok: true });
+    expect(host.playCatchup).toHaveBeenCalledWith(0, expect.objectContaining({ catchupId: 'p2', resumeSecs: 600 }));
   });
 
   it('replays the program on air only from an archive that can start it over', async () => {

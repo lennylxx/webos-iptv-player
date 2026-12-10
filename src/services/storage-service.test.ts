@@ -1165,9 +1165,18 @@ describe('StorageService catchup progress store', () => {
   it('clears one entry explicitly without touching others', () => {
     StorageService.setCatchupProgress(mkEntry({ channelKey: 'ck1' }), 7, baseNow);
     StorageService.setCatchupProgress(mkEntry({ channelKey: 'ck2' }), 7, baseNow);
-    StorageService.clearCatchupProgress('ck1', baseNow - HOUR);
+    StorageService.clearCatchupProgress('ck1', { start: baseNow - HOUR });
     expect(StorageService.getCatchupProgress('ck1', baseNow - HOUR, baseNow)).toBeNull();
     expect(StorageService.getCatchupProgress('ck2', baseNow - HOUR, baseNow)).not.toBeNull();
+  });
+
+  it('keeps the progress of another program starting at the same time when clearing', () => {
+    StorageService.setCatchupProgress(mkEntry({ title: 'Program Alpha', catchupId: 'p1' }), 7, baseNow);
+    StorageService.clearCatchupProgress('ck1', { start: baseNow - HOUR, title: 'Program Bravo', catchupId: 'p2' });
+    StorageService.clearCatchupProgress('ck1', { start: baseNow - HOUR, title: 'Program Bravo' });
+    expect(StorageService.getCatchupProgress('ck1', baseNow - HOUR, baseNow)?.title).toBe('Program Alpha');
+    StorageService.clearCatchupProgress('ck1', { start: baseNow - HOUR, title: 'Program Alpha', catchupId: 'p1' });
+    expect(StorageService.getCatchupProgress('ck1', baseNow - HOUR, baseNow)).toBeNull();
   });
 
   it('expires an entry at progEnd + catchupDays', () => {

@@ -1475,6 +1475,39 @@ describe('EpgGrid catch-up resume markers', () => {
     expect(item!.querySelector('.epg-catchup-badge')).toBeNull();
   });
 
+  it('shows progress only on the program it was saved for', () => {
+    const startMs = new Date(Y, M, D, 10, 0).getTime();
+    const [first, ...rest] = state.programmes['Chan A'];
+    state.programmes['Chan A'] = [{ ...first, catchupId: 'p2' }, ...rest];
+    storageMock.getCatchupProgressList.mockReturnValue([
+      { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 1800000, title: 'Other', catchupId: 'p1', position: 1800, duration: 3600, updatedAt: 0, completed: true },
+    ]);
+    grid.render();
+    expect(container.querySelector('[data-prog-idx="0"] .epg-catchup-badge')).toBeNull();
+
+    storageMock.getCatchupProgressList.mockReturnValue([
+      { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 1800000, title: 'Other', catchupId: 'p2', position: 1800, duration: 3600, updatedAt: 0, completed: false },
+    ]);
+    grid.render();
+    expect(container.querySelector('[data-prog-idx="0"] .epg-catchup-badge')!.textContent).toContain('Resume');
+  });
+
+  it('shows the progress on every program sharing its start and title', () => {
+    const startMs = new Date(Y, M, D, 10, 0).getTime();
+    const [first, ...rest] = state.programmes['Chan A'];
+    state.programmes['Chan A'] = [
+      { ...first, catchupId: 'p1' },
+      { ...first, stop: new Date(Y, M, D, 10, 30), catchupId: 'p2' },
+      ...rest,
+    ];
+    storageMock.getCatchupProgressList.mockReturnValue([
+      { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, title: 'Morning', catchupId: 'p1', position: 1800, duration: 3600, updatedAt: 0, completed: false },
+    ]);
+    grid.render();
+    expect(container.querySelector('[data-prog-idx="0"] .epg-catchup-progress-fill')).not.toBeNull();
+    expect(container.querySelector('[data-prog-idx="1"] .epg-catchup-progress-fill')).not.toBeNull();
+  });
+
   it('does not render a marker when no progress entry matches', () => {
     storageMock.getCatchupProgressList.mockReturnValue([]);
     grid.render();
@@ -1567,6 +1600,33 @@ describe('EpgGrid catch-up selection behavior', () => {
     const [, catchup] = onSelect.mock.calls[0];
     expect(catchup).toBeDefined();
     expect(catchup?.resumeSecs).toBeUndefined();
+  });
+
+  it('does not resume another program that starts at the same time', () => {
+    const startMs = new Date(Y, M, D, 10, 0).getTime();
+    storageMock.getCatchupProgressList.mockReturnValue([
+      { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 1800000, title: 'Other', position: 300, duration: 1800, updatedAt: 0, completed: false },
+    ]);
+    grid.render();
+    grid.handleAction('right');
+    grid.handleAction('select'); // Morning
+    expect(document.querySelector('.catchup-resume-prompt:not(.hidden)')).toBeNull();
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0][1]).toMatchObject({ title: 'Morning' });
+    expect(onSelect.mock.calls[0][1]?.resumeSecs).toBeUndefined();
+  });
+
+  it('Start Over clears only the progress of the program started over', () => {
+    const startMs = new Date(Y, M, D, 10, 0).getTime();
+    storageMock.getCatchupProgressList.mockReturnValue([
+      { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 300, duration: 3600, updatedAt: 0, completed: false },
+    ]);
+    grid.render();
+    grid.handleAction('right');
+    grid.handleAction('select');
+    grid.handleAction('right');
+    grid.handleAction('select');
+    expect(storageMock.clearCatchupProgress).toHaveBeenCalledWith(expect.any(String), { start: startMs, title: 'Morning' });
   });
 
   it('Cancel leaves EPG unchanged and does not call onChannelSelect', () => {

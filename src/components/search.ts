@@ -10,6 +10,7 @@ import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
 import { ReminderService } from '../services/reminder-service';
 import { StorageService } from '../services/storage-service';
+import { catchupProgramme, findCatchupProgress } from '../utils/catchup-progress';
 import { XtreamArchiveService } from '../services/xtream-archive';
 import { catchupNeedsId, hasCatchup } from '../utils/catchup-url';
 import { SearchQueryExpansion } from './search-query-expansion';
@@ -1177,14 +1178,13 @@ export class Search {
     if (programme.stop.getTime() <= now &&
         XtreamArchiveService.isAvailable(channel, programme.start.getTime(), Date.now(), programme.catchupId)) {
       const key = channelKey(channel);
-      const startMs = programme.start.getTime();
-      const progress = StorageService.getCatchupProgressList(key)
-        .find(entry => entry.progStart === startMs && !entry.completed);
+      const found = findCatchupProgress(StorageService.getCatchupProgressList(key), catchupProgramme(programme));
+      const progress = found && !found.completed ? found : undefined;
       if (progress) {
         this.resumePrompt.show(programme.title, progress.position, {
           onResume: () => this.playProgram(result, query, progress.position),
           onStartOver: () => {
-            StorageService.clearCatchupProgress(key, startMs);
+            StorageService.clearCatchupProgress(key, catchupProgramme(programme));
             this.playProgram(result, query);
           },
           onCancel: () => { /* keep Search open */ },

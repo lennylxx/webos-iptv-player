@@ -30,8 +30,8 @@ const { data, archiveMock, storageMock, epgMock, playlistMock } = vi.hoisted(() 
       catchupIdsKnown: vi.fn(() => true),
       getProgrammeAtStart: vi.fn(function (this: {
         programmes: Record<string, Array<{ start: Date }>>;
-      }, id: string, timestamp: number) {
-        return this.programmes[id]?.find(item => item.start.getTime() === timestamp) ?? null;
+      }, id: string, timestamp: number, ordinal = 0) {
+        return this.programmes[id]?.filter(item => item.start.getTime() === timestamp)[ordinal] ?? null;
       }),
     },
     playlistMock: {
@@ -148,7 +148,7 @@ describe('RecentlyWatchedService.getItems', () => {
     data.available = false;
 
     expect(RecentlyWatchedService.getItems()).toEqual([]);
-    expect(storageMock.clearCatchupProgress).toHaveBeenCalledWith(channelKey(ch), 4);
+    expect(storageMock.clearCatchupProgress).toHaveBeenCalledWith(channelKey(ch), expect.objectContaining({ start: 4 }));
   });
 
   it('limits the visible merged list', () => {
@@ -204,6 +204,46 @@ describe('RecentlyWatchedService.catchupInfo', () => {
       .resolves.toMatchObject({ catchupId: 'p2' });
   });
 
+  it('takes the id of the guide program the entry was saved from among those sharing its start', async () => {
+    const ch = channel({ catchup: 'default', catchupSource: 'http://host/v/{catchup-id}' });
+    data.channels.push(ch);
+    archiveMock.isAvailable.mockImplementation((...args: unknown[]) => !!args[3]);
+    epgMock.findChannelId.mockReturnValue('ch1');
+    const guideProgram = (title: string, catchupId: string) => ({
+      start: new Date(1_000_000), stop: new Date(4_600_000), title,
+      description: '', category: '', icon: '', catchupId,
+    } as never);
+    const item = { kind: 'catchup' as const, channel: ch, channelIndex: 0, progress: progress(ch), updatedAt: 2000 };
+
+    epgMock.programmes = { ch1: [guideProgram('Program Bravo', 'p2'), guideProgram('Program Alpha', 'p1')] };
+    await expect(RecentlyWatchedService.catchupInfo(item)).resolves.toMatchObject({ catchupId: 'p1' });
+
+    epgMock.programmes = { ch1: [guideProgram('Program Bravo', 'p2')] };
+    data.catchup.push(progress(ch));
+    expect(RecentlyWatchedService.getItems()).toEqual([]);
+    await expect(RecentlyWatchedService.catchupInfo(item)).resolves.toBeNull();
+    expect(storageMock.clearCatchupProgress).not.toHaveBeenCalled();
+  });
+
+  it('takes the id from a later row of the same program when an earlier one has none', () => {
+    const ch = channel({ catchup: 'default', catchupSource: 'http://host/v/{catchup-id}' });
+    data.channels.push(ch);
+    data.catchup.push(progress(ch));
+    archiveMock.isAvailable.mockImplementation((...args: unknown[]) => !!args[3]);
+    epgMock.findChannelId.mockReturnValue('ch1');
+    const guideProgram = (title: string, catchupId?: string) => ({
+      start: new Date(1_000_000), stop: new Date(4_600_000), title,
+      description: '', category: '', icon: '', ...(catchupId ? { catchupId } : {}),
+    } as never);
+    epgMock.programmes = { ch1: [
+      guideProgram('Program Bravo', 'b'), guideProgram('Program Alpha'), guideProgram('Program Alpha', 'a'),
+    ] };
+
+    expect(RecentlyWatchedService.getItems()).toEqual([expect.objectContaining({ kind: 'catchup' })]);
+    expect(archiveMock.isAvailable).toHaveBeenLastCalledWith(ch, 1_000_000, expect.any(Number), 'a');
+    expect(storageMock.clearCatchupProgress).not.toHaveBeenCalled();
+  });
+
   it('skips the guide lookup for a channel whose URL needs no catch-up id', async () => {
     epgMock.getProgrammeAtStart.mockClear();
     const ch = channel();
@@ -235,7 +275,7 @@ describe('RecentlyWatchedService.catchupInfo', () => {
 
     epgMock.catchupIdsKnown.mockReturnValue(true);
     expect(RecentlyWatchedService.getItems()).toEqual([]);
-    expect(storageMock.clearCatchupProgress).toHaveBeenCalledWith(channelKey(ch), 1_000_000);
+    expect(storageMock.clearCatchupProgress).toHaveBeenCalledWith(channelKey(ch), expect.objectContaining({ start: 1_000_000 }));
   });
 
   it('resumes a vod entry by its saved id after the guide dropped the program', async () => {
@@ -269,6 +309,6 @@ describe('RecentlyWatchedService.catchupInfo', () => {
 
     await expect(RecentlyWatchedService.catchupInfo(item)).resolves.toBeNull();
     expect(storageMock.clearCatchupProgress)
-      .toHaveBeenCalledWith(item.progress.channelKey, item.progress.progStart);
+      .toHaveBeenCalledWith(item.progress.channelKey, expect.objectContaining({ start: item.progress.progStart }));
   });
 });

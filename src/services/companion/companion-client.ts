@@ -20,6 +20,7 @@ import { buildCompanionState, playingItem, type PlayingSummary, type SeekState }
 import { archiveDecides, CompanionSearch, companionChannel, guardedChannel, rowProgramme } from './companion-search';
 import { XtreamArchiveService } from '../xtream-archive';
 import { StorageService } from '../storage-service';
+import { catchupProgramme, findCatchupProgress } from '../../utils/catchup-progress';
 import { CompanionAsk } from './companion-intent';
 import { companionRequestPath, ROUTES } from '../../../shared/routes';
 
@@ -536,7 +537,8 @@ export class CompanionClient {
     const place = PlaylistService.indexOf(channel);
     if (place < 0 || guardedChannel(channel)) return { ok: false, error: 'missing' };
     if (this.host.busy()) return { ok: false, error: 'busy' };
-    const progress = StorageService.getCatchupProgressList(key).find(entry => entry.progStart === start && !entry.completed);
+    const found = findCatchupProgress(StorageService.getCatchupProgressList(key), catchupProgramme(programme));
+    const progress = found && !found.completed ? found : undefined;
     this.host.playCatchup(place, {
       start: Math.floor(start / 1000),
       end: Math.floor(programme.stop.getTime() / 1000),

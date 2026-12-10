@@ -1,6 +1,7 @@
 import { CONFIG } from '../config';
 import { DEFAULT_THEME, DEFAULT_OVERLAY, DEFAULT_TEXT_SIZE, isValidTextSize, isValidTheme, type OverlayStyle, type TextSize } from '../config/themes';
 import { MAX_CUSTOM_THEMES, sanitizeCustomThemes, type CustomTheme } from '../config/custom-theme';
+import { isSameCatchupProgramme, type CatchupProgramme } from '../utils/catchup-progress';
 import type { AudioPref, CatalogMark, CatalogMarkKind, CatchupProgressEntry, ChannelResumeEntry, ChannelCustomization, ChannelCycleMode, GuideLayout, HeaderPlayback, LastChannel, ManualEpgSource, ParentalControlConfig, ParentalPinThrottle, PlaylistEntry, RecentlyWatchedLiveEntry, Reminder, ResumeEntry, ResumeKind, SubtitlePref, TzMode, WatchlistEntry, WatchlistKind, XtreamLiveCategorySnapshot } from '../types';
 import type { OnlineSubtitleConfig, PickedOnlineSub } from './subtitle-search/types';
 import type { LlmConfig } from './llm/types';
@@ -1758,16 +1759,21 @@ export const StorageService = {
     }
   },
 
-  clearCatchupProgress(chKey: string, progStart: number): void {
-    const key = `${chKey}|${progStart}`;
+  // Leaves the slot alone when it holds another programme's progress.
+  clearCatchupProgress(chKey: string, programme: CatchupProgramme): void {
+    const key = `${chKey}|${programme.start}`;
     if (userData) {
+      const stored = userData.catchupProgress[key];
+      if (!stored || !isSameCatchupProgramme(stored, programme)) return;
       delete userData.catchupProgress[key];
       persistUserChanges('playback-progress', [], [
-        catchupKey({ channelKey: chKey, progStart }),
+        catchupKey({ channelKey: chKey, progStart: programme.start }),
       ]);
       return;
     }
     const all = get<Record<string, StoredCatchup>>('catchup_progress', {});
+    const stored = all[key];
+    if (!stored || !isSameCatchupProgramme(stored, programme)) return;
     delete all[key];
     set('catchup_progress', all);
   },

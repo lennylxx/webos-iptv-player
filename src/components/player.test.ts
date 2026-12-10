@@ -3628,7 +3628,8 @@ describe('Player start over', () => {
       video.dispatchEvent(new Event('ended'));
       expect(load.mock.calls[0][0]).toBe('http://host/play/c1');
       expect(StorageService.setCatchupProgress).not.toHaveBeenCalled();
-      expect(StorageService.clearCatchupProgress).toHaveBeenCalledWith(channelKey(CHANNEL as never), PROG_START * 1000);
+      expect(StorageService.clearCatchupProgress).toHaveBeenCalledWith(channelKey(CHANNEL as never),
+        expect.objectContaining({ start: PROG_START * 1000, title: ON_AIR.title }));
     });
 
     it('leaves a movie played next to run on its own duration', async () => {
