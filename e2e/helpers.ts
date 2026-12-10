@@ -572,6 +572,9 @@ function installRingAudit(recordNone: boolean): void {
     return `${view ? `#${view.id || view.className}` : '?'} ${el.tagName.toLowerCase()}.${
       Array.from(el.classList).join('.')}${key ? `[${key}]` : ''}`;
   };
+  // A press moves DOM focus to a text box before the click that acts on it
+  // moves the ring: while a button is held, the caret counts as no ring.
+  let pressed = false;
   const inspect = (input: string) => {
     // A focus target that hands its ring to a child (the account slot and
     // its avatar) shows one ring.
@@ -586,7 +589,7 @@ function installRingAudit(recordNone: boolean): void {
     const rings = lit.filter((el) => !lit.some((other) => other !== el && el.contains(other)));
     const active = document.activeElement;
     // A text box with the caret is its own ring.
-    if (active instanceof HTMLInputElement && visible(active)
+    if (!pressed && active instanceof HTMLInputElement && visible(active)
         && !rings.some((el) => el.contains(active))) rings.push(active);
     const prompts = Array.from(document.querySelectorAll(PROMPTS))
       .filter((el) => !el.classList.contains('hidden') && visible(el));
@@ -633,6 +636,12 @@ function installRingAudit(recordNone: boolean): void {
       }, 500);
     }));
   };
+  window.addEventListener('mousedown', () => { pressed = true; }, true);
+  // A press that ends in no click, as a drag, is checked once it ends.
+  window.addEventListener('mouseup', () => {
+    pressed = false;
+    check('mouseup');
+  }, true);
   window.addEventListener('keydown', (e) => check(`key ${e.key || String(e.keyCode)}`), true);
   window.addEventListener('wheel', (e) => check(`wheel ${String(e.deltaY)}`), true);
   window.addEventListener('click', () => check('click'), true);
