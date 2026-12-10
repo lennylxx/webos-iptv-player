@@ -5,7 +5,8 @@ import { ReminderService } from '../reminder-service';
 import { catalogParentalRequest, liveParentalRequest, ParentalControlService } from '../parental-control';
 import { XtreamArchiveService } from '../xtream-archive';
 import { catchupNeedsId, hasCatchup } from '../../utils/catchup-url';
-import { channelKey } from '../../utils/channel';
+import { channelExactStreamKey, channelKey } from '../../utils/channel';
+import { contentHash } from '../llm/hash';
 import { CONFIG } from '../../config';
 import type { AskFilter } from '../ask-search/ask-query';
 import type { AskProgram } from '../ask-search/execute';
@@ -61,7 +62,36 @@ function repeatedPlace(key: string, channel: Channel, index?: number): { index?:
 
 export function channelRow(channel: Channel): CompanionChannelRow {
   const key = channelKey(channel);
-  return { key, name: channel.name, detail: nowAiring(channel)?.title ?? '', ...repeatedPlace(key, channel) };
+  return {
+    key, cid: channelExactStreamKey(channel), name: channel.name, detail: nowAiring(channel)?.title ?? '',
+    ...repeatedPlace(key, channel),
+  };
+}
+
+// Opaque to the phone: a guide that puts another program at the same start
+// gives it another id, one that only moves its end keeps it.
+export function programId(programme: { title: string; catchupId?: string; start: number }): string {
+  return contentHash([programme.title, programme.catchupId ?? '', String(programme.start)]);
+}
+
+function guideId(programme: Programme): string {
+  return programId({ title: programme.title, catchupId: programme.catchupId, start: programme.start.getTime() });
+}
+
+// The programme a row stood for, while the guide still lists it at that
+// start: found by its id among those starting then, `ordinal` only telling
+// apart ones alike.
+export function rowProgramme(channel: Channel, start: number, pid: string, ordinal = 0): Programme | null {
+  const id = EpgService.findChannelId(channel);
+  if (!id) return null;
+  let first: Programme | null = null;
+  for (let at = 0; ; at++) {
+    const listed = EpgService.getProgrammeAtStart(id, start, at);
+    if (!listed) return first;
+    if (guideId(listed) !== pid) continue;
+    if (at === ordinal) return listed;
+    if (!first) first = listed;
+  }
 }
 
 export function programRow(result: AskProgram, now = Date.now()): CompanionProgramRow {
@@ -71,6 +101,8 @@ export function programRow(result: AskProgram, now = Date.now()): CompanionProgr
   return {
     ...repeatedPlace(key, channel, result.channelIndex),
     key,
+    cid: channelExactStreamKey(channel),
+    pid: guideId(programme),
     start,
     stop: programme.stop.getTime(),
     title: programme.title,

@@ -1,4 +1,4 @@
-import type { Action, AudioTrackOption, CatchupInfo, Channel, PlaylistEntry, Programme, SeriesItem, SubtitleTrackOption, VodItem } from '../../types';
+import type { Action, AudioTrackOption, CatchupInfo, Channel, PlaylistEntry, SeriesItem, SubtitleTrackOption, VodItem } from '../../types';
 import type { CompanionReply, CompanionSection, NavSection, RemoteAction, VolumeStatus } from '../../../shared/companion';
 import { FetchTextError, fetchWithTimeout } from '../../utils/fetch-helper';
 import { createLogger } from '../../utils/logger';
@@ -15,9 +15,9 @@ import {
   VOLUME_UNAVAILABLE,
   volumeRequest,
 } from '../../../shared/volume';
-import { channelKey } from '../../utils/channel';
+import { channelExactStreamKey, channelKey } from '../../utils/channel';
 import { buildCompanionState, playingItem, type PlayingSummary, type SeekState } from './companion-state';
-import { archiveDecides, CompanionSearch, companionChannel, guardedChannel } from './companion-search';
+import { archiveDecides, CompanionSearch, companionChannel, guardedChannel, rowProgramme } from './companion-search';
 import { XtreamArchiveService } from '../xtream-archive';
 import { StorageService } from '../storage-service';
 import { CompanionAsk } from './companion-intent';
@@ -148,7 +148,7 @@ export class CompanionClient {
       subtitleTracks: () => host.subtitleTracks(),
       selectSubtitleTrack: index => host.selectSubtitleTrack(index),
       setPaused: paused => host.setPaused(paused),
-      playChannel: (key, index) => this.playRow(key, index),
+      playChannel: (key, cid, index) => this.playRow(key, cid, index),
       playChannelAt: index => this.playChannelAt(index),
       stepChannel: up => this.stepChannel(up),
       openSection: section => this.openSection(section),
@@ -158,8 +158,8 @@ export class CompanionClient {
       setWatchlist: (kind, id, on) => this.setWatchlist(kind, id, on),
       seekTo: position => this.seekTo(position, null),
       volume: action => appVolume(action),
-      program: (key, start, ordinal, stop, index) => this.program(key, start, ordinal, stop, index),
-      replay: (key, start, wanted, ordinal, stop, index) => this.replay(key, start, wanted, ordinal, stop, index),
+      program: (key, cid, start, pid, ordinal, index) => this.program(key, cid, start, pid, ordinal, index),
+      replay: (key, cid, start, pid, wanted, ordinal, index) => this.replay(key, cid, start, pid, wanted, ordinal, index),
       openTitle: (kind, id) => this.openTitle(kind, id),
     }, this.search);
   }
@@ -353,15 +353,15 @@ export class CompanionClient {
         return { ok: true };
       }
       case 'play-channel': {
-        return this.playRow(text(command.key), integer(command.index) ?? undefined);
+        return this.playRow(text(command.key), text(command.cid), integer(command.index) ?? undefined);
       }
       case 'program':
-        return this.program(text(command.key), integer(command.start), integer(command.ordinal) ?? 0,
-          integer(command.stop) ?? undefined, integer(command.index) ?? undefined);
+        return this.program(text(command.key), text(command.cid), integer(command.start), text(command.pid),
+          integer(command.ordinal) ?? 0, integer(command.index) ?? undefined);
       case 'replay':
-        return this.replay(text(command.key), integer(command.start),
+        return this.replay(text(command.key), text(command.cid), integer(command.start), text(command.pid),
           id === undefined ? undefined : () => this.stillWaiting(id), integer(command.ordinal) ?? 0,
-          integer(command.stop) ?? undefined, integer(command.index) ?? undefined);
+          integer(command.index) ?? undefined);
       case 'unremind':
         return this.unremind(text(command.key), integer(command.start));
       case 'favorite':
@@ -414,19 +414,13 @@ export class CompanionClient {
     }
   }
 
-  // A row offered for a list place tunes that place, while its stream is still there.
-  playRow(key: string, index?: number): CompanionReply {
-    const at = index === undefined ? null : PlaylistService.getByIndex(index);
-    if (index !== undefined && at && channelKey(at) === key) return this.playChannelAt(index);
-    return this.playChannel(key);
-  }
-
-  playChannel(key: string): CompanionReply {
-    const channel = companionChannel(key);
-    const index = channel ? PlaylistService.indexOf(channel) : -1;
-    if (!channel || index < 0) return { ok: false, error: 'missing' };
+  // The entry a row names, on the list place it was offered for while still there.
+  playRow(key: string, cid: string, index?: number): CompanionReply {
+    const channel = rowChannel(key, cid, index);
+    const place = channel ? PlaylistService.indexOf(channel) : -1;
+    if (!channel || place < 0) return { ok: false, error: 'missing' };
     if (this.host.busy()) return { ok: false, error: 'busy' };
-    this.host.playChannel(index);
+    this.host.playChannel(place);
     return { ok: true };
   }
 
@@ -503,18 +497,19 @@ export class CompanionClient {
   }
 
   /** An aired program as catch-up, once the archive confirms it, from where it was left. */
-  // `ordinal` and `stop`: which of the programmes starting together, as the row offered it.
+  // `pid` and `ordinal`: which of the programmes starting then, as the row offered it.
   async replay(
     key: string,
+    cid: string,
     start: number | null,
+    pid: string,
     wanted?: () => Promise<boolean>,
     ordinal = 0,
-    stop?: number,
     index?: number,
   ): Promise<CompanionReply> {
-    const channel = rowChannel(key, index);
+    let channel = rowChannel(key, cid, index);
     if (!channel || start === null || ordinal < 0) return { ok: false, error: 'missing' };
-    let programme = rowProgramme(channel, start, ordinal, stop);
+    let programme = rowProgramme(channel, start, pid, ordinal);
     if (!programme) return { ok: false, error: 'missing' };
     // A program on air replays only from an archive that can start it over.
     if (programme.stop.getTime() > Date.now() && !canStartOver(channel, programme)) return { ok: false, error: 'invalid' };
@@ -527,12 +522,14 @@ export class CompanionClient {
     }
     // Finding the row or loading its archive may have taken a while: act only
     // for a phone that still waits, on the entry and programme the row stood
-    // for, if the guide still lists them.
-    const { title, catchupId } = programme;
+    // for, if the lists still hold them, a reload having rebuilt them or not.
     if (wanted && !(await wanted())) return { ok: false, error: 'cancelled' };
-    programme = rowChannel(key, index) === channel ? rowProgramme(channel, start, ordinal, stop) : null;
-    if (!programme || programme.title !== title || programme.catchupId !== catchupId) return { ok: false, error: 'missing' };
+    channel = rowChannel(key, cid, index);
+    programme = channel ? rowProgramme(channel, start, pid, ordinal) : null;
+    if (!channel || !programme) return { ok: false, error: 'missing' };
     const now = Date.now();
+    // The guide may since have moved its end past now, on air again.
+    if (programme.stop.getTime() > now && !canStartOver(channel, programme)) return { ok: false, error: 'invalid' };
     if (!XtreamArchiveService.isAvailable(channel, start, now, programme.catchupId, programme.stop.getTime() > now)) {
       return { ok: false, error: 'unavailable' };
     }
@@ -563,11 +560,11 @@ export class CompanionClient {
     return { ok: true, reminder: false };
   }
 
-  /** A program row: a future one toggles its reminder, one on air tunes in. */
-  program(key: string, start: number | null, ordinal = 0, stop?: number, index?: number): CompanionReply {
-    const channel = rowChannel(key, index);
+  /** A program row: a future one toggles its reminder, the same one started since tunes in. */
+  program(key: string, cid: string, start: number | null, pid: string, ordinal = 0, index?: number): CompanionReply {
+    const channel = rowChannel(key, cid, index);
     if (!channel || start === null || ordinal < 0) return { ok: false, error: 'missing' };
-    const programme = rowProgramme(channel, start, ordinal, stop);
+    const programme = rowProgramme(channel, start, pid, ordinal);
     if (!programme) return { ok: false, error: 'missing' };
     const now = Date.now();
     if (programme.stop.getTime() <= now) return { ok: false, error: 'ended' };
@@ -601,18 +598,20 @@ export class CompanionClient {
   }
 }
 
-// The channel a row stands for: the list place it was offered for, while its
-// stream is still there, else the first entry of the stream a phone may see.
-function rowChannel(key: string, index: number | undefined): Channel | null {
+// The entry a row stands for: the list place it was offered for while that
+// entry is still there, else the entry wherever it moved, never another that
+// only shares its key. A row offered while its key named one entry (no
+// `index`) keeps to the one entry of that key a token rotated since.
+function rowChannel(key: string, cid: string, index: number | undefined): Channel | null {
   const at = index === undefined ? null : PlaylistService.getByIndex(index);
-  if (at && channelKey(at) === key) return guardedChannel(at) ? null : at;
-  return companionChannel(key);
-}
-
-// The programme a row stood for, while the guide still lists it as the row
-// did: a guide changed since may put another at that start and place.
-function rowProgramme(channel: Channel, start: number, ordinal: number, stop: number | undefined): Programme | null {
-  const id = EpgService.findChannelId(channel);
-  const programme = id ? EpgService.getProgrammeAtStart(id, start, ordinal) : null;
-  return programme && (stop === undefined || programme.stop.getTime() === stop) ? programme : null;
+  if (at && channelKey(at) === key && channelExactStreamKey(at) === cid) return guardedChannel(at) ? null : at;
+  const shared: Channel[] = [];
+  for (const place of PlaylistService.indicesOfKey(key)) {
+    const channel = PlaylistService.getByIndex(place);
+    if (channel) shared.push(channel);
+  }
+  for (const channel of shared) {
+    if (channelExactStreamKey(channel) === cid && !guardedChannel(channel)) return channel;
+  }
+  return index === undefined && shared.length === 1 && !guardedChannel(shared[0]) ? shared[0] : null;
 }

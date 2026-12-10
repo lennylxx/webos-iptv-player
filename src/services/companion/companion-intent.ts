@@ -11,7 +11,7 @@ import { interleave, wantsType, type AskProgram } from '../ask-search/execute';
 import { askWeekday, askWindows, type TimeWindow } from '../ask-search/time-window';
 import { foldSearchText } from '../../utils/channel-search';
 import { compactName, halfWidth } from '../../utils/compact-name';
-import { channelKey } from '../../utils/channel';
+import { channelExactStreamKey, channelKey } from '../../utils/channel';
 import { createLogger } from '../../utils/logger';
 import { CONFIG } from '../../config';
 import {
@@ -20,6 +20,7 @@ import {
   emptyFilter,
   guardedChannel,
   nowAiring,
+  programId,
   programRow,
   titleRow,
   companionSnapshot,
@@ -184,8 +185,8 @@ export interface CompanionAskHost {
   subtitleTracks(): SubtitleTrackOption[];
   selectSubtitleTrack(index: number): void;
   setPaused(paused: boolean): void;
-  // `index`: the list place a row was offered for, while its stream is still there.
-  playChannel(key: string, index?: number): CompanionReply;
+  // `cid`: the row's entry; `index`: the list place it was offered for, while that entry is still there.
+  playChannel(key: string, cid: string, index?: number): CompanionReply;
   playChannelAt(index: number): CompanionReply;
   // Channel up or down, as the TV remote's keys.
   stepChannel(up: boolean): CompanionReply;
@@ -198,12 +199,12 @@ export interface CompanionAskHost {
   // A title the phone was shown (`remember`ed); `full` where the list had no room, `same` where it already was so.
   setWatchlist(kind: 'movie' | 'series', id: string, on: boolean): CompanionReply & { full?: true; same?: true };
   volume(action: VolumeAction | 'status'): Promise<VolumeStatus>;
-  // `ordinal` and `stop`: which of the programmes starting together.
-  program(key: string, start: number, ordinal?: number, stop?: number, index?: number): CompanionReply;
+  // `pid` and `ordinal`: which of the programmes starting then.
+  program(key: string, cid: string, start: number, pid: string, ordinal?: number, index?: number): CompanionReply;
   // An aired program as catch-up, once the archive confirms it.
   // `wanted`: whether the phone still waits, asked again after the archive loads.
   replay(
-    key: string, start: number, wanted?: () => Promise<boolean>, ordinal?: number, stop?: number, index?: number,
+    key: string, cid: string, start: number, pid: string, wanted?: () => Promise<boolean>, ordinal?: number, index?: number,
   ): Promise<CompanionReply>;
   openTitle(kind: 'movie' | 'series', id: string): CompanionReply;
 }
@@ -780,7 +781,7 @@ export class CompanionAsk {
       ...(action === 'start_over' ? { seek: 'start' as const } : { seek: 'by' as const, seconds }),
       // From live, the undo goes back to live, wherever the edge has moved by then.
       ...(named ? { undo: leftLive && channel
-        ? { type: 'play-channel', key: channelRow(channel).key }
+        ? tuneCommand(channelRow(channel))
         : { type: 'seek', position: state.atLive ? LIVE_EDGE : state.position, item: playingItem(playing) } } : {}),
     } };
   }
@@ -1109,8 +1110,8 @@ export class CompanionAsk {
       const next = results.programs.find(program => !program.live && program.start > now);
       if (next) {
         const set = next.reminder ? { ok: true, reminder: true }
-          : next.index !== undefined ? this.host.program(next.key, next.start, next.ordinal ?? 0, next.stop, next.index)
-            : this.host.program(next.key, next.start, next.ordinal ?? 0, next.stop);
+          : next.index !== undefined ? this.host.program(next.key, next.cid, next.start, next.pid, next.ordinal ?? 0, next.index)
+            : this.host.program(next.key, next.cid, next.start, next.pid, next.ordinal ?? 0);
         if (set.ok) {
           next.reminder = true;
           return {
@@ -1149,8 +1150,8 @@ export class CompanionAsk {
           tried.push(chosen.key);
         }
         const played = chosen.index !== undefined
-          ? await this.host.replay(chosen.key, chosen.start, still, chosen.ordinal ?? 0, chosen.stop, chosen.index)
-          : await this.host.replay(chosen.key, chosen.start, still, chosen.ordinal ?? 0, chosen.stop);
+          ? await this.host.replay(chosen.key, chosen.cid, chosen.start, chosen.pid, still, chosen.ordinal ?? 0, chosen.index)
+          : await this.host.replay(chosen.key, chosen.cid, chosen.start, chosen.pid, still, chosen.ordinal ?? 0);
         // Two programs starting together on a channel are two rows, and so
         // are those of two entries of one stream, each with its own guide.
         const same = (program: CompanionProgramRow): boolean => program.key === chosen.key
@@ -1199,7 +1200,7 @@ export class CompanionAsk {
       if (exactly === undefined) return { ok: true, results, ...(reasons ? { reasons } : {}) };
       const exact = exactly ? channelRow(exactly) : undefined;
       const onAir = (program: CompanionProgramRow): CompanionChannelRow => ({
-        key: program.key, name: program.channel, detail: program.title,
+        key: program.key, cid: program.cid, name: program.channel, detail: program.title,
         ...(program.index !== undefined ? { index: program.index } : {}),
       });
       const namedLive = results.programs.find(program => program.live && (!filter.keywords.length || named(program.title)));
@@ -1294,7 +1295,7 @@ export class CompanionAsk {
 
   // A row's channel, on the list place it was offered for where its stream sits twice.
   private tune(row: CompanionChannelRow): CompanionReply {
-    return row.index !== undefined ? this.host.playChannel(row.key, row.index) : this.host.playChannel(row.key);
+    return row.index !== undefined ? this.host.playChannel(row.key, row.cid, row.index) : this.host.playChannel(row.key, row.cid);
   }
 
   // A title the phone may be shown, and so asked to open.
@@ -1380,9 +1381,9 @@ interface TitleRows {
 }
 
 // A wanted list the worker could not answer for, or one missing categories.
-// Replays the very catch-up that played, from the entry it started on and
-// by its catch-up id; none when the guide no longer lists it there, or lists
-// more than one it could be.
+// Replays the very catch-up that played, from the entry it started on; none
+// when the guide no longer lists it there. Of programs alike starting then,
+// the one ending when it did.
 function replayUndo(playing: PlayingSummary): CompanionCommand | null {
   const catchup = playing.catchup;
   const channel = catchup?.channel;
@@ -1390,17 +1391,27 @@ function replayUndo(playing: PlayingSummary): CompanionCommand | null {
   const index = PlaylistService.indexOf(channel);
   const id = EpgService.findChannelId(channel);
   if (index < 0 || !id) return null;
+  const pid = programId(catchup);
   let found = -1;
   for (let ordinal = 0; ; ordinal++) {
     const listed = EpgService.getProgrammeAtStart(id, catchup.start, ordinal);
     if (!listed) break;
-    if (listed.title !== catchup.title || listed.stop.getTime() !== catchup.stop
-      || (listed.catchupId ?? '') !== (catchup.catchupId ?? '')) continue;
-    if (found >= 0) return null;
-    found = ordinal;
+    if (programId({ title: listed.title, catchupId: listed.catchupId, start: catchup.start }) !== pid) continue;
+    if (found < 0 || listed.stop.getTime() === catchup.stop) found = ordinal;
+    if (listed.stop.getTime() === catchup.stop) break;
   }
   if (found < 0) return null;
-  return { type: 'replay', key: channelKey(channel), start: catchup.start, ordinal: found, stop: catchup.stop, index };
+  return {
+    type: 'replay', key: channelKey(channel), cid: channelExactStreamKey(channel), start: catchup.start, pid,
+    ...(found ? { ordinal: found } : {}), index,
+  };
+}
+
+// The command that tunes a row's entry, on its list place where it has one.
+function tuneCommand(row: CompanionChannelRow): CompanionCommand {
+  return row.index !== undefined
+    ? { type: 'play-channel', key: row.key, cid: row.cid, index: row.index }
+    : { type: 'play-channel', key: row.key, cid: row.cid };
 }
 
 function uncertain(found: CompanionTitles, movies: boolean, series: boolean): boolean {

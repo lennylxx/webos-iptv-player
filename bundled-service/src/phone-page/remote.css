@@ -255,7 +255,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 .app-tab:active, .track-pill:active:not(:disabled), .track-option:active:not(:disabled),
-.quick-nav-item:active:not(:disabled), .result-action:active, .search-submit:active, .ask-example:active {
+.quick-nav-item:active:not(:disabled), .result-action:active:not(:disabled), .search-submit:active, .ask-example:active {
   transform: scale(0.96);
   filter: brightness(0.92);
 }
@@ -507,6 +507,7 @@
   cursor: pointer;
 }
 .result-action.done { color: #1f8a5b; background: #eaf7f1; border-color: #c6ead9; }
+.result-row .result-action:disabled { opacity: 0.45; cursor: default; }
 /* The conversation with the TV's AI: each request on the right, as a
    chat, and what came of it under it. */
 .ai-turn { margin-top: 18px; }

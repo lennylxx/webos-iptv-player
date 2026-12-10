@@ -51,7 +51,10 @@ vi.mock('../search-index-store', () => ({
 vi.mock('../channel-customization', () => ({
   ChannelCustomizationService: { epgMappings: () => [], epgOffsets: () => [] },
 }));
-vi.mock('../../utils/channel', () => ({ channelKey: (channel: Channel) => channel.id }));
+vi.mock('../../utils/channel', () => ({
+  channelKey: (channel: Channel) => channel.id,
+  channelExactStreamKey: (channel: Channel) => `cid:${channel.url.replace('http://host/', '')}`,
+}));
 vi.mock('../epg-service', async () => {
   const { harness } = await import('../../test/companion-worker');
   return {
@@ -172,6 +175,7 @@ import { CompanionAsk } from './companion-intent';
 import { setServicePort } from '../service-http';
 import { harness } from '../../test/companion-worker';
 import { CONFIG } from '../../config';
+import { programId } from './companion-search';
 
 const NOW = Date.UTC(2026, 0, 1, 20);
 const HOUR = 60 * 60 * 1000;
@@ -183,6 +187,11 @@ const channel = (id: string, name = id): Channel => ({
 const programme = (title: string, start: number, stop: number): Programme => ({
   title, category: '', description: '', icon: '', start: new Date(start), stop: new Date(stop),
 });
+
+// The list entry a row names for `key`, as the mocked exact stream key.
+const cidAt = (key: string): string => `cid:${key}`;
+// The id a row carries for a program.
+const pidOf = (title: string, start: number, catchupId?: string): string => programId({ title, start, catchupId });
 
 const account = { id: 'a1', name: 'Alpha', url: 'http://host', source: 'xtream' } as never;
 
@@ -278,8 +287,8 @@ describe('CompanionClient commands', () => {
     state.guarded = ['ch3'];
     const host = makeHost();
     const client = new CompanionClient(host);
-    expect(await client.execute({ type: 'play-channel', key: 'ch3' })).toEqual({ ok: false, error: 'missing' });
-    expect(await client.execute({ type: 'play-channel', key: 'ch2' })).toEqual({ ok: true });
+    expect(await client.execute({ type: 'play-channel', key: 'ch3', cid: cidAt('ch3') })).toEqual({ ok: false, error: 'missing' });
+    expect(await client.execute({ type: 'play-channel', key: 'ch2', cid: cidAt('ch2') })).toEqual({ ok: true });
     expect(host.playChannel).toHaveBeenCalledWith(1);
   });
 
@@ -299,10 +308,10 @@ describe('CompanionClient commands', () => {
     state.channels.push(channel('ch1', 'Alpha Sports'));
     const host = makeHost();
     const client = new CompanionClient(host);
-    expect(await client.execute({ type: 'play-channel', key: 'ch1', index: 3 })).toEqual({ ok: true });
+    expect(await client.execute({ type: 'play-channel', key: 'ch1', cid: cidAt('ch1'), index: 3 })).toEqual({ ok: true });
     expect(host.playChannel).toHaveBeenLastCalledWith(3);
     // A place that now holds another stream: the key decides.
-    expect(await client.execute({ type: 'play-channel', key: 'ch1', index: 1 })).toEqual({ ok: true });
+    expect(await client.execute({ type: 'play-channel', key: 'ch1', cid: cidAt('ch1'), index: 1 })).toEqual({ ok: true });
     expect(host.playChannel).toHaveBeenLastCalledWith(0);
   });
 
@@ -405,20 +414,22 @@ describe('CompanionClient commands', () => {
     state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
     const host = makeHost();
     const client = new CompanionClient(host);
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired })).toEqual({ ok: false, error: 'unavailable' });
+    const row = { key: 'ch1', cid: cidAt('ch1'), start: aired, pid: pidOf('Match before', aired) };
+    expect(await client.execute({ type: 'replay', ...row })).toEqual({ ok: false, error: 'unavailable' });
     state.archive = ['ch1', 'ch3'];
     state.progress = [{ progStart: aired, position: 600, completed: false }];
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired })).toEqual({ ok: true });
+    expect(await client.execute({ type: 'replay', ...row })).toEqual({ ok: true });
     expect(host.playCatchup).toHaveBeenCalledWith(0, expect.objectContaining({
       start: aired / 1000, end: (NOW - 2 * HOUR) / 1000, title: 'Match before', resumeSecs: 600,
     }));
     // On air, or never aired, or guarded: nothing to replay.
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: NOW - HOUR })).toEqual({ ok: false, error: 'invalid' });
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired + 1 })).toEqual({ ok: false, error: 'missing' });
+    expect(await client.execute({ type: 'replay', ...row, start: NOW - HOUR, pid: pidOf('Match live', NOW - HOUR) }))
+      .toEqual({ ok: false, error: 'invalid' });
+    expect(await client.execute({ type: 'replay', ...row, start: aired + 1 })).toEqual({ ok: false, error: 'missing' });
     state.guarded = ['ch3'];
-    expect(await client.execute({ type: 'replay', key: 'ch3', start: aired })).toEqual({ ok: false, error: 'missing' });
+    expect(await client.execute({ type: 'replay', ...row, key: 'ch3', cid: cidAt('ch3') })).toEqual({ ok: false, error: 'missing' });
     host.busy.mockReturnValue(true);
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired })).toEqual({ ok: false, error: 'busy' });
+    expect(await client.execute({ type: 'replay', ...row })).toEqual({ ok: false, error: 'busy' });
     expect(host.playCatchup).toHaveBeenCalledTimes(1);
   });
 
@@ -434,12 +445,16 @@ describe('CompanionClient commands', () => {
     state.archive = ['ch1'];
     const host = makeHost();
     const client = new CompanionClient(host);
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired, ordinal: 1 })).toEqual({ ok: true });
+    const at = { key: 'ch1', cid: cidAt('ch1') };
+    expect(await client.execute({ type: 'replay', ...at, start: aired, pid: pidOf('Match part two', aired, 'c2'), ordinal: 1 }))
+      .toEqual({ ok: true });
     expect(host.playCatchup).toHaveBeenCalledWith(0, expect.objectContaining({ title: 'Match part two', catchupId: 'c2' }));
-    expect(await client.execute({ type: 'program', key: 'ch1', start: later, ordinal: 1 })).toEqual({ ok: true, reminder: true });
+    expect(await client.execute({ type: 'program', ...at, start: later, pid: pidOf('Show two', later), ordinal: 1 }))
+      .toEqual({ ok: true, reminder: true });
     expect(state.reminders).toEqual([expect.objectContaining({ title: 'Show two' })]);
     // A row for a program the guide no longer lists is refused.
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired, ordinal: 2 })).toEqual({ ok: false, error: 'missing' });
+    expect(await client.execute({ type: 'replay', ...at, start: aired, pid: pidOf('Match part three', aired, 'c3'), ordinal: 2 }))
+      .toEqual({ ok: false, error: 'missing' });
   });
 
   it('reminds of, tunes, and replays the very entry a row stands for when a stream is listed twice', async () => {
@@ -454,13 +469,14 @@ describe('CompanionClient commands', () => {
     state.archive = ['ch1'];
     const host = makeHost();
     const client = new CompanionClient(host);
-    expect(await client.execute({ type: 'program', key: 'ch1', start: later, stop: later + HOUR, index: 3 }))
+    const east = { key: 'ch1', cid: cidAt('ch1'), index: 3 };
+    expect(await client.execute({ type: 'program', ...east, start: later, pid: pidOf('East later', later) }))
       .toEqual({ ok: true, reminder: true });
     expect(state.reminders).toEqual([expect.objectContaining({ channelKey: 'ch1', title: 'East later' })]);
-    expect(await client.execute({ type: 'program', key: 'ch1', start: NOW - HOUR, stop: NOW + 2 * HOUR, index: 3 }))
+    expect(await client.execute({ type: 'program', ...east, start: NOW - HOUR, pid: pidOf('East live', NOW - HOUR) }))
       .toEqual({ ok: true });
     expect(host.playChannel).toHaveBeenLastCalledWith(3);
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired, stop: NOW - 2 * HOUR, index: 3 }))
+    expect(await client.execute({ type: 'replay', ...east, start: aired, pid: pidOf('East before', aired) }))
       .toEqual({ ok: true });
     expect(host.playCatchup).toHaveBeenCalledWith(3, expect.objectContaining({ title: 'East before' }));
   });
@@ -474,13 +490,14 @@ describe('CompanionClient commands', () => {
     state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
     state.archive = ['ch1'];
     vi.mocked(XtreamArchiveService.load).mockImplementationOnce(async () => {
-      // The guide reloaded meanwhile, with the program ending later.
-      state.guide.ch1[0] = programme('Match before', aired, NOW - HOUR);
+      // The guide reloaded meanwhile, without the program.
+      state.guide.ch1.shift();
       return null;
     });
     const host = makeHost();
     const client = new CompanionClient(host);
-    expect(await client.replay('ch1', aired, async () => true, 0, NOW - 2 * HOUR)).toEqual({ ok: false, error: 'missing' });
+    expect(await client.replay('ch1', cidAt('ch1'), aired, pidOf('Match before', aired), async () => true))
+      .toEqual({ ok: false, error: 'missing' });
     expect(host.playCatchup).not.toHaveBeenCalled();
   });
 
@@ -498,11 +515,58 @@ describe('CompanionClient commands', () => {
     });
     const host = makeHost();
     const client = new CompanionClient(host);
-    expect(await client.replay('ch1', aired, async () => true, 0, NOW - 2 * HOUR)).toEqual({ ok: false, error: 'missing' });
+    expect(await client.replay('ch1', cidAt('ch1'), aired, pidOf('Match before', aired, 'c1'), async () => true))
+      .toEqual({ ok: false, error: 'missing' });
     expect(host.playCatchup).not.toHaveBeenCalled();
   });
 
-  it('refuses a row whose program the guide now ends at another time', async () => {
+  it('replays on the entry a list reload rebuilt while the archive loaded, and on none it dropped', async () => {
+    const { XtreamArchiveService } = await import('../xtream-archive');
+    const aired = NOW - 3 * HOUR;
+    const archived = (entry: Channel): Channel => ({ ...entry,
+      catchup: 'default', catchupSource: 'http://host/c1?start={utc}', catchupDays: 7, catchupAccountId: 'a1', catchupStreamId: '1',
+    } as Channel);
+    state.channels = state.channels.map(archived);
+    state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
+    state.archive = ['ch1'];
+    vi.mocked(XtreamArchiveService.load).mockImplementationOnce(async () => {
+      state.channels = state.channels.map(entry => ({ ...entry }));
+      return null;
+    });
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    const row = ['ch1', cidAt('ch1'), aired, pidOf('Match before', aired)] as const;
+    expect(await client.replay(...row, async () => true)).toEqual({ ok: true });
+    expect(host.playCatchup).toHaveBeenCalledWith(0, expect.objectContaining({ title: 'Match before' }));
+    vi.mocked(XtreamArchiveService.load).mockImplementationOnce(async () => {
+      state.channels = state.channels.slice(1);
+      return null;
+    });
+    expect(await client.replay(...row, async () => true)).toEqual({ ok: false, error: 'missing' });
+    expect(host.playCatchup).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays no program the guide put back on air while the archive loaded, where none can start over', async () => {
+    const { XtreamArchiveService } = await import('../xtream-archive');
+    const aired = NOW - 3 * HOUR;
+    Object.assign(state.channels[0], {
+      catchup: 'default', catchupSource: 'http://host/c1?start={utc}', catchupDays: 7, catchupAccountId: 'a1', catchupStreamId: '1',
+    });
+    state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
+    state.archive = ['ch1'];
+    vi.mocked(XtreamArchiveService.load).mockImplementationOnce(async () => {
+      // The guide reloaded meanwhile, with the program running past now.
+      state.guide.ch1[0] = programme('Match before', aired, NOW + HOUR);
+      return null;
+    });
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.replay('ch1', cidAt('ch1'), aired, pidOf('Match before', aired), async () => true))
+      .toEqual({ ok: false, error: 'invalid' });
+    expect(host.playCatchup).not.toHaveBeenCalled();
+  });
+
+  it('acts on a row whose program the guide now ends at another time, as the guide now says', async () => {
     const aired = NOW - 3 * HOUR;
     const later = NOW + 3 * HOUR;
     state.guide.ch1.unshift(
@@ -512,16 +576,101 @@ describe('CompanionClient commands', () => {
     state.archive = ['ch1'];
     const host = makeHost();
     const client = new CompanionClient(host);
-    // The rows were shown for programs that ended half an hour later.
-    const stale = 30 * 60 * 1000;
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired, stop: NOW - 2 * HOUR + stale }))
+    // The rows were shown when the programs ended half an hour later; the
+    // guide moved only their ends.
+    const at = { key: 'ch1', cid: cidAt('ch1') };
+    expect(await client.execute({ type: 'replay', ...at, start: aired, pid: pidOf('Match before', aired, 'c1') }))
+      .toEqual({ ok: true });
+    expect(host.playCatchup).toHaveBeenCalledWith(0, expect.objectContaining({ end: (NOW - 2 * HOUR) / 1000 }));
+    expect(await client.execute({ type: 'program', ...at, start: later, pid: pidOf('Show later', later) }))
+      .toEqual({ ok: true, reminder: true });
+    expect(state.reminders).toEqual([expect.objectContaining({ startMs: later, stopMs: later + HOUR })]);
+  });
+
+  it('acts on no program the guide put in a row\'s slot since the phone listed it', async () => {
+    const aired = NOW - 3 * HOUR;
+    const later = NOW + 2 * HOUR;
+    state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
+    state.archive = ['ch1'];
+    const at = { key: 'ch1', cid: cidAt('ch1') };
+    state.guide.ch1 = [programme('Other before', aired, NOW - 2 * HOUR), programme('Other live', NOW - HOUR, NOW + HOUR),
+      programme('Other later', later, NOW + 3 * HOUR)];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'replay', ...at, start: aired, pid: pidOf('Match before', aired) }))
       .toEqual({ ok: false, error: 'missing' });
-    expect(await client.execute({ type: 'program', key: 'ch1', start: later, stop: later + HOUR + stale }))
+    expect(await client.execute({ type: 'program', ...at, start: later, pid: pidOf('Match later', later) }))
+      .toEqual({ ok: false, error: 'missing' });
+    // A reminder row whose slot now holds another program that has started tunes nothing.
+    expect(await client.execute({ type: 'program', ...at, start: NOW - HOUR, pid: pidOf('Match live', NOW - HOUR) }))
       .toEqual({ ok: false, error: 'missing' });
     expect(host.playCatchup).not.toHaveBeenCalled();
+    expect(host.playChannel).not.toHaveBeenCalled();
     expect(state.reminders).toEqual([]);
-    expect(await client.execute({ type: 'program', key: 'ch1', start: later, stop: later + HOUR }))
+  });
+
+  it('finds a row\'s program by its id wherever the guide now orders it among those starting together', async () => {
+    const later = NOW + 3 * HOUR;
+    state.guide.ch1.push(programme('Show two', later, later + HOUR), programme('Show one', later, later + HOUR),
+      programme('Show one', later, later + 2 * HOUR));
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    const at = { key: 'ch1', cid: cidAt('ch1'), start: later };
+    // Listed second, now first.
+    expect(await client.execute({ type: 'program', ...at, pid: pidOf('Show two', later), ordinal: 1 }))
       .toEqual({ ok: true, reminder: true });
+    expect(state.reminders).toEqual([expect.objectContaining({ title: 'Show two' })]);
+    // Of two alike, the ordinal picks.
+    state.reminders = [];
+    expect(await client.execute({ type: 'program', ...at, pid: pidOf('Show one', later), ordinal: 2 }))
+      .toEqual({ ok: true, reminder: true });
+    expect(state.reminders).toEqual([expect.objectContaining({ title: 'Show one', stopMs: later + 2 * HOUR })]);
+  });
+
+  it('tunes the entry a row names, never another sharing its key', async () => {
+    const a = { ...channel('ch1', 'Alpha A'), url: 'http://host/ch1?token=a' };
+    const b = { ...channel('ch1', 'Alpha B'), url: 'http://host/ch1?token=b' };
+    state.channels = [a, channel('ch2'), b];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'play-channel', key: 'ch1', cid: 'cid:ch1?token=b', index: 2 })).toEqual({ ok: true });
+    expect(host.playChannel).toHaveBeenLastCalledWith(2);
+    // The list reloads without B, and A now sits where B was.
+    state.channels = [channel('ch2'), channel('ch3'), a];
+    expect(await client.execute({ type: 'play-channel', key: 'ch1', cid: 'cid:ch1?token=b', index: 2 }))
+      .toEqual({ ok: false, error: 'missing' });
+    expect(host.playChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps to the one entry of a row\'s key whose token rotated, where the row named the only one', async () => {
+    state.channels = [{ ...channel('ch1'), url: 'http://host/ch1?token=new' }, channel('ch2')];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'play-channel', key: 'ch1', cid: 'cid:ch1?token=old' })).toEqual({ ok: true });
+    expect(host.playChannel).toHaveBeenLastCalledWith(0);
+    // A row offered for one of two entries, or a key two entries now share, can't tell which.
+    expect(await client.execute({ type: 'play-channel', key: 'ch1', cid: 'cid:ch1?token=old', index: 0 }))
+      .toEqual({ ok: false, error: 'missing' });
+    state.channels.push({ ...channel('ch1'), url: 'http://host/ch1?token=other' });
+    expect(await client.execute({ type: 'play-channel', key: 'ch1', cid: 'cid:ch1?token=old' })).toEqual({ ok: false, error: 'missing' });
+    expect(host.playChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays a program on the entry its row names, never another sharing its key', async () => {
+    const aired = NOW - 3 * HOUR;
+    const a = { ...channel('ch1', 'Alpha A'), url: 'http://host/ch1?token=a' };
+    const b = { ...channel('ch1', 'Alpha B'), url: 'http://host/ch1?token=b' };
+    state.channels = [a, channel('ch2'), b];
+    state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
+    state.archive = ['ch1'];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    const row = { key: 'ch1', cid: 'cid:ch1?token=b', start: aired, pid: pidOf('Match before', aired), index: 2 };
+    expect(await client.execute({ type: 'replay', ...row })).toEqual({ ok: true });
+    expect(host.playCatchup).toHaveBeenLastCalledWith(2, expect.objectContaining({ start: aired / 1000 }));
+    state.channels = [a];
+    expect(await client.execute({ type: 'replay', ...row })).toEqual({ ok: false, error: 'missing' });
+    expect(host.playCatchup).toHaveBeenCalledTimes(1);
   });
 
   it('replays the program on air only from an archive that can start it over', async () => {
@@ -529,10 +678,11 @@ describe('CompanionClient commands', () => {
     state.archive = ['ch1'];
     const host = makeHost();
     const client = new CompanionClient(host);
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: NOW - HOUR })).toEqual({ ok: false, error: 'invalid' });
+    const row = { key: 'ch1', cid: cidAt('ch1'), start: NOW - HOUR, pid: pidOf('Match live', NOW - HOUR) };
+    expect(await client.execute({ type: 'replay', ...row })).toEqual({ ok: false, error: 'invalid' });
     vi.mocked(canStartOver).mockReturnValue(true);
     state.progress = [{ progStart: NOW - HOUR, position: 900, completed: false }];
-    expect(await client.execute({ type: 'replay', key: 'ch1', start: NOW - HOUR })).toEqual({ ok: true });
+    expect(await client.execute({ type: 'replay', ...row })).toEqual({ ok: true });
     expect(host.playCatchup).toHaveBeenCalledWith(0, expect.objectContaining({ start: (NOW - HOUR) / 1000, resumeSecs: 900 }));
     vi.mocked(canStartOver).mockReturnValue(false);
   });
@@ -547,7 +697,7 @@ describe('CompanionClient commands', () => {
     const host = makeHost();
     const client = new CompanionClient(host);
     const wanted = vi.fn(async () => false);
-    expect(await client.replay('ch1', aired, wanted)).toEqual({ ok: false, error: 'cancelled' });
+    expect(await client.replay('ch1', cidAt('ch1'), aired, pidOf('Match before', aired), wanted)).toEqual({ ok: false, error: 'cancelled' });
     expect(wanted).toHaveBeenCalled();
     expect(host.playCatchup).not.toHaveBeenCalled();
   });
@@ -559,7 +709,7 @@ describe('CompanionClient commands', () => {
     const host = makeHost();
     const client = new CompanionClient(host);
     const wanted = vi.fn(async () => false);
-    expect(await client.replay('ch1', aired, wanted)).toEqual({ ok: false, error: 'cancelled' });
+    expect(await client.replay('ch1', cidAt('ch1'), aired, pidOf('Match before', aired), wanted)).toEqual({ ok: false, error: 'cancelled' });
     expect(wanted).toHaveBeenCalled();
     expect(host.playCatchup).not.toHaveBeenCalled();
   });
@@ -568,12 +718,14 @@ describe('CompanionClient commands', () => {
     const host = makeHost();
     const client = new CompanionClient(host);
     const later = NOW + 2 * HOUR;
-    expect(await client.execute({ type: 'program', key: 'ch1', start: later })).toEqual({ ok: true, reminder: true });
+    const row = { key: 'ch1', cid: cidAt('ch1'), start: later, pid: pidOf('Match later', later) };
+    expect(await client.execute({ type: 'program', ...row })).toEqual({ ok: true, reminder: true });
     expect(state.reminders).toEqual([expect.objectContaining({ channelKey: 'ch1', startMs: later, title: 'Match later' })]);
     expect(host.reminderToast).toHaveBeenLastCalledWith(true);
-    expect(await client.execute({ type: 'program', key: 'ch1', start: later })).toEqual({ ok: true, reminder: false });
+    expect(await client.execute({ type: 'program', ...row })).toEqual({ ok: true, reminder: false });
     expect(state.reminders).toEqual([]);
-    expect(await client.execute({ type: 'program', key: 'ch1', start: NOW - HOUR })).toEqual({ ok: true });
+    expect(await client.execute({ type: 'program', ...row, start: NOW - HOUR, pid: pidOf('Match live', NOW - HOUR) }))
+      .toEqual({ ok: true });
     expect(host.playChannel).toHaveBeenCalledWith(0);
   });
 
@@ -616,8 +768,9 @@ describe('CompanionClient commands', () => {
     const client = new CompanionClient(host);
     await client.execute({ type: 'search', query: 'alpha' });
     expect(await client.execute({ type: 'section', section: 'epg' })).toEqual({ ok: false, error: 'busy' });
-    expect(await client.execute({ type: 'play-channel', key: 'ch1' })).toEqual({ ok: false, error: 'busy' });
-    expect(await client.execute({ type: 'program', key: 'ch1', start: NOW - HOUR })).toEqual({ ok: false, error: 'busy' });
+    expect(await client.execute({ type: 'play-channel', key: 'ch1', cid: cidAt('ch1') })).toEqual({ ok: false, error: 'busy' });
+    expect(await client.execute({ type: 'program', key: 'ch1', cid: cidAt('ch1'), start: NOW - HOUR, pid: pidOf('Match live', NOW - HOUR) }))
+      .toEqual({ ok: false, error: 'busy' });
     expect(await client.execute({ type: 'open-title', kind: 'movie', id: 'm1' })).toEqual({ ok: false, error: 'busy' });
     expect(host.openSection).not.toHaveBeenCalled();
     expect(host.playChannel).not.toHaveBeenCalled();
@@ -754,7 +907,7 @@ describe('CompanionClient transport', () => {
     const replies: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
       if (url.endsWith('/companion/requests')) {
-        return new Response(JSON.stringify([{ id: 9, command: { type: 'replay', key: 'ch1', start: aired } }]));
+        return new Response(JSON.stringify([{ id: 9, command: { type: 'replay', key: 'ch1', cid: cidAt('ch1'), start: aired, pid: pidOf('Match before', aired) } }]));
       }
       if (url.endsWith('/companion/requests/9') && !init.method) return new Response('{}', { status: gone ? 404 : 200 });
       if (url.endsWith('/companion/requests/9')) replies.push(String(init.body));
@@ -811,8 +964,8 @@ describe('buildCompanionState', () => {
     state.recent = ['ch3', 'ch2'];
     state.favorites = ['ch1', 'missing'];
     const snapshot = buildCompanionState(source());
-    expect(snapshot.recent).toEqual([{ key: 'ch2', name: 'Bravo News', detail: 'Evening news' }]);
-    expect(snapshot.favorites).toEqual([{ key: 'ch1', name: 'Alpha Sports', detail: 'Match live' }]);
+    expect(snapshot.recent).toEqual([{ key: 'ch2', cid: cidAt('ch2'), name: 'Bravo News', detail: 'Evening news' }]);
+    expect(snapshot.favorites).toEqual([{ key: 'ch1', cid: cidAt('ch1'), name: 'Alpha Sports', detail: 'Match live' }]);
     expect(JSON.stringify(snapshot)).not.toContain('http://');
   });
 

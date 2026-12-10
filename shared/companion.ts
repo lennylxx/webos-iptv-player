@@ -22,16 +22,18 @@ export type CompanionCommand =
   | { type: 'audio-track'; index: number }
   // -1 turns subtitles off.
   | { type: 'subtitle-track'; index: number }
-  // index: the list place a row stands for, where its stream sits more than once.
-  | { type: 'play-channel'; key: string; index?: number }
-  // A future program toggles its reminder; one on air tunes in.
-  // ordinal: which of the channel's programs starting then, as the row says;
-  // stop: when the row's program ends, which a guide changed since no longer says.
-  // index: the list place of the channel the row was offered for, as for play-channel.
-  | { type: 'program'; key: string; start: number; ordinal?: number; stop?: number; index?: number }
+  // cid: the row's entry, so one gone since is refused rather than another
+  // sharing its key played. index: the list place a row stands for, where its
+  // stream sits more than once.
+  | { type: 'play-channel'; key: string; cid: string; index?: number }
+  // A future program toggles its reminder; one started since tunes in.
+  // pid: the row's program, so a guide that since put another at that start
+  // is refused; ordinal: which of the programs starting then, where several
+  // are alike. index: as for play-channel.
+  | { type: 'program'; key: string; cid: string; start: number; pid: string; ordinal?: number; index?: number }
   | { type: 'unremind'; key: string; start: number }
   // An aired program plays as catch-up, from where it was left.
-  | { type: 'replay'; key: string; start: number; ordinal?: number; stop?: number; index?: number }
+  | { type: 'replay'; key: string; cid: string; start: number; pid: string; ordinal?: number; index?: number }
   | { type: 'favorite'; key: string; on: boolean }
   // Only a title that phone was shown, in the same account, and still unguarded.
   | { type: 'watchlist'; kind: 'movie' | 'series'; id: string; on: boolean }
@@ -59,6 +61,9 @@ export interface CompanionPlaying {
 
 export interface CompanionChannelRow {
   key: string;
+  // Which list entry this is, sent back as is: entries sharing a key may
+  // differ by account or token.
+  cid: string;
   name: string;
   // What airs now, or ''.
   detail: string;
@@ -81,6 +86,10 @@ export interface CompanionState {
 
 export interface CompanionProgramRow {
   key: string;
+  // Its channel's list entry, as a channel row's.
+  cid: string;
+  // Which program this is, sent back as is to act on it.
+  pid: string;
   start: number;
   stop: number;
   title: string;

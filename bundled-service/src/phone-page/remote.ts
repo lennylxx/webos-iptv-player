@@ -892,20 +892,49 @@ function resultSection(heading: string, rows: HTMLElement[]): HTMLElement {
   return wrap;
 }
 
-function channelRows(list: CompanionChannelRow[]): HTMLElement[] {
-  return list.map(channel => resultRow(channel.name, channel.detail, tr('playChannel'), false, () => {
-    const command: CompanionCommand = typeof channel.index === 'number'
-      ? { type: 'play-channel', key: channel.key, index: channel.index } : { type: 'play-channel', key: channel.key };
-    act(command).catch(ignore);
-  }));
+// A row the TV said it has no more, its entry or program gone or replaced
+// since: the button would fail the same way again, so it stays disabled,
+// also when its turn rendered anew before the reply or renders later.
+// `button`: the row's button on the page now.
+type Gone = { gone?: boolean; button?: HTMLButtonElement };
+
+function markGone(row: object, button: HTMLButtonElement, data: CompanionReply | undefined): void {
+  if (!data || data.ok || data.error !== 'missing') return;
+  const shown = row as Gone;
+  shown.gone = true;
+  button.disabled = true;
+  if (shown.button) shown.button.disabled = true;
 }
 
-// Which of a channel's programs starting together a row stands for, when it
-// ends, and which list place of its stream it is on.
-function ordinalOf(program: CompanionProgramRow): { ordinal?: number; stop: number; index?: number } {
+function disabledIfGone(element: HTMLDivElement, row: object): HTMLDivElement {
+  const button = element.querySelector<HTMLButtonElement>('.result-action');
+  if (!button) return element;
+  const shown = row as Gone;
+  shown.button = button;
+  if (shown.gone) button.disabled = true;
+  return element;
+}
+
+// Tunes a row's entry, on the list place it was offered for where it has one.
+function tuneRow(row: { key: string; cid: string; index?: number }): CompanionCommand {
+  return typeof row.index === 'number'
+    ? { type: 'play-channel', key: row.key, cid: row.cid, index: row.index }
+    : { type: 'play-channel', key: row.key, cid: row.cid };
+}
+
+function channelRows(list: CompanionChannelRow[]): HTMLElement[] {
+  return list.map(channel => disabledIfGone(resultRow(channel.name, channel.detail, tr('playChannel'), false, (button) => {
+    act(tuneRow(channel)).then(data => markGone(channel, button, data)).catch(ignore);
+  }), channel));
+}
+
+// Which program a row stands for, which of those starting together it is,
+// and which list place of its stream it is on.
+function programOf(program: CompanionProgramRow): { cid: string; pid: string; ordinal?: number; index?: number } {
   return {
+    cid: program.cid,
+    pid: program.pid,
     ...(program.ordinal ? { ordinal: program.ordinal } : {}),
-    stop: program.stop,
     ...(typeof program.index === 'number' ? { index: program.index } : {}),
   };
 }
@@ -915,30 +944,34 @@ function programRows(list: CompanionProgramRow[]): HTMLElement[] {
     const detail = `${program.live ? tr('liveNow') : timeLabel(program.start)} · ${program.channel}`;
     // Aired: catch-up plays it, or else its channel plays live.
     if (program.aired) {
-      return resultRow(program.title, detail, tr(program.replay ? 'playCatchup' : 'playChannel'), false, (button) => {
-        act(program.replay ? { type: 'replay', key: program.key, start: program.start, ...ordinalOf(program) }
-          : typeof program.index === 'number' ? { type: 'play-channel', key: program.key, index: program.index }
-            : { type: 'play-channel', key: program.key }, 'catchupUnavailable').then((data) => {
+      return disabledIfGone(resultRow(program.title, detail, tr(program.replay ? 'playCatchup' : 'playChannel'), false, (button) => {
+        act(program.replay ? { type: 'replay', key: program.key, start: program.start, ...programOf(program) }
+          : tuneRow(program), 'catchupUnavailable').then((data) => {
+          markGone(program, button, data);
           // The archive lacks it: the row plays the channel live from now on.
           if (!program.replay || !data || data.ok || data.error !== 'unavailable') return;
           program.replay = false;
           button.textContent = tr('playChannel');
         }).catch(ignore);
-      });
+      }), program);
     }
     const actionText = program.live ? tr('playChannel') : tr(program.reminder ? 'reminderSet' : 'setReminder');
-    return resultRow(program.title, detail, actionText, !program.live && program.reminder, (button) => {
+    return disabledIfGone(resultRow(program.title, detail, actionText, !program.live && program.reminder, (button) => {
+      // On air, the row tunes its channel's entry, whichever program airs there by now.
+      if (program.live) {
+        act(tuneRow(program)).then(data => markGone(program, button, data)).catch(ignore);
+        return;
+      }
       // A set reminder is only ever removed, even if its program has started since.
-      const type = !program.live && program.reminder ? 'unremind' : 'program';
-      act(type === 'program'
-        ? { type, key: program.key, start: program.start, ...ordinalOf(program) }
-        : { type, key: program.key, start: program.start }).then((data) => {
-        if (!data || !data.ok || program.live) return;
+      act(program.reminder ? { type: 'unremind', key: program.key, start: program.start }
+        : { type: 'program', key: program.key, start: program.start, ...programOf(program) }).then((data) => {
+        markGone(program, button, data);
+        if (!data || !data.ok) return;
         program.reminder = data.reminder === true;
         button.textContent = tr(program.reminder ? 'reminderSet' : 'setReminder');
         button.classList.toggle('done', program.reminder);
       }).catch(ignore);
-    });
+    }), program);
   });
 }
 
@@ -1175,7 +1208,7 @@ function renderStart(query: string): void {
   // airs on a channel changes in place.
   const rows = tvState ? (tvState.recent || []).concat(tvState.favorites || []) : [];
   const key = tvState ? JSON.stringify([locale(), tvState.ai, tvState.catalog, (tvState.recent || []).length,
-    rows.map(row => [row.key, row.name, !!row.detail])]) : '';
+    rows.map(row => [row.key, row.cid, row.index, row.name, !!row.detail])]) : '';
   if (key === startKey) {
     searchStart.querySelectorAll('.result-row').forEach((node, index) => {
       const detail = node.querySelector('.result-detail');

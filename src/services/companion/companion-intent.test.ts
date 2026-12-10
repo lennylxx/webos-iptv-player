@@ -54,7 +54,10 @@ vi.mock('../search-index-store', () => ({
 vi.mock('../channel-customization', () => ({
   ChannelCustomizationService: { epgMappings: () => [], epgOffsets: () => [] },
 }));
-vi.mock('../../utils/channel', () => ({ channelKey: (channel: Channel) => keyOf(channel) }));
+vi.mock('../../utils/channel', () => ({
+  channelKey: (channel: Channel) => keyOf(channel),
+  channelExactStreamKey: (channel: Channel) => `cid:${keyOf(channel)}`,
+}));
 vi.mock('../epg-service', async () => {
   const { harness } = await import('../../test/companion-worker');
   return {
@@ -159,10 +162,15 @@ import { harness } from '../../test/companion-worker';
 import type { PlayingSummary, SeekState } from './companion-state';
 import type { CompanionReply } from '../../../shared/companion';
 import type { VolumeStatus } from '../../../shared/volume';
-import { CompanionSearch } from './companion-search';
+import { CompanionSearch, programId } from './companion-search';
 import { LlmError } from '../llm/client';
 
 const HOUR = 60 * 60 * 1000;
+
+// The list entry a row names for `key`, as the mocked exact stream key.
+const cidAt = (key: string): string => `cid:${key}`;
+// The id a row carries for a program.
+const pidOf = (title: string, start: number, catchupId?: string): string => programId({ title, start, catchupId });
 const NOW = Date.UTC(2026, 0, 1, 12);
 
 const channel = (id: string, name: string, group: string): Channel => ({
@@ -217,7 +225,7 @@ function makeHost(patch: Partial<CompanionAskHost> = {}) {
     setWatchlist: vi.fn((): CompanionReply & { full?: true; same?: true } => ({ ok: true })),
     volume: vi.fn(async (): Promise<VolumeStatus> => ({ available: true, volume: 12, muted: false })),
     replay: vi.fn(async (): Promise<CompanionReply> => ({ ok: true })),
-    program: vi.fn((key: string, start: number) => {
+    program: vi.fn((key: string, _cid: string, start: number) => {
       state.reminders.push({ channelKey: key, startMs: start });
       return { ok: true, reminder: true };
     }),
@@ -313,7 +321,7 @@ describe('CompanionAsk', () => {
     run.mockResolvedValueOnce(reply({ action: 'remind', keywords: ['Alpha'], types: ['program'] }));
     const { host, ask } = makeHost();
     const result = await ask.ask('remind me of the Alpha match', 'en', signal());
-    expect(host.program).toHaveBeenCalledWith('ch1', NOW + 6 * HOUR, 0, expect.any(Number));
+    expect(host.program).toHaveBeenCalledWith('ch1', cidAt('ch1'), NOW + 6 * HOUR, expect.any(String), 0);
     expect(result.done).toEqual({
       kind: 'reminder', title: 'Alpha vs Charlie', detail: 'Sports One', start: NOW + 6 * HOUR,
       undo: { type: 'unremind', key: 'ch1', start: NOW + 6 * HOUR },
@@ -327,25 +335,25 @@ describe('CompanionAsk', () => {
     run.mockResolvedValue(reply({ action: 'recent' }));
     const { host, ask } = makeHost({ previousChannel: () => 'ch3' });
     expect((await ask.ask('back to the last channel', 'en', signal())).done).toEqual({ kind: 'tune', title: 'Sports Locked', detail: '' });
-    expect(host.playChannel).toHaveBeenLastCalledWith('ch3');
+    expect(host.playChannel).toHaveBeenLastCalledWith('ch3', cidAt('ch3'));
     // Away from live (a movie, a stop), the player's last live channel goes
     // first, ahead of a history that may not have it yet.
     const stopped = makeHost({ previousChannel: () => 'ch3', playing: () => null });
     state.recent = ['ch2', 'ch1'];
     run.mockResolvedValueOnce(reply({ action: 'recent' }));
     await stopped.ask.ask('back to live', 'en', signal());
-    expect(stopped.host.playChannel).toHaveBeenLastCalledWith('ch3');
+    expect(stopped.host.playChannel).toHaveBeenLastCalledWith('ch3', cidAt('ch3'));
     // A word no channel is named ("live") names none to go back to.
     run.mockResolvedValueOnce(reply({ action: 'recent', keywords: ['live'] }));
     await stopped.ask.ask('back to live', 'en', signal());
     expect(stopped.host.playChannel).toHaveBeenCalledTimes(2);
-    expect(stopped.host.playChannel).toHaveBeenLastCalledWith('ch3');
+    expect(stopped.host.playChannel).toHaveBeenLastCalledWith('ch3', cidAt('ch3'));
     // Nor does one only a group's name, or some other channel's name, has.
     state.channels.push(channel('ch5', 'Echo', 'Live TV'), channel('ch6', 'Olive', 'Food'));
     run.mockResolvedValueOnce(reply({ action: 'recent', keywords: ['live'] }));
     await stopped.ask.ask('back to live', 'en', signal());
     expect(stopped.host.playChannel).toHaveBeenCalledTimes(3);
-    expect(stopped.host.playChannel).toHaveBeenLastCalledWith('ch3');
+    expect(stopped.host.playChannel).toHaveBeenLastCalledWith('ch3', cidAt('ch3'));
     // A channel named but not watched lately is none to go back to.
     run.mockResolvedValueOnce(reply({ action: 'recent', keywords: ['Bravo Four'] }));
     state.channels.push(channel('ch4', 'Bravo Four', 'News'));
@@ -354,7 +362,7 @@ describe('CompanionAsk', () => {
     // A request naming what to go back to still picks it from the rest.
     run.mockResolvedValue(reply({ action: 'recent', groups: ['News'] }));
     await ask.ask('back to the news channel from before', 'en', signal());
-    expect(host.playChannel).toHaveBeenLastCalledWith('ch2');
+    expect(host.playChannel).toHaveBeenLastCalledWith('ch2', cidAt('ch2'));
   });
 
   it('goes back to a recent channel without telling the AI what was watched', async () => {
@@ -362,7 +370,7 @@ describe('CompanionAsk', () => {
     run.mockResolvedValueOnce(reply({ action: 'recent', groups: ['News'] }));
     const { host, ask } = makeHost();
     const result = await ask.ask('back to the news channel from before', 'en', signal());
-    expect(host.playChannel).toHaveBeenCalledWith('ch2');
+    expect(host.playChannel).toHaveBeenCalledWith('ch2', cidAt('ch2'));
     expect(result.done).toEqual({ kind: 'tune', title: 'News Two', detail: '' });
     expect(run.mock.calls[0][0].user).not.toContain('News Two');
   });
@@ -789,7 +797,7 @@ describe('CompanionAsk', () => {
     expect(loose.results!.channels.map(row => row.key)).toEqual(expect.arrayContaining(['ch6', 'ch8']));
     run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Golf 2'] }));
     await ask.ask('play Golf 2', 'en', signal());
-    expect(host.playChannel).toHaveBeenCalledWith('ch7');
+    expect(host.playChannel).toHaveBeenCalledWith('ch7', cidAt('ch7'));
     // A name with a word and a colon at the front keeps it: "Echo" is the movie.
     state.channels.push(channel('ch13', 'Kilo: Echo', 'Misc'));
     state.movies = [movie('m5', 'Echo')];
@@ -802,7 +810,7 @@ describe('CompanionAsk', () => {
     for (const [keyword, key] of [['Hotel', 'ch9'], ['India', 'ch10']]) {
       run.mockResolvedValueOnce(reply({ action: 'play', keywords: [keyword] }));
       await ask.ask(`play ${keyword}`, 'en', signal());
-      expect(host.playChannel, keyword).toHaveBeenLastCalledWith(key);
+      expect(host.playChannel, keyword).toHaveBeenLastCalledWith(key, cidAt(key));
     }
   });
 
@@ -876,7 +884,7 @@ describe('CompanionAsk', () => {
     state.archive = ['ch2'];
     run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Delta Report'], time: 'yesterday' }));
     expect((await ask.ask('play yesterday\'s Delta Report', 'en', signal())).done).toMatchObject({ kind: 'replay', title: 'Delta Report' });
-    expect(host.replay).toHaveBeenCalledWith('ch2', NOW - 26 * HOUR, expect.any(Function), 0, expect.any(Number));
+    expect(host.replay).toHaveBeenCalledWith('ch2', cidAt('ch2'), NOW - 26 * HOUR, expect.any(String), expect.any(Function), 0);
   });
 
   it('still tunes a channel the request names exactly', async () => {
@@ -885,7 +893,7 @@ describe('CompanionAsk', () => {
     run.mockResolvedValueOnce(reply({ action: 'play', keywords: ['Delta'] }));
     const { host, ask } = makeHost();
     await ask.ask('play Delta', 'en', signal());
-    expect(host.playChannel).toHaveBeenCalledWith('ch4');
+    expect(host.playChannel).toHaveBeenCalledWith('ch4', cidAt('ch4'));
   });
 
   it('names a new playlist\'s groups even when it has as many channels as the old one', async () => {
@@ -1106,7 +1114,7 @@ describe('CompanionAsk replay', () => {
     state.archive = ['e1', 'e2'];
     const tried: Array<number | undefined> = [];
     const replay = vi.fn(async (...args: unknown[]): Promise<CompanionReply> => {
-      tried.push(args[5] as number | undefined);
+      tried.push(args[6] as number | undefined);
       return tried.length === 1 ? { ok: false, error: 'unavailable' } : { ok: true };
     });
     const { ask } = makeHost({ replay });
@@ -1131,7 +1139,7 @@ describe('CompanionAsk replay', () => {
     run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Alpha'] }));
     const result = await ask.ask('replay the Alpha match', 'en', signal());
     expect(result.done).toEqual({ kind: 'replay', title: 'Alpha vs Echo', detail: 'Sports One', start: NOW - 3 * HOUR });
-    expect(host.replay).toHaveBeenCalledWith('ch1', NOW - 3 * HOUR, expect.any(Function), 0, expect.any(Number));
+    expect(host.replay).toHaveBeenCalledWith('ch1', cidAt('ch1'), NOW - 3 * HOUR, expect.any(String), expect.any(Function), 0);
     // Only what aired, latest first; nothing on air or to come. A later one
     // catch-up doesn't have stays listed.
     expect(result.results!.programs.map(row => [row.title, !!row.replay]))
@@ -1169,7 +1177,7 @@ describe('CompanionAsk replay', () => {
     vi.mocked(host.replay).mockResolvedValueOnce({ ok: false, error: 'unavailable' });
     run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Alpha part'] }));
     const result = await ask.ask('replay the Alpha match', 'en', signal());
-    const tried = calls(host.replay).map(call => call[3]);
+    const tried = calls(host.replay).map(call => call[5]);
     expect(tried.slice().sort()).toEqual([0, 1]);
     const [refused, played] = tried[0] === 0 ? ['Alpha part one', 'Alpha part two'] : ['Alpha part two', 'Alpha part one'];
     expect(result.done).toMatchObject({ kind: 'replay', title: played });
@@ -1235,7 +1243,7 @@ describe('CompanionAsk replay', () => {
     const { host, ask } = makeHost();
     run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Late'] }));
     expect((await ask.ask('replay late', 'en', signal())).done).toMatchObject({ kind: 'replay', title: 'Late edition' });
-    expect(host.replay).toHaveBeenCalledWith('ch2', NOW - 30 * HOUR, expect.any(Function), 0, expect.any(Number));
+    expect(host.replay).toHaveBeenCalledWith('ch2', cidAt('ch2'), NOW - 30 * HOUR, expect.any(String), expect.any(Function), 0);
   });
 
   it('replays the latest match past the first page, and the last weekday named', async () => {
@@ -1291,7 +1299,7 @@ describe('CompanionAsk replay', () => {
     const { host, ask } = makeHost();
     run.mockResolvedValueOnce(reply({ action: 'replay', keywords: ['Weekly digest'], time: days[new Date(NOW).getDay()] }));
     await ask.ask('replay the weekly digest from today\'s weekday', 'en', signal());
-    expect(host.replay).toHaveBeenCalledWith('ch2', NOW - 7 * 24 * HOUR - 2 * HOUR, expect.any(Function), 0, expect.any(Number));
+    expect(host.replay).toHaveBeenCalledWith('ch2', cidAt('ch2'), NOW - 7 * 24 * HOUR - 2 * HOUR, expect.any(String), expect.any(Function), 0);
   });
 
   it('says catch-up lacks the program named, though others there have it', async () => {
@@ -1497,7 +1505,7 @@ describe('CompanionAsk seeking', () => {
     run.mockResolvedValueOnce(reply({ action: 'seek_forward', seconds: 300 }));
     expect((await ask.ask('skip ahead five minutes', 'en', signal())).done).toEqual({
       kind: 'seek', title: '', detail: '', seek: 'live',
-      undo: { type: 'replay', key: 'ch1', start: NOW - HOUR, ordinal: 1, stop: NOW + 2 * HOUR, index: 0 },
+      undo: { type: 'replay', key: 'ch1', cid: cidAt('ch1'), start: NOW - HOUR, pid: pidOf('Second Half', NOW - HOUR), ordinal: 1, index: 0 },
     });
     // A programme the guide no longer lists at its start has no undo.
     playing.mockReturnValue(replaying('Renamed'));
@@ -1533,12 +1541,16 @@ describe('CompanionAsk seeking', () => {
     };
     expect(await skip(replaying(state.channels[0], 'c2'))).toEqual({
       kind: 'seek', title: '', detail: '', seek: 'live',
-      undo: { type: 'replay', key: 'ch1', start: NOW - HOUR, ordinal: 1, stop: NOW + HOUR, index: 0 },
+      undo: { type: 'replay', key: 'ch1', cid: cidAt('ch1'), start: NOW - HOUR, pid: pidOf('Final', NOW - HOUR, 'c2'), ordinal: 1, index: 0 },
     });
     const none = { kind: 'seek', title: '', detail: '', seek: 'live' };
-    // Two alike with no catch-up id to tell them apart.
-    state.guide.ch1 = [twin(), twin()];
-    expect(await skip(replaying(state.channels[0]))).toEqual(none);
+    // Of two alike, the one ending when the catch-up did.
+    state.guide.ch1 = [twin(), { ...twin(), stop: new Date(NOW + 2 * HOUR) }];
+    expect(await skip({ ...replaying(state.channels[0]), catchup: { title: 'Final', start: NOW - HOUR, stop: NOW + 2 * HOUR,
+      channel: state.channels[0] } })).toMatchObject({ undo: { pid: pidOf('Final', NOW - HOUR), ordinal: 1 } });
+    // A catch-up the guide no longer lists at its start.
+    state.guide.ch1 = [twin('c1')];
+    expect(await skip(replaying(state.channels[0], 'c2'))).toEqual(none);
     // The entry it started from is gone from the list.
     state.guide.ch1 = [twin('c1'), twin('c2')];
     expect(await skip(replaying(channel('ch1', 'Sports One', 'Sports'), 'c2'))).toEqual(none);
@@ -1642,7 +1654,7 @@ describe('CompanionAsk seeking', () => {
     run.mockResolvedValueOnce(reply({ action: 'seek_forward', seconds: 300 }));
     expect((await ask.ask('skip ahead five minutes', 'en', signal())).done).toEqual({
       kind: 'seek', title: '', detail: '', seek: 'live',
-      undo: { type: 'replay', key: 'ch1', start: NOW - HOUR, ordinal: 0, stop: NOW + HOUR, index: 0 },
+      undo: { type: 'replay', key: 'ch1', cid: cidAt('ch1'), start: NOW - HOUR, pid: pidOf('Alpha vs Bravo', NOW - HOUR), index: 0 },
     });
     playingNow.mockReturnValue(live);
     vi.mocked(host.seekState).mockReturnValue({ position: 4000, start: 0, end: 4000, live: true, atLive: true });
@@ -1657,7 +1669,7 @@ describe('CompanionAsk seeking', () => {
     run.mockResolvedValueOnce(reply({ action: 'go_live' }));
     expect((await catchup.ask.ask('back to live', 'en', signal())).done)
       .toEqual({ kind: 'seek', title: 'News Two', detail: '', seek: 'live', playing: 'live' });
-    expect(catchup.host.playChannel).toHaveBeenLastCalledWith('ch2');
+    expect(catchup.host.playChannel).toHaveBeenLastCalledWith('ch2', cidAt('ch2'));
     // A guarded channel is none the phone tunes: said plainly.
     vi.mocked(catchup.host.playChannel).mockReturnValueOnce({ ok: false, error: 'missing' });
     run.mockResolvedValueOnce(reply({ action: 'go_live' }));

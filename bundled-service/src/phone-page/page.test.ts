@@ -1446,7 +1446,7 @@ describe('phone remote tabs', () => {
           ok: true,
           results: {
             channels: [{ key: 'ch1', name: 'Alpha', detail: 'Bravo' }],
-            programs: [{ key: 'ch1', start, stop: start + 3600000, title: 'Charlie', channel: 'Alpha', live: false, reminder: false }],
+            programs: [{ key: 'ch1', cid: 'c1', pid: 'p1', start, stop: start + 3600000, title: 'Charlie', channel: 'Alpha', live: false, reminder: false }],
             titles: [],
           },
         };
@@ -1480,7 +1480,7 @@ describe('phone remote tabs', () => {
     reminder.click();
     await tick();
     await tick();
-    expect(sent).toContainEqual({ type: 'program', key: 'ch1', start, stop: start + 3600000 });
+    expect(sent).toContainEqual({ type: 'program', key: 'ch1', start, cid: 'c1', pid: 'p1' });
     expect(reminder.textContent).toBe('Reminder set');
     dom.window.close();
   });
@@ -1522,7 +1522,7 @@ describe('phone remote tabs', () => {
           ok: true,
           results: {
             channels: [],
-            programs: [{ key: 'ch1', start, stop: start + 3600000, title: 'Charlie', channel: 'Alpha', live: false, reminder: true }],
+            programs: [{ key: 'ch1', cid: 'c1', pid: 'p1', start, stop: start + 3600000, title: 'Charlie', channel: 'Alpha', live: false, reminder: true }],
             titles: [{ kind: 'movie', id: 'm1', name: 'Delta', year: 0, genre: '', rating: '', poster: '' }],
           },
         };
@@ -1544,7 +1544,7 @@ describe('phone remote tabs', () => {
     await tick();
     await tick();
     expect(sent).toContainEqual({ type: 'unremind', key: 'ch1', start });
-    expect(sent).not.toContainEqual({ type: 'program', key: 'ch1', start, stop: start + 3600000 });
+    expect(sent.some(command => command.type === 'program')).toBe(false);
     expect(reminder.textContent).toBe('Set reminder');
     title.click();
     await tick();
@@ -1931,8 +1931,9 @@ describe('phone remote tabs', () => {
     const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? {
       ok: true,
       results: { channels: [], titles: [], programs: [
-        { key: 'ch1', start: later, stop: later + 3600000, title: 'Charlie', channel: 'Alpha', live: false, reminder: false, index: 3 },
-        { key: 'ch1', start: aired, stop: aired + 3600000, title: 'Delta', channel: 'Alpha', live: false, reminder: false,
+        { key: 'ch1', cid: 'c1', pid: 'p1', start: later, stop: later + 3600000, title: 'Charlie', channel: 'Alpha', live: false,
+          reminder: false, ordinal: 1, index: 3 },
+        { key: 'ch1', cid: 'c1', pid: 'p2', start: aired, stop: aired + 3600000, title: 'Delta', channel: 'Alpha', live: false, reminder: false,
           aired: true, replay: true, index: 3 },
       ] },
     } : { ok: true }));
@@ -1947,15 +1948,63 @@ describe('phone remote tabs', () => {
     actions[0].click();
     actions[1].click();
     await tick();
-    expect(sent).toContainEqual({ type: 'program', key: 'ch1', start: later, stop: later + 3600000, index: 3 });
-    expect(sent).toContainEqual({ type: 'replay', key: 'ch1', start: aired, stop: aired + 3600000, index: 3 });
+    expect(sent).toContainEqual({ type: 'program', key: 'ch1', start: later, cid: 'c1', pid: 'p1', ordinal: 1, index: 3 });
+    expect(sent).toContainEqual({ type: 'replay', key: 'ch1', start: aired, cid: 'c1', pid: 'p2', index: 3 });
+    dom.window.close();
+  });
+
+  it('tunes a row on air and a channel row by their entry, and keeps a row the TV has no more disabled', async () => {
+    const start = Date.UTC(2030, 0, 1, 20);
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type === 'ask') {
+        return { ok: true, done: { kind: 'reminder', title: 'Match', detail: '', start, undo: { type: 'unremind', key: 'ch9', start } },
+          results: { titles: [], channels: [{ key: 'ch3', cid: 'c3', name: 'Delta', detail: '' }], programs: [
+            { key: 'ch1', cid: 'c1', pid: 'p1', start, stop: start + 3600000, title: 'Charlie', channel: 'Alpha', live: false, reminder: false },
+            { key: 'ch2', cid: 'c2', pid: 'p2', start: start - 600000, stop: start + 600000, title: 'Echo', channel: 'Bravo', live: true,
+              reminder: false, index: 4 },
+            { key: 'ch4', cid: 'c4', pid: 'p4', start: start - 7200000, stop: start - 3600000, title: 'Golf', channel: 'Bravo', live: false,
+              reminder: false, aired: true, replay: true },
+          ] } };
+      }
+      return command.type === 'program' || command.type === 'play-channel' || command.type === 'replay'
+        ? { ok: false, error: 'missing' } : { ok: true };
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'remind me';
+    doc.querySelector<HTMLFormElement>('#search-form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 4; i += 1) await tick();
+    const turn = doc.querySelector('#ai-thread .ai-turn')!;
+    const action = (title: string) => Array.from(turn.querySelectorAll('.result-row'))
+      .find(row => row.querySelector('.result-title')!.textContent === title)!.querySelector<HTMLButtonElement>('.result-action')!;
+    const titles = ['Charlie', 'Echo', 'Golf', 'Delta'];
+    for (const title of titles) {
+      action(title).click();
+      await tick();
+      await tick();
+      expect(action(title).disabled, title).toBe(true);
+    }
+    expect(doc.querySelector('#phone-toast')!.textContent).toBe('This is no longer available.');
+    // On air, the row tunes its channel's entry, whichever program airs there now.
+    expect(sent).toContainEqual({ type: 'play-channel', key: 'ch2', cid: 'c2', index: 4 });
+    expect(sent).toContainEqual({ type: 'play-channel', key: 'ch3', cid: 'c3' });
+    expect(sent.filter(command => command.type === 'program')).toHaveLength(1);
+    // Undo renders the turn anew: the rows the TV has no more stay disabled.
+    turn.querySelector<HTMLButtonElement>('.ai-reply .result-action')!.click();
+    await tick();
+    await tick();
+    expect(turn.querySelector('.ai-reply')!.classList.contains('undone')).toBe(true);
+    for (const title of titles) expect(action(title).disabled, title).toBe(true);
     dom.window.close();
   });
 
   it('tunes the list place a channel row was offered for', async () => {
     const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? {
       ok: true,
-      results: { channels: [{ key: 'ch2', name: 'Delta 4', detail: '' }, { key: 'ch1', name: 'Alpha', detail: '', index: 3 }], programs: [], titles: [] },
+      results: { channels: [{ key: 'ch2', cid: 'c2', name: 'Delta 4', detail: '' }, { key: 'ch1', cid: 'c1', name: 'Alpha', detail: '', index: 3 }], programs: [], titles: [] },
     } : { ok: true }));
     doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
     await tick();
@@ -1969,8 +2018,8 @@ describe('phone remote tabs', () => {
     plays[1].click();
     await tick();
     expect(sent.filter(c => c.type === 'play-channel')).toEqual([
-      { type: 'play-channel', key: 'ch2' },
-      { type: 'play-channel', key: 'ch1', index: 3 },
+      { type: 'play-channel', key: 'ch2', cid: 'c2' },
+      { type: 'play-channel', key: 'ch1', cid: 'c1', index: 3 },
     ]);
     dom.window.close();
   });
@@ -2201,7 +2250,8 @@ describe('phone remote tabs', () => {
   it('replays an aired program from its row, and says what a replay request did', async () => {
     const start = Date.now() - 7200000;
     const aired = (key: string, title: string, replay: boolean) => ({
-      key, start, stop: start + 3600000, title, channel: 'Alpha', live: false, reminder: false, aired: true, replay,
+      key, cid: `c-${key}`, pid: `p-${key}`, start, stop: start + 3600000, title, channel: 'Alpha', live: false, reminder: false,
+      aired: true, replay,
     });
     const replies: Record<string, unknown> = {
       replay: {
@@ -2209,7 +2259,7 @@ describe('phone remote tabs', () => {
         results: { channels: [], programs: [
           aired('ch1', 'Delta', true), aired('ch2', 'Echo', false),
           // Ended by the phone's clock, but not by the TV's.
-          { key: 'ch3', start, stop: start + 3600000, title: 'Foxtrot', channel: 'Alpha', live: false, reminder: false },
+          { key: 'ch3', cid: 'c-ch3', pid: 'p-ch3', start, stop: start + 3600000, title: 'Foxtrot', channel: 'Alpha', live: false, reminder: false },
         ], titles: [] },
       },
       none: { ok: true, done: { kind: 'no-replay', title: '', detail: '' }, results: { channels: [], programs: [aired('ch2', 'Echo', false)], titles: [] } },
@@ -2239,8 +2289,8 @@ describe('phone remote tabs', () => {
     actions[1].click();
     await tick();
     await tick();
-    expect(sent).toContainEqual({ type: 'replay', key: 'ch1', start, stop: start + 3600000 });
-    expect(sent).toContainEqual({ type: 'play-channel', key: 'ch2' });
+    expect(sent).toContainEqual({ type: 'replay', key: 'ch1', start, cid: 'c-ch1', pid: 'p-ch1' });
+    expect(sent).toContainEqual({ type: 'play-channel', key: 'ch2', cid: 'c-ch2' });
     expect(turns[1].querySelector('.search-note')!.textContent).toBe("This program isn't available for catch-up.");
     dom.window.close();
   });
@@ -2336,6 +2386,62 @@ describe('phone remote tabs', () => {
     expect(doc.querySelector('.ask-example')).toBe(chip);
     expect(doc.querySelector('#search-start .result-row')).toBe(row);
     expect(row!.querySelector('.result-detail')!.textContent).toBe('Next show');
+    dom.window.close();
+  });
+
+  it('tunes a recent channel row by its entry after the list changed it, though its name and key stayed', async () => {
+    const recent = (cid: string) => [{ key: 'ch1', cid, name: 'Charlie', detail: '' }];
+    const { dom, doc, sent, pushState } = remotePage({ ...STATE, ai: true, recent: recent('c1') },
+      command => (command.type === 'play-channel' && command.cid === 'c1' ? { ok: false, error: 'missing' } : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const play = () => doc.querySelector<HTMLButtonElement>('#search-start .result-action')!;
+    play().click();
+    await tick();
+    await tick();
+    expect(play().disabled).toBe(true);
+    pushState({ ...STATE, ai: true, recent: recent('c2') });
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(play().disabled).toBe(false);
+    play().click();
+    await tick();
+    expect(sent).toContainEqual({ type: 'play-channel', key: 'ch1', cid: 'c2' });
+    dom.window.close();
+  });
+
+  it('disables a row the TV has no more though its turn rendered anew before the reply', async () => {
+    const start = Date.UTC(2030, 0, 1, 20);
+    let answer: (reply: unknown) => void = () => {};
+    const { dom, doc } = remotePage({ ...STATE, ai: true }, (command) => {
+      if (command.type === 'ask') {
+        return { ok: true, done: { kind: 'reminder', title: 'Match', detail: '', start, undo: { type: 'unremind', key: 'ch9', start } },
+          results: { titles: [], channels: [], programs: [
+            { key: 'ch1', cid: 'c1', pid: 'p1', start, stop: start + 3600000, title: 'Charlie', channel: 'Alpha', live: false, reminder: false },
+          ] } };
+      }
+      return command.type === 'program' ? new Promise((resolve) => { answer = resolve; }) : { ok: true };
+    });
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'remind me';
+    doc.querySelector<HTMLFormElement>('#search-form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 4; i += 1) await tick();
+    const turn = doc.querySelector('#ai-thread .ai-turn')!;
+    const reminder = () => turn.querySelector<HTMLButtonElement>('.result-row .result-action')!;
+    const before = reminder();
+    before.click();
+    await tick();
+    turn.querySelector<HTMLButtonElement>('.ai-reply .result-action')!.click();
+    await tick();
+    await tick();
+    expect(reminder()).not.toBe(before);
+    answer({ ok: false, error: 'missing' });
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(reminder().disabled).toBe(true);
     dom.window.close();
   });
 

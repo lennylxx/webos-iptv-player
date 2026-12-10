@@ -67,7 +67,10 @@ vi.mock('../search-index-store', () => ({
 }));
 // The real service, so groups and shifts reach the worker as the app sets them.
 vi.mock('../channel-customization', async importOriginal => importOriginal());
-vi.mock('../../utils/channel', () => ({ channelKey: (channel: Channel) => channel.id }));
+vi.mock('../../utils/channel', () => ({
+  channelKey: (channel: Channel) => channel.id,
+  channelExactStreamKey: (channel: Channel) => `cid:${channel.id}`,
+}));
 vi.mock('../epg-service', async () => {
   const { harness } = await import('../../test/companion-worker');
   return {
@@ -746,7 +749,7 @@ describe('the phone remote\'s search stays to what it began on', () => {
       channel('ch2', 'Bravo', 'News'),
     ];
     const search = new CompanionSearch();
-    const found = await search.use(account, () => search.exactChannel(['alpha'], [{ key: 'ch1', name: 'Alpha', detail: '', index: 1 }]));
+    const found = await search.use(account, () => search.exactChannel(['alpha'], [{ key: 'ch1', cid: 'cid:ch1', name: 'Alpha', detail: '', index: 1 }]));
     expect(found).toBe(state.channels[1]);
   });
 
@@ -967,7 +970,7 @@ describe('the phone remote\'s search stays to what it began on', () => {
     const record = await run({ action: 'record' });
     expect(record.results?.programs.map(row => row.title)).toEqual(['Alpha replay']);
     await run({ action: 'recent', keywords: ['Bravo'] });
-    expect(host.playChannel).toHaveBeenLastCalledWith('ch2');
+    expect(host.playChannel).toHaveBeenLastCalledWith('ch2', 'cid:ch2');
     expectNoPageSearchWork();
     expect(spies.startingInRange).not.toHaveBeenCalled();
   });
@@ -987,13 +990,13 @@ describe('the phone remote\'s search stays to what it began on', () => {
     const { run, host } = asker();
     const tuned = await run({ action: 'play', keywords: ['Bravo Extra'] });
     expect(tuned.done?.kind).toBe('tune');
-    expect(host.playChannel).toHaveBeenCalledWith('ch2', 3);
+    expect(host.playChannel).toHaveBeenCalledWith('ch2', 'cid:ch2', 3);
     const reminded = await run({ action: 'remind', types: ['program'], keywords: ['Bravo Extra'], time: 'today' });
     expect(reminded.done?.kind).toBe('reminder');
-    expect(host.program).toHaveBeenCalledWith('ch2', NOW + HOUR, 0, NOW + 2 * HOUR, 3);
+    expect(host.program).toHaveBeenCalledWith('ch2', 'cid:ch2', NOW + HOUR, expect.any(String), 0, 3);
     // A stream listed once carries no place.
     await run({ action: 'play', keywords: ['Alpha Sports'] });
-    expect(host.playChannel).toHaveBeenLastCalledWith('ch1');
+    expect(host.playChannel).toHaveBeenLastCalledWith('ch1', 'cid:ch1');
   });
 });
 
@@ -1412,7 +1415,7 @@ describe('the phone remote\'s worker replies stay to what it may see', () => {
     harness.records.get('catalog-cache|a1|vod_all')!.state = { complete: false, refreshAfter: NOW + HOUR };
     const { host, run } = asker();
     const result = await run({ action: 'play', types: ['channel', 'movie', 'series'], keywords: ['Bravo'] });
-    expect(host.playChannel).toHaveBeenCalledWith('ch2');
+    expect(host.playChannel).toHaveBeenCalledWith('ch2', 'cid:ch2');
     expect(result.done?.kind).toBe('tune');
   });
 
