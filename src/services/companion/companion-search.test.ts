@@ -1436,6 +1436,44 @@ describe('the phone remote\'s worker replies stay to what it may see', () => {
     expect(lists(await search.search('Brvo', account)).channels.map(row => row.key)).toEqual(['ch2']);
   });
 
+  it('finds a channel by another spelling or a translated genre word in a plain search', async () => {
+    state.channels = [channel('ch1', 'Шорка', 'News'), channel('ch2', 'Delta', 'Fútbol')];
+    const search = new CompanionSearch();
+    expect(lists(await search.search('shorka', account)).channels.map(row => row.key)).toEqual(['ch1']);
+    expect(lists(await search.search('football', account)).channels.map(row => row.key)).toEqual(['ch2']);
+  });
+
+  it('finds a title by another spelling in a plain search', async () => {
+    state.movies = [movie('m1', 'Шорка')];
+    state.series = [show('s1', 'Шорка Show')];
+    const search = new CompanionSearch();
+    expect(lists(await search.search('shorka', account)).titles.map(row => row.id)).toEqual(['m1', 's1']);
+  });
+
+  it('keeps an AI keyword to its own spelling, which a plain search widens', async () => {
+    state.channels = [channel('ch1', 'Шорка', 'News')];
+    state.movies = [movie('m0', 'Alpha Movie'), movie('m1', 'Шорка')];
+    const { host, run } = asker();
+    const result = await run({ action: 'search', types: ['channel', 'movie'], keywords: ['shorka'] });
+    expect(host.playChannel).not.toHaveBeenCalled();
+    expect(result.results?.channels ?? []).toEqual([]);
+    // The keyword ranks no title, so the best rated stand in, in list order.
+    const ranked = harness.replies.find(entry => entry.task === 'search.catalog')?.reply as { movies: VodItem[][] };
+    expect(ranked.movies).toEqual([[]]);
+    expect(result.results?.titles.map(row => row.id)).toEqual(['m0', 'm1']);
+  });
+
+  it('guards a channel or title a plain search found only by another spelling', async () => {
+    state.channels = [channel('ch1', 'Шорка', 'News'), channel('ch2', 'Шорка Two', 'News')];
+    state.movies = [movie('m1', 'Шорка'), movie('m2', 'Шорка Two')];
+    state.series = [];
+    state.guarded = ['ch1', 'm1'];
+    const search = new CompanionSearch();
+    const results = lists(await search.search('shorka', account));
+    expect(results.channels.map(row => row.key)).toEqual(['ch2']);
+    expect(results.titles.map(row => row.id)).toEqual(['m2']);
+  });
+
   it('opens its session again once the retry of channels it lost is due, though a catalog list still lands', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     spies.syncAllVodStreams.mockImplementation(() => new Promise(() => undefined));

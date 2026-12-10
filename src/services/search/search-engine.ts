@@ -2464,6 +2464,8 @@ export class SearchSession {
     includeCatalog: boolean;
     includeProgrammes: boolean;
     strict?: boolean;
+    // The built-in synonyms and spellings join, as for a settled TV query.
+    settled?: boolean;
     fuzzyFill?: number;
     guarded: boolean;
   }): Promise<ResultLists | null> {
@@ -2480,6 +2482,7 @@ export class SearchSession {
       ...this.requestEpoch(),
       includeProgrammes: request.includeProgrammes && this.workerServes('programmes'),
       ...(request.strict ? { strict: true } : {}),
+      ...(request.settled ? { settled: true } : {}),
       ...(request.fuzzyFill !== undefined ? { fuzzyFill: request.fuzzyFill } : {}),
       guard,
     }).catch(() => null)));
@@ -2494,7 +2497,7 @@ export class SearchSession {
 
   // The catalog's titles alone, which need no channel index nor guard: the
   // worker holds each list to the rules epoch it was filtered by.
-  private async titlesOnce(request: { query: string; limit: number; strict?: boolean; fuzzyFill?: number }): Promise<ResultLists | null> {
+  private async titlesOnce(request: { query: string; limit: number; strict?: boolean; settled?: boolean; fuzzyFill?: number }): Promise<ResultLists | null> {
     const serves = { movies: this.catalogServes('movies'), series: this.catalogServes('series') };
     if (!this.account || (!serves.movies && !serves.series)) return null;
     const sessionId = this.workerSession;
@@ -2508,6 +2511,7 @@ export class SearchSession {
       includeProgrammes: false,
       ...this.requestEpoch(),
       ...(request.strict ? { strict: true } : {}),
+      ...(request.settled ? { settled: true } : {}),
       ...(request.fuzzyFill !== undefined ? { fuzzyFill: request.fuzzyFill } : {}),
     }).catch(() => null);
     if (!response || sessionId !== this.workerSession) return null;

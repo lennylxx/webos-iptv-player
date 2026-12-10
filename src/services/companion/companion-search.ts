@@ -266,6 +266,8 @@ export class CompanionSearch {
           includeProgrammes: false,
           // Typo matches join as long as any channel is left unmatched, as rankChannels ranks.
           fuzzyFill: Number.MAX_SAFE_INTEGER,
+          // Plain search takes the built-in synonyms and spellings, never AI alternatives.
+          settled: true,
           guarded: true,
         }),
         this.programs(emptyFilter([text]), [[now, now + PROGRAM_HOURS * 60 * 60 * 1000]], COMPANION_RESULT_LIMIT),
@@ -274,6 +276,7 @@ export class CompanionSearch {
           limit: COMPANION_RESULT_LIMIT,
           includeCatalog: true,
           includeProgrammes: false,
+          settled: true,
           guarded: true,
         }) : null)),
       ]);
