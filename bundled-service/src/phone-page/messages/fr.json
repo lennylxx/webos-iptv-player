@@ -167,5 +167,9 @@
   "watchlistNotAdded": "« {name} » n’est pas dans Ma liste",
   "watchlistRemoved": "Retiré de Ma liste",
   "xmltvUrl": "URL XMLTV",
-  "xtreamAccount": "Compte Xtream"
+  "xtreamAccount": "Compte Xtream",
+  "stalkerPortal": "Portail Stalker",
+  "portalUrl": "URL du portail",
+  "macAddress": "Adresse MAC",
+  "addPortal": "Ajouter le portail"
 }

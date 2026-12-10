@@ -166,5 +166,9 @@
   "watchlistNotAdded": "“{name}” İzleme Listesi’nde değil",
   "watchlistRemoved": "İzleme Listesinden kaldırıldı",
   "xmltvUrl": "XMLTV URL’si",
-  "xtreamAccount": "Xtream hesabı"
+  "xtreamAccount": "Xtream hesabı",
+  "stalkerPortal": "Stalker portalı",
+  "portalUrl": "Portal URL'si",
+  "macAddress": "MAC adresi",
+  "addPortal": "Portal ekle"
 }
