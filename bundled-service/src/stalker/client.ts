@@ -1,0 +1,278 @@
+/**
+ * Stalker / Ministra portal client for the bundled service. The page cannot
+ * send the `Cookie: mac=...` or User-Agent a portal expects, so the app asks
+ * here. One session (API endpoint + token) is kept in memory per portal and
+ * MAC; a refused token is renewed once. http portals only: the service does
+ * not verify TLS certificates and the MAC is the subscription's only
+ * credential, so it never travels over https (upstream.ts drops Cookie and
+ * Authorization there anyway). Nothing here is logged but outcomes.
+ */
+
+import { fetchManifest, type FetchLimits } from '../fetch/manifest-fetch';
+import { lunaFailure, type LunaFailure } from '../luna-reply';
+import { httpUrl } from '../upstream';
+import {
+  normalizeStalkerMac,
+  normalizeStalkerPortalUrl,
+  parseStalkerChannels,
+  parseStalkerCreateLink,
+  parseStalkerEnvelope,
+  parseStalkerGenres,
+  parseStalkerHandshake,
+  parseStalkerShortEpg,
+  stalkerApiCandidates,
+  stalkerCmdNeedsLink,
+  stalkerHeaders,
+  stalkerRequestUrl,
+  stripStalkerCmdPrefix,
+  type StalkerAction,
+} from '../shared/stalker-protocol';
+import type { StalkerFailure } from '../shared/stalker';
+
+// A full channel list is several MB; the manifest fetch's 1 MB cap is too small.
+const MAX_BYTES = 8 * 1024 * 1024;
+const LOGIN_TIMEOUT_MS = 8000;
+const DATA_TIMEOUT_MS = 20000;
+const LIMITS: FetchLimits = { hardMaxBytes: MAX_BYTES, maxTimeoutMs: DATA_TIMEOUT_MS };
+
+const MAX_CMD_LENGTH = 2048;
+const MAX_CHANNEL_ID_LENGTH = 64;
+const UNSAFE_TEXT = /[\0-\x1f\x7f]/;
+
+export interface StalkerRequestInput {
+  portalUrl?: unknown;
+  mac?: unknown;
+  op?: unknown;
+  cmd?: unknown;
+  channelId?: unknown;
+  size?: unknown;
+}
+
+export type StalkerResult = { returnValue: true; [key: string]: unknown } | LunaFailure;
+
+interface Session {
+  api: string;
+  token: string;
+}
+
+type Reply = { ok: true; js: unknown } | { ok: false; failure: LunaFailure; authFailed: boolean };
+type Waiter = (session: Session | null, failure: LunaFailure | null) => void;
+// `authFailed`: the token may be stale, so the caller may renew it once.
+type Done = (result: StalkerResult, authFailed: boolean) => void;
+
+const sessions: Record<string, Session> = {};
+const pending: Record<string, Waiter[]> = {};
+
+function fail(code: StalkerFailure, text: string): LunaFailure {
+  return lunaFailure(code, text);
+}
+
+function failureCode(code: string): StalkerFailure {
+  if (code === 'timeout') return 'timeout';
+  if (code === 'too_large') return 'too_large';
+  return 'network';
+}
+
+function call(
+  api: string,
+  mac: string,
+  token: string | undefined,
+  action: StalkerAction,
+  timeoutMs: number,
+  done: (reply: Reply) => void,
+): void {
+  fetchManifest(
+    { url: stalkerRequestUrl(api, action), headers: stalkerHeaders(mac, token), maxBytes: MAX_BYTES, timeoutMs: timeoutMs },
+    (res) => {
+      if (!res.returnValue) {
+        const authFailed = res.errorCode === 'http_401' || res.errorCode === 'http_403';
+        done({ ok: false, authFailed: authFailed, failure: fail(authFailed ? 'auth' : failureCode(res.errorCode), res.errorText) });
+        return;
+      }
+      const js = parseStalkerEnvelope(res.text);
+      if (js === null) {
+        // Portals often answer a stale token with a plain-text 200.
+        done({ ok: false, authFailed: true, failure: fail('bad_response', 'The portal did not answer with data') });
+        return;
+      }
+      done({ ok: true, js: js });
+    },
+    LIMITS,
+  );
+}
+
+// handshake, then get_profile (it activates the token on most portals and
+// answers an error on some, which is not fatal), against each candidate API.
+function establish(key: string, portal: string, mac: string, done: Waiter): void {
+  const candidates = stalkerApiCandidates(portal);
+  let index = 0;
+  let last: LunaFailure = fail('handshake_failed', 'No portal endpoint answered');
+  const next = (): void => {
+    if (index >= candidates.length) {
+      done(null, last);
+      return;
+    }
+    const api = candidates[index++];
+    call(api, mac, undefined, { type: 'stb', action: 'handshake' }, LOGIN_TIMEOUT_MS, (reply) => {
+      if (!reply.ok) {
+        last = reply.failure;
+        next();
+        return;
+      }
+      const token = parseStalkerHandshake(reply.js);
+      if (!token) {
+        last = fail('handshake_failed', 'The portal gave no token');
+        next();
+        return;
+      }
+      call(api, mac, token, { type: 'stb', action: 'get_profile' }, LOGIN_TIMEOUT_MS, () => {
+        const session: Session = { api: api, token: token };
+        sessions[key] = session;
+        done(session, null);
+      });
+    });
+  };
+  next();
+}
+
+// One handshake at a time per portal and MAC; concurrent callers share it.
+function session(key: string, portal: string, mac: string, done: Waiter): void {
+  const cached = sessions[key];
+  if (cached) {
+    done(cached, null);
+    return;
+  }
+  if (pending[key]) {
+    pending[key].push(done);
+    return;
+  }
+  pending[key] = [done];
+  establish(key, portal, mac, (s, failure) => {
+    const waiters = pending[key];
+    delete pending[key];
+    waiters.forEach((waiter) => { waiter(s, failure); });
+  });
+}
+
+function catalog(s: Session, mac: string, done: Done): void {
+  call(s.api, mac, s.token, { type: 'itv', action: 'get_genres' }, DATA_TIMEOUT_MS, (g) => {
+    if (!g.ok && g.authFailed) {
+      done(g.failure, true);
+      return;
+    }
+    // Genres only group the list; a portal that refuses them still has channels.
+    const genres = g.ok ? parseStalkerGenres(g.js) : [];
+    call(s.api, mac, s.token, { type: 'itv', action: 'get_all_channels' }, DATA_TIMEOUT_MS, (c) => {
+      if (!c.ok) {
+        done(c.failure, c.authFailed);
+        return;
+      }
+      done({ returnValue: true, genres: genres, channels: parseStalkerChannels(c.js) }, false);
+    });
+  });
+}
+
+function link(s: Session, mac: string, cmd: string, done: Done): void {
+  // A cmd that already is a plain URL is the fallback when create_link fails.
+  const direct = stalkerCmdNeedsLink(cmd) ? '' : stripStalkerCmdPrefix(cmd);
+  call(s.api, mac, s.token, { type: 'itv', action: 'create_link', cmd: cmd }, DATA_TIMEOUT_MS, (r) => {
+    if (r.ok) {
+      const url = parseStalkerCreateLink(r.js) || direct;
+      if (url) done({ returnValue: true, url: url }, false);
+      else done(fail('no_link', 'The portal gave no stream link'), false);
+      return;
+    }
+    if (r.authFailed) {
+      done(r.failure, true);
+      return;
+    }
+    if (direct) done({ returnValue: true, url: direct }, false);
+    else done(r.failure, false);
+  });
+}
+
+function epg(s: Session, mac: string, channelId: string, size: number, done: Done): void {
+  call(s.api, mac, s.token, { type: 'itv', action: 'get_short_epg', channelId: channelId, size: size }, DATA_TIMEOUT_MS, (r) => {
+    if (!r.ok) {
+      done(r.failure, r.authFailed);
+      return;
+    }
+    done({ returnValue: true, programs: parseStalkerShortEpg(r.js) }, false);
+  });
+}
+
+// Runs `op` on the portal's session, renewing the token once if it is refused.
+function withSession(
+  key: string,
+  portal: string,
+  mac: string,
+  op: (s: Session, done: Done) => void,
+  done: (result: StalkerResult) => void,
+): void {
+  const attempt = (retried: boolean): void => {
+    session(key, portal, mac, (s, failure) => {
+      if (!s) {
+        done(failure || fail('handshake_failed', 'No portal endpoint answered'));
+        return;
+      }
+      op(s, (result, authFailed) => {
+        if (authFailed && !retried) {
+          delete sessions[key];
+          attempt(true);
+          return;
+        }
+        done(result);
+      });
+    });
+  };
+  attempt(false);
+}
+
+function cleanText(value: unknown, max: number): string {
+  return typeof value === 'string' && value.length > 0 && value.length <= max && !UNSAFE_TEXT.test(value) ? value : '';
+}
+
+/** Validates one app request and answers it; `done` runs exactly once. */
+export function stalkerRequest(input: StalkerRequestInput, done: (result: StalkerResult) => void): void {
+  const mac = typeof input.mac === 'string' ? normalizeStalkerMac(input.mac) : null;
+  if (!mac) {
+    done(fail('bad_mac', 'The MAC address is not valid'));
+    return;
+  }
+  const portal = typeof input.portalUrl === 'string' && input.portalUrl.trim() ? normalizeStalkerPortalUrl(input.portalUrl) : '';
+  const parsed = httpUrl(portal);
+  if (!parsed) {
+    done(fail('bad_portal', 'The portal address is not valid'));
+    return;
+  }
+  if (parsed.protocol === 'https:') {
+    done(fail('https_unsupported', 'Only http portals are supported'));
+    return;
+  }
+  const key = mac + ' ' + portal;
+
+  if (input.op === 'catalog') {
+    withSession(key, portal, mac, (s, d) => { catalog(s, mac, d); }, done);
+    return;
+  }
+  if (input.op === 'link') {
+    const cmd = cleanText(input.cmd, MAX_CMD_LENGTH);
+    if (!cmd) {
+      done(fail('bad_request', 'A channel cmd is required'));
+      return;
+    }
+    withSession(key, portal, mac, (s, d) => { link(s, mac, cmd, d); }, done);
+    return;
+  }
+  if (input.op === 'epg') {
+    const channelId = cleanText(input.channelId, MAX_CHANNEL_ID_LENGTH);
+    if (!channelId) {
+      done(fail('bad_request', 'A channel id is required'));
+      return;
+    }
+    const size = typeof input.size === 'number' && isFinite(input.size) ? Math.max(1, Math.min(20, Math.floor(input.size))) : 10;
+    withSession(key, portal, mac, (s, d) => { epg(s, mac, channelId, size, d); }, done);
+    return;
+  }
+  done(fail('bad_request', 'Unknown operation'));
+}
