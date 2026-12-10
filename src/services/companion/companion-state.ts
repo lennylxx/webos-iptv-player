@@ -1,10 +1,9 @@
 import type { AudioTrackOption, Channel, SubtitleTrackOption, VodQueueItem } from '../../types';
-import { PlaylistService } from '../playlist-service';
 import { EpgService } from '../epg-service';
 import { StorageService } from '../storage-service';
 import { liveParentalRequest, ParentalControlService, vodParentalRequest } from '../parental-control';
 import { channelKey } from '../../utils/channel';
-import { channelRow, nowAiring } from './companion-search';
+import { channelRow, firstChannel, nowAiring } from './companion-search';
 import type {
   CompanionChannelRow,
   CompanionPlaying,
@@ -22,6 +21,10 @@ export interface PlayingSummary {
   // The movie or episode that plays, which parental controls may guard.
   vod?: VodQueueItem | null;
   catchupStart: number | null;
+  // The catch-up programme that plays, as its replay named it (ms), and the
+  // entry it started from, whose parental groups guard it, and its XMLTV
+  // catch-up id, which tells apart programmes alike in all else (TV-side only).
+  catchup?: { title: string; start: number; stop: number; channel?: Channel; catchupId?: string } | null;
   paused: boolean;
   // Which load of a live stream plays: a timeshift's positions hold only within one.
   session?: number;
@@ -63,6 +66,7 @@ export function guardedChannel(channel: Channel): boolean {
 
 // Whether what plays is one parental controls guard, so the phone sees it unnamed.
 export function guardedPlaying(summary: PlayingSummary): boolean {
+  if (summary.catchup?.channel && guardedChannel(summary.catchup.channel)) return true;
   if (summary.channel) return guardedChannel(summary.channel);
   return !!summary.vod && ParentalControlService.enabled && ParentalControlService.protects(vodParentalRequest(summary.vod));
 }
@@ -71,20 +75,33 @@ function channelsFor(keys: string[], limit: number): CompanionChannelRow[] {
   const rows: CompanionChannelRow[] = [];
   for (const key of keys) {
     if (rows.length >= limit) break;
-    const channel = PlaylistService.getByIndex(PlaylistService.indexOfKey(key));
+    const channel = firstChannel(key);
     if (!channel || guardedChannel(channel)) continue;
     rows.push(channelRow(channel));
   }
   return rows;
 }
 
+/**
+ * The catch-up programme that plays: the replay's own, since programmes
+ * that start together tell apart only by it; else the guide's at its start.
+ */
+export function playingCatchup(summary: PlayingSummary): { title: string; start: number; stop: number } | null {
+  if (summary.catchup?.title) {
+    const { title, start, stop } = summary.catchup;
+    return { title, start, stop };
+  }
+  const channel = summary.channel;
+  if (!channel || summary.catchupStart === null) return null;
+  const id = EpgService.findChannelId(channel);
+  const programme = id ? EpgService.getProgrammeAtStart(id, summary.catchupStart) : null;
+  return programme ? { title: programme.title, start: programme.start.getTime(), stop: programme.stop.getTime() } : null;
+}
+
 function playingDetail(summary: PlayingSummary): string {
   const channel = summary.channel;
   if (summary.kind === 'vod' || !channel) return summary.detail;
-  if (summary.kind === 'catchup' && summary.catchupStart !== null) {
-    const id = EpgService.findChannelId(channel);
-    return (id && EpgService.getProgrammeAtStart(id, summary.catchupStart)?.title) || '';
-  }
+  if (summary.kind === 'catchup' && summary.catchupStart !== null) return playingCatchup(summary)?.title ?? '';
   return nowAiring(channel)?.title ?? '';
 }
 

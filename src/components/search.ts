@@ -38,7 +38,6 @@ import {
   type AskType,
 } from '../services/ask-search/ask-query';
 import { askPlan, askWeekday, askWindows } from '../services/ask-search/time-window';
-import { namesByCount } from '../services/ask-search/execute';
 import {
   askCatalogCategories,
   unlockedCategories,
@@ -1599,7 +1598,7 @@ export class Search {
       const names = current() ? await this.engine.askNames(current) : null;
       if (!names || !current()) return stopped();
       const reply = await askSearch(query, types, {
-        groups: namesByCount(names.channels.map(channel => channel.group)),
+        groups: names.groups,
         categories: catalog ? catalog.names : [],
         genres: names.genres,
       }, controller.signal);
@@ -1668,7 +1667,7 @@ export class Search {
       // A name locked or gone since the AI picked it leaves the filter.
       const names = await this.engine.askNames(current);
       if (names) {
-        const groups = new Set(names.channels.map(channel => channel.group.trim()));
+        const groups = new Set(names.groups);
         const catalog = ask.catalog && this.account ? unlockedCategories(this.account, ask.catalog) : ask.catalog;
         ask.catalog = catalog;
         const before = ask.filter;

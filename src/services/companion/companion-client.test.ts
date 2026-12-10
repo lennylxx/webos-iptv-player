@@ -6,7 +6,8 @@ const { luna } = vi.hoisted(() => ({
   luna: { replies: {} as Record<string, Record<string, unknown> | null> },
 }));
 
-const { state } = vi.hoisted(() => ({
+const { state, pageLoads } = vi.hoisted(() => ({
+  pageLoads: { vod: vi.fn(async () => [] as unknown[]), series: vi.fn(async () => [] as unknown[]) },
   state: {
     channels: [] as Channel[],
     guide: {} as Record<string, Programme[]>,
@@ -21,33 +22,81 @@ const { state } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('../playlist-service', () => ({
-  PlaylistService: {
-    get channels() { return state.channels; },
-    indexOf: (channel: Channel) => state.channels.indexOf(channel),
-    getByIndex: (index: number) => state.channels[index] ?? null,
-    indexOfKey: (key: string) => state.channels.findIndex(channel => channel.url === `http://host/${key}`),
-  },
+vi.mock('../playlist-service', async () => {
+  const { harness } = await import('../../test/companion-worker');
+  return {
+    PlaylistService: {
+      get channels() { return harness.channels(state.channels); },
+      complete: true,
+      indexOf: (channel: Channel) => state.channels.indexOf(channel),
+      getByIndex: (index: number) => state.channels[index] ?? null,
+      indexOfKey: (key: string) => state.channels.findIndex(channel => channel.url === `http://host/${key}`),
+      indicesOfKey: (key: string) => state.channels.flatMap((channel, index) => (channel.id === key ? [index] : [])),
+      getChannelCacheSource: () => harness.channelSource(),
+    },
+  };
+});
+vi.mock('../../workers/app-worker-client', async () => {
+  const { harness } = await import('../../test/companion-worker');
+  return {
+    runAppWorkerTask: (task: string, payload: unknown) => harness.run(task, payload),
+    retainAppWorker: () => harness.retain(),
+    appWorkerGeneration: () => (harness.running ? harness.generation : null),
+  };
+});
+vi.mock('../search-index-store', () => ({
+  persistSearchIndexes: async () => undefined,
+  takeDeclinedIndexes: () => undefined,
+}));
+vi.mock('../channel-customization', () => ({
+  ChannelCustomizationService: { epgMappings: () => [], epgOffsets: () => [] },
 }));
 vi.mock('../../utils/channel', () => ({ channelKey: (channel: Channel) => channel.id }));
-vi.mock('../epg-service', () => ({
-  EpgService: {
-    findChannelId: (channel: Channel) => channel.id,
+vi.mock('../epg-service', async () => {
+  const { harness } = await import('../../test/companion-worker');
+  return {
+    EpgService: {
+      get guideRevision() { return harness.guideRevision; },
+      mappingRevision: 1,
+      searchGuideSources: () => harness.guideSources(),
+      searchMatchSample: (channel: Channel) => harness.matchSample(channel),
+      programmeShiftMinutes: () => 0,
+      programmeCacheOrigin: () => null,
+      // An entry may name a guide of its own, as a second copy of a stream can.
+      findChannelId: (channel: Channel) => channel.extras?.guide ?? channel.id,
     getProgrammes: (id: string) => state.guide[id] ?? null,
     getNowPlaying: (id: string) => (state.guide[id] ?? [])
       .find(p => p.start.getTime() <= Date.now() && p.stop.getTime() > Date.now()) ?? null,
-    getProgrammeAtStart: (id: string, start: number) => (state.guide[id] ?? [])
-      .find(p => p.start.getTime() === start) ?? null,
+    // The guide's time index keeps programmes starting together in feed order.
+    getProgrammeAtStart: (id: string, start: number, ordinal = 0) => (state.guide[id] ?? [])
+      .filter(p => p.start.getTime() === start)[ordinal] ?? null,
     getSourceUrl: () => null,
   },
+  };
+});
+vi.mock('../program-genres', () => ({
+  ProgramGenres: { revision: 1, active: false },
+  aiGenreTable: () => null,
+  programGenreName: (programme: Programme) => programme.category,
 }));
 vi.mock('../parental-control', () => ({
   ParentalControlService: {
     get enabled() { return state.guarded.length > 0; },
     concealing: false,
     rulesRevision: 0,
+    approvedSources: [],
+    subscribe: () => () => undefined,
     protects: (request: { target: { kind: string; channelKey?: string; itemId?: string } }) =>
       state.guarded.includes(request.target.channelKey ?? request.target.itemId ?? ''),
+    liveProtection: () => (state.guarded.length
+      ? { allowedKeys: [], protectedKeys: state.guarded.slice(), lockedGroups: [], approvedPlaylists: ['l1'] }
+      : null),
+    catalogProtection: () => (state.guarded.length
+      ? {
+        sourceApproved: true, lockedCategories: [], allowedItems: [], protectedItems: state.guarded.slice(),
+        uncategorizedLocked: false,
+      }
+      : null),
   },
   liveParentalRequest: (channel: Channel) => ({ target: { kind: 'live-channel', channelKey: channel.id }, parents: [] }),
   catalogParentalRequest: (_kind: string, item: { id: string }) => ({ target: { kind: 'vod-item', itemId: item.id }, parents: [] }),
@@ -72,10 +121,20 @@ vi.mock('../xtream-archive', () => ({
   },
 }));
 vi.mock('../start-over', () => ({ canStartOver: vi.fn(() => false) }));
-vi.mock('../xtream-catalog', () => ({
-  loadAllVodStreams: async () => state.movies,
-  loadAllSeries: async () => state.series,
-}));
+vi.mock('../xtream-catalog', async () => {
+  const { harness } = await import('../../test/companion-worker');
+  return {
+    loadAllVodStreams: pageLoads.vod,
+    loadAllSeries: pageLoads.series,
+    syncAllVodStreams: vi.fn(async () => harness.catalogRef('movies')),
+    syncAllSeries: vi.fn(async () => harness.catalogRef('series')),
+    getSearchCatalogExpiresAt: async () => Date.now() + 60 * 60 * 1000,
+    onCatalogListRefreshed: () => () => undefined,
+    forgetAdoptedList: () => undefined,
+    isPartialCatalogList: () => false,
+    WholeCatalogUnavailable: class extends Error {},
+  };
+});
 vi.mock('../storage-service', () => ({
   StorageService: {
     getRecentlyWatchedLive: () => state.recent.map(channelKey => ({ channelKey, updatedAt: 1 })),
@@ -84,6 +143,7 @@ vi.mock('../storage-service', () => ({
   },
 }));
 vi.mock('../../utils/frame-slices', () => ({
+  onFrameOrTimeout: (run: () => void) => { requestAnimationFrame(run); },
   runInFrameSlices: async (step: () => boolean, options: { shouldContinue?: () => boolean } = {}) => {
     for (;;) {
       if (options.shouldContinue && !options.shouldContinue()) return false;
@@ -110,6 +170,8 @@ import { appVolume, CompanionClient, type CompanionHost } from './companion-clie
 import { buildCompanionState } from './companion-state';
 import { CompanionAsk } from './companion-intent';
 import { setServicePort } from '../service-http';
+import { harness } from '../../test/companion-worker';
+import { CONFIG } from '../../config';
 
 const NOW = Date.UTC(2026, 0, 1, 20);
 const HOUR = 60 * 60 * 1000;
@@ -170,6 +232,9 @@ beforeEach(() => {
   state.favorites = [];
   state.archive = [];
   state.progress = [];
+  harness.reset(() => ({
+    channels: state.channels, guide: state.guide, movies: state.movies, series: state.series, accountId: 'a1',
+  }));
 });
 
 afterEach(() => {
@@ -357,6 +422,108 @@ describe('CompanionClient commands', () => {
     expect(host.playCatchup).toHaveBeenCalledTimes(1);
   });
 
+  it('replays and reminds of the one of two programs starting together the row stands for', async () => {
+    const aired = NOW - 3 * HOUR;
+    const later = NOW + 3 * HOUR;
+    state.guide.ch1.unshift(
+      { ...programme('Match part one', aired, NOW - 2 * HOUR), catchupId: 'c1' },
+      { ...programme('Match part two', aired, NOW - 2 * HOUR), catchupId: 'c2' },
+      programme('Show one', later, later + HOUR),
+      programme('Show two', later, later + HOUR),
+    );
+    state.archive = ['ch1'];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired, ordinal: 1 })).toEqual({ ok: true });
+    expect(host.playCatchup).toHaveBeenCalledWith(0, expect.objectContaining({ title: 'Match part two', catchupId: 'c2' }));
+    expect(await client.execute({ type: 'program', key: 'ch1', start: later, ordinal: 1 })).toEqual({ ok: true, reminder: true });
+    expect(state.reminders).toEqual([expect.objectContaining({ title: 'Show two' })]);
+    // A row for a program the guide no longer lists is refused.
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired, ordinal: 2 })).toEqual({ ok: false, error: 'missing' });
+  });
+
+  it('reminds of, tunes, and replays the very entry a row stands for when a stream is listed twice', async () => {
+    const aired = NOW - 3 * HOUR;
+    const later = NOW + 4 * HOUR;
+    state.channels.push({ ...channel('ch1', 'Alpha Sports East'), extras: { guide: 'ch1b' } });
+    state.guide.ch1b = [
+      programme('East before', aired, NOW - 2 * HOUR),
+      programme('East live', NOW - HOUR, NOW + 2 * HOUR),
+      programme('East later', later, later + HOUR),
+    ];
+    state.archive = ['ch1'];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.execute({ type: 'program', key: 'ch1', start: later, stop: later + HOUR, index: 3 }))
+      .toEqual({ ok: true, reminder: true });
+    expect(state.reminders).toEqual([expect.objectContaining({ channelKey: 'ch1', title: 'East later' })]);
+    expect(await client.execute({ type: 'program', key: 'ch1', start: NOW - HOUR, stop: NOW + 2 * HOUR, index: 3 }))
+      .toEqual({ ok: true });
+    expect(host.playChannel).toHaveBeenLastCalledWith(3);
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired, stop: NOW - 2 * HOUR, index: 3 }))
+      .toEqual({ ok: true });
+    expect(host.playCatchup).toHaveBeenCalledWith(3, expect.objectContaining({ title: 'East before' }));
+  });
+
+  it('replays no program the guide stopped listing while the archive loaded', async () => {
+    const { XtreamArchiveService } = await import('../xtream-archive');
+    const aired = NOW - 3 * HOUR;
+    Object.assign(state.channels[0], {
+      catchup: 'default', catchupSource: 'http://host/c1?start={utc}', catchupDays: 7, catchupAccountId: 'a1', catchupStreamId: '1',
+    });
+    state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
+    state.archive = ['ch1'];
+    vi.mocked(XtreamArchiveService.load).mockImplementationOnce(async () => {
+      // The guide reloaded meanwhile, with the program ending later.
+      state.guide.ch1[0] = programme('Match before', aired, NOW - HOUR);
+      return null;
+    });
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.replay('ch1', aired, async () => true, 0, NOW - 2 * HOUR)).toEqual({ ok: false, error: 'missing' });
+    expect(host.playCatchup).not.toHaveBeenCalled();
+  });
+
+  it('replays no program the guide replaced in the same slot while the archive loaded', async () => {
+    const { XtreamArchiveService } = await import('../xtream-archive');
+    const aired = NOW - 3 * HOUR;
+    Object.assign(state.channels[0], {
+      catchup: 'default', catchupSource: 'http://host/c1?start={utc}', catchupDays: 7, catchupAccountId: 'a1', catchupStreamId: '1',
+    });
+    state.guide.ch1.unshift({ ...programme('Match before', aired, NOW - 2 * HOUR), catchupId: 'c1' });
+    state.archive = ['ch1'];
+    vi.mocked(XtreamArchiveService.load).mockImplementationOnce(async () => {
+      state.guide.ch1[0] = { ...programme('Other show', aired, NOW - 2 * HOUR), catchupId: 'c2' };
+      return null;
+    });
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    expect(await client.replay('ch1', aired, async () => true, 0, NOW - 2 * HOUR)).toEqual({ ok: false, error: 'missing' });
+    expect(host.playCatchup).not.toHaveBeenCalled();
+  });
+
+  it('refuses a row whose program the guide now ends at another time', async () => {
+    const aired = NOW - 3 * HOUR;
+    const later = NOW + 3 * HOUR;
+    state.guide.ch1.unshift(
+      { ...programme('Match before', aired, NOW - 2 * HOUR), catchupId: 'c1' },
+      programme('Show later', later, later + HOUR),
+    );
+    state.archive = ['ch1'];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    // The rows were shown for programs that ended half an hour later.
+    const stale = 30 * 60 * 1000;
+    expect(await client.execute({ type: 'replay', key: 'ch1', start: aired, stop: NOW - 2 * HOUR + stale }))
+      .toEqual({ ok: false, error: 'missing' });
+    expect(await client.execute({ type: 'program', key: 'ch1', start: later, stop: later + HOUR + stale }))
+      .toEqual({ ok: false, error: 'missing' });
+    expect(host.playCatchup).not.toHaveBeenCalled();
+    expect(state.reminders).toEqual([]);
+    expect(await client.execute({ type: 'program', key: 'ch1', start: later, stop: later + HOUR }))
+      .toEqual({ ok: true, reminder: true });
+  });
+
   it('replays the program on air only from an archive that can start it over', async () => {
     const { canStartOver } = await import('../start-over');
     state.archive = ['ch1'];
@@ -375,6 +542,18 @@ describe('CompanionClient commands', () => {
     Object.assign(state.channels[0], {
       catchup: 'default', catchupSource: 'http://host/c1?start={utc}', catchupDays: 7, catchupAccountId: 'a1', catchupStreamId: '1',
     });
+    state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
+    state.archive = ['ch1'];
+    const host = makeHost();
+    const client = new CompanionClient(host);
+    const wanted = vi.fn(async () => false);
+    expect(await client.replay('ch1', aired, wanted)).toEqual({ ok: false, error: 'cancelled' });
+    expect(wanted).toHaveBeenCalled();
+    expect(host.playCatchup).not.toHaveBeenCalled();
+  });
+
+  it('replays for no phone that left while the row was found, though no archive loads', async () => {
+    const aired = NOW - 3 * HOUR;
     state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
     state.archive = ['ch1'];
     const host = makeHost();
@@ -473,16 +652,18 @@ describe('CompanionClient commands', () => {
 
   it('loads the catalog again after a failed load, not an empty one for minutes', async () => {
     const catalog = await import('../xtream-catalog');
-    const movies = vi.spyOn(catalog, 'loadAllVodStreams').mockRejectedValueOnce(new Error('network'));
+    vi.mocked(catalog.syncAllVodStreams).mockRejectedValueOnce(new Error('network'));
     state.movies = [
       { accountId: 'a1', streamId: 'm1', name: 'Alpha Movie', poster: '', rating: '', categoryId: 'c1', containerExtension: 'mp4' },
     ];
     const client = new CompanionClient(makeHost());
     const first = await client.execute({ type: 'search', query: 'alpha' }) as unknown as { results: { titles: unknown[] } };
     expect(first.results.titles).toEqual([]);
+    vi.setSystemTime(Date.now() + CONFIG.SEARCH.INDEX_RETRY_DELAY_MS);
     const second = await client.execute({ type: 'search', query: 'alpha' }) as unknown as { results: { titles: unknown[] } };
     expect(second.results.titles).toHaveLength(1);
-    movies.mockRestore();
+    // The phone remote never loads a catalog on the page.
+    expect(pageLoads.vod).not.toHaveBeenCalled();
   });
 
   it('refuses an AI request until the AI is ready', async () => {
@@ -556,6 +737,40 @@ describe('CompanionClient transport', () => {
     }
   });
 
+  it('replays for no phone whose request timed out while the archive loaded', async () => {
+    const { XtreamArchiveService } = await import('../xtream-archive');
+    const aired = NOW - 3 * HOUR;
+    Object.assign(state.channels[0], {
+      catchup: 'default', catchupSource: 'http://host/c1?start={utc}', catchupDays: 7, catchupAccountId: 'a1', catchupStreamId: '1',
+    });
+    state.guide.ch1.unshift(programme('Match before', aired, NOW - 2 * HOUR));
+    state.archive = ['ch1'];
+    let gone = false;
+    vi.mocked(XtreamArchiveService.load).mockImplementationOnce(async () => {
+      gone = true;
+      return null;
+    });
+    setServicePort(4321);
+    const replies: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/companion/requests')) {
+        return new Response(JSON.stringify([{ id: 9, command: { type: 'replay', key: 'ch1', start: aired } }]));
+      }
+      if (url.endsWith('/companion/requests/9') && !init.method) return new Response('{}', { status: gone ? 404 : 200 });
+      if (url.endsWith('/companion/requests/9')) replies.push(String(init.body));
+      return new Response('{}');
+    }));
+    try {
+      const host = makeHost();
+      await new CompanionClient(host).processRequests();
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      expect(JSON.parse(replies[0])).toEqual({ ok: false, error: 'cancelled' });
+      expect(host.playCatchup).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('takes the queued commands and posts each reply back', async () => {
     setServicePort(4321);
     const calls: Array<{ url: string; method: string; body?: string }> = [];
@@ -611,6 +826,16 @@ describe('buildCompanionState', () => {
     expect(snapshot.playing).toEqual({ kind: 'live', title: 'Alpha Sports', detail: 'Match live', paused: true });
     expect(snapshot.audio).toEqual([{ index: 0, label: 'Track 1', active: true, available: true }]);
     expect(snapshot.subtitles[0].label).toBe('Track 2 · ✦ AI · EN');
+  });
+
+  it('names the catch-up programme its replay plays, not the first of those starting together', () => {
+    const start = Date.now() - 2 * 60 * 60 * 1000;
+    state.guide.ch1 = [programme('First Half', start, start + 1000), programme('Second Half', start, start + 2000)];
+    const playing = {
+      kind: 'catchup' as const, title: 'Alpha Sports', detail: '', channel: state.channels[0], catchupStart: start,
+      catchup: { title: 'Second Half', start, stop: start + 2000 }, paused: false,
+    };
+    expect(buildCompanionState(source({ playing: () => playing })).playing?.detail).toBe('Second Half');
   });
 
   it('keeps a guarded channel that plays unnamed', () => {

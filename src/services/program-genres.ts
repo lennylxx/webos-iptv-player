@@ -1,4 +1,5 @@
 import type { Channel, Programme } from '../types';
+import { titleKey, titleKeyHashes } from '../utils/title-key';
 import { formatNumber, t, type TextMessageKey } from '../i18n';
 import { CONFIG } from '../config';
 import { createLogger } from '../utils/logger';
@@ -85,10 +86,7 @@ function today(): number {
   return Math.floor(Date.now() / DAY_MS);
 }
 
-/** A title as the store keys it: case, spacing, and punctuation folded, so repeats of a show match. */
-export function titleKey(title: string): string {
-  return title.toLowerCase().replace(/[\s.,:;!?¡¿'"`“”‘’«»()[\]{}\-–—_/\\|*#~+]+/g, ' ').trim();
-}
+export { titleKey };
 
 function keyOf(programme: Programme): string {
   let key = keys.get(programme);
@@ -413,6 +411,20 @@ export function programGenre(programme: Programme): ProgramGenre | null {
   if (!active || programme.category.trim()) return null;
   const entry = entries.get(keyOf(programme));
   return entry && entry.g ? entry.g : null;
+}
+
+/**
+ * The AI genre of each program title without a category, as its label, keyed
+ * by the hash of the title's key, as the worker's guide index holds it; null
+ * while AI genres are off.
+ */
+export function aiGenreTable(): Array<[number, number, string]> | null {
+  if (!active) return null;
+  const table: Array<[number, number, string]> = [];
+  entries.forEach((entry, key) => {
+    if (entry.g) table.push([...titleKeyHashes(key), genreLabel(entry.g)]);
+  });
+  return table;
 }
 
 export function genreLabel(genre: ProgramGenre): string {

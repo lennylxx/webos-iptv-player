@@ -286,6 +286,12 @@ export const CONFIG = {
     EXPANSION_MAX: 6,           // AI alternatives kept per query
     // Longest a resumed Search waits to give the remote its result back.
     RESUME_FOCUS_WAIT_MS: 10_000,
+    // The phone remote's worker session stays this long after its last query.
+    COMPANION_LINGER_MS: 30_000,
+    // A phone search waits this long for a catalog still landing before it
+    // answers without titles; an AI request, which takes longer anyway, waits more.
+    COMPANION_CATALOG_WAIT_MS: 5000,
+    COMPANION_ASK_CATALOG_WAIT_MS: 30_000,
   },
 
   NETWORK: {

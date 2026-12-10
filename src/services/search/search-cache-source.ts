@@ -42,8 +42,13 @@ export function cachedChannelsRequest(
   if (!source || source.selection.length !== channels.length) return null;
   const overrideIndices: number[] = [];
   const overrides: string[][] = [];
+  const groupKeys: Array<[number, string]> = [];
   for (let i = 0; i < channels.length; i++) {
     const channel = channels[i];
+    // A channel moved to another group is locked by that group's rules, even
+    // where a rename gave that group its source group's label.
+    const groupKey = channel.groupKey ?? channel.group;
+    if (groupKey !== (channel.sourceGroup ?? channel.group)) groupKeys.push([i, groupKey]);
     if (channel.sourceName === undefined && channel.sourceGroup === undefined) continue;
     overrideIndices.push(i);
     overrides.push(channelDocument(channel));
@@ -54,6 +59,7 @@ export function cachedChannelsRequest(
     selection: source.selection,
     overrideIndices,
     overrides,
+    ...(groupKeys.length ? { groupKeys } : {}),
     samples: sampleDocuments(channels.length, index => channelDocument(channels[index])),
   };
 }
@@ -102,9 +108,10 @@ export class ProgrammeRuns {
   private readonly recordIndices: number[] = [];
   private readonly ids: string[] = [];
   private readonly counts: number[] = [];
+  private readonly shifts: number[] = [];
   private complete = true;
 
-  add(channelIndex: number, cached: ProgrammeCacheOrigin | null, count: number): void {
+  add(channelIndex: number, cached: ProgrammeCacheOrigin | null, count: number, shiftMinutes = 0): void {
     if (!this.complete) return;
     if (!cached) {
       this.complete = false;
@@ -123,6 +130,7 @@ export class ProgrammeRuns {
     this.recordIndices.push(record);
     this.ids.push(cached.id);
     this.counts.push(count);
+    this.shifts.push(shiftMinutes);
   }
 
   request(samples: SearchDocumentSamples): SearchCachedProgrammes | null {
@@ -133,6 +141,7 @@ export class ProgrammeRuns {
       runRecords: new Uint32Array(this.recordIndices),
       runIds: this.ids,
       runCounts: new Uint32Array(this.counts),
+      runShifts: new Int32Array(this.shifts),
       samples,
     };
   }

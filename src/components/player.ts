@@ -142,6 +142,9 @@ export class Player {
   // which keeps channel_up/channel_down on the full list exactly as before.
   private currentScope: ChannelScope | null = null;
   private catchupInfo: CatchupInfo | null = null;
+  // The entry the catch-up started from: a rebind may swap currentChannel
+  // for another copy of the channel under other parental groups.
+  private catchupChannel: Channel | null = null;
   private vod: VodPlayback | null = null;
   private readonly upNext = new UpNextCountdown();
   private readonly episodeSkip = new EpisodeSkip();
@@ -1139,6 +1142,7 @@ export class Player {
     this.currentIndex = channelIndex;
     if (channelIndex >= 0) this.currentIndexAnchor = channelIndex;
     if (scope !== undefined) this.currentScope = scope;
+    this.catchupChannel = catchup ? (sameCatchup && this.catchupChannel) || channel : null;
     this.catchupInfo = catchup || null;
     this.liveSessionActive = !catchup;
     this.livePlaybackStatus = 'loading';
@@ -1216,6 +1220,13 @@ export class Player {
       detail: '',
       channel,
       catchupStart: this.getCurrentCatchupStart(),
+      catchup: this.catchupInfo
+        ? {
+          title: this.catchupInfo.title, start: this.catchupInfo.start * 1000, stop: this.catchupInfo.end * 1000,
+          channel: this.catchupChannel ?? channel,
+          ...(this.catchupInfo.catchupId ? { catchupId: this.catchupInfo.catchupId } : {}),
+        }
+        : null,
       paused,
       ...(this.catchupInfo || this.movieFile ? {} : { session: this.liveSession }),
     };

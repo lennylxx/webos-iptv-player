@@ -27,6 +27,24 @@ import { matchGuideRuns, type CachedChannelSource } from './search-guide-match';
 import { SearchCacheError, type CachedRecord, type SearchCacheReader } from './search-cache-reader';
 import type { SourceIndex } from './search-source-index';
 import {
+  aiGenreMap,
+  catalogOp,
+  categoryTitles,
+  channelsOp,
+  exactTitles,
+  findProgrammes,
+  guardMask,
+  hiddenMask,
+  programmeTable,
+  ProgrammeReader,
+  vocabulary,
+  type AiGenreMap,
+  type CatalogList,
+  type ChannelFacts,
+  type ProgrammeTable,
+} from './search-session-ops';
+import type { LiveProtection } from '../utils/live-protection';
+import {
   failureReason,
   foldedNames,
   SharedSearchSources,
@@ -38,8 +56,14 @@ import {
 import type {
   CatalogMembersRequest,
   CatalogMembersResponse,
+  SearchAiGenres,
   SearchCacheRecord,
   SearchCachedProgrammes,
+  SearchCatalogRequest,
+  SearchCatalogResponse,
+  SearchChannelsRequest,
+  SearchGuardRequest,
+  SearchChannelsResponse,
   SearchCatalogRecord,
   SearchGuideProgrammes,
   SearchDeliveredItems,
@@ -53,12 +77,17 @@ import type {
   SearchIndexUnresolved,
   SearchOwner,
   SearchProgrammeRuns,
+  SearchProgrammesRequest,
+  SearchProgrammesResponse,
   SearchPrewarmRequest,
   SearchPrewarmResponse,
   SearchQueryRequest,
   SearchQueryResponse,
   SearchRankedIndices,
   SearchReleaseRequest,
+  SearchRulesRequest,
+  SearchVocabularyRequest,
+  SearchVocabularyResponse,
 } from './tasks';
 
 const CATALOG_RECORD_STORE = 'catalog-cache';
@@ -79,6 +108,7 @@ interface SharedChannels {
 interface SharedProgrammes {
   items: PreparedSearchItem<number>[];
   runs: SearchProgrammeRuns | null;
+  table: ProgrammeTable | null;
 }
 
 // A posted name index takes precedence over the catalog record of its group.
@@ -105,6 +135,8 @@ function validSession(request: { owner?: unknown; sessionId?: unknown } | null |
 export class SearchWorkerIndex {
   private readonly shared: SharedSearchSources;
   private readonly sessions = new Map<SearchOwner, SearchWorkerSession>();
+  // The latest parental rules the page announced.
+  private rulesEpoch: string | null = null;
 
   constructor(cache: SearchCacheReader | null = null) {
     this.shared = new SharedSearchSources(cache);
@@ -116,7 +148,7 @@ export class SearchWorkerIndex {
     let session = this.sessions.get(request.owner);
     if (!session) {
       if (!request.reset) return { accepted: false };
-      session = new SearchWorkerSession(this.shared);
+      session = new SearchWorkerSession(this.shared, request.owner);
       this.sessions.set(request.owner, session);
     }
     return session.index(request);
@@ -125,7 +157,56 @@ export class SearchWorkerIndex {
   query(request: SearchQueryRequest): SearchQueryResponse | null | Promise<SearchQueryResponse | null> {
     if (!validSession(request)) return null;
     const session = this.sessions.get(request.owner);
-    return session ? session.query(request) : null;
+    return session ? this.underRules(request, () => session.query(request)) : null;
+  }
+
+  programmes(request: SearchProgrammesRequest): SearchProgrammesResponse | null | Promise<SearchProgrammesResponse | null> {
+    const session = validSession(request) ? this.sessions.get(request.owner) : undefined;
+    return session ? this.underRules(request, () => session.programmesFor(request)) : null;
+  }
+
+  vocabulary(request: SearchVocabularyRequest): SearchVocabularyResponse | null | Promise<SearchVocabularyResponse | null> {
+    const session = validSession(request) ? this.sessions.get(request.owner) : undefined;
+    return session ? this.underRules(request, () => session.vocabularyOf(request)) : null;
+  }
+
+  setGuard(request: SearchGuardRequest): boolean | Promise<boolean> {
+    const session = validSession(request) ? this.sessions.get(request.owner) : undefined;
+    return session ? session.setGuard(request) : false;
+  }
+
+  channels(request: SearchChannelsRequest): SearchChannelsResponse | null | Promise<SearchChannelsResponse | null> {
+    const session = validSession(request) ? this.sessions.get(request.owner) : undefined;
+    return session ? this.underRules(request, () => session.channelsOf(request)) : null;
+  }
+
+  catalog(request: SearchCatalogRequest): SearchCatalogResponse | null | Promise<SearchCatalogResponse | null> {
+    const session = validSession(request) ? this.sessions.get(request.owner) : undefined;
+    return session ? this.underRules(request, () => session.catalogOf(request)) : null;
+  }
+
+  /** The parental rules changed on the page: a request still queued under older ones answers nothing. */
+  rules(request: SearchRulesRequest): void {
+    if (request && typeof request.epoch === 'string') this.rulesEpoch = request.epoch;
+  }
+
+  // A request found under rules the page has since left answers nothing,
+  // checked again once its answer is in, as the rules may change meanwhile.
+  private underRules<T>(request: { rulesEpoch?: string }, run: () => T | null | Promise<T | null>): T | null | Promise<T | null> {
+    const stale = (): boolean => request.rulesEpoch !== undefined && this.rulesEpoch !== null
+      && request.rulesEpoch !== this.rulesEpoch;
+    if (stale()) return null;
+    const result = run();
+    return result instanceof Promise ? result.then(answer => (stale() ? null : answer)) : result;
+  }
+
+  /** Keeps a catalog list whose cache write was refused, so a session can rank it as if it were cached. */
+  adoptCatalogList(key: string, timestamp: number, data: unknown, state?: { complete: boolean }): boolean {
+    if (!Array.isArray(data)) return false;
+    // Its completeness travels with it, as in a cached record, so a list
+    // missing categories is never taken for a whole one.
+    this.shared.retainCatalogRecord(CATALOG_RECORD_STORE, { key, timestamp, data, ...(state ? { state } : {}) }, true);
+    return true;
   }
 
   release(request: SearchReleaseRequest): SearchIndexResponse | Promise<SearchIndexResponse> {
@@ -143,8 +224,8 @@ export class SearchWorkerIndex {
   }
 
   /** The catalog list stored under `ref`, or null when it is gone or unreadable. */
-  catalogList(ref: SearchCacheRecord): Promise<unknown[] | null> {
-    return this.shared.catalogList(ref);
+  catalogList(ref: SearchCacheRecord, exact = false): Promise<unknown[] | null> {
+    return this.shared.catalogList(ref, exact);
   }
 
   catalogMembers(request: CatalogMembersRequest): Promise<CatalogMembersResponse | null> {
@@ -167,13 +248,33 @@ class SearchWorkerSession {
   // Where the channel documents came from, when the worker read them itself;
   // guide matching needs the fields behind them.
   private channelSource: CachedChannelSource | null = null;
+  // The channel documents as the page posted them, before folding.
+  private postedChannels: string[][] | null = null;
+  // The page's post those documents came from.
+  private channelsPost: number | null = null;
   private programmes: PreparedSearchItem<number>[] = [];
+  // Where each programme came from, when the worker read them itself.
+  private programmeTable: ProgrammeTable | null = null;
+  private programmeReader: ProgrammeReader | null = null;
+  // The protected channels and the channels and programmes left visible, for the rules last asked with.
+  private guard: {
+    rules: LiveProtection;
+    channels: PreparedSearchItem<number>[];
+    mask: Uint8Array;
+    visible: PreparedSearchItem<number>[];
+    programmes: PreparedSearchItem<number>[];
+  } | null = null;
+  // Every channel the page found guarded, for the channels it posted.
+  private guardList: { token: string; protected: number[]; covered: number } | null = null;
+  private aiGenres: { version: string; map: AiGenreMap } | null = null;
   private movies = emptyNames();
   private series = emptyNames();
   // The record items behind each catalog name when the worker read the
   // catalog itself; null when the page posted the names.
   private movieItems: VodItem[] | null = null;
   private seriesItems: SeriesItem[] | null = null;
+  // Whether each catalog the worker read held every category.
+  private readonly catalogComplete = { movies: true, series: true };
   // Which of those items the page has been sent since the epoch began.
   private delivery = newDelivery(0);
   private pending: Promise<void> | null = null;
@@ -183,7 +284,15 @@ class SearchWorkerSession {
   // The shared value each source ranks, which this session holds.
   private readonly held: Partial<Record<SearchIndexSource, object>> = {};
 
-  constructor(private readonly shared: SharedSearchSources) {}
+  // The parental rules each catalog view was filtered by, when the page said.
+  private readonly catalogEpochs: { movies?: string; series?: string } = {};
+
+  constructor(private readonly shared: SharedSearchSources, private readonly owner: SearchOwner) {}
+
+  // A catalog filtered by other rules than the request's answers nothing.
+  private staleCatalog(kind: 'movies' | 'series', epoch: string | undefined): boolean {
+    return epoch !== undefined && this.catalogEpochs[kind] !== epoch;
+  }
 
   // Requests run in arrival order, so a query never sees a half-read cache.
   // A catalog record is read outside that order, so queries keep ranking the
@@ -214,6 +323,8 @@ class SearchWorkerSession {
       if (sessionId !== this.sessionId) return { accepted: false };
       this.sessionId = null;
       this.clearAll();
+      this.aiGenres = null;
+      this.programmeReader = null;
       return { accepted: true };
     });
   }
@@ -287,7 +398,7 @@ class SearchWorkerSession {
         if (remaining <= 0) throw new SearchCacheError('read_timeout');
         // A catalog record shares the read, and the kept copy, of any other reader.
         if (ref.store === CATALOG_RECORD_STORE && typeof (ref as SearchCacheRecord).timestamp === 'number') {
-          return await this.shared.catalogRecord(ref as SearchCacheRecord, false, false, remaining);
+          return await this.shared.catalogRecord(ref as SearchCacheRecord, false, false, remaining, true);
         }
         return await cache.read(ref, remaining);
       } catch (error) {
@@ -323,7 +434,11 @@ class SearchWorkerSession {
         this.hold('channels', channels);
         this.channelDocuments = channels.documents;
         this.channelSource = channels.source;
+        this.postedChannels = null;
+        this.channelsPost = null;
         this.channels = channels.items;
+        this.guard = null;
+        this.guardList = null;
       });
     }
     if (cachedProgrammes) {
@@ -384,7 +499,9 @@ class SearchWorkerSession {
     const response: SearchIndexResponse = { accepted: true, loaded };
     if (unresolved.length) response.unresolved = unresolved;
     if (persist.length) response.persist = persist;
-    if (programmeRuns) response.programmeRuns = programmeRuns;
+    // The phone remote's runs would name guarded channels and their programme counts.
+    if (programmeRuns && this.owner === 'companion') response.programmesMatched = true;
+    else if (programmeRuns) response.programmeRuns = programmeRuns;
     return response;
   }
 
@@ -404,13 +521,24 @@ class SearchWorkerSession {
       for (let record = 0; record < runsRequest.records.length; record++) {
         cachedProgrammeRuns(indexes[record], record, runsRequest, channelDocuments, extracted);
       }
-      return { items: prepareFolded(joinProgrammeRuns(extracted, runsRequest)), runs };
+      return {
+        items: prepareFolded(joinProgrammeRuns(extracted, runsRequest)),
+        runs,
+        table: programmeTable(indexes, runsRequest),
+      };
     });
   }
 
   private useProgrammes(programmes: SharedProgrammes): void {
     this.hold('programmes', programmes);
-    this.programmes = programmes.items;
+    this.setProgrammes(programmes.items, programmes.table);
+  }
+
+  private setProgrammes(items: PreparedSearchItem<number>[], table: ProgrammeTable | null): void {
+    this.programmes = items;
+    this.programmeTable = table;
+    this.programmeReader = null;
+    this.guard = null;
   }
 
   // Taken before the previous value is let go, so a value kept across the
@@ -454,11 +582,15 @@ class SearchWorkerSession {
           this.hold('movies', catalog);
           this.movies = catalog.names;
           this.movieItems = catalog.items as VodItem[];
+          this.catalogComplete.movies = catalog.complete;
+          this.catalogEpochs.movies = record.epoch;
         } else {
           this.clear('series');
           this.hold('series', catalog);
           this.series = catalog.names;
           this.seriesItems = catalog.items as SeriesItem[];
+          this.catalogComplete.series = catalog.complete;
+          this.catalogEpochs.series = record.epoch;
         }
       });
     }
@@ -466,6 +598,216 @@ class SearchWorkerSession {
     if (unresolved.length) response.unresolved = unresolved;
     if (persist.length) response.persist = persist;
     return response;
+  }
+
+  setGuard(request: SearchGuardRequest): boolean | Promise<boolean> {
+    return this.serialize(() => {
+      // A list found for other channels than these, as one sent again
+      // behind a newer post, would guard the wrong ones.
+      if (request.sessionId !== this.sessionId || this.channelsPost === null
+        || request.channelsPost !== this.channelsPost) return false;
+      // Channels past those the page checked count as guarded.
+      const covered = typeof request.covered === 'number' && request.covered >= 0 ? request.covered : 0;
+      this.guardList = { token: request.token, protected: request.protected, covered };
+      this.guard = null;
+      return true;
+    });
+  }
+
+  programmesFor(request: SearchProgrammesRequest): SearchProgrammesResponse | null | Promise<SearchProgrammesResponse | null> {
+    return this.serialize(() => {
+      if (request.sessionId !== this.sessionId) return null;
+      if (this.genresMissing(request.aiGenres)) return { channels: [], starts: [], ordinals: [], genresMissing: true };
+      if (this.guardMissing(request.guard)) return { channels: [], starts: [], ordinals: [], unavailable: true, guardMissing: true };
+      const reader = this.reader();
+      if (!reader || !this.programmeTable || this.guardUnknown(request.guard)) {
+        return { channels: [], starts: [], ordinals: [], unavailable: true };
+      }
+      const guarded = this.guarded(request.guard);
+      const found = findProgrammes(
+        request,
+        this.facts(),
+        { items: this.programmes, table: this.programmeTable },
+        reader,
+        guarded ? guarded.mask : null,
+      );
+      const response: SearchProgrammesResponse = { channels: [], starts: [], ordinals: [] };
+      const table = this.programmeTable;
+      for (const programme of found) {
+        response.channels.push(table.runChannels[runAt(table, programme)]);
+        response.starts.push(reader.start(programme));
+        response.ordinals.push(reader.ordinal(programme));
+      }
+      return response;
+    });
+  }
+
+  vocabularyOf(request: SearchVocabularyRequest): SearchVocabularyResponse | null | Promise<SearchVocabularyResponse | null> {
+    return this.serialize(() => {
+      if (request.sessionId !== this.sessionId) return null;
+      if (this.genresMissing(request.aiGenres)) return { groups: [], genres: [], script: '', genresMissing: true };
+      if (this.guardMissing(request.guard)) {
+        return { groups: [], genres: [], script: '', unavailable: true, guardMissing: true };
+      }
+      if (this.guardUnknown(request.guard)) return { groups: [], genres: [], script: '', unavailable: true };
+      const facts = this.facts();
+      const hidden = request.exclude ? hiddenMask(facts, request.exclude) : null;
+      if (request.exclude && !hidden) return { groups: [], genres: [], script: '', unavailable: true };
+      const guarded = this.guarded(request.guard);
+      const reader = this.reader();
+      const answer: SearchVocabularyResponse = vocabulary(
+        facts,
+        { items: this.programmes, table: this.programmeTable },
+        reader,
+        guarded ? guarded.mask : null,
+        hidden,
+      );
+      // Without programme times the guide's genres are unknown here; the channels' names still are.
+      if (!this.programmeTable) answer.genresUnknown = true;
+      return answer;
+    });
+  }
+
+  channelsOf(request: SearchChannelsRequest): SearchChannelsResponse | null | Promise<SearchChannelsResponse | null> {
+    return this.serialize(() => {
+      if (request.sessionId !== this.sessionId) return null;
+      if (this.guardMissing(request.guard)) return { unavailable: true, guardMissing: true };
+      if (this.guardUnknown(request.guard)) return { unavailable: true };
+      const guarded = this.guarded(request.guard);
+      return channelsOp(
+        request.op,
+        this.facts(),
+        guarded ? guarded.visible : this.channels,
+        guarded ? guarded.mask : null,
+      );
+    });
+  }
+
+  catalogOf(request: SearchCatalogRequest): SearchCatalogResponse | null | Promise<SearchCatalogResponse | null> {
+    return this.serialize(async () => {
+      if (request.sessionId !== this.sessionId) return null;
+      const lists: Array<CatalogList | null> = [
+        request.movies && this.movieItems && !this.staleCatalog('movies', request.rulesEpoch)
+          ? { items: this.movieItems as unknown as CatalogList['items'], names: this.movies, idField: 'streamId' }
+          : null,
+        request.series && this.seriesItems && !this.staleCatalog('series', request.rulesEpoch)
+          ? { items: this.seriesItems as unknown as CatalogList['items'], names: this.series, idField: 'seriesId' }
+          : null,
+      ];
+      const response: SearchCatalogResponse = {
+        movies: [],
+        series: [],
+        counts: { movies: lists[0]?.items.length ?? 0, series: lists[1]?.items.length ?? 0 },
+      };
+      if ((request.movies && !lists[0]) || (request.series && !lists[1])) {
+        response.unavailable = true;
+        response.missing = { movies: request.movies && !lists[0], series: request.series && !lists[1] };
+      }
+      const incomplete = {
+        movies: !!lists[0] && !this.catalogComplete.movies,
+        series: !!lists[1] && !this.catalogComplete.series,
+      };
+      if (incomplete.movies || incomplete.series) response.incomplete = incomplete;
+      if (request.op.kind === 'exact') {
+        const [movies, series] = await exactTitles(lists, request.op.names);
+        response.movies = [movies as unknown as VodItem[]];
+        response.series = [series as unknown as SeriesItem[]];
+        return response;
+      }
+      if (request.op.kind === 'categories') {
+        const op = request.op;
+        const [movies, series] = lists.map((list, at) => (list ? categoryTitles(op, list, at ? 'series' : 'movies') : null));
+        if (movies) response.movies = [movies.titles as unknown as VodItem[]];
+        if (series) response.series = [series.titles as unknown as SeriesItem[]];
+        response.matched = { movies: movies?.matched ?? 0, series: series?.matched ?? 0 };
+        return response;
+      }
+      if (lists[0]) response.movies = await catalogOp(request.op, lists[0], 'movies') as unknown as VodItem[][];
+      if (lists[1]) response.series = await catalogOp(request.op, lists[1], 'series') as unknown as SeriesItem[][];
+      return response;
+    });
+  }
+
+  // A version whose entries the worker lacks must be sent again; one with
+  // entries replaces the table.
+  private genresMissing(genres: SearchAiGenres | null | undefined): boolean {
+    if (!genres) {
+      if (genres === null && this.aiGenres) {
+        this.aiGenres = null;
+        this.programmeReader = null;
+      }
+      return false;
+    }
+    if (genres.entries) {
+      this.aiGenres = { version: genres.version, map: aiGenreMap(genres.entries) };
+      this.programmeReader = null;
+      return false;
+    }
+    return !this.aiGenres || this.aiGenres.version !== genres.version;
+  }
+
+  private reader(): ProgrammeReader | null {
+    const table = this.programmeTable;
+    if (!table) return null;
+    if (!this.programmeReader) {
+      this.programmeReader = new ProgrammeReader(table, this.aiGenres?.map ?? null);
+    }
+    return this.programmeReader;
+  }
+
+  private facts(): ChannelFacts {
+    const posted = this.postedChannels;
+    const source = this.channelSource;
+    const overrides = new Map<number, string[]>();
+    if (source) {
+      const { overrideIndices, overrides: documents } = source.request;
+      for (let i = 0; i < overrideIndices.length; i++) overrides.set(overrideIndices[i], documents[i]);
+    }
+    return {
+      count: this.channelDocuments.length,
+      documents: this.channelDocuments,
+      raw: channel => (posted ? posted[channel] ?? null : overrides.get(channel) ?? null),
+      source,
+    };
+  }
+
+  // Rules the worker can't apply: it reads each channel's playlist and group
+  // only from the playlist cache, not from channels the page posted.
+  private guardUnknown(rules: LiveProtection | null | undefined): boolean {
+    if (!rules) return false;
+    return rules.exhaustive ? this.guardMissing(rules) : !this.channelSource;
+  }
+
+  // Rules naming a guarded channels' list the page has not sent for these channels.
+  private guardMissing(rules: LiveProtection | null | undefined): boolean {
+    return !!rules?.exhaustive && this.guardList?.token !== rules.exhaustive;
+  }
+
+  // The channels and programmes the rules leave visible; null without rules.
+  private guarded(rules: LiveProtection | null | undefined): SearchWorkerSession['guard'] {
+    if (!rules) return null;
+    const held = this.guard;
+    if (held && held.channels === this.channels && sameRules(held.rules, rules)) return held;
+    const list = rules.exhaustive ? this.guardList : null;
+    const mask = guardMask(this.facts(), list ? { ...rules, protected: list.protected, covered: list.covered } : rules)!;
+    const visible = this.channels.filter(item => !mask[item.item]);
+    let programmes: PreparedSearchItem<number>[];
+    const table = this.programmeTable;
+    if (!table) {
+      // Programmes the worker cannot place on their channels show none of them.
+      programmes = mask.some(Boolean) ? [] : this.programmes;
+    } else {
+      programmes = [];
+      for (let run = 0; run < table.runChannels.length; run++) {
+        if (mask[table.runChannels[run]]) continue;
+        const first = table.runFirst[run];
+        for (let programme = first; programme < first + table.runCounts[run]; programme++) {
+          programmes.push(this.programmes[programme]);
+        }
+      }
+    }
+    this.guard = { rules, channels: this.channels, mask, visible, programmes };
+    return this.guard;
   }
 
   // Channels and programmes are empty from their first slice until their
@@ -489,8 +831,8 @@ class SearchWorkerSession {
     if (chunk.names) for (const name of chunk.names) staged.names.push(name);
     if (count + incoming.length < chunk.total) return true;
     delete this.staging[source];
-    if (source === 'channels') this.setChannels(staged.documents);
-    else if (source === 'programmes') this.programmes = prepareFolded(foldDocuments(staged.documents));
+    if (source === 'channels') this.setChannels(staged.documents, true, chunk.post);
+    else if (source === 'programmes') this.setProgrammes(prepareFolded(foldDocuments(staged.documents)), null);
     else if (source === 'movies') {
       this.clear('movies');
       this.movies = foldedNames(staged.names.map(foldSearchText));
@@ -504,40 +846,60 @@ class SearchWorkerSession {
   private clear(source: SearchIndexSource): void {
     this.hold(source, null);
     if (source === 'channels') this.setChannels([]);
-    else if (source === 'programmes') this.programmes = [];
+    else if (source === 'programmes') this.setProgrammes([], null);
     else if (source === 'movies') {
       this.movies = emptyNames();
       if (this.movieItems) this.delivery = newDelivery(this.delivery.epoch + 1);
       this.movieItems = null;
+      delete this.catalogEpochs.movies;
     } else {
       this.series = emptyNames();
       if (this.seriesItems) this.delivery = newDelivery(this.delivery.epoch + 1);
       this.seriesItems = null;
+      delete this.catalogEpochs.series;
     }
   }
 
-  private setChannels(documents: string[][]): void {
+  private setChannels(documents: string[][], posted = false, post?: number): void {
     this.hold('channels', null);
     this.channelSource = null;
+    this.postedChannels = posted ? documents : null;
+    this.channelsPost = posted ? post ?? null : null;
     this.channelDocuments = foldDocuments(documents);
     this.channels = prepareFolded(this.channelDocuments);
+    this.guard = null;
+    this.guardList = null;
   }
 
   private runQuery(request: SearchQueryRequest): SearchQueryResponse | null {
     if (request.sessionId !== this.sessionId) return null;
+    const titles = !!request.catalogOnly;
+    if (!titles && this.guardMissing(request.guard)) {
+      return { channels: emptyResult(), programmes: emptyResult(), movies: emptyResult(), series: emptyResult(), guardMissing: true };
+    }
+    if (!titles && this.guardUnknown(request.guard)) return null;
+    const guarded = titles ? null : this.guarded(request.guard);
+    const channels = guarded ? guarded.visible : this.channels;
+    const programmes = guarded ? guarded.programmes : this.programmes;
     const expanded = new Set<string>();
     const fields = (index: PreparedSearchItem<number>[]): SearchRankedIndices =>
       rankedFields(index, request, expanded);
     const names = (index: PreparedNameSearchIndex<number>): SearchRankedIndices =>
       rankedNames(index, request, expanded);
     const response: SearchQueryResponse = {
-      channels: fields(this.channels),
-      programmes: request.includeProgrammes === false ? emptyResult() : fields(this.programmes),
-      movies: request.includeCatalog ? names(this.movies) : emptyResult(),
-      series: request.includeCatalog ? names(this.series) : emptyResult(),
+      channels: titles ? emptyResult() : fields(channels),
+      programmes: titles || request.includeProgrammes === false ? emptyResult() : fields(programmes),
+      movies: request.includeCatalog && !this.staleCatalog('movies', request.rulesEpoch)
+        ? names(this.movies) : emptyResult(),
+      series: request.includeCatalog && !this.staleCatalog('series', request.rulesEpoch)
+        ? names(this.series) : emptyResult(),
     };
-    if (expanded.size) response.expanded = setValues(expanded);
-    if (!request.settled && this.settlingAdds(request)) response.moreWhenSettled = true;
+    // What other spellings would add comes from every channel and programme,
+    // guarded ones too: the phone remote is told none of it.
+    if (this.owner !== 'companion') {
+      if (expanded.size) response.expanded = setValues(expanded);
+      if (!request.settled && this.settlingAdds(request)) response.moreWhenSettled = true;
+    }
     if (this.movieItems || this.seriesItems) response.items = this.deliver(request, response);
     return response;
   }
@@ -575,6 +937,26 @@ class SearchWorkerSession {
   }
 }
 
+function runAt(table: ProgrammeTable, programme: number): number {
+  let low = 0;
+  let high = table.runFirst.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >> 1;
+    if (table.runFirst[middle] <= programme) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
+function sameRules(left: LiveProtection, right: LiveProtection): boolean {
+  // A list of every guarded channel names none by rule, and is known by its token.
+  if (left.exhaustive || right.exhaustive) return left.exhaustive === right.exhaustive;
+  const same = (a: Array<string | number>, b: Array<string | number>): boolean =>
+    a.length === b.length && a.every((value, index) => value === b[index]);
+  return same(left.allowed, right.allowed) && same(left.protected, right.protected)
+    && same(left.lockedGroups, right.lockedGroups) && same(left.approvedPlaylists, right.approvedPlaylists);
+}
+
 function newDelivery(epoch: number): { epoch: number; movies: Set<number>; series: Set<number> } {
   return { epoch, movies: new Set(), series: new Set() };
 }
@@ -607,7 +989,9 @@ function rankedFields(
     indices: rankExpanded(
       queries,
       request.limit,
-      query => rankPreparedTopK(index, query, request.limit, CONFIG.SEARCH.FUZZY_FILL, request.settled, request.strict).items,
+      query => rankPreparedTopK(
+        index, query, request.limit, request.fuzzyFill ?? CONFIG.SEARCH.FUZZY_FILL, request.settled, request.strict,
+      ).items,
       expanded,
     ),
   };

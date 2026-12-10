@@ -74,7 +74,8 @@ export function unlockedCategories(account: PlaylistEntry, categories: AskCatalo
   return { names: categories.names.filter(name => movies.has(name) || series.has(name)), movies, series };
 }
 
-function idsFor(map: Map<string, string[]>, names: string[]): string[] {
+/** The category ids the named categories cover. */
+export function askCategoryIds(map: Map<string, string[]>, names: string[]): string[] {
   const ids: string[] = [];
   for (const name of names) ids.push(...(map.get(name) ?? []));
   return ids;
@@ -134,7 +135,7 @@ export function askMovies(
   signal: AbortSignal,
 ): Promise<VodItem[]> {
   return itemsIn(
-    idsFor(categories.movies, names),
+    askCategoryIds(categories.movies, names),
     held,
     id => loadVodStreams(account, id, signal),
     item => item.streamId,
@@ -150,7 +151,7 @@ export function askSeries(
   signal: AbortSignal,
 ): Promise<SeriesItem[]> {
   return itemsIn(
-    idsFor(categories.series, names),
+    askCategoryIds(categories.series, names),
     held,
     id => loadSeries(account, id, signal),
     item => item.seriesId,

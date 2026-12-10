@@ -92,13 +92,14 @@ describe('search cache sources', () => {
     const samples = sampleDocuments(0, () => []);
     const runs = new ProgrammeRuns();
     runs.add(0, origin, 2);
-    runs.add(2, { ...origin, id: 'e2' }, 1);
+    runs.add(2, { ...origin, id: 'e2' }, 1, -60);
     expect(runs.request(samples)).toEqual({
       records: [{ store: 'epg-cache', key: 'http://host/epg', timestamp: 3 }],
       runChannels: new Uint32Array([0, 2]),
       runRecords: new Uint32Array([0, 0]),
       runIds: ['e1', 'e2'],
       runCounts: new Uint32Array([2, 1]),
+      runShifts: new Int32Array([0, -60]),
       samples,
     });
 

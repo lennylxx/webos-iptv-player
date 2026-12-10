@@ -82,6 +82,8 @@ interface DerivedEntry {
   channel: EpgChannel | undefined;
   programmes: Programme[];
   origin: ProgrammeOrigin | null;
+  // How far its programmes are shifted from the cached guide's.
+  shiftMinutes: number;
 }
 
 function ownValue<T>(record: Record<string, T> | null, key: string): T | undefined {
@@ -708,8 +710,9 @@ class EpgServiceImpl {
     return this.getTimeIndex(channelId)?.intersectingRange(from, to) ?? [];
   }
 
-  getProgrammeAtStart(channelId: string, timestamp: number): Programme | null {
-    return this.getTimeIndex(channelId)?.atStart(timestamp) ?? null;
+  // `ordinal`: which of the programmes starting then, in the guide's order.
+  getProgrammeAtStart(channelId: string, timestamp: number, ordinal = 0): Programme | null {
+    return this.getTimeIndex(channelId)?.atStart(timestamp, ordinal) ?? null;
   }
 
   getSourceName(url: string): string | null {
@@ -754,6 +757,12 @@ class EpgServiceImpl {
     return { url: origin.url, id: origin.id, timestamp };
   }
 
+  /** How far a guide channel's programmes are shifted from the cached guide's, in minutes. */
+  programmeShiftMinutes(channelId: string): number {
+    const derived = this.derivedEntries.get(channelId);
+    return derived ? derived.shiftMinutes : this.sourceOffsetOf(channelId);
+  }
+
   /** The epg-cache records the loaded guide came from, for the Search index prewarm. */
   getProgrammeCacheRecords(): Array<{ url: string; timestamp: number }> {
     const records: Array<{ url: string; timestamp: number }> = [];
@@ -786,6 +795,7 @@ class EpgServiceImpl {
         kind: source.kind,
         playlistIds: source.playlistIds,
         record: { store: 'epg-cache', key: source.url, timestamp },
+        ...(source.offsetMinutes ? { offsetMinutes: source.offsetMinutes } : {}),
       });
     }
     return sources;
@@ -844,6 +854,7 @@ class EpgServiceImpl {
       channel: guideChannel,
       programmes: shifted,
       origin: this.originOf(baseId),
+      shiftMinutes: minutes,
     });
     this.timeIndexes.set(id, { source: shifted, index: new EpgTimeIndex(shifted) });
     this.derivedOffsets.set(key, { id, baseId, minutes });

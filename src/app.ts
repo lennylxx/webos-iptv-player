@@ -1262,6 +1262,7 @@ class App {
     );
     this.reopenAccountSection(account);
     if (account.id === previous) return Promise.resolve();
+    this.companion?.accountChanged();
     this.stopPreviewOfUnloadedChannel();
     return this.loadData(false, false, false);
   }
@@ -1897,6 +1898,7 @@ class App {
       this.menu.hide();
       this.player.stop();
       this.search.invalidateCatalog();
+      this.companion?.listsChanged();
       await Promise.all([clearCachedPlaylist(), clearCachedCatalog()]);
       this.showView('channels');
       await this.loadData(true);
@@ -1905,6 +1907,7 @@ class App {
     // 'apply': only display settings changed — re-apply + re-render, no re-fetch.
     if (action === 'apply') {
       this.search.invalidateCatalog();
+      this.companion?.listsChanged();
       this.applyDisplayTz();
       this.epgGrid.resetDay();
       // A running load schedules both once its channels are all in.

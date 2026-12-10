@@ -1502,11 +1502,13 @@ function catalogListState(value: unknown): CatalogListState | undefined {
   };
 }
 
+// `refused`: the worker's held list a refused write leaves, before it is let go.
 export async function setCachedCatalog(
   key: string,
   data: unknown,
   ttlMs: number | null = CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS,
   state?: CatalogListState,
+  refused?: (held: HeldRecord, timestamp: number) => Promise<void>,
 ): Promise<number | null> {
   if (isSpentStandIn(data)) return null;
   const timestamp = Date.now();
@@ -1520,6 +1522,7 @@ export async function setCachedCatalog(
       ...(state ? { state } : {}),
       expiresAt: ttlMs === null ? null : timestamp + ttlMs,
     }, true, held && { record: held, field: 'data' });
+    if (!stored && held && refused) await refused(held, timestamp);
   } finally {
     held?.release();
   }

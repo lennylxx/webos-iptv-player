@@ -105,7 +105,7 @@ interface RunLookup {
 // Where each channel id's programmes start in an EPG index.
 const runLookups = new WeakMap<SourceIndex, RunLookup>();
 
-function runLookupOf(index: SourceIndex): RunLookup {
+export function runLookupOf(index: SourceIndex): RunLookup {
   let lookup = runLookups.get(index);
   if (lookup) return lookup;
   const ids = index.runIds ?? [];

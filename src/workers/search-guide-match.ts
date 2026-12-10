@@ -26,12 +26,13 @@ export interface CachedChannelSource {
 
 interface LoadedGuide {
   record: number;
+  shift: number;
   counts: Map<string, number>;
   channels: Set<string>;
   names: Map<string, string[]>;
 }
 
-function loadedGuide(index: SourceIndex, record: number): LoadedGuide {
+function loadedGuide(index: SourceIndex, record: number, shift: number): LoadedGuide {
   const { runIds, runCounts, channelIds, channelNames } = index;
   if (!runIds || !runCounts || !channelIds || !channelNames) throw new SearchCacheError('record_invalid');
   const counts = new Map<string, number>();
@@ -40,7 +41,7 @@ function loadedGuide(index: SourceIndex, record: number): LoadedGuide {
   for (let i = 0; i < channelIds.length; i++) {
     for (const name of channelNames[i].split(NAME_SEPARATOR)) indexGuideChannelName(names, name, channelIds[i]);
   }
-  return { record, counts, channels: new Set(channelIds), names };
+  return { record, shift, counts, channels: new Set(channelIds), names };
 }
 
 /**
@@ -59,7 +60,7 @@ export function matchGuideRuns(
   request.sources.forEach((source, i) => {
     const index = guides[i];
     if (!source.record || !index) return;
-    byUrl.set(source.url, loadedGuide(index, records.length));
+    byUrl.set(source.url, loadedGuide(index, records.length, source.offsetMinutes ?? 0));
     records.push(source.record);
   });
   const at = (key: string): { guide: LoadedGuide; id: string } | null => {
@@ -89,6 +90,7 @@ export function matchGuideRuns(
     renamed.set(cached.overrideIndices[i], cached.overrides[i]);
   }
   const mappings = new Map<number, string>(request.mappings);
+  const shifts = new Map<number, number>(request.shifts ?? []);
   const sampled = new Map<number, [string, number]>();
   for (const [channel] of request.samples) sampled.set(channel, ['', 0]);
 
@@ -96,6 +98,7 @@ export function matchGuideRuns(
   const runRecords: number[] = [];
   const runIds: string[] = [];
   const runCounts: number[] = [];
+  const runShifts: number[] = [];
   const selection = cached.selection;
   for (let i = 0; i < selection.length; i++) {
     const item = selection[i];
@@ -127,6 +130,7 @@ export function matchGuideRuns(
     runRecords.push(found.guide.record);
     runIds.push(found.id);
     runCounts.push(count);
+    runShifts.push(found.guide.shift + (shifts.get(i) ?? 0));
   }
   for (const [channel, key, count] of request.samples) {
     const actual = sampled.get(channel);
@@ -140,6 +144,7 @@ export function matchGuideRuns(
     runRecords: new Uint32Array(runRecords),
     runIds,
     runCounts: new Uint32Array(runCounts),
+    runShifts: new Int32Array(runShifts),
     samples: { indices: [], documents: [] },
   };
 }

@@ -3,7 +3,7 @@ import { cancelM3ULoad, fetchAndParseM3UInWorker } from '../parsers/m3u-loader';
 import { cancelXMLTVLoad, fetchAndParseXMLTVInWorker } from '../parsers/xmltv-loader';
 import { cancelLiveStreamsCatalog, loadLiveStreamsCatalog } from '../services/xtream-client';
 import { cancelXtreamCatalogStream, streamXtreamCatalogInWorker } from '../services/xtream-catalog-stream';
-import { measureHeldValue, releaseHeldValue, writeHeldValue } from './held-values';
+import { adoptHeldValue, measureHeldValue, releaseHeldValue, writeHeldValue } from './held-values';
 import { exposeWorkerTasks, type WorkerTaskHandlers } from './worker-rpc';
 import { SearchWorkerIndex } from './search-index';
 import { IdbSearchCacheReader } from './search-cache-reader';
@@ -31,7 +31,7 @@ const handlers: WorkerTaskHandlers<AppWorkerTasks> = {
     return Promise.resolve();
   },
   'xtream.catalog-stream': (request, emitChunk) =>
-    streamXtreamCatalogInWorker(request, emitChunk, ref => searchIndex.catalogList({ store: 'catalog-cache', ...ref })),
+    streamXtreamCatalogInWorker(request, emitChunk, ref => searchIndex.catalogList({ store: 'catalog-cache', ...ref }, true)),
   'xtream.catalog-stream.cancel': (request) => {
     cancelXtreamCatalogStream(request.token);
     return Promise.resolve();
@@ -41,6 +41,10 @@ const handlers: WorkerTaskHandlers<AppWorkerTasks> = {
     (writes, timeoutMs) => cacheDb.writeAll(writes, timeoutMs),
     (store, value) => searchIndex.retainCatalogRecord(store, value),
   ),
+  'cache.adopt-held': request => Promise.resolve(adoptHeldValue(
+    request.token,
+    value => searchIndex.adoptCatalogList(request.key, request.timestamp, value, request.state),
+  )),
   'cache.measure-held': request => Promise.resolve(measureHeldValue(request.token)),
   'cache.release-held': (request) => {
     releaseHeldValue(request.token);
@@ -49,6 +53,12 @@ const handlers: WorkerTaskHandlers<AppWorkerTasks> = {
   'search.index': request => searchIndex.index(request),
   'search.query': request => searchIndex.query(request),
   'search.release': request => searchIndex.release(request),
+  'search.programmes': request => searchIndex.programmes(request),
+  'search.vocabulary': request => searchIndex.vocabulary(request),
+  'search.channels': request => searchIndex.channels(request),
+  'search.guard': request => searchIndex.setGuard(request),
+  'search.rules': request => searchIndex.rules(request),
+  'search.catalog': request => searchIndex.catalog(request),
   'search.prewarm': request => searchIndex.prewarm(request),
   'search.persist': request => searchIndex.persist(request),
   'catalog.members': request => searchIndex.catalogMembers(request),

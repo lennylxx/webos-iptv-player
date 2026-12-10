@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { PlaylistEntry } from '../types';
 import type { CatalogListState } from './idb-cache';
+import type { HeldRecord } from './held-records';
 
 const { clientMock, cacheStore, cacheState } = vi.hoisted(() => ({
   clientMock: {
@@ -46,7 +47,8 @@ vi.mock('./idb-cache', () => ({
     data: unknown,
     _ttl?: number | null,
     state?: CatalogListState,
-  ) => {
+    _refused?: (held: HeldRecord, timestamp: number) => Promise<void>,
+  ): Promise<number | null> => {
     const timestamp = Date.now();
     cacheStore.set(key, { key, timestamp, data, ...(state ? { state } : {}) });
     return timestamp;
@@ -72,10 +74,12 @@ import {
   onCatalogListWritten,
   loadVodStreams,
   syncAllVodStreams,
+  forgetAdoptedList,
+  WholeCatalogUnavailable,
 } from './xtream-catalog';
 import { getCachedCatalog, setCachedCatalog, setCachedCatalogState } from './idb-cache';
 import { CONFIG } from '../config';
-import { holdRecord } from './held-records';
+import { heldRecord, holdRecord } from './held-records';
 import { XtreamRequestError } from './xtream-client';
 import { StorageService } from './storage-service';
 
@@ -729,7 +733,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
       expect(cacheStore.get(key)?.state?.complete).toBe(true);
     });
 
-    it('updates retry state without rewriting or announcing an unchanged snapshot', async () => {
+    it('updates retry state without rewriting or announcing an unchanged snapshot, until it is whole again', async () => {
       const now = Date.now();
       const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
       try {
@@ -764,16 +768,15 @@ describe('xtream-catalog whole-catalog (search)', () => {
           await settle();
           expect(items).toHaveBeenCalledTimes(1);
 
-          clock.mockReturnValue(cacheStore.get(key)!.state!.refreshAfter);
+          const whole = cacheStore.get(key)!.state!.refreshAfter;
+          clock.mockReturnValue(whole);
           expect(await load(account)).toEqual([first, second, third]);
           await settle();
+          // Whole again: the record itself is rewritten, as search reads its completeness there.
           expect(cacheStore.get(key)).toMatchObject({
-            timestamp: oldTimestamp, state: { complete: true },
+            timestamp: whole, data: [first, second, third], state: { complete: true },
           });
-          expect(setCachedCatalog).not.toHaveBeenCalledWith(
-            key, expect.anything(), expect.anything(), expect.anything(),
-          );
-          expect(refreshed).toHaveBeenLastCalledWith(key, false);
+          expect(refreshed).toHaveBeenLastCalledWith(key);
           expect(await load(account)).toEqual([first, second, third]);
           await settle();
           expect(items).toHaveBeenCalledTimes(2);
@@ -792,7 +795,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
       await load(account);
       const snapshot = cacheStore.get(key)!;
       cacheStore.set(key, {
-        ...snapshot, state: { complete: false, refreshAfter: Date.now() - 1 },
+        ...snapshot, state: { complete: true, refreshAfter: Date.now() - 1 },
       });
 
       expect(await load(account)).toEqual([first, second, third]);
@@ -802,6 +805,29 @@ describe('xtream-catalog whole-catalog (search)', () => {
         key, snapshot.timestamp, expect.objectContaining({ complete: true }), interval,
       );
       expect(items).toHaveBeenCalledTimes(3);
+    });
+
+    it('rewrites an unchanged snapshot that lost categories, so search reads it as incomplete', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await load(account);
+      const old = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+      cacheStore.set(key, { ...cacheStore.get(key)!, timestamp: old, state: { complete: true, refreshAfter: old, freshSince: old } });
+      cacheStore.set(partitionKey('1'), { key: partitionKey('1'), timestamp: old, data: [first] });
+      items.mockClear().mockRejectedValueOnce(failure);
+      vi.mocked(setCachedCatalogState).mockClear();
+      const refreshed = vi.fn();
+      const stop = onCatalogListRefreshed(refreshed);
+      try {
+        expect(await load(account)).toEqual([first, second, third]);
+        await settle();
+        expect(cacheStore.get(key)).toMatchObject({ data: [first, second, third], state: { complete: false } });
+        expect(cacheStore.get(key)!.timestamp).not.toBe(old);
+        expect(setCachedCatalogState).not.toHaveBeenCalled();
+        expect(refreshed).toHaveBeenCalledExactlyOnceWith(key);
+      } finally {
+        stop();
+        warn.mockRestore();
+      }
     });
 
     it('migrates an unchanged legacy snapshot once before using metadata-only retries', async () => {
@@ -1230,6 +1256,19 @@ describe('xtream-catalog one-request catalog', () => {
     expect(setCachedCatalog).not.toHaveBeenCalledWith('x1|vod_all', expect.anything(), expect.anything(), expect.anything());
   });
 
+  it('lets the worker compare a stale synced list only while it stays as complete', async () => {
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_all', {
+      key: 'x1|vod_all', timestamp: stale, data: [movie('20', '2')], state: { complete: false, refreshAfter: stale },
+    });
+    clientMock.syncAllVodStreams.mockResolvedValue({ data: [], count: 1, unchanged: false });
+    await syncAllVodStreams(account);
+    await vi.waitFor(() => expect(cacheStore.get('x1|vod_all')?.state?.complete).toBe(true));
+    // Whole now: the worker sends the list, which is written with its new state.
+    expect(clientMock.syncAllVodStreams.mock.calls[0][2]).toEqual({ keepUnknownCategories: false });
+    expect(cacheStore.get('x1|vod_all')!.timestamp).not.toBe(stale);
+  });
+
   it('lets the worker drop a refreshed list that turned out unchanged', async () => {
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
     cacheStore.set('x1|vod_all', {
@@ -1255,6 +1294,556 @@ describe('xtream-catalog one-request catalog', () => {
     expect((cacheStore.get('x1|vod_all')!.data as Array<{ streamId: string }>).map(item => item.streamId))
       .toEqual(['p2', 'p1']);
     expect(clientMock.getAllVodStreams).not.toHaveBeenCalled();
+  });
+
+  it('keeps a list whose cache write was refused in the worker, and syncs it again without a download', async () => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    // A cache generation of its own, so no later test is served the list kept here.
+    cacheState.generation = 7;
+    const stand: never[] = [];
+    const adopt = vi.fn(async () => () => true);
+    holdRecord(stand, { bytes: 10, write: async () => 'quota_exceeded', release: vi.fn(), adopt });
+    clientMock.syncAllVodStreams.mockResolvedValue({ data: stand, count: 2, unchanged: false });
+    const store = vi.mocked(setCachedCatalog).getMockImplementation()!;
+    vi.mocked(setCachedCatalog).mockImplementation(async (key, data, ttl, state, refused) => {
+      if (key !== 'x1|vod_all') return store(key, data, ttl, state);
+      const held = heldRecord(data);
+      if (held && refused) await refused(held, 555);
+      return null;
+    });
+    const ref = { store: 'catalog-cache', key: 'x1|vod_all', timestamp: 555 };
+    try {
+      expect(await syncAllVodStreams(account)).toEqual(ref);
+      // The list's completeness goes with it, as a cached record holds it.
+      expect(adopt).toHaveBeenCalledWith('x1|vod_all', 555, expect.objectContaining({ complete: true }));
+      expect(await syncAllVodStreams(account)).toEqual(ref);
+    } finally {
+      vi.mocked(setCachedCatalog).mockImplementation(store);
+    }
+    expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1);
+    expect(info.mock.calls.map(call => call.join(' ')).filter(line => line.includes('event=xtream.catalog.held')))
+      .toEqual([expect.stringContaining('resource=vod_all items=2')]);
+    info.mockRestore();
+  });
+
+  it('downloads a list the worker kept that misses categories again once its short retry is due, once', async () => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    cacheState.generation = 9;
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    // Categories that fail to load leave the list missing some.
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_categories', { key: 'x1|vod_categories', timestamp: stale, data: [{ id: '1', name: 'Cat A' }] });
+    clientMock.getVodCategories.mockRejectedValue(new XtreamRequestError('timeout', 'slow'));
+    const adopt = vi.fn(async () => () => true);
+    clientMock.syncAllVodStreams.mockImplementation(async () => {
+      const stand: never[] = [];
+      holdRecord(stand, { bytes: 10, write: async () => 'quota_exceeded', release: vi.fn(), adopt });
+      return { data: stand, count: 2, unchanged: false };
+    });
+    const store = vi.mocked(setCachedCatalog).getMockImplementation()!;
+    let stamp = 900;
+    vi.mocked(setCachedCatalog).mockImplementation(async (key, data, ttl, state, refused) => {
+      if (key !== 'x1|vod_all') return store(key, data, ttl, state);
+      const held = heldRecord(data);
+      if (held && refused) await refused(held, ++stamp);
+      return null;
+    });
+    try {
+      const first = await syncAllVodStreams(account);
+      expect(adopt).toHaveBeenCalledWith('x1|vod_all', 901, expect.objectContaining({ complete: false }));
+      vi.setSystemTime(Date.now() + CONFIG.XTREAM.WHOLE_CATALOG_RETRY_MS - 1000);
+      expect(await syncAllVodStreams(account)).toEqual(first);
+      expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 2000);
+      // Expired, with no cached record: callers share one cold download.
+      const again = await Promise.all([syncAllVodStreams(account), syncAllVodStreams(account)]);
+      expect(again.map(ref => ref?.timestamp)).toEqual([902, 902]);
+      expect(adopt).toHaveBeenCalledWith('x1|vod_all', 902, expect.objectContaining({ complete: false }));
+      expect((await syncAllVodStreams(account))?.timestamp).toBe(902);
+      expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.mocked(setCachedCatalog).mockImplementation(store);
+      vi.useRealTimers();
+      info.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('downloads a list the worker let go of again once the page forgets it', async () => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    cacheState.generation = 8;
+    const stand: never[] = [];
+    holdRecord(stand, { bytes: 10, write: async () => 'quota_exceeded', release: vi.fn(), adopt: async () => () => true });
+    clientMock.syncAllVodStreams.mockResolvedValue({ data: stand, count: 2, unchanged: false });
+    const store = vi.mocked(setCachedCatalog).getMockImplementation()!;
+    vi.mocked(setCachedCatalog).mockImplementation(async (key, data, ttl, state, refused) => {
+      if (key !== 'x1|vod_all') return store(key, data, ttl, state);
+      const held = heldRecord(data);
+      if (held && refused) await refused(held, 777);
+      return null;
+    });
+    try {
+      await syncAllVodStreams(account);
+      forgetAdoptedList('x1|vod_all');
+      await syncAllVodStreams(account);
+      expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.mocked(setCachedCatalog).mockImplementation(store);
+      info.mockRestore();
+    }
+  });
+
+  it('shares one cold download between callers, and stops it only when all stop', async () => {
+    let finish = (_value: unknown): void => undefined;
+    clientMock.syncAllVodStreams.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const leaving = new AbortController();
+    const gated = syncAllVodStreams(account, leaving.signal, () => Promise.resolve());
+    const gateless = syncAllVodStreams(account, undefined, null);
+    await settle();
+    expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1);
+    leaving.abort();
+    await expect(gated).rejects.toBeTruthy();
+    const signal = clientMock.syncAllVodStreams.mock.calls[0][1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    finish({ data: [], count: 2, unchanged: false });
+    expect((await gateless)?.key).toBe('x1|vod_all');
+  });
+
+  it('starts a new download for a caller arriving after every other left one', async () => {
+    clientMock.syncAllVodStreams.mockImplementationOnce(() => new Promise(() => undefined));
+    const leaving = new AbortController();
+    const first = syncAllVodStreams(account, leaving.signal, () => Promise.resolve());
+    await settle();
+    leaving.abort();
+    await expect(first).rejects.toBeTruthy();
+    clientMock.syncAllVodStreams.mockResolvedValueOnce({ data: [], count: 2, unchanged: false });
+    expect((await syncAllVodStreams(account, undefined, () => Promise.resolve()))?.key).toBe('x1|vod_all');
+    expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(2);
+  });
+
+  it('serves a caller arriving while a download every other caller left is being written, without another', async () => {
+    clientMock.syncAllVodStreams.mockResolvedValue({ data: [], count: 2, unchanged: false });
+    const store = vi.mocked(setCachedCatalog).getMockImplementation()!;
+    let write = (): void => undefined;
+    vi.mocked(setCachedCatalog).mockImplementation(async (key, data, ttl, state) => {
+      if (key === 'x1|vod_all') await new Promise<void>((resolve) => { write = resolve; });
+      return store(key, data, ttl, state);
+    });
+    try {
+      const leaving = new AbortController();
+      const first = syncAllVodStreams(account, leaving.signal, () => Promise.resolve());
+      await vi.waitFor(() => expect(vi.mocked(setCachedCatalog).mock.calls.some(call => call[0] === 'x1|vod_all'))
+        .toBe(true));
+      leaving.abort();
+      await expect(first).rejects.toBeTruthy();
+      const second = syncAllVodStreams(account, undefined, () => Promise.resolve());
+      await settle();
+      write();
+      expect((await second)?.key).toBe('x1|vod_all');
+      expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.mocked(setCachedCatalog).mockImplementation(store);
+    }
+  });
+
+  it('loads no category on the page for the phone once the TV that allowed it left', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    clientMock.syncAllVodStreams.mockRejectedValue(new XtreamRequestError('too_large', 'big'));
+    let open = (): void => undefined;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const tv = new AbortController();
+    const search = syncAllVodStreams(account, tv.signal, () => gate);
+    const phone = syncAllVodStreams(account, undefined, null);
+    await vi.waitFor(() => expect(clientMock.syncAllVodStreams).toHaveBeenCalled());
+    await settle();
+    tv.abort();
+    await expect(search).rejects.toBeTruthy();
+    open();
+    await expect(phone).rejects.toBeInstanceOf(WholeCatalogUnavailable);
+    expect(clientMock.getVodStreams).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('stops the per-category load on the page once the TV that allowed it left, though the phone waits', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    clientMock.syncAllVodStreams.mockRejectedValue(new XtreamRequestError('too_large', 'big'));
+    clientMock.getVodStreams.mockImplementation((_id: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    }));
+    const tv = new AbortController();
+    const search = syncAllVodStreams(account, tv.signal, () => Promise.resolve());
+    const phone = syncAllVodStreams(account, undefined, null);
+    await vi.waitFor(() => expect(clientMock.getVodStreams).toHaveBeenCalled());
+    const request = clientMock.getVodStreams.mock.calls[0][1] as AbortSignal;
+    expect(request.aborted).toBe(false);
+    tv.abort();
+    await expect(search).rejects.toBeTruthy();
+    expect(request.aborted).toBe(true);
+    await expect(phone).rejects.toBeInstanceOf(WholeCatalogUnavailable);
+    warn.mockRestore();
+  });
+
+  it('lets a TV back before its stopped per-category load wound down load per category again', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    clientMock.syncAllVodStreams.mockRejectedValue(new XtreamRequestError('too_large', 'big'));
+    let acknowledge = (): void => undefined;
+    const acknowledged = new Promise<void>((resolve) => { acknowledge = resolve; });
+    // The requests stop only some time after they were told to.
+    clientMock.getVodStreams.mockImplementation((_id: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => {
+        void acknowledged.then(() => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    }));
+    const tv = new AbortController();
+    const search = syncAllVodStreams(account, tv.signal, () => Promise.resolve());
+    const phone = syncAllVodStreams(account, undefined, null);
+    await vi.waitFor(() => expect(clientMock.getVodStreams).toHaveBeenCalled());
+    const requested = clientMock.getVodStreams.mock.calls.length;
+    tv.abort();
+    await expect(search).rejects.toBeTruthy();
+    clientMock.getVodStreams.mockImplementation(async (categoryId: string) => [movie(`p${categoryId}`, categoryId)]);
+    const back = syncAllVodStreams(account, undefined, () => Promise.resolve());
+    await settle();
+    acknowledge();
+    expect((await back)?.key).toBe('x1|vod_all');
+    expect(clientMock.getVodStreams.mock.calls.length).toBeGreaterThan(requested);
+    await phone.catch(() => undefined);
+    warn.mockRestore();
+  });
+
+  it('fails the phone\'s wait once the TV whose gate it waited on left, though that gate never opened', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    clientMock.syncAllVodStreams.mockRejectedValue(new XtreamRequestError('too_large', 'big'));
+    const gate = vi.fn(() => new Promise<void>(() => undefined));
+    const tv = new AbortController();
+    const search = syncAllVodStreams(account, tv.signal, gate);
+    const phone = syncAllVodStreams(account, undefined, null);
+    await vi.waitFor(() => expect(gate).toHaveBeenCalled());
+    tv.abort();
+    await expect(search).rejects.toBeTruthy();
+    await expect(phone).rejects.toBeInstanceOf(WholeCatalogUnavailable);
+    expect(clientMock.getVodStreams).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('loads per category only once a TV still waiting allows it, not by a gate of one that left', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    clientMock.syncAllVodStreams.mockRejectedValue(new XtreamRequestError('too_large', 'big'));
+    let open = (): void => undefined;
+    const first = vi.fn(() => new Promise<void>((resolve) => { open = resolve; }));
+    const leaving = new AbortController();
+    const left = syncAllVodStreams(account, leaving.signal, first);
+    await vi.waitFor(() => expect(first).toHaveBeenCalled());
+    // A second TV joins the wait; its gate is not open yet.
+    let allow = (): void => undefined;
+    const second = vi.fn(() => new Promise<void>((resolve) => { allow = resolve; }));
+    const staying = syncAllVodStreams(account, undefined, second);
+    await vi.waitFor(() => expect(second).toHaveBeenCalled());
+    leaving.abort();
+    await expect(left).rejects.toBeTruthy();
+    // The departed TV's gate opening allows nothing.
+    open();
+    await settle();
+    expect(clientMock.getVodStreams).not.toHaveBeenCalled();
+    allow();
+    expect((await staying)?.key).toBe('x1|vod_all');
+    expect(clientMock.getVodStreams).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('lets a TV that left during the download and came back load per category', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let fail = (_error: unknown): void => undefined;
+    clientMock.syncAllVodStreams.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const away = new AbortController();
+    const first = syncAllVodStreams(account, away.signal, () => Promise.resolve());
+    const phone = syncAllVodStreams(account, undefined, null);
+    await vi.waitFor(() => expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1));
+    // The TV leaves for the whole download; the phone keeps it going.
+    away.abort();
+    await expect(first).rejects.toBeTruthy();
+    const back = syncAllVodStreams(account, undefined, () => Promise.resolve());
+    await settle();
+    fail(new XtreamRequestError('too_large', 'big'));
+    expect((await back)?.key).toBe('x1|vod_all');
+    expect((await phone)?.key).toBe('x1|vod_all');
+    expect((cacheStore.get('x1|vod_all')!.data as Array<{ streamId: string }>).map(item => item.streamId))
+      .toEqual(['p2', 'p1']);
+    expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('refreshes a stale list for the phone with a whole request, which a later TV caller may let load per category', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_all', {
+      key: 'x1|vod_all', timestamp: stale, data: [movie('20', '2')],
+      state: { complete: true, refreshAfter: stale, freshSince: stale },
+    });
+    let fail = (_error: unknown): void => undefined;
+    clientMock.syncAllVodStreams.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    await syncAllVodStreams(account, undefined, null);
+    await vi.waitFor(() => expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1));
+    // The TV's Search asks meanwhile: its gate joins the refresh under way.
+    await syncAllVodStreams(account, undefined, () => Promise.resolve());
+    fail(new XtreamRequestError('too_large', 'big'));
+    await vi.waitFor(() => expect(clientMock.getVodStreams).toHaveBeenCalled());
+    expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('loads no category for a stale list\'s refresh once the TV that allowed it left before the whole request failed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_all', {
+      key: 'x1|vod_all', timestamp: stale, data: [movie('20', '2')],
+      state: { complete: true, refreshAfter: stale, freshSince: stale },
+    });
+    let fail = (_error: unknown): void => undefined;
+    clientMock.syncAllVodStreams.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const tv = new AbortController();
+    await syncAllVodStreams(account, tv.signal, () => Promise.resolve());
+    await vi.waitFor(() => expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1));
+    tv.abort();
+    fail(new XtreamRequestError('too_large', 'big'));
+    await vi.waitFor(() => expect(warn.mock.calls.some(call => call.includes('reason=request_failed'))).toBe(true));
+    expect(clientMock.getVodStreams).not.toHaveBeenCalled();
+    expect(cacheStore.get('x1|vod_all')!.timestamp).toBe(stale);
+    warn.mockRestore();
+  });
+
+  it('stops a stale list\'s per-category refresh under way once the last TV that allowed it left', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_all', {
+      key: 'x1|vod_all', timestamp: stale, data: [movie('20', '2')],
+      state: { complete: true, refreshAfter: stale, freshSince: stale },
+    });
+    clientMock.syncAllVodStreams.mockRejectedValueOnce(new XtreamRequestError('too_large', 'big'));
+    clientMock.getVodStreams.mockImplementation((_id: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    }));
+    const first = new AbortController();
+    const second = new AbortController();
+    await syncAllVodStreams(account, first.signal, () => Promise.resolve());
+    await syncAllVodStreams(account, second.signal, () => Promise.resolve());
+    await vi.waitFor(() => expect(clientMock.getVodStreams).toHaveBeenCalled());
+    const request = clientMock.getVodStreams.mock.calls[0][1] as AbortSignal;
+    first.abort();
+    await settle();
+    expect(request.aborted).toBe(false);
+    second.abort();
+    expect(request.aborted).toBe(true);
+    await vi.waitFor(() => expect(warn.mock.calls.some(call => call.includes('reason=request_failed'))).toBe(true));
+    expect(cacheStore.get('x1|vod_all')!.timestamp).toBe(stale);
+    warn.mockRestore();
+  });
+
+  it('serves a refreshed list the worker kept when its cache write was refused, without another download', async () => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    cacheState.generation = 8;
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_all', {
+      key: 'x1|vod_all', timestamp: stale, data: [movie('20', '2')], state: { complete: false, refreshAfter: stale },
+    });
+    const now = Date.now();
+    cacheStore.set('x1|series_all', {
+      key: 'x1|series_all', timestamp: now, data: [], state: { complete: true, refreshAfter: now + 60 * 60 * 1000, freshSince: now },
+    });
+    const stand: never[] = [];
+    const adopt = vi.fn(async () => () => true);
+    holdRecord(stand, { bytes: 10, write: async () => 'quota_exceeded', release: vi.fn(), adopt });
+    clientMock.syncAllVodStreams.mockResolvedValue({ data: stand, count: 2, unchanged: false });
+    const store = vi.mocked(setCachedCatalog).getMockImplementation()!;
+    vi.mocked(setCachedCatalog).mockImplementation(async (key, data, ttl, state, refused) => {
+      if (key !== 'x1|vod_all') return store(key, data, ttl, state);
+      const held = heldRecord(data);
+      if (held && refused) await refused(held, stale + 50);
+      return null;
+    });
+    const refreshed = vi.fn<(key: string, changed?: boolean) => void>();
+    const stop = onCatalogListRefreshed(refreshed);
+    try {
+      expect(await syncAllVodStreams(account)).toEqual({ store: 'catalog-cache', key: 'x1|vod_all', timestamp: stale });
+      await vi.waitFor(() => expect(refreshed).toHaveBeenCalledWith('x1|vod_all'));
+      expect(adopt).toHaveBeenCalledWith('x1|vod_all', stale + 50, expect.objectContaining({ complete: true }));
+      expect(await syncAllVodStreams(account)).toEqual({ store: 'catalog-cache', key: 'x1|vod_all', timestamp: stale + 50 });
+      expect(await getSearchCatalogExpiresAt('x1')).toBeGreaterThan(Date.now());
+      await settle();
+      expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+      vi.mocked(setCachedCatalog).mockImplementation(store);
+      info.mockRestore();
+    }
+  });
+
+  it('tells no listener of a refresh whose refused write the worker could not keep', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_all', {
+      key: 'x1|vod_all', timestamp: stale, data: [movie('20', '2')], state: { complete: false, refreshAfter: stale },
+    });
+    const stand: never[] = [];
+    holdRecord(stand, { bytes: 10, write: async () => 'quota_exceeded', release: vi.fn(), adopt: async () => null });
+    clientMock.syncAllVodStreams.mockResolvedValue({ data: stand, count: 2, unchanged: false });
+    const store = vi.mocked(setCachedCatalog).getMockImplementation()!;
+    vi.mocked(setCachedCatalog).mockImplementation(async (key, data, ttl, state, refused) => {
+      if (key !== 'x1|vod_all') return store(key, data, ttl, state);
+      const held = heldRecord(data);
+      if (held && refused) await refused(held, stale + 50);
+      return null;
+    });
+    const refreshed = vi.fn<(key: string, changed?: boolean) => void>();
+    const stop = onCatalogListRefreshed(refreshed);
+    try {
+      await syncAllVodStreams(account);
+      await vi.waitFor(() => expect(warn.mock.calls.some(call => call.includes('reason=not_stored'))).toBe(true));
+      expect(refreshed).not.toHaveBeenCalled();
+      expect(cacheStore.get('x1|vod_all')!.timestamp).toBe(stale);
+    } finally {
+      stop();
+      vi.mocked(setCachedCatalog).mockImplementation(store);
+      warn.mockRestore();
+    }
+  });
+
+  it('drops the worker\'s kept list once it expires and refreshes the cached record it replaced', async () => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    cacheState.generation = 11;
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_all', {
+      key: 'x1|vod_all', timestamp: stale, data: [movie('20', '2')],
+      state: { complete: true, refreshAfter: stale, freshSince: stale },
+    });
+    const kept = stale + 50;
+    const stand: never[] = [];
+    holdRecord(stand, { bytes: 10, write: async () => 'quota_exceeded', release: vi.fn(), adopt: async () => () => true });
+    clientMock.syncAllVodStreams.mockResolvedValueOnce({ data: stand, count: 2, unchanged: false });
+    const store = vi.mocked(setCachedCatalog).getMockImplementation()!;
+    vi.mocked(setCachedCatalog).mockImplementation(async (key, data, ttl, state, refused) => {
+      const record = heldRecord(data);
+      if (key !== 'x1|vod_all' || !record) return store(key, data, ttl, state);
+      if (refused) await refused(record, kept);
+      return null;
+    });
+    const refreshed = vi.fn<(key: string, changed?: boolean) => void>();
+    const stop = onCatalogListRefreshed(refreshed);
+    const now = vi.spyOn(Date, 'now');
+    const cached = { store: 'catalog-cache', key: 'x1|vod_all', timestamp: stale };
+    try {
+      expect(await syncAllVodStreams(account)).toEqual(cached);
+      await vi.waitFor(() => expect(refreshed).toHaveBeenCalledWith('x1|vod_all'));
+      expect(await syncAllVodStreams(account)).toEqual({ ...cached, timestamp: kept });
+      now.mockReturnValue(Date.now() + CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS + 1);
+      // Expired: the cached record serves again, and its refresh compares with it alone.
+      clientMock.syncAllVodStreams.mockResolvedValueOnce({ data: null, count: 1, unchanged: true });
+      expect(await syncAllVodStreams(account)).toEqual(cached);
+      await vi.waitFor(() => expect(refreshed).toHaveBeenCalledWith('x1|vod_all', false));
+      expect(clientMock.syncAllVodStreams.mock.calls[1][2]).toEqual(
+        expect.objectContaining({ previous: { key: 'x1|vod_all', timestamp: stale } }));
+      expect(setCachedCatalogState).toHaveBeenCalledWith('x1|vod_all', stale, expect.anything(), expect.anything());
+      expect(await syncAllVodStreams(account)).toEqual(cached);
+      await settle();
+      expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+      stop();
+      vi.mocked(setCachedCatalog).mockImplementation(store);
+      info.mockRestore();
+    }
+  });
+
+  it('runs a stale list\'s refresh again for a TV that returns while its cancelled per-category load still cleans up', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_all', {
+      key: 'x1|vod_all', timestamp: stale, data: [movie('20', '2')],
+      state: { complete: true, refreshAfter: stale, freshSince: stale },
+    });
+    clientMock.getVodCategories.mockResolvedValue([{ id: '1', name: 'Cat A' }]);
+    clientMock.syncAllVodStreams.mockRejectedValue(new XtreamRequestError('too_large', 'big'));
+    let exit = (): void => undefined;
+    clientMock.getVodStreams.mockImplementationOnce((_id: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => {
+        exit = () => reject(new DOMException('Aborted', 'AbortError'));
+      });
+    })).mockImplementation(async () => [movie('21', '1')]);
+    const away = new AbortController();
+    await syncAllVodStreams(account, away.signal, () => Promise.resolve());
+    await vi.waitFor(() => expect(clientMock.getVodStreams).toHaveBeenCalledTimes(1));
+    away.abort();
+    const back = new AbortController();
+    await syncAllVodStreams(account, back.signal, () => Promise.resolve());
+    exit();
+    await vi.waitFor(() => expect(cacheStore.get('x1|vod_all')!.timestamp).toBeGreaterThan(stale));
+    expect(clientMock.getVodStreams).toHaveBeenCalledTimes(2);
+    back.abort();
+    await settle();
+    warn.mockRestore();
+  });
+
+  it('runs a stale list\'s per-category refresh once though its TV left and came back while the list was written', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_all', {
+      key: 'x1|vod_all', timestamp: stale, data: [movie('20', '2')],
+      state: { complete: true, refreshAfter: stale, freshSince: stale },
+    });
+    clientMock.getVodCategories.mockResolvedValue([{ id: '1', name: 'Cat A' }]);
+    clientMock.syncAllVodStreams.mockRejectedValue(new XtreamRequestError('too_large', 'big'));
+    clientMock.getVodStreams.mockResolvedValue([movie('21', '1')]);
+    const store = vi.mocked(setCachedCatalog).getMockImplementation()!;
+    let write = (): void => undefined;
+    vi.mocked(setCachedCatalog).mockImplementation(async (key, data, ttl, state) => {
+      if (key === 'x1|vod_all') await new Promise<void>(resolve => { write = resolve; });
+      return store(key, data, ttl, state);
+    });
+    try {
+      const away = new AbortController();
+      await syncAllVodStreams(account, away.signal, () => Promise.resolve());
+      await vi.waitFor(() => expect(setCachedCatalog).toHaveBeenCalledWith('x1|vod_all', expect.anything(), expect.anything(), expect.anything()));
+      away.abort();
+      const back = new AbortController();
+      await syncAllVodStreams(account, back.signal, () => Promise.resolve());
+      write();
+      await vi.waitFor(() => expect(cacheStore.get('x1|vod_all')!.timestamp).toBeGreaterThan(stale));
+      for (let i = 0; i < 20; i++) await settle();
+      // A second run would find the list it just wrote unchanged and only renew it.
+      expect(vi.mocked(setCachedCatalog).mock.calls.filter(([key]) => key === 'x1|vod_all')).toHaveLength(1);
+      expect(setCachedCatalogState).not.toHaveBeenCalled();
+      write();
+      back.abort();
+      await settle();
+    } finally {
+      vi.mocked(setCachedCatalog).mockImplementation(store);
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps a stale list for the phone when its whole refresh fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set('x1|vod_all', {
+      key: 'x1|vod_all', timestamp: stale, data: [movie('20', '2')],
+      state: { complete: true, refreshAfter: stale, freshSince: stale },
+    });
+    clientMock.syncAllVodStreams.mockRejectedValueOnce(new XtreamRequestError('too_large', 'big'));
+    expect(await syncAllVodStreams(account, undefined, null)).toEqual({ store: 'catalog-cache', key: 'x1|vod_all', timestamp: stale });
+    await vi.waitFor(() => expect(clientMock.syncAllVodStreams).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(clientMock.getVodStreams).not.toHaveBeenCalled();
+    expect(cacheStore.get('x1|vod_all')!.timestamp).toBe(stale);
+    warn.mockRestore();
+  });
+
+  it('loads no category on the page for a caller that forbids it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    clientMock.syncAllVodStreams.mockRejectedValue(new XtreamRequestError('too_large', 'big'));
+    await expect(syncAllVodStreams(account, undefined, null)).rejects.toBeInstanceOf(WholeCatalogUnavailable);
+    expect(clientMock.getVodStreams).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('loads per category only once the caller lets the page take the work', async () => {

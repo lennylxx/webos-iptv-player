@@ -81,6 +81,15 @@ export function releaseHeldValue(token: string): void {
   values.delete(token);
 }
 
+/** Hands a held value over to `adopt`, which keeps it instead of the cache; the hold ends either way. */
+export function adoptHeldValue(token: string, adopt: (value: unknown) => boolean): boolean {
+  const held = values.get(token);
+  if (!held) return false;
+  const adopted = adopt(held.read());
+  releaseHeldValue(token);
+  return adopted;
+}
+
 export async function writeHeldValue(
   request: HeldValueWriteRequest,
   writeAll: (writes: CacheWrite[], timeoutMs: number) => Promise<void>,

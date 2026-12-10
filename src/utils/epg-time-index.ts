@@ -85,8 +85,8 @@ export class EpgTimeIndex {
     return this.programmes.slice(first, first + count);
   }
 
-  atStart(timestamp: number): Programme | null {
-    const index = lowerBound(this.starts, timestamp);
+  atStart(timestamp: number, ordinal = 0): Programme | null {
+    const index = lowerBound(this.starts, timestamp) + ordinal;
     return this.starts[index] === timestamp ? this.programmes[index] : null;
   }
 }

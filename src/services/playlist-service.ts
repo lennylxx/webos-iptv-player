@@ -1253,6 +1253,11 @@ class PlaylistServiceImpl {
     return this.unconcealedChannels;
   }
 
+  /** Edit mode lists hidden channels too. */
+  get includesHidden(): boolean {
+    return this.includeHidden;
+  }
+
   /** Edit mode reveals hidden channels so they can be un-hidden again. */
   setIncludeHidden(include: boolean): void {
     if (this.includeHidden === include) return;

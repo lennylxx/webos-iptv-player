@@ -25,10 +25,13 @@ export type CompanionCommand =
   // index: the list place a row stands for, where its stream sits more than once.
   | { type: 'play-channel'; key: string; index?: number }
   // A future program toggles its reminder; one on air tunes in.
-  | { type: 'program'; key: string; start: number }
+  // ordinal: which of the channel's programs starting then, as the row says;
+  // stop: when the row's program ends, which a guide changed since no longer says.
+  // index: the list place of the channel the row was offered for, as for play-channel.
+  | { type: 'program'; key: string; start: number; ordinal?: number; stop?: number; index?: number }
   | { type: 'unremind'; key: string; start: number }
   // An aired program plays as catch-up, from where it was left.
-  | { type: 'replay'; key: string; start: number }
+  | { type: 'replay'; key: string; start: number; ordinal?: number; stop?: number; index?: number }
   | { type: 'favorite'; key: string; on: boolean }
   // Only a title that phone was shown, in the same account, and still unguarded.
   | { type: 'watchlist'; kind: 'movie' | 'series'; id: string; on: boolean }
@@ -87,6 +90,10 @@ export interface CompanionProgramRow {
   // It has aired, as the TV's clock says, and whether catch-up plays it.
   aired?: boolean;
   replay?: boolean;
+  // Which of the channel's programs starting then, where several do.
+  ordinal?: number;
+  // The list place of its channel, where its stream sits more than once.
+  index?: number;
 }
 
 export interface CompanionTitleRow {

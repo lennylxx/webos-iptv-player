@@ -98,6 +98,16 @@ class ChannelCustomizationServiceImpl {
     return mappings;
   }
 
+  /** Each channel key's own guide shift, in minutes, where it has one. */
+  epgOffsets(): Array<[string, number]> {
+    const offsets: Array<[string, number]> = [];
+    for (const key in this.record.overrides) {
+      const minutes = this.record.overrides[key].epgOffsetDeltaMinutes;
+      if (minutes) offsets.push([key, minutes]);
+    }
+    return offsets;
+  }
+
   epgChannelIds(): string[] {
     const ids: string[] = [];
     for (const key in this.record.overrides) {
@@ -118,6 +128,16 @@ class ChannelCustomizationServiceImpl {
       if (id && keys.has(key)) ids.push(id);
     }
     return ids;
+  }
+
+  /** The keys of the channels hidden one by one; they stay few. */
+  hiddenChannelKeys(): string[] {
+    return Object.keys(this.record.overrides).filter(key => this.record.overrides[key].hidden === true);
+  }
+
+  /** The keys of the groups hidden as a whole. */
+  hiddenGroupKeys(): string[] {
+    return Object.keys(this.record.groupOverrides).filter(key => this.record.groupOverrides[key].hidden === true);
   }
 
   isHidden(key: string): boolean {

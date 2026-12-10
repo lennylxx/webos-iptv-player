@@ -5,34 +5,35 @@ import type { JsonSchema, NamedSchema } from '../llm/types';
 import { EpgService } from '../epg-service';
 import { PlaylistService } from '../playlist-service';
 import { StorageService } from '../storage-service';
-import { ProgramGenres, programGenreName } from '../program-genres';
-import { ParentalControlService } from '../parental-control';
 import { askSchema, capVocabulary, filterFromReply, SEARCH_ASK_FEATURE, type AskFilter, type AskType } from '../ask-search/ask-query';
-import { askCatalogCategories, askMovies, askSeries, type AskCatalogCategories } from '../ask-search/catalog-source';
-import { askChannels, interleave, namesByCount, rankNames, wantsType, type AskProgram } from '../ask-search/execute';
+import { askCatalogCategories, askCategoryIds, type AskCatalogCategories } from '../ask-search/catalog-source';
+import { interleave, wantsType, type AskProgram } from '../ask-search/execute';
 import { askWeekday, askWindows, type TimeWindow } from '../ask-search/time-window';
-import { foldSearchText, rankByName, rankChannels, rankPreparedNamesTopK } from '../../utils/channel-search';
+import { foldSearchText } from '../../utils/channel-search';
+import { compactName, halfWidth } from '../../utils/compact-name';
 import { channelKey } from '../../utils/channel';
-import { cleanSearchTitle } from '../subtitle-search/title-cleanup';
-import { runInFrameSlices } from '../../utils/frame-slices';
 import { createLogger } from '../../utils/logger';
+import { CONFIG } from '../../config';
 import {
   channelRow,
-  companionChannels,
   COMPANION_RESULT_LIMIT,
-  findPrograms,
+  emptyFilter,
   guardedChannel,
   nowAiring,
   programRow,
   titleRow,
-  visibleSeries,
-  visibleVod,
-  type CompanionCatalog,
+  companionSnapshot,
+  sameSnapshot,
   type CompanionSearch,
+  type CompanionSnapshot,
+  type CompanionTitles,
+  firstChannel,
 } from './companion-search';
-import type { CompanionChannelRow, CompanionProgramRow, CompanionReply, CompanionResults, CompanionTitleRow } from '../../../shared/companion';
+import type {
+  CompanionChannelRow, CompanionCommand, CompanionProgramRow, CompanionReply, CompanionResults, CompanionTitleRow,
+} from '../../../shared/companion';
 import type { VolumeAction, VolumeStatus } from '../../../shared/volume';
-import { guardedPlaying, playingItem, type PlayingSummary, type SeekState } from './companion-state';
+import { guardedPlaying, playingCatchup, playingItem, type PlayingSummary, type SeekState } from './companion-state';
 
 const log = createLogger('CompanionAsk');
 
@@ -67,6 +68,10 @@ const REPLAY_CHANNELS = 5;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_LIMIT = 20;
 const UP_NEXT = 2;
+// Programmes asked for past a recording's list, for those already on air it drops.
+const RECORD_SPARE = 8;
+const UNAVAILABLE: CompanionReply = { ok: false, error: 'unavailable' };
+const ASK_CATALOG_WAIT = CONFIG.SEARCH.COMPANION_ASK_CATALOG_WAIT_MS;
 const VOLUME_STEP: Record<'volume_up' | 'volume_down' | 'mute' | 'unmute', VolumeAction> = {
   volume_up: 'up', volume_down: 'down', mute: 'mute', unmute: 'unmute',
 };
@@ -75,15 +80,6 @@ interface TitleEntry {
   kind: 'movie' | 'series';
   item: VodItem | SeriesItem;
 }
-
-// Each title by its compacted name as listed, and as it reads without a
-// provider's tags, year, and quality: built once per catalog, which is kept
-// until its account or rules change.
-interface TitleNames {
-  listed: Map<string, TitleEntry[]>;
-  cleaned: Map<string, TitleEntry[]>;
-}
-const TITLE_NAMES = new WeakMap<CompanionCatalog, TitleNames>();
 
 const LANGUAGES: Record<string, string> = {
   en: 'English', de: 'German', es: 'Spanish', fr: 'French', it: 'Italian', pl: 'Polish',
@@ -188,7 +184,8 @@ export interface CompanionAskHost {
   subtitleTracks(): SubtitleTrackOption[];
   selectSubtitleTrack(index: number): void;
   setPaused(paused: boolean): void;
-  playChannel(key: string): CompanionReply;
+  // `index`: the list place a row was offered for, while its stream is still there.
+  playChannel(key: string, index?: number): CompanionReply;
   playChannelAt(index: number): CompanionReply;
   // Channel up or down, as the TV remote's keys.
   stepChannel(up: boolean): CompanionReply;
@@ -201,10 +198,13 @@ export interface CompanionAskHost {
   // A title the phone was shown (`remember`ed); `full` where the list had no room, `same` where it already was so.
   setWatchlist(kind: 'movie' | 'series', id: string, on: boolean): CompanionReply & { full?: true; same?: true };
   volume(action: VolumeAction | 'status'): Promise<VolumeStatus>;
-  program(key: string, start: number): CompanionReply;
+  // `ordinal` and `stop`: which of the programmes starting together.
+  program(key: string, start: number, ordinal?: number, stop?: number, index?: number): CompanionReply;
   // An aired program as catch-up, once the archive confirms it.
   // `wanted`: whether the phone still waits, asked again after the archive loads.
-  replay(key: string, start: number, wanted?: () => Promise<boolean>): Promise<CompanionReply>;
+  replay(
+    key: string, start: number, wanted?: () => Promise<boolean>, ordinal?: number, stop?: number, index?: number,
+  ): Promise<CompanionReply>;
   openTitle(kind: 'movie' | 'series', id: string): CompanionReply;
 }
 
@@ -260,12 +260,8 @@ function trackList(tracks: Array<{ label: string }>): string[] {
 }
 
 interface Vocabulary {
-  key: string;
   // The language most names are written in where their script tells it, else ''.
   script: string;
-  // The channel list the names came from: a new list is a new vocabulary.
-  list: Channel[];
-  channels: Channel[];
   groups: string[];
   genres: string[];
 }
@@ -277,8 +273,6 @@ interface Vocabulary {
  * names AI search sends.
  */
 export class CompanionAsk {
-  private vocabulary: Vocabulary | null = null;
-
   constructor(private readonly host: CompanionAskHost, private readonly search: CompanionSearch) {}
 
   // `wanted` says whether the phone that asked still waits; nothing acts once it has gone.
@@ -290,17 +284,34 @@ export class CompanionAsk {
   ): Promise<CompanionReply> {
     const text = request.trim();
     if (!text) return { ok: false, error: 'invalid' };
-    const current = (): boolean => !signal.aborted;
+    const account = this.host.account();
+    // What the request began on, before the session opens: a switch of
+    // account, list, guide, or rules since leaves nothing of it to act on or publish.
+    const snapshot = companionSnapshot(account);
+    // The phone remote's search session answers every lookup the request makes.
+    return this.search.use(account, () => this.askOn(text, locale, account, snapshot, signal, wanted));
+  }
+
+  private async askOn(
+    text: string,
+    locale: string,
+    account: PlaylistEntry | null,
+    snapshot: CompanionSnapshot,
+    signal: AbortSignal,
+    wanted: () => Promise<boolean>,
+  ): Promise<CompanionReply> {
+    const current = (): boolean => !signal.aborted && sameSnapshot(snapshot, companionSnapshot(this.host.account()));
     try {
-      const account = this.host.account();
       const playing = this.host.playing();
       const audio = playing ? this.host.audioTracks() : [];
       const subtitles = playing ? this.host.subtitleTracks() : [];
-      const [names, catalog] = await Promise.all([
-        this.names(current),
+      const [found, catalog] = await Promise.all([
+        this.search.vocabulary(),
         account ? askCatalogCategories(account, signal) : Promise.resolve(null),
       ]);
-      if (!names || !current()) return { ok: false, error: 'cancelled' };
+      if (!current()) return { ok: false, error: 'cancelled' };
+      // Without the worker's index the AI gets no list names, only the request.
+      const names: Vocabulary = found ?? { script: '', groups: [], genres: [] };
       const types: AskType[] = account ? ['channel', 'program', 'movie', 'series'] : ['channel', 'program'];
       const lists = capVocabulary({
         groups: names.groups,
@@ -332,15 +343,17 @@ export class CompanionAsk {
       const reply = outcome.value;
       const filter = filterFromReply(reply);
       const numbered = reply.action === 'play' || reply.action === 'search'
-        ? this.numbered(reply.channel, filter, text) : null;
+        ? await this.numbered(reply.channel, filter, text, current, wanted) : null;
+      if (!current()) return { ok: false, error: 'cancelled' };
       log.info('Companion AI request', 'event=companion.ask.outcome', `action=${reply.action}`,
         `path=${numbered ? 'number' : 'action'}`, `cached=${outcome.cached ? 1 : 0}`);
       if (numbered) return numbered;
       const placed = reply.action === 'favorite_add' || reply.action === 'favorite_remove' || reply.action === 'record'
-        ? this.placed(reply.channel, filter, text) : undefined;
-      return await this.act(reply.action, reply.track, filter, {
-        text, locale, account, catalog, names, current, wanted, signal, placed, seconds: reply.seconds,
+        ? await this.placed(reply.channel, filter, text) : undefined;
+      const result = await this.act(reply.action, reply.track, filter, {
+        text, locale, account, catalog, current, wanted, signal, placed, seconds: reply.seconds,
       });
+      return current() ? result : { ok: false, error: 'cancelled' };
     } catch (error) {
       if (!current()) return { ok: false, error: 'cancelled' };
       const reason = error instanceof LlmError ? error.reason : 'error';
@@ -392,7 +405,7 @@ export class CompanionAsk {
           detail: '',
         } };
       case 'recent':
-        return this.recent(filter);
+        return this.recent(filter, context);
       case 'channel_up':
       case 'channel_down': {
         const stepped = this.host.stepChannel(action === 'channel_up');
@@ -415,7 +428,9 @@ export class CompanionAsk {
         // A TV that keeps its sound to itself can't be asked; one that can and
         // didn't answer this time can be asked again.
         const status = await this.host.volume('status');
+        if (!context.current()) return { ok: false, error: 'cancelled' };
         if (!status.available) return { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
+        if (!(await context.wanted()) || !context.current()) return { ok: false, error: 'cancelled' };
         const volume = await this.host.volume(VOLUME_STEP[action]);
         if (!volume.available) return { ok: false, error: 'unavailable' };
         return { ok: true, done: { kind: 'volume', title: '', detail: '' }, volume };
@@ -471,7 +486,7 @@ export class CompanionAsk {
           || (filter.time !== 'any' && filter.time !== 'now') || filter.fromHour >= 0 || filter.toHour >= 0) {
           return this.find('search', filter, context);
         }
-        return this.info();
+        return this.info(context);
       default:
         return this.find(action, filter, context);
     }
@@ -480,7 +495,7 @@ export class CompanionAsk {
   // What plays now, and on a live channel what comes next, from the TV's own
   // lists; the AI only recognized the question. A guarded channel, movie, or
   // episode stays unnamed, as in the remote's state.
-  private info(): CompanionReply {
+  private async info(context: ActContext): Promise<CompanionReply> {
     const playing = this.host.playing();
     if (!playing) return { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'none' } };
     const kind = playing.kind !== 'vod' ? playing.kind : playing.vod && playing.vod.kind === 'episode' ? 'episode' : 'movie';
@@ -491,31 +506,40 @@ export class CompanionAsk {
     }
     const id = EpgService.findChannelId(channel);
     const now = Date.now();
-    const airing = playing.kind === 'catchup' && playing.catchupStart !== null
-      ? (id ? EpgService.getProgrammeAtStart(id, playing.catchupStart) : null)
-      : nowAiring(channel, now);
+    const catchup = playing.kind === 'catchup' && playing.catchupStart !== null;
+    const aired = catchup ? null : nowAiring(channel, now);
+    const airing = catchup ? playingCatchup(playing)
+      : aired ? { title: aired.title, start: aired.start.getTime(), stop: aired.stop.getTime() } : null;
     const done: CompanionReply['done'] = { kind: 'info', title: channel.name, detail: airing ? airing.title : '', playing: kind };
     if (airing) {
-      done.start = airing.start.getTime();
-      done.stop = airing.stop.getTime();
+      done.start = airing.start;
+      done.stop = airing.stop;
     }
-    // The guide's own order may not be by time; its index is.
-    const next = playing.kind === 'live' && id ? EpgService
-      .getProgrammesStartingInRange(id, airing ? airing.stop.getTime() : now, Infinity)
-      .slice(0, UP_NEXT)
-      .map(programme => programRow({ channel, channelIndex: PlaylistService.indexOf(channel), programme }, now)) : [];
-    return { ok: true, done, results: { channels: [], programs: next, titles: [] } };
+    // By start, as the guide's time index lists it, whatever the feed's order.
+    const next = playing.kind === 'live' && id
+      ? await this.search.programs(emptyFilter([]), [[airing ? airing.stop : now, Infinity]], UP_NEXT, [channel], true)
+      : [];
+    if (!context.current()) return { ok: false, error: 'cancelled' };
+    return {
+      ok: true,
+      done,
+      results: { channels: [], programs: (next ?? []).map(result => programRow(result, now)), titles: [] },
+    };
   }
 
   // The channel the request names exactly or numbers, else the one playing.
   // A favorite stays, so a name found only loosely ("sports" in "Alpha
   // Sports") is listed, not taken, even where it finds one channel. Never a
   // guarded channel, and never the one playing for a request that names something.
-  private favorite(on: boolean, filter: AskFilter, context: ActContext): CompanionReply {
-    let channel = this.namedChannel(filter, context);
+  private async favorite(on: boolean, filter: AskFilter, context: ActContext): Promise<CompanionReply> {
+    let channel = await this.namedChannel(filter, context);
+    if (!context.current()) return { ok: false, error: 'cancelled' };
+    if (channel === undefined) return UNAVAILABLE;
     if (!channel && filter.keywords.length) {
-      const ranked = interleave(filter.keywords.map(keyword => rankByName(context.names.channels, keyword)),
-        COMPANION_RESULT_LIMIT);
+      const lists = await this.search.rankChannels(filter.keywords, COMPANION_RESULT_LIMIT, true);
+      if (!context.current()) return { ok: false, error: 'cancelled' };
+      if (!lists) return UNAVAILABLE;
+      const ranked = interleave(lists, COMPANION_RESULT_LIMIT);
       if (!ranked.length) return { ok: true, results: empty() };
       // Listed to tune, with the note to name one exactly.
       return {
@@ -530,9 +554,11 @@ export class CompanionAsk {
       if (!playing) return { ok: true, done: { kind: 'info', title: '', detail: '', playing: 'none' } };
       // A movie or an episode is no channel to add.
       if (!playing.channel) return { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
-      if (!guardedChannel(playing.channel)) channel = playing.channel;
+      if (!guardedPlaying(playing)) channel = playing.channel;
     }
     if (!channel) return { ok: true, results: empty() };
+    // The lookups took a while: only a phone that still waits changes favorites.
+    if (!(await context.wanted()) || !context.current()) return { ok: false, error: 'cancelled' };
     const row = channelRow(channel);
     const was = StorageService.getFavorites().indexOf(row.key) >= 0;
     const set = this.host.setFavorite(row.key, on);
@@ -544,16 +570,19 @@ export class CompanionAsk {
     } };
   }
 
-  // The channel a request names exactly, else the one its number places.
-  private namedChannel(filter: AskFilter, context: ActContext): Channel | null {
-    const row = filter.keywords.length ? exactChannel(filter.keywords.map(compactName).filter(Boolean), []) : undefined;
-    if (row) return PlaylistService.getByIndex(PlaylistService.indexOfKey(row.key));
-    return context.placed ?? null;
+  // The channel a request names exactly, else the one its number places;
+  // undefined when the worker can't say which it names.
+  private async namedChannel(filter: AskFilter, context: ActContext): Promise<Channel | null | undefined> {
+    const channel = filter.keywords.length
+      ? await this.search.exactChannel(filter.keywords.map(compactName).filter(Boolean), [])
+      : null;
+    if (channel === undefined) return undefined;
+    return channel ?? context.placed ?? null;
   }
 
   // The channel at a number the request writes, as `numbered` checks it.
-  private placed(number: number, filter: AskFilter, text: string): Channel | null | undefined {
-    if (!listNumber(number, filter, text)) return undefined;
+  private async placed(number: number, filter: AskFilter, text: string): Promise<Channel | null | undefined> {
+    if (!await this.listNumber(number, filter, text)) return undefined;
     const channel = PlaylistService.getByIndex(number - 1);
     return channel && !guardedChannel(channel) ? channel : null;
   }
@@ -575,23 +604,32 @@ export class CompanionAsk {
       const programs = (found.results ?? empty()).programs;
       if (programs.length || !filter.keywords.length) return listed(programs);
     }
-    let channel = this.namedChannel(filter, context);
+    let channel = await this.namedChannel(filter, context);
+    if (!context.current()) return { ok: false, error: 'cancelled' };
+    if (channel === undefined) return UNAVAILABLE;
     if (!channel && !filter.keywords.length && context.placed === undefined) {
       const playing = this.host.playing();
       channel = playing && playing.kind === 'live' && playing.channel && !guardedPlaying(playing) ? playing.channel : null;
     }
     const id = channel ? EpgService.findChannelId(channel) : null;
     if (!channel || !id) return listed([]);
-    const on = channel;
     const windows = askWindows(time, filter.fromHour, filter.toHour, now);
-    const programmes = windows
-      ? windows.reduce((all, [from, to]) => all.concat(EpgService.getProgrammesStartingInRange(id, Math.max(from, now), to)),
-        [] as ReturnType<typeof EpgService.getProgrammesStartingInRange>)
-      : EpgService.getProgrammesStartingInRange(id, now, Infinity);
-    return listed(programmes
-      .filter(programme => programme.start.getTime() > now)
-      .slice(0, windows ? COMPANION_RESULT_LIMIT : UP_NEXT)
-      .map(programme => programRow({ channel: on, channelIndex: PlaylistService.indexOf(on), programme }, now)));
+    const count = windows ? COMPANION_RESULT_LIMIT : UP_NEXT;
+    // What starts in each window, window by window, as the guide lists it;
+    // one starting right now is on air, so a few more are asked for.
+    const found = await this.search.programs(
+      emptyFilter([]),
+      windows ? windows.map(([from, to]): TimeWindow => [Math.max(from, now), to]) : [[now, Infinity]],
+      count + RECORD_SPARE,
+      [channel],
+      true,
+    );
+    if (!context.current()) return { ok: false, error: 'cancelled' };
+    if (!found) return UNAVAILABLE;
+    return listed(found
+      .filter(result => result.programme.start.getTime() > now)
+      .slice(0, count)
+      .map(result => programRow(result, now)));
   }
 
   // The title the request names exactly, else the movie or series playing.
@@ -607,48 +645,49 @@ export class CompanionAsk {
     let target: { kind: 'movie' | 'series'; item: VodItem | SeriesItem } | null = null;
     // A kind of title ("a comedy") names none to take, nor the one playing.
     if (!filter.keywords.length && (filter.categories.length || filter.groups.length || filter.genres.length)) {
-      const { rows } = await this.titles(account, filter, context, movies, series);
+      const { rows, unavailable } = await this.titles(filter, context, movies, series);
       if (!context.current()) return { ok: false, error: 'cancelled' };
+      if (unavailable) return UNAVAILABLE;
       return rows.length
         ? { ...pick, results: { channels: [], programs: [], titles: rows.slice(0, COMPANION_RESULT_LIMIT) } }
         : { ok: true, results: empty() };
     }
     if (filter.keywords.length) {
-      const loaded = await this.search.loadCatalog(account);
-      if (!context.current()) return { ok: false, error: 'cancelled' };
-      if (!loaded) return { ok: true, results: empty() };
-      const names = await this.titleNames(loaded, context.current);
-      if (!names) return { ok: false, error: 'cancelled' };
       // A title named as listed, else as it reads without the tags, year, and
       // quality providers add ("|EN| Alpha (2010) 4K"). One only: several (a
       // movie and a series, one per quality, or two titles asked for) are the
       // viewer's to pick.
-      const lookup = (map: Map<string, TitleEntry[]>): TitleEntry[] => {
-        const seen: Record<string, TitleEntry> = {};
-        const found: TitleEntry[] = [];
-        for (const keyword of filter.keywords.map(compactName).filter(Boolean)) {
-          for (const entry of map.get(keyword) ?? []) {
-            const key = `${entry.kind}:${titleId(entry)}`;
-            if ((entry.kind === 'movie' ? movies : series) && !seen[key]) {
-              seen[key] = entry;
-              found.push(entry);
-            }
-          }
+      const named = await this.search.titles(
+        { kind: 'exact', names: filter.keywords.map(compactName).filter(Boolean) }, movies, series, ASK_CATALOG_WAIT,
+      );
+      if (!context.current()) return { ok: false, error: 'cancelled' };
+      if (!named) return UNAVAILABLE;
+      const seen: Record<string, true> = {};
+      let found: TitleEntry[] = [];
+      const add = (kind: 'movie' | 'series', items: Array<VodItem | SeriesItem>): void => {
+        for (const item of items) {
+          const key = `${kind}:${titleId({ kind, item })}`;
+          if (seen[key]) continue;
+          seen[key] = true;
+          found.push({ kind, item });
         }
-        return found;
       };
-      let found = lookup(names.listed);
-      if (!found.length) found = lookup(names.cleaned);
+      add('movie', named.movies[0] ?? []);
+      add('series', named.series[0] ?? []);
       // Removing: of those, the one on the watchlist.
       if (!on) {
         const listed = found.filter(entry => StorageService.isWatchlisted(
           account.id, entry.kind === 'movie' ? 'vod' : 'series', titleId(entry)));
         if (listed.length) found = listed;
       }
-      if (found.length === 1) target = found[0];
+      // A list the worker could not answer for, or one missing categories,
+      // may hold another match: the one found is no sure pick then.
+      const unsure = uncertain(named, movies, series);
+      if (found.length === 1 && !unsure) target = found[0];
       if (!target) {
-        const { rows } = await this.titles(account, filter, context, movies, series);
+        const { rows, unavailable } = await this.titles(filter, context, movies, series);
         if (!context.current()) return { ok: false, error: 'cancelled' };
+        if (unavailable) return UNAVAILABLE;
         if (!rows.length) return { ok: true, results: empty() };
         // Listed to open, with the note to name one exactly.
         return { ...pick, results: { channels: [], programs: [], titles: rows.slice(0, COMPANION_RESULT_LIMIT) } };
@@ -661,14 +700,14 @@ export class CompanionAsk {
       const id = vod && vod.kind === 'vod' ? vod.itemId : owner && owner.kind === 'series' ? owner.itemId : '';
       // A channel, or a guarded title, is none to add.
       if (!id || guardedPlaying(playing) || (vod && vod.accountId !== account.id)) return unsupported;
-      const loaded = await this.search.loadCatalog(account);
-      if (!context.current()) return { ok: false, error: 'cancelled' };
       const kind = vod && vod.kind === 'vod' ? 'movie' as const : 'series' as const;
-      const item = loaded ? (kind === 'movie'
-        ? loaded.movies.items.find(entry => entry.streamId === id)
-        : loaded.series.items.find(entry => entry.seriesId === id)) : undefined;
-      // A list that failed to load finds nothing this time.
-      if (!item && (!loaded || !(kind === 'movie' ? loaded.movies : loaded.series).items.length)) {
+      const loaded = await this.search.titles({ kind: 'id', id }, kind === 'movie', kind === 'series', ASK_CATALOG_WAIT);
+      if (!context.current()) return { ok: false, error: 'cancelled' };
+      const item: VodItem | SeriesItem | undefined = loaded
+        ? (kind === 'movie' ? loaded.movies[0]?.[0] : loaded.series[0]?.[0]) : undefined;
+      // A list that failed to load can't say.
+      if (!loaded) return UNAVAILABLE;
+      if (!item && !(kind === 'movie' ? loaded.counts.movies : loaded.counts.series)) {
         return { ok: true, results: empty() };
       }
       if (!item) return unsupported;
@@ -683,33 +722,6 @@ export class CompanionAsk {
       kind: 'watchlist', title: row.name, detail: '', on,
       ...(set.same ? { already: true } : { undo: { type: 'watchlist', kind: row.kind, id: row.id, on: !on } }),
     } };
-  }
-
-  private async titleNames(catalog: CompanionCatalog, current: () => boolean): Promise<TitleNames | null> {
-    const held = TITLE_NAMES.get(catalog);
-    if (held) return held;
-    const names: TitleNames = { listed: new Map(), cleaned: new Map() };
-    const add = (map: Map<string, TitleEntry[]>, name: string, entry: TitleEntry): void => {
-      if (!name) return;
-      const list = map.get(name);
-      if (list) list.push(entry);
-      else map.set(name, [entry]);
-    };
-    const all: TitleEntry[] = [
-      ...catalog.movies.items.map(item => ({ kind: 'movie' as const, item: item as VodItem | SeriesItem })),
-      ...catalog.series.items.map(item => ({ kind: 'series' as const, item: item as VodItem | SeriesItem })),
-    ];
-    let index = 0;
-    const done = await runInFrameSlices(() => {
-      if (index >= all.length) return true;
-      const entry = all[index++];
-      add(names.listed, compactName(entry.item.name), entry);
-      add(names.cleaned, compactName(cleanSearchTitle(entry.item.name).title), entry);
-      return false;
-    }, { shouldContinue: current });
-    if (!done) return null;
-    TITLE_NAMES.set(catalog, names);
-    return names;
   }
 
   // A skip within what plays, or back to its start, with an undo to where it was.
@@ -750,11 +762,11 @@ export class CompanionAsk {
     // the program on air goes live, and the undo replays it from where it was.
     const after = this.host.playing();
     const channel = playing.channel;
+    // An undo names what played, which the phone may not learn of a guarded one.
+    const named = !guardedPlaying(playing);
     if (channel && playing.kind === 'catchup' && after?.kind === 'live' && playing.catchupStart !== null) {
-      return { ok: true, done: {
-        kind: 'seek', title: '', detail: '', seek: 'live',
-        undo: { type: 'replay', key: channelRow(channel).key, start: playing.catchupStart },
-      } };
+      const undo = named ? replayUndo(playing) : null;
+      return { ok: true, done: { kind: 'seek', title: '', detail: '', seek: 'live', ...(undo ? { undo } : {}) } };
     }
     const leftLive = playing.kind === 'live' && after?.kind === 'catchup';
     // The archive starts at least a little behind now, so say where it did.
@@ -767,9 +779,9 @@ export class CompanionAsk {
       kind: 'seek', title: '', detail: '',
       ...(action === 'start_over' ? { seek: 'start' as const } : { seek: 'by' as const, seconds }),
       // From live, the undo goes back to live, wherever the edge has moved by then.
-      undo: leftLive && channel
+      ...(named ? { undo: leftLive && channel
         ? { type: 'play-channel', key: channelRow(channel).key }
-        : { type: 'seek', position: state.atLive ? LIVE_EDGE : state.position, item: playingItem(playing) },
+        : { type: 'seek', position: state.atLive ? LIVE_EDGE : state.position, item: playingItem(playing) } } : {}),
     } };
   }
 
@@ -778,13 +790,13 @@ export class CompanionAsk {
   private async goLive(filter: AskFilter, context: ActContext): Promise<CompanionReply> {
     const playing = this.host.playing();
     if (playing && playing.kind === 'catchup' && playing.channel) {
+      // A guarded catch-up, wherever a rebind moved its channel, is no channel the phone may tune.
+      if (guardedPlaying(playing)) return { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
       const row = channelRow(playing.channel);
-      const tuned = this.host.playChannel(row.key);
-      // A guarded channel is no channel the phone may tune.
+      const tuned = this.tune(row);
       if (!tuned.ok && tuned.error === 'missing') return { ok: true, done: { kind: 'unsupported', title: '', detail: '' } };
       if (!tuned.ok) return tuned;
-      const named = !guardedPlaying(playing);
-      return { ok: true, done: { kind: 'seek', title: named ? row.name : '', detail: '', seek: 'live', playing: 'live' } };
+      return { ok: true, done: { kind: 'seek', title: row.name, detail: '', seek: 'live', playing: 'live' } };
     }
     if (playing && playing.kind === 'live') {
       // A channel that plays a movie file may still be loading it.
@@ -798,12 +810,12 @@ export class CompanionAsk {
         if (!sought.ok) return sought;
         return { ok: true, done: {
           kind: 'seek', title: '', detail: '', seek: 'live',
-          undo: { type: 'seek', position: state.position, item: playingItem(playing) },
+          ...(guardedPlaying(playing) ? {} : { undo: { type: 'seek', position: state.position, item: playingItem(playing) } }),
         } };
       }
       return { ok: true, done: { kind: 'seek', title: '', detail: '', seek: 'live' } };
     }
-    return this.recent({ ...filter, keywords: [], groups: [] });
+    return this.recent({ ...filter, keywords: [], groups: [] }, context);
   }
 
   // Where what plays can be sought, once a movie or a catch-up just started
@@ -821,9 +833,7 @@ export class CompanionAsk {
   }
 
   // A channel watched before, picked here from what the request describes.
-  private recent(filter: AskFilter): CompanionReply {
-    const listed = companionChannels();
-    const allowed = new Set(listed.map(channel => channelKey(channel)));
+  private async recent(filter: AskFilter, context: ActContext): Promise<CompanionReply> {
     const current = this.host.playing()?.channel;
     const recent: Channel[] = [];
     // The channel on before the latest switch comes first, as the TV remote's
@@ -833,8 +843,8 @@ export class CompanionAsk {
     const keys = (previous ? [previous] : []).concat(StorageService.getRecentlyWatchedLive().map(entry => entry.channelKey));
     for (const key of keys) {
       if (recent.length >= RECENT_LIMIT) break;
-      const channel = PlaylistService.getByIndex(PlaylistService.indexOfKey(key));
-      if (!channel || !allowed.has(key) || recent.indexOf(channel) >= 0) continue;
+      const channel = firstChannel(key);
+      if (!channel || guardedChannel(channel) || recent.indexOf(channel) >= 0) continue;
       if (current && channelKey(current) === key) continue;
       recent.push(channel);
     }
@@ -842,17 +852,27 @@ export class CompanionAsk {
     if (filter.groups.length) candidates = candidates.filter(channel => filter.groups.indexOf(channel.group.trim()) >= 0);
     // A word that names neither a recent channel nor any channel exactly
     // ("live", which some other name may hold) names none to go back to.
-    const keywords = filter.keywords.filter(keyword => rankChannels(recent, keyword).length > 0
-      || !!exactChannel([compactName(keyword)].filter(Boolean), []));
+    const keywords: string[] = [];
+    const limit = Math.max(1, recent.length);
+    for (const keyword of filter.keywords) {
+      const ranked = await this.search.rankChannels([keyword], limit, false, recent);
+      const exact = await this.search.exactChannel([compactName(keyword)].filter(Boolean), []);
+      if (!ranked || exact === undefined) return UNAVAILABLE;
+      if (ranked[0].length || exact) keywords.push(keyword);
+    }
     if (keywords.length) {
-      const ranked = interleave(keywords.map(keyword => rankChannels(candidates, keyword)), recent.length);
+      const lists = await this.search.rankChannels(keywords, limit, false, candidates);
+      if (!lists) return UNAVAILABLE;
+      const ranked = interleave(lists, recent.length);
       if (ranked.length) candidates = candidates.filter(channel => ranked.indexOf(channel) >= 0);
       else if (!filter.groups.length) candidates = [];
     }
+    if (!context.current()) return { ok: false, error: 'cancelled' };
     const channel = candidates[0];
     if (!channel) return { ok: true, results: empty() };
+    if (!(await context.wanted()) || !context.current()) return { ok: false, error: 'cancelled' };
     const row = channelRow(channel);
-    const tuned = this.host.playChannel(row.key);
+    const tuned = this.tune(row);
     if (!tuned.ok) return tuned;
     return { ok: true, done: { kind: 'tune', title: row.name, detail: row.detail } };
   }
@@ -862,37 +882,61 @@ export class CompanionAsk {
   // request doesn't write, a number that is a title ("4096") or part of a
   // channel's name ("Alpha-5"), or no unguarded channel there, goes the
   // normal way (null), so a guarded place reads as an empty one.
-  private numbered(number: number, filter: AskFilter, text: string): CompanionReply | null {
-    if (!listNumber(number, filter, text)) return null;
+  private async numbered(
+    number: number,
+    filter: AskFilter,
+    text: string,
+    current: () => boolean,
+    wanted: () => Promise<boolean>,
+  ): Promise<CompanionReply | null> {
+    if (!await this.listNumber(number, filter, text)) return null;
     const plain = halfWidth(text);
     const written = String(number);
     // The request itself may name a channel with the number ("play Bravo 4")
     // where the AI read only a number. Where another channel sits at that
     // number, the viewer picks between the two. A guarded name reads as no
     // name, so how the request goes never tells it is there.
-    const said = compactName(plain);
-    let spoken: { channel: Channel; length: number } | null = null;
-    for (const item of companionChannels()) {
-      const name = compactName(item.name);
-      if (name.length <= written.length || name.indexOf(written) < 0 || said.indexOf(name) < 0) continue;
-      if (!spoken || name.length > spoken.length) spoken = { channel: item, length: name.length };
-    }
+    const spoken = await this.search.spokenChannel(compactName(plain), written);
+    // Which channel the request names can't be told: the number tunes nothing.
+    if (spoken === undefined) return null;
+    if (!current()) return { ok: false, error: 'cancelled' };
     const placed = PlaylistService.getByIndex(number - 1);
     const open = placed && !guardedChannel(placed) ? placed : null;
+    // The lookups may outlast the phone's wait: tune only for one still waiting.
+    const still = async (): Promise<boolean> => await wanted() && current();
     if (spoken) {
-      const row = channelRow(spoken.channel);
+      const row = channelRow(spoken);
       if (open && channelKey(open) !== row.key) {
         return { ok: true, results: { channels: [row, { ...channelRow(open), index: number - 1 }], programs: [], titles: [] } };
       }
-      const tuned = this.host.playChannel(row.key);
+      if (!await still()) return { ok: false, error: 'cancelled' };
+      const tuned = this.tune(row);
       if (!tuned.ok) return tuned;
       return { ok: true, done: { kind: 'tune', title: row.name, detail: row.detail } };
     }
     if (!open) return null;
+    if (!await still()) return { ok: false, error: 'cancelled' };
     const row = channelRow(open);
     const tuned = this.host.playChannelAt(number - 1);
     if (!tuned.ok) return tuned;
     return { ok: true, done: { kind: 'tune', title: row.name, detail: row.detail } };
+  }
+
+  // Whether the AI's number is a place in the list the request writes: not
+  // one the request doesn't write, a title ("play 4096"), or part of a
+  // channel's name ("Alpha-5").
+  private async listNumber(number: number, filter: AskFilter, text: string): Promise<boolean> {
+    if (number <= 0) return false;
+    const digits = halfWidth(text).match(/\d+/g);
+    // With no digits, as in "五台", the number is in words.
+    if (digits && digits.map(Number).indexOf(number) < 0) return false;
+    const written = String(number);
+    // A keyword in digits that is the number alone is a title ("play 4096");
+    // the same number in words ("五") is how the request said the number.
+    if (filter.keywords.some(keyword => /\d/.test(halfWidth(keyword)) && compactName(keyword) === written)) return false;
+    const named = filter.keywords.map(compactName).filter(keyword => keyword !== written && keyword.indexOf(written) >= 0);
+    // A worker that can't tell lets no number through: it might be a name's.
+    return await this.search.numberInName(named, written) === false;
   }
 
   private async find(requested: CompanionAction, filter: AskFilter, context: ActContext): Promise<CompanionReply> {
@@ -905,8 +949,26 @@ export class CompanionAsk {
     const asked = action === 'replay' ? askWindows(filter.time, filter.fromHour, filter.toHour, now, true) : ahead;
     const timed = !!asked;
     const wants = (type: AskType): boolean => wantsType(filter, type, timed);
-    const channels = context.names.channels;
     const results = empty();
+    // Each kind looked up, and those the worker could not answer: when it
+    // answered none of them, the phone hears so rather than nothing found.
+    let looked = 0;
+    let unanswered = 0;
+    const answered = (ok: boolean): void => {
+      looked++;
+      if (!ok) unanswered++;
+    };
+    // What the worker can't answer finds nothing; an abandoned request stops.
+    let programsUnavailable = false;
+    const programsIn = async (
+      scoped: AskFilter,
+      spans: TimeWindow[],
+      on?: Channel[],
+    ): Promise<AskProgram[] | null> => {
+      const found = await this.search.programs(scoped, spans, limit, on);
+      if (!found) programsUnavailable = true;
+      return context.current() ? found ?? [] : null;
+    };
     // The words a program's title is to have: not a channel's name the request gives.
     let titleWords = filter.keywords;
     // Channels named exactly, whose programs alone are searched.
@@ -919,10 +981,16 @@ export class CompanionAsk {
     const limit = COMPANION_RESULT_LIMIT * (action === 'record' || action === 'replay' ? 4 : 1);
 
     if (wants('channel')) {
-      const named = askChannels(channels, filter, COMPANION_RESULT_LIMIT);
-      const ranked = named ?? interleave(filter.keywords.map(keyword => rankChannels(channels, keyword)),
-        COMPANION_RESULT_LIMIT);
-      results.channels = ranked.map(channel => channelRow(channel));
+      let ranked: Channel[] | null;
+      if (filter.groups.length) {
+        ranked = await this.search.groupChannels(filter.groups, filter.keywords, COMPANION_RESULT_LIMIT);
+      } else {
+        const lists = await this.search.rankChannels(filter.keywords, COMPANION_RESULT_LIMIT);
+        ranked = lists && interleave(lists, COMPANION_RESULT_LIMIT);
+      }
+      if (!context.current()) return { ok: false, error: 'cancelled' };
+      answered(!!ranked);
+      results.channels = (ranked ?? []).map(channel => channelRow(channel));
     }
 
     if (wants('program') && (filter.keywords.length || filter.groups.length || filter.genres.length || timed)) {
@@ -938,22 +1006,25 @@ export class CompanionAsk {
       // Channels named exactly ("what's on Alpha and Beta tonight") are where their programs are.
       // Only a channel's whole name: a word that is a name only once a tag or
       // a quality is taken off ("News" for "XX: News HD") stays a title word.
-      const named = filter.keywords.map((keyword) => {
-        const row = exactChannel([compactName(keyword)].filter(Boolean), []);
-        return { keyword, row: row && compactName(row.name) === compactName(keyword) ? row : undefined };
-      });
-      const placed = context.placed ? [channelKey(context.placed)] : [];
-      const keys = named.map(entry => entry.row?.key).filter((key): key is string => !!key).concat(placed);
-      onChannels = keys.filter((key, index) => keys.indexOf(key) === index)
-        .map(key => PlaylistService.getByIndex(PlaylistService.indexOfKey(key)))
-        .filter((channel): channel is Channel => !!channel);
-      if (onChannels.length) titleWords = named.filter(entry => !entry.row).map(entry => entry.keyword);
+      const named: Array<{ keyword: string; channel: Channel | null }> = [];
+      for (const keyword of filter.keywords) {
+        const channel = await this.search.exactChannel([compactName(keyword)].filter(Boolean), []);
+        if (channel === undefined) programsUnavailable = true;
+        named.push({ keyword, channel: channel && compactName(channel.name) === compactName(keyword) ? channel : null });
+      }
+      if (!context.current()) return { ok: false, error: 'cancelled' };
+      const placed = context.placed ? [context.placed] : [];
+      const exact = named.map(entry => entry.channel).filter((channel): channel is Channel => !!channel).concat(placed);
+      // The very entries found, which a stream listed twice tells apart: each
+      // has a guide of its own.
+      onChannels = exact.filter((channel, index) => exact.indexOf(channel) === index);
+      if (onChannels.length) titleWords = named.filter(entry => !entry.channel).map(entry => entry.keyword);
       const collect = async (spans: TimeWindow[]): Promise<AskProgram[] | null> => {
         if (!spans.length) return [];
-        if (!onChannels.length) return findPrograms(channels, filter, spans, limit, context.current, programGenreName);
+        if (!onChannels.length) return programsIn(filter, spans);
         // Ranked as any search, on those channels alone; their groups are no question.
         const scoped: AskFilter = { ...filter, keywords: titleWords, groups: [] };
-        const found = await findPrograms(onChannels, scoped, spans, limit, context.current, programGenreName);
+        const found = await programsIn(scoped, spans, onChannels);
         if (!found || !titleWords.length) return found;
         // A program the request names has a title word, also inside a title
         // that runs words together ("国际足球赛场"), which is no word start; a
@@ -962,8 +1033,7 @@ export class CompanionAsk {
         const titled = (list: AskProgram[]): AskProgram[] => list.filter(({ programme }) =>
           words.some(word => foldSearchText(programme.title).indexOf(word) >= 0));
         if (titled(found).length) return found;
-        const all = await findPrograms(onChannels, { ...scoped, keywords: [] }, spans, limit,
-          context.current, programGenreName);
+        const all = await programsIn({ ...scoped, keywords: [] }, spans, onChannels);
         if (!all) return null;
         const hits = titled(all);
         unnamed = !hits.length;
@@ -996,13 +1066,24 @@ export class CompanionAsk {
       }
       if (action === 'replay') aired = kept;
       results.programs = kept.slice(0, COMPANION_RESULT_LIMIT);
+      answered(!programsUnavailable);
     }
 
     let reasons: Record<string, string> | null = null;
+    // Titles were asked for, but a list could not say all it holds: one it
+    // could not answer for at all, or one missing categories.
+    let titlesUnsure = false;
+    let titlesMissing = false;
+    // The request's words named a title.
+    let titlesNamed = false;
     const account = context.account;
     if (account && (wants('movie') || wants('series'))) {
-      const { rows: titles, named } = await this.titles(account, filter, context, wants('movie'), wants('series'));
+      const { rows: titles, named, matched, unavailable, unsure, missing } = await this.titles(filter, context, wants('movie'), wants('series'));
       if (!context.current()) return { ok: false, error: 'cancelled' };
+      answered(!unavailable);
+      titlesUnsure = !!unavailable || !!unsure;
+      titlesMissing = !!unavailable || !!missing;
+      titlesNamed = (named && titles.length > 0) || !!matched;
       if (titles.length > 1 && named) {
         // Named titles: the keyword rank is the answer.
         results.titles = titles.slice(0, COMPANION_RESULT_LIMIT);
@@ -1016,16 +1097,20 @@ export class CompanionAsk {
       }
     }
 
+    if (looked && unanswered === looked) return UNAVAILABLE;
     // Finding may have taken a while (a catalog, a second model call); act
-    // only for a phone that still waits.
-    if ((action === 'remind' || action === 'play' || action === 'replay') && !(await context.wanted())) {
+    // only for a phone that still waits, on the lists it asked about.
+    if ((action === 'remind' || action === 'replay')
+      && (!(await context.wanted()) || !context.current())) {
       return { ok: false, error: 'cancelled' };
     }
 
     if (action === 'remind' && !unnamed) {
       const next = results.programs.find(program => !program.live && program.start > now);
       if (next) {
-        const set = next.reminder ? { ok: true, reminder: true } : this.host.program(next.key, next.start);
+        const set = next.reminder ? { ok: true, reminder: true }
+          : next.index !== undefined ? this.host.program(next.key, next.start, next.ordinal ?? 0, next.stop, next.index)
+            : this.host.program(next.key, next.start, next.ordinal ?? 0, next.stop);
         if (set.ok) {
           next.reminder = true;
           return {
@@ -1047,7 +1132,7 @@ export class CompanionAsk {
       let candidates = unnamed ? [] : aired.filter(titled(titleWords));
       // A channel's name may also be a title's word ("News"): any channel's program titled so.
       if (!candidates.length && onChannels.length && !titleWords.length && filter.keywords.length && windows.length) {
-        const any = await findPrograms(channels, filter, windows, limit, context.current, programGenreName);
+        const any = await programsIn(filter, windows);
         if (!any) return { ok: false, error: 'cancelled' };
         candidates = any.map(result => programRow(result, now)).filter(titled(filter.keywords));
       }
@@ -1063,8 +1148,14 @@ export class CompanionAsk {
           }
           tried.push(chosen.key);
         }
-        const played = await this.host.replay(chosen.key, chosen.start, still);
-        const same = (program: CompanionProgramRow): boolean => program.key === chosen.key && program.start === chosen.start;
+        const played = chosen.index !== undefined
+          ? await this.host.replay(chosen.key, chosen.start, still, chosen.ordinal ?? 0, chosen.stop, chosen.index)
+          : await this.host.replay(chosen.key, chosen.start, still, chosen.ordinal ?? 0, chosen.stop);
+        // Two programs starting together on a channel are two rows, and so
+        // are those of two entries of one stream, each with its own guide.
+        const same = (program: CompanionProgramRow): boolean => program.key === chosen.key
+          && program.index === chosen.index
+          && program.start === chosen.start && (program.ordinal ?? 0) === (chosen.ordinal ?? 0);
         if (played.ok) {
           return {
             ok: true,
@@ -1095,23 +1186,35 @@ export class CompanionAsk {
       // However the name is spaced, marked, or numbered ("Alpha 5", "Alpha-5",
       // "Alpha五"), the AI's first keyword naming a channel wins.
       const wanted = filter.keywords.map(compactName).filter(Boolean);
-      const title = results.titles[0];
+      // With a list that could not answer, the title found, or none, is no sure pick.
+      const title = titlesUnsure ? undefined : results.titles[0];
       // A channel the request names exactly comes first, then a program on air
       // it names; both beat a title. A channel or program found only by a loose
       // match comes last, and only with no title.
       // A loose search may miss a name written another way ("Alpha五"), so the
       // whole list is checked for one the request names exactly.
-      const exact = exactChannel(wanted, results.channels);
-      const onAir = (program: CompanionProgramRow): CompanionChannelRow => ({ key: program.key, name: program.channel, detail: program.title });
+      const exactly = await this.search.exactChannel(wanted, results.channels);
+      if (!context.current()) return { ok: false, error: 'cancelled' };
+      // A lookup that could not answer leaves the channel it ranks first unknown: listed, not picked.
+      if (exactly === undefined) return { ok: true, results, ...(reasons ? { reasons } : {}) };
+      const exact = exactly ? channelRow(exactly) : undefined;
+      const onAir = (program: CompanionProgramRow): CompanionChannelRow => ({
+        key: program.key, name: program.channel, detail: program.title,
+        ...(program.index !== undefined ? { index: program.index } : {}),
+      });
       const namedLive = results.programs.find(program => program.live && (!filter.keywords.length || named(program.title)));
       // A loose match is listed, not tuned: it may be a neighbor of what was
       // asked for ("Alpha East" for "Alpha West").
-      // A loose search that finds one channel and no title found what was asked for.
-      const only = !exact && !namedLive && !title && filter.keywords.length && results.channels.length === 1
+      // A loose search that finds one channel and no title found what was asked
+      // for; a title list that only misses categories gives no title to beat
+      // it, unless the words named one there.
+      const only = !exact && !namedLive && !title && !titlesNamed && !titlesMissing && filter.keywords.length
+        && results.channels.length === 1
         ? results.channels[0] : undefined;
       const channel = exact ?? (namedLive ? onAir(namedLive) : undefined) ?? only;
+      if ((channel || title) && (!(await context.wanted()) || !context.current())) return { ok: false, error: 'cancelled' };
       if (channel) {
-        const tuned = this.host.playChannel(channel.key);
+        const tuned = this.tune(channel);
         if (tuned.ok) return { ok: true, done: { kind: 'tune', title: channel.name, detail: channel.detail } };
       } else if (title) {
         const opened = this.host.openTitle(title.kind, title.id);
@@ -1131,67 +1234,67 @@ export class CompanionAsk {
 
   // The movies and series the filter names: its categories, else its keywords in the whole catalog.
   private async titles(
-    account: PlaylistEntry,
     filter: AskFilter,
     context: ActContext,
     movies: boolean,
     series: boolean,
-  ): Promise<{ rows: CompanionTitleRow[]; named: boolean }> {
+  ): Promise<TitleRows> {
     // named: the keywords named the titles, so their rank is the answer.
     const limit = PICK_CANDIDATES;
     const catalog = context.catalog;
+    const unavailable = { rows: [], named: false, unavailable: true as const };
+    // A list that answered not, or only in part, may hold what was asked for.
+    const sure = (found: CompanionTitles): { unsure?: true; missing?: true } => ({
+      ...(uncertain(found, movies, series) ? { unsure: true as const } : {}),
+      ...((movies && found.missing.movies) || (series && found.missing.series) ? { missing: true as const } : {}),
+    });
+    const rows = (found: { movies: VodItem[][]; series: SeriesItem[][] }, at: number): CompanionTitleRow[][] => [
+      (found.movies[at] ?? []).map(item => this.titleRow('movie', item)),
+      (found.series[at] ?? []).map(item => this.titleRow('series', item)),
+    ];
     if (catalog && filter.categories.length) {
-      const [vod, shows] = await Promise.all([
-        movies ? askMovies(account, catalog, filter.categories, null, context.signal) : Promise.resolve([] as VodItem[]),
-        series ? askSeries(account, catalog, filter.categories, null, context.signal) : Promise.resolve([] as SeriesItem[]),
-      ]);
-      const rows: CompanionTitleRow[][] = [
-        rankNames(visibleVod(vod), filter.keywords, true, limit).map(item => this.titleRow('movie', item)),
-        rankNames(visibleSeries(shows), filter.keywords, true, limit).map(item => this.titleRow('series', item)),
-      ];
-      return { rows: interleave(rows, limit), named: false };
+      const found = await this.search.titles({
+        kind: 'categories',
+        movies: movies ? askCategoryIds(catalog.movies, filter.categories) : [],
+        series: series ? askCategoryIds(catalog.series, filter.categories) : [],
+        keywords: filter.keywords,
+        limit,
+        // Loaded a category at a time, as the phone remote always listed them.
+        order: 'category',
+      }, movies, series, ASK_CATALOG_WAIT);
+      return found
+        ? { rows: interleave(rows(found, 0), limit), named: false, ...(found.named ? { matched: true as const } : {}), ...sure(found) }
+        : unavailable;
     }
     // Asked for movies or series and nothing narrower: the best rated, newest
     // first, for the AI to pick from with the request in mind.
     const asked = filter.types.indexOf('movie') >= 0 || filter.types.indexOf('series') >= 0;
     if (!filter.keywords.length && !asked) return { rows: [], named: false };
-    const loaded = await this.search.loadCatalog(account);
-    if (!loaded) return { rows: [], named: false };
-    const best = (): CompanionTitleRow[] => {
-      // One pass keeping the best `limit`, ratings read once: a catalog can be large.
-      const top = <T extends VodItem | SeriesItem>(items: T[]): T[] => {
-        const kept: Array<{ item: T; rating: number; year: number }> = [];
-        for (const item of items) {
-          const entry = { item, rating: parseFloat(item.rating) || 0, year: item.year ?? 0 };
-          let at = kept.length;
-          while (at > 0 && (kept[at - 1].rating < entry.rating
-            || (kept[at - 1].rating === entry.rating && kept[at - 1].year < entry.year))) at -= 1;
-          if (at < limit) {
-            kept.splice(at, 0, entry);
-            if (kept.length > limit) kept.pop();
-          }
-        }
-        return kept.map(entry => entry.item);
-      };
-      return interleave([
-        movies ? top(loaded.movies.items).map(item => this.titleRow('movie', item)) : [],
-        series ? top(loaded.series.items).map(item => this.titleRow('series', item)) : [],
-      ], limit);
+    const best = async (): Promise<TitleRows> => {
+      const top = await this.search.titles({ kind: 'top', limit }, movies, series, ASK_CATALOG_WAIT);
+      return top ? { rows: interleave(rows(top, 0), limit), named: false, ...sure(top) } : unavailable;
     };
-    if (!filter.keywords.length) return { rows: best(), named: false };
+    if (!filter.keywords.length) return best();
+    const ranked = await this.search.titles(
+      { kind: 'rank', queries: filter.keywords, limit, strict: true }, movies, series, ASK_CATALOG_WAIT,
+    );
+    if (!ranked) return unavailable;
+    if (!context.current()) return { rows: [], named: false };
     const lists: CompanionTitleRow[][] = [];
-    for (const keyword of filter.keywords) {
-      if (movies) {
-        lists.push(rankPreparedNamesTopK(loaded.movies, keyword, limit, true).items.map(item => this.titleRow('movie', item)));
-      }
-      if (series) {
-        lists.push(rankPreparedNamesTopK(loaded.series, keyword, limit, true).items.map(item => this.titleRow('series', item)));
-      }
-    }
+    filter.keywords.forEach((_keyword, at) => {
+      const [movieRows, seriesRows] = rows(ranked, at);
+      if (movies) lists.push(movieRows);
+      if (series) lists.push(seriesRows);
+    });
     const found = interleave(lists, limit, row => `${row.kind}:${row.id}`);
     // Words that name no title ("2020", "top rated") leave the pick to the AI,
     // which sees each title's year and rating.
-    return found.length || !asked ? { rows: found, named: true } : { rows: best(), named: false };
+    return found.length || !asked ? { rows: found, named: true, ...sure(ranked) } : best();
+  }
+
+  // A row's channel, on the list place it was offered for where its stream sits twice.
+  private tune(row: CompanionChannelRow): CompanionReply {
+    return row.index !== undefined ? this.host.playChannel(row.key, row.index) : this.host.playChannel(row.key);
   }
 
   // A title the phone may be shown, and so asked to open.
@@ -1246,44 +1349,6 @@ export class CompanionAsk {
     }
   }
 
-  // Channel groups and guide genres a phone request may be matched to; never
-  // a guarded channel's. Kept while the channels, guide, and rules stay.
-  private async names(current: () => boolean): Promise<Vocabulary | null> {
-    const key = [
-      EpgService.guideRevision,
-      EpgService.mappingRevision,
-      ProgramGenres.revision,
-      ParentalControlService.rulesRevision,
-      ParentalControlService.enabled ? 1 : 0,
-    ].join('|');
-    const list = PlaylistService.channels;
-    if (this.vocabulary && this.vocabulary.key === key && this.vocabulary.list === list) return this.vocabulary;
-    const channels = companionChannels();
-    const genres: string[] = [];
-    const listed = new Set<string>();
-    let index = 0;
-    const done = await runInFrameSlices(() => {
-      if (index >= channels.length) return true;
-      const id = EpgService.findChannelId(channels[index++]);
-      if (!id || listed.has(id)) return false;
-      listed.add(id);
-      for (const programme of EpgService.getProgrammes(id) ?? []) {
-        const genre = programGenreName(programme);
-        if (genre) genres.push(genre);
-      }
-      return false;
-    }, { shouldContinue: current });
-    if (!done) return null;
-    this.vocabulary = {
-      key,
-      script: namesLanguage(channels.map(channel => channel.name)),
-      list,
-      channels,
-      groups: namesByCount(channels.map(channel => channel.group)),
-      genres: namesByCount(genres),
-    };
-    return this.vocabulary;
-  }
 }
 
 interface ActContext {
@@ -1296,130 +1361,55 @@ interface ActContext {
   locale: string;
   account: PlaylistEntry | null;
   catalog: AskCatalogCategories | null;
-  names: Vocabulary;
   current: () => boolean;
   // Whether the phone that asked still waits.
   wanted: () => Promise<boolean>;
   signal: AbortSignal;
 }
 
-// Whether the AI's number is a place in the list the request writes: not
-// one the request doesn't write, a title ("play 4096"), or part of a
-// channel's name ("Alpha-5").
-function listNumber(number: number, filter: AskFilter, text: string): boolean {
-  if (number <= 0) return false;
-  const digits = halfWidth(text).match(/\d+/g);
-  // With no digits, as in "五台", the number is in words.
-  if (digits && digits.map(Number).indexOf(number) < 0) return false;
-  const written = String(number);
-  // A keyword in digits that is the number alone is a title ("play 4096");
-  // the same number in words ("五") is how the request said the number.
-  if (filter.keywords.some(keyword => /\d/.test(halfWidth(keyword)) && compactName(keyword) === written)) return false;
-  const named = filter.keywords.map(compactName).filter(keyword => keyword !== written && keyword.indexOf(written) >= 0);
-  return !(named.length && companionChannels().some((item) => {
-    const name = compactName(item.name);
-    // A short name ("E") inside "channel5" is no channel the number names.
-    return !!name && named.some(keyword => name.indexOf(keyword) >= 0
-      || (name.indexOf(written) >= 0 && keyword.indexOf(name) >= 0));
-  }));
+interface TitleRows {
+  rows: CompanionTitleRow[];
+  named: boolean;
+  // A category's titles led by one a keyword names.
+  matched?: true;
+  unavailable?: true;
+  // A list answered not, or only in part.
+  unsure?: true;
+  // A list answered not at all.
+  missing?: true;
+}
+
+// A wanted list the worker could not answer for, or one missing categories.
+// Replays the very catch-up that played, from the entry it started on and
+// by its catch-up id; none when the guide no longer lists it there, or lists
+// more than one it could be.
+function replayUndo(playing: PlayingSummary): CompanionCommand | null {
+  const catchup = playing.catchup;
+  const channel = catchup?.channel;
+  if (!catchup || !channel || catchup.start !== playing.catchupStart) return null;
+  const index = PlaylistService.indexOf(channel);
+  const id = EpgService.findChannelId(channel);
+  if (index < 0 || !id) return null;
+  let found = -1;
+  for (let ordinal = 0; ; ordinal++) {
+    const listed = EpgService.getProgrammeAtStart(id, catchup.start, ordinal);
+    if (!listed) break;
+    if (listed.title !== catchup.title || listed.stop.getTime() !== catchup.stop
+      || (listed.catchupId ?? '') !== (catchup.catchupId ?? '')) continue;
+    if (found >= 0) return null;
+    found = ordinal;
+  }
+  if (found < 0) return null;
+  return { type: 'replay', key: channelKey(channel), start: catchup.start, ordinal: found, stop: catchup.stop, index };
+}
+
+function uncertain(found: CompanionTitles, movies: boolean, series: boolean): boolean {
+  return (movies && (found.missing.movies || found.incomplete.movies))
+    || (series && (found.missing.series || found.incomplete.series));
 }
 
 function titleId(entry: TitleEntry): string {
   return entry.kind === 'movie' ? (entry.item as VodItem).streamId : (entry.item as SeriesItem).seriesId;
-}
-
-function exactChannel(wanted: string[], searched: CompanionChannelRow[]): CompanionChannelRow | undefined {
-  if (!wanted.length) return undefined;
-  const first = searched.find(row => compactName(row.name) === wanted[0]);
-  if (first) return first;
-  // Each name compacted once, the searched rows ahead of the rest of the
-  // list, so the AI's first keyword with a channel wins.
-  const has = (map: object, name: string): boolean => Object.prototype.hasOwnProperty.call(map, name);
-  const rows: Record<string, CompanionChannelRow> = {};
-  for (const row of searched) {
-    const name = compactName(row.name);
-    if (name && !has(rows, name)) rows[name] = row;
-  }
-  const listed: Record<string, Channel> = {};
-  for (const item of companionChannels()) {
-    const name = compactName(item.name);
-    if (name && !has(rows, name) && !has(listed, name)) listed[name] = item;
-  }
-  for (const name of wanted) {
-    if (has(rows, name)) return rows[name];
-    // Made a row only once chosen: a row looks up what airs.
-    if (has(listed, name)) return channelRow(listed[name]);
-  }
-  // The one channel whose name is the one asked for with a country tag or a
-  // picture quality around it ("XX: Sports 1 HD", "|XX| Sports 1").
-  const bases: Record<string, Array<CompanionChannelRow | Channel>> = {};
-  const addBase = (raw: string, entry: CompanionChannelRow | Channel): void => {
-    const name = baseName(raw);
-    if (!name) return;
-    const list = bases[name] || (bases[name] = []);
-    if (list.every(other => compactName(other.name) !== compactName(raw))) list.push(entry);
-  };
-  for (const name of Object.keys(rows)) addBase(rows[name].name, rows[name]);
-  for (const name of Object.keys(listed)) addBase(listed[name].name, listed[name]);
-  for (const name of wanted) {
-    const found = bases[baseName(name)] || [];
-    if (found.length === 1) return 'url' in found[0] ? channelRow(found[0] as Channel) : found[0] as CompanionChannelRow;
-  }
-  return undefined;
-}
-
-const QUALITY_TAIL = /(hd|fhd|uhd|sd|4k|8k|hdr|高清|超清|标清|超高清)$/;
-// A short country or source tag at the front: "XX:", "XX |", "|XX|", "[XX]", "XX -".
-// Bare, it is a few capitals, so a name like "Alpha: The Show" keeps its front.
-const LEADING_TAG = /^\s*(\|[^|]{1,8}\||\[[^\]]{1,8}\]|\([^)]{1,8}\)|[A-Z]{2,4}\d?\s*[:|]|[A-Z]{2,3}\s+-\s)\s*/;
-
-// A channel's name without a front tag or a trailing picture quality, compacted.
-function baseName(raw: string): string {
-  const name = compactName(halfWidth(raw).replace(LEADING_TAG, '')).replace(/[()[\]（）【】]/g, '');
-  const bare = name.replace(QUALITY_TAIL, '');
-  return bare || name;
-}
-
-// Full-width letters, digits, and marks as their ASCII forms ("Ａｌｐｈａ５").
-function halfWidth(text: string): string {
-  return text.replace(/[\uff01-\uff5e]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0)).replace(/\u3000/g, ' ');
-}
-
-// The language a list's names are written in, where most of them use one
-// script that tells it; a Latin list tells nothing.
-function namesLanguage(names: string[]): string {
-  const scripts: Array<[string, RegExp]> = [
-    ['Japanese', /[\u3040-\u30ff]/], ['Korean', /[\uac00-\ud7af]/], ['Chinese', /[\u4e00-\u9fff]/],
-    ['Russian or Ukrainian', /[\u0400-\u04ff]/], ['Arabic', /[\u0600-\u06ff]/], ['Greek', /[\u0370-\u03ff]/],
-    ['Hebrew', /[\u0590-\u05ff]/], ['Thai', /[\u0e00-\u0e7f]/],
-  ];
-  if (!names.length) return '';
-  for (const [language, script] of scripts) {
-    if (names.filter(name => script.test(name)).length * 2 > names.length) return language;
-  }
-  return '';
-}
-
-// A name folded, without the spaces and marks it is written with, with
-// full-width forms as ASCII and Chinese numerals as digits, so "Alpha5",
-// "Alpha-5", "Ａｌｐｈａ５", and "Alpha五" meet.
-function compactName(name: string): string {
-  return foldSearchText(halfWidth(name)).replace(/[\s\-_.·・:|/]+/g, '').replace(/[零〇一二两三四五六七八九十]+/g, chineseNumber);
-}
-
-const CHINESE_DIGITS: Record<string, number> = {
-  零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
-};
-
-// "五" 5, "十五" 15, "二十" 20, "二十五" 25; digits alone read in turn ("二〇").
-function chineseNumber(text: string): string {
-  const ten = text.indexOf('十');
-  if (ten < 0 || text.indexOf('十', ten + 1) >= 0) {
-    return text.split('').map(digit => (digit in CHINESE_DIGITS ? String(CHINESE_DIGITS[digit]) : digit)).join('');
-  }
-  const tens = ten === 0 ? 1 : CHINESE_DIGITS[text.slice(0, ten)];
-  const ones = ten === text.length - 1 ? 0 : CHINESE_DIGITS[text.slice(ten + 1)];
-  return tens === undefined || ones === undefined ? text : String(tens * 10 + ones);
 }
 
 function empty(): CompanionResults {

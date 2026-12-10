@@ -22,6 +22,7 @@ import type {
 } from '../types';
 import { CONFIG } from '../config';
 import type { CatalogConcealment } from '../utils/catalog-concealment';
+import { LIVE_GROUP_SEPARATOR } from '../utils/live-protection';
 import { StorageService } from './storage-service';
 import { createParentalPin, verifyParentalPin } from './parental-pin';
 import { channelKey } from '../utils/channel';
@@ -70,6 +71,14 @@ function withSuggestionFields(config: ParentalControlConfig): ParentalControlCon
 
 function part(value: string): string {
   return encodeURIComponent(value);
+}
+
+/** Live channel rules: channels by key, groups as playlist id and group key. */
+export interface LiveProtectionRules {
+  allowedKeys: string[];
+  protectedKeys: string[];
+  lockedGroups: string[];
+  approvedPlaylists: string[];
 }
 
 export type ParentalSourceKind = 'live' | 'vod' | 'series';
@@ -399,7 +408,41 @@ class ParentalControlServiceImpl {
   // isConcealed for every item of one catalog, as rules the worker can apply;
   // null when nothing is concealed.
   catalogConcealment(kind: 'vod' | 'series', accountId: string): CatalogConcealment | null {
-    if (!this.concealing) return null;
+    return this.concealing ? this.catalogRules(kind, accountId) : null;
+  }
+
+  // protects() for every item of one catalog, whatever the session or
+  // conceal mode; null when parental controls are off.
+  catalogProtection(kind: 'vod' | 'series', accountId: string): CatalogConcealment | null {
+    return this.enabled ? this.catalogRules(kind, accountId) : null;
+  }
+
+  // protects() for every live channel, by channel key and group; null when
+  // parental controls are off.
+  liveProtection(): LiveProtectionRules | null {
+    if (!this.enabled) return null;
+    const channelPrefix = 'live-channel|';
+    const allowedKeys: string[] = [];
+    const protectedKeys: string[] = [];
+    for (const key of Object.keys(this.config.itemRules)) {
+      if (!key.startsWith(channelPrefix)) continue;
+      const channel = decodeURIComponent(key.slice(channelPrefix.length));
+      if (this.config.itemRules[key] === 'allow') allowedKeys.push(channel);
+      else if (this.config.itemRules[key] === 'protect') protectedKeys.push(channel);
+    }
+    const lockedGroups: string[] = [];
+    for (const key of Object.keys(this.config.groupRules)) {
+      const parts = key.split('|');
+      if (parts[0] !== 'live-group' || parts.length !== 3 || this.config.groupRules[key] !== 'protect') continue;
+      lockedGroups.push(`${decodeURIComponent(parts[1])}${LIVE_GROUP_SEPARATOR}${decodeURIComponent(parts[2])}`);
+    }
+    const approvedPlaylists = this.config.approvedSources
+      .filter(key => key.startsWith('live|'))
+      .map(key => decodeURIComponent(key.slice('live|'.length)));
+    return { allowedKeys, protectedKeys, lockedGroups, approvedPlaylists };
+  }
+
+  private catalogRules(kind: 'vod' | 'series', accountId: string): CatalogConcealment {
     const category = kind === 'vod' ? 'vod-category' : 'series-category';
     const categoryPrefix = `${category}|${part(accountId)}|`;
     const itemPrefix = `${kind === 'vod' ? 'vod-item' : 'series-item'}|${part(accountId)}|`;

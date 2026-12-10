@@ -36,4 +36,18 @@ describe('runInFrameSlices', () => {
     expect(completed).toBe(false);
     expect(steps).toBe(1);
   });
+
+  it('runs on without frames once the longest wait for one passed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1);
+    let steps = 0;
+    try {
+      const pending = runInFrameSlices(() => ++steps === 2, { budgetMs: 0, maxWaitMs: 50 });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toBe(true);
+      expect(steps).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

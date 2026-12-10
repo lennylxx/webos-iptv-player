@@ -87,6 +87,8 @@ import { CONFIG } from '../config';
 import { KeyHandler } from '../navigation/key-handler';
 import { channelKey } from '../utils/channel';
 import { ParentalControlService } from '../services/parental-control';
+import { groupKeyOf } from '../services/channel-customization';
+import { guardedPlaying } from '../services/companion/companion-state';
 import { VodSubtitles } from '../services/vod-subtitles';
 import { HlsSubtitles } from '../services/hls-subtitles';
 import { DashSubtitles } from '../services/dash-subtitles';
@@ -1429,6 +1431,27 @@ describe('Player live playback', () => {
     expect(player.getCurrentIndex()).toBe(-1);
     expect(player.getCurrentChannel()).toBe(CHANNEL);
     expect(onPlaybackChanged).toHaveBeenLastCalledWith(-1, null);
+  });
+
+  it('keeps a guarded catch-up unnamed after a relock rebinds it to an unguarded copy', () => {
+    const locked = { ...CHANNEL, group: 'Locked', playlistIds: ['p1'] };
+    const open = { ...CHANNEL, name: 'Open', group: 'Open', playlistIds: ['p1'] };
+    playlistMock.getByIndex.mockReturnValue(locked);
+    player.play(0, CATCHUP);
+    // The relock conceals the locked copy; the list resolves the shared key to the other.
+    playlistMock.resolveChannelKey.mockReturnValue({ channel: open, channelIndex: 1 });
+    player.syncCurrentIndex();
+    expect(player.getCurrentChannel()).toBe(open);
+
+    const protects = vi.spyOn(ParentalControlService, 'protects').mockImplementation(request =>
+      request.parents.some(parent => parent.kind === 'live-group' && parent.groupKey === groupKeyOf(locked as never)));
+    const enabled = vi.spyOn(ParentalControlService, 'enabled', 'get').mockReturnValue(true);
+    try {
+      expect(guardedPlaying(player.playingSummary()!)).toBe(true);
+    } finally {
+      protects.mockRestore();
+      enabled.mockRestore();
+    }
   });
 
   it('ignores the outgoing stream\'s state until the new source is attached', async () => {

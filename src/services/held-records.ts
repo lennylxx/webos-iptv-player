@@ -1,6 +1,8 @@
 // A large value the app worker still holds after sending it over, so its
 // cache write can happen there instead of cloning it on the UI thread.
 
+import type { CatalogListState } from './idb-cache';
+
 export interface HeldWrite {
   store: string;
   value: Record<string, unknown>;
@@ -25,6 +27,12 @@ export interface HeldRecord {
   /** The page has no copy, so a lost worker value cannot be written from here. */
   detached?: boolean;
   write(request: HeldWriteRequest): Promise<HeldWriteResult>;
+  /**
+   * Keeps a list whose cache write was refused in the worker as the catalog
+   * record `key` at `timestamp`; resolves to whether the worker still holds
+   * it, or null when it took nothing.
+   */
+  adopt?(key: string, timestamp: number, state?: CatalogListState): Promise<(() => boolean) | null>;
   release(): void;
 }
 
@@ -59,6 +67,9 @@ export function holdRecord(value: object, record: HeldRecord): void {
     ...(record.measure ? { measure: () => record.measure!() } : {}),
     ...(record.detached ? { detached: true } : {}),
     write: request => record.write(request),
+    ...(record.adopt ? {
+      adopt: (key: string, timestamp: number, state?: CatalogListState) => record.adopt!(key, timestamp, state),
+    } : {}),
     release: () => {
       if (held.get(value) !== entry) return;
       held.delete(value);

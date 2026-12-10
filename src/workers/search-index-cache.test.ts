@@ -916,6 +916,27 @@ describe('SearchWorkerIndex with catalog records', () => {
     expect(await index.catalogList({ ...VOD_REF, timestamp: 35 })).toBe(written.data);
   });
 
+  it('offers a refresh only the exact version it compares with, never a newer one kept', async () => {
+    const index = new SearchWorkerIndex(catalogReader());
+    const kept = { key: 'a|vod_all', timestamp: 40, data: [items[1]] };
+    index.retainCatalogRecord('catalog-cache', kept);
+    expect(await index.catalogList(VOD_REF)).toBe(kept.data);
+    expect(await index.catalogList(VOD_REF, true)).toBeNull();
+    expect(await index.catalogList({ ...VOD_REF, timestamp: 40 }, true)).toBe(kept.data);
+  });
+
+  it('never serves an adopted list for the older stored version the page went back to', async () => {
+    const index = new SearchWorkerIndex(catalogReader());
+    const adopted = { key: 'a|vod_all', timestamp: 40, data: [items[1]] };
+    index.adoptCatalogList(adopted.key, adopted.timestamp, adopted.data, { complete: false });
+    expect(await index.catalogList({ ...VOD_REF, timestamp: 40 })).toBe(adopted.data);
+    expect(await index.catalogList(VOD_REF)).toEqual(items);
+    expect(await index.catalogList(VOD_REF, true)).toEqual(items);
+    index.index({ owner: 'search', sessionId: 1, reset: true });
+    await index.index({ owner: 'search', sessionId: 1, catalogMovies: { record: VOD_REF, concealment: null } });
+    expect((await index.query(query(1, 'alpha')))?.movies.indices).toHaveLength(3);
+  });
+
   it('lets a rejected request leave the current session\'s catalog read alone', async () => {
     const memory = catalogReader();
     let release = (): void => {};

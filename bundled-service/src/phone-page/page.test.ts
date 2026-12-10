@@ -1480,7 +1480,7 @@ describe('phone remote tabs', () => {
     reminder.click();
     await tick();
     await tick();
-    expect(sent).toContainEqual({ type: 'program', key: 'ch1', start });
+    expect(sent).toContainEqual({ type: 'program', key: 'ch1', start, stop: start + 3600000 });
     expect(reminder.textContent).toBe('Reminder set');
     dom.window.close();
   });
@@ -1544,7 +1544,7 @@ describe('phone remote tabs', () => {
     await tick();
     await tick();
     expect(sent).toContainEqual({ type: 'unremind', key: 'ch1', start });
-    expect(sent).not.toContainEqual({ type: 'program', key: 'ch1', start });
+    expect(sent).not.toContainEqual({ type: 'program', key: 'ch1', start, stop: start + 3600000 });
     expect(reminder.textContent).toBe('Set reminder');
     title.click();
     await tick();
@@ -1925,6 +1925,33 @@ describe('phone remote tabs', () => {
     dom.window.close();
   });
 
+  it('reminds of and replays a program on the list place its row was offered for', async () => {
+    const later = Date.now() + 3600000;
+    const aired = Date.now() - 7200000;
+    const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? {
+      ok: true,
+      results: { channels: [], titles: [], programs: [
+        { key: 'ch1', start: later, stop: later + 3600000, title: 'Charlie', channel: 'Alpha', live: false, reminder: false, index: 3 },
+        { key: 'ch1', start: aired, stop: aired + 3600000, title: 'Delta', channel: 'Alpha', live: false, reminder: false,
+          aired: true, replay: true, index: 3 },
+      ] },
+    } : { ok: true }));
+    doc.querySelector<HTMLButtonElement>('[data-tab="search"]')!.click();
+    await tick();
+    await tick();
+    const input = doc.querySelector<HTMLInputElement>('#search-input')!;
+    input.value = 'alpha programs';
+    doc.querySelector<HTMLFormElement>('#search-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 4; i += 1) await tick();
+    const actions = doc.querySelectorAll<HTMLButtonElement>('#ai-thread .result-action');
+    actions[0].click();
+    actions[1].click();
+    await tick();
+    expect(sent).toContainEqual({ type: 'program', key: 'ch1', start: later, stop: later + 3600000, index: 3 });
+    expect(sent).toContainEqual({ type: 'replay', key: 'ch1', start: aired, stop: aired + 3600000, index: 3 });
+    dom.window.close();
+  });
+
   it('tunes the list place a channel row was offered for', async () => {
     const { dom, doc, sent } = remotePage({ ...STATE, ai: true }, command => (command.type === 'ask' ? {
       ok: true,
@@ -2212,7 +2239,7 @@ describe('phone remote tabs', () => {
     actions[1].click();
     await tick();
     await tick();
-    expect(sent).toContainEqual({ type: 'replay', key: 'ch1', start });
+    expect(sent).toContainEqual({ type: 'replay', key: 'ch1', start, stop: start + 3600000 });
     expect(sent).toContainEqual({ type: 'play-channel', key: 'ch2' });
     expect(turns[1].querySelector('.search-note')!.textContent).toBe("This program isn't available for catch-up.");
     dom.window.close();

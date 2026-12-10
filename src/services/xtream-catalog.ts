@@ -17,7 +17,7 @@ import {
   type CatalogListState,
 } from './idb-cache';
 import { CATALOG_STORE, SERIES_RESOURCE, VOD_STREAMS_RESOURCE } from './idb-schema';
-import { releaseHeldRecord } from './held-records';
+import { heldRecord, releaseHeldRecord, type HeldRecord } from './held-records';
 import type { SearchCacheRecord } from '../workers/tasks';
 import { sameCatalogItems } from '../utils/catalog-items';
 import { CONFIG } from '../config';
@@ -55,12 +55,14 @@ function listExpiresAt(cached: CachedCatalogMetadata): number {
 export async function getSearchCatalogExpiresAt(
   accountId: string,
 ): Promise<number | null> {
-  const [vod, series] = await Promise.all([
-    getCachedCatalogMetadata(`${accountId}|vod_all`),
-    getCachedCatalogMetadata(`${accountId}|series_all`),
-  ]);
-  if (!vod || !series) return null;
-  return Math.min(listExpiresAt(vod), listExpiresAt(series));
+  const keys = [`${accountId}|vod_all`, `${accountId}|series_all`];
+  const [vod, series] = await Promise.all(keys.map(async (key) => {
+    const cached = await getCachedCatalogMetadata(key);
+    const kept = adoptedList(key, cached);
+    return kept ? kept.until : cached ? listExpiresAt(cached) : null;
+  }));
+  if (vod === null || series === null) return null;
+  return Math.min(vod, series);
 }
 
 function resourceFor(key: string): string {
@@ -105,14 +107,91 @@ function listCount(result: CatalogListResult<unknown>): number {
   return result.count ?? result.data.length;
 }
 
-function storeList<T>(key: string, result: CatalogListResult<T>): Promise<number | null> {
+function storeList<T>(
+  key: string,
+  result: CatalogListResult<T>,
+  refused?: (held: HeldRecord, timestamp: number) => Promise<void>,
+): Promise<number | null> {
   const ttl = StorageService.getXtreamCatalogRefreshIntervalMs();
+  if (refused) return setCachedCatalog(key, result.data, ttl, result.state, refused);
   return result.state
     ? setCachedCatalog(key, result.data, ttl, result.state)
     : setCachedCatalog(key, result.data, ttl);
 }
 
-const queuedRefreshKeys = new Set<string>();
+/** A whole catalog that only per-category loads on the page could fetch, which the caller forbade. */
+export class WholeCatalogUnavailable extends Error {
+  constructor() {
+    super('whole catalog request failed');
+  }
+}
+
+// Lists the worker kept when their cache write was refused, by key: a sync
+// serves one instead of downloading it again while it is unexpired, the
+// worker still holds it, and it is newer than the cached record.
+const adoptedLists = new Map<string, { generation: number; timestamp: number; until: number; held: () => boolean }>();
+
+function adoptedList(key: string, cached: CachedCatalogMetadata | null): { timestamp: number; until: number } | null {
+  const kept = adoptedLists.get(key);
+  if (!kept) return null;
+  if (kept.generation === catalogCacheGeneration() && kept.held() && Date.now() < kept.until
+    && (!cached || kept.timestamp > cached.timestamp)) return kept;
+  adoptedLists.delete(key);
+  return null;
+}
+
+// Keeps the list the worker took when its cache write was refused; false
+// when it took none, so nothing replaces what was there.
+function keepAdopted(
+  key: string,
+  generation: number,
+  kept: { timestamp: number; held: () => boolean } | null,
+  result: CatalogListResult<unknown>,
+): boolean {
+  if (!kept || generation !== catalogCacheGeneration()) return false;
+  // Downloading it again would be refused the same way: the worker ranks the list it holds.
+  log.info('Catalog kept in the worker without a cache write', 'event=xtream.catalog.held',
+    `resource=${resourceFor(key)}`, `items=${String(listCount(result))}`);
+  adoptedLists.set(key, {
+    generation,
+    timestamp: kept.timestamp,
+    // Due as a cached record would be: a list missing categories soon.
+    until: listExpiresAt({ timestamp: kept.timestamp, ...(result.state ? { state: result.state } : {}) }),
+    held: kept.held,
+  });
+  return true;
+}
+
+// Stores a downloaded list, or has the worker keep it when the cache refuses
+// it: null when it is neither.
+async function storeOrAdopt<T>(key: string, generation: number, result: CatalogListResult<T>): Promise<number | null> {
+  let adopted: { timestamp: number; held: () => boolean } | null = null;
+  // Only a list the worker holds can be kept there.
+  const timestamp = await (heldRecord(result.data) ? storeList(key, result, async (held, at) => {
+    const kept = held.adopt ? await held.adopt(key, at, result.state) : null;
+    if (kept) adopted = { timestamp: at, held: kept };
+  }) : storeList(key, result));
+  if (timestamp !== null) {
+    adoptedLists.delete(key);
+    return timestamp;
+  }
+  const kept = adopted as { timestamp: number; held: () => boolean } | null;
+  return keepAdopted(key, generation, kept, result) ? kept!.timestamp : null;
+}
+
+// A refresh whose per-category load its callers stopped can use no gate lent
+// while it cleans up: it runs once more after, for a caller still waiting.
+interface QueuedRefresh {
+  cancelled: boolean;
+  again: (() => void) | null;
+}
+
+const queuedRefreshes = new Map<string, QueuedRefresh>();
+
+function cancelQueuedRefresh(key: string): void {
+  const queued = queuedRefreshes.get(key);
+  if (queued) queued.cancelled = true;
+}
 const refreshQueue: Array<() => Promise<void>> = [];
 let activeRefreshes = 0;
 
@@ -166,13 +245,27 @@ function refreshListInBackground<T>(
   refetch: RefetchList<T>,
   allowEmpty: boolean,
 ): void {
-  if (queuedRefreshKeys.has(key)) return;
-  queuedRefreshKeys.add(key);
+  const queued = queuedRefreshes.get(key);
+  if (queued) {
+    if (queued.cancelled) queued.again = () => refreshListInBackground(key, cached, refetch, allowEmpty);
+    return;
+  }
+  const task: QueuedRefresh = { cancelled: false, again: null };
+  queuedRefreshes.set(key, task);
   const generation = catalogCacheGeneration();
   refreshQueue.push(async () => {
+    let stored = false;
     try {
       if (generation !== catalogCacheGeneration()) return;
-      const result = listResult(await refetch(undefined, cached));
+      let fetched: T[] | CatalogListResult<T>;
+      try {
+        fetched = await refetch(undefined, cached);
+      } finally {
+        // A caller leaving now stops no per-category load; the refresh stays theirs.
+        const lent = refreshGates.get(key);
+        if (lent) lent.fallback = null;
+      }
+      const result = listResult(fetched);
       if (generation !== catalogCacheGeneration()) {
         releaseHeldRecord(result.data);
         return;
@@ -189,12 +282,15 @@ function refreshListInBackground<T>(
         releaseHeldRecord(result.data);
         return;
       }
-      // Legacy snapshots need one write to acquire the list-state marker.
-      if (result.unchanged && result.state && cached.state) {
+      // Legacy snapshots need one write to acquire the list-state marker. A
+      // list that became whole, or lost categories, is rewritten: search
+      // reads its completeness from the record itself.
+      if (result.unchanged && result.state && cached.state && result.state.complete === cached.state.complete) {
         releaseHeldRecord(result.data);
         const accepted = await setCachedCatalogState(
           key, cached.timestamp, result.state, StorageService.getXtreamCatalogRefreshIntervalMs(),
         );
+        stored = accepted;
         if (generation !== catalogCacheGeneration()) return;
         if (!accepted) {
           log.debug('Catalog freshness update was not accepted', key);
@@ -203,10 +299,16 @@ function refreshListInBackground<T>(
         for (const listener of refreshListeners) listener(key, false);
         return;
       }
-      await storeList(key, result);
-      log.debug('refreshed', key, `(${count})`);
+      const kept = await storeOrAdopt(key, generation, result);
+      stored = kept !== null;
       if (generation !== catalogCacheGeneration()) return;
-      notifyListWritten(key);
+      if (kept === null) {
+        log.warn('Catalog refresh could not be kept; keeping stale data', 'event=xtream.catalog.stale',
+          `resource=${resourceFor(key)}`, 'reason=not_stored');
+        return;
+      }
+      log.debug('refreshed', key, `(${count})`);
+      if (!adoptedLists.has(key)) notifyListWritten(key);
       for (const listener of refreshListeners) listener(key);
     } catch (err) {
       if (generation !== catalogCacheGeneration()) return;
@@ -219,10 +321,20 @@ function refreshListInBackground<T>(
         err,
       );
     } finally {
-      queuedRefreshKeys.delete(key);
+      queuedRefreshes.delete(key);
+      if (task.cancelled && !stored && task.again && refreshGates.get(key)?.gates.size) task.again();
+      else releaseRefreshGates(key);
     }
   });
   pumpRefreshQueue();
+}
+
+// Lists cachedList served that miss categories, which a caller may load apart.
+const partialLists = new WeakSet<object>();
+
+/** A list loadAllVodStreams / loadAllSeries served is missing categories. */
+export function isPartialCatalogList(list: object): boolean {
+  return partialLists.has(list);
 }
 
 // Serve any cached list at once, re-fetching an expired one in the background;
@@ -240,6 +352,7 @@ async function cachedList<T>(
   if (cached) {
     if (Date.now() >= listExpiresAt(cached)) refreshListInBackground(key, cached, refetch, allowEmpty);
     log.debug('hit', key, `(${cached.data.length})`);
+    if (cached.state?.complete === false) partialLists.add(cached.data);
     return cached.data;
   }
   const result = listResult(await refetch(signal));
@@ -249,6 +362,7 @@ async function cachedList<T>(
     await storeList(key, result);
     log.debug('fetched', key, `(${data.length})`);
     notifyListWritten(key);
+    if (result.state?.complete === false) partialLists.add(data);
     return data;
   }
   log.warn(
@@ -261,20 +375,264 @@ async function cachedList<T>(
 
 // cachedList for a list the worker keeps: the page gets the cached record's
 // version, never its items. Null when there is no worker or the list could
-// not be cached; the caller then loads the list itself.
+// not be cached; the caller then loads the list itself. `gate` lets a failed
+// whole request load per category on the page once it resolves; null forbids
+// that, and such a caller leaves a stale list's refresh to the others.
 async function syncedList<T>(
   key: string,
   signal: AbortSignal | undefined,
-  refetch: RefetchList<T>,
+  gate: PageLoadGate | null | undefined,
+  refetchWith: (gate: PageLoadGate | null | undefined) => RefetchList<T>,
 ): Promise<SearchCacheRecord | null> {
   const generation = catalogCacheGeneration();
   ensureCatalogActive(generation, signal);
   const cached = await getCachedCatalogMetadata(key);
   ensureCatalogActive(generation, signal);
+  const adopted = adoptedList(key, cached);
+  if (adopted) return { store: CATALOG_STORE, key, timestamp: adopted.timestamp };
   if (cached) {
-    if (Date.now() >= listExpiresAt(cached)) refreshListInBackground(key, cached, refetch, false);
+    if (Date.now() >= listExpiresAt(cached)) {
+      // A caller that lets the page load per category lends the refresh its
+      // gate, even one already queued, while it waits; without one, only a
+      // whole request runs.
+      if (gate !== null) lendRefreshGate(key, gate ?? (() => Promise.resolve()), signal);
+      refreshListInBackground(key, cached, refetchWith(() => refreshGate(key)), false);
+    }
     return { store: CATALOG_STORE, key, timestamp: cached.timestamp };
   }
+  return joinColdSync(key, generation, signal, gate, refetchWith);
+}
+
+// Resolves once the page may load per category; a signal it resolves with
+// stops that load when the callers that allowed it have left.
+type PageLoadGate = () => Promise<AbortSignal | void>;
+
+// The gates a list's background refresh may load per category behind, by
+// key: those of the callers that lent one and have not left.
+interface RefreshGates {
+  gates: Set<PageLoadGate>;
+  // Wakes a gate wait whenever a caller lends one or leaves.
+  wakers: Array<() => void>;
+  // The per-category load under way, stopped once the last of them left.
+  fallback: AbortController | null;
+  // Stops listening for the callers leaving.
+  unlisten: Array<() => void>;
+}
+
+const refreshGates = new Map<string, RefreshGates>();
+
+function lendRefreshGate(key: string, gate: PageLoadGate, signal: AbortSignal | undefined): void {
+  if (signal?.aborted) return;
+  let lent = refreshGates.get(key);
+  if (!lent) {
+    lent = { gates: new Set(), wakers: [], fallback: null, unlisten: [] };
+    refreshGates.set(key, lent);
+  }
+  const entry = lent;
+  const own: PageLoadGate = () => gate();
+  entry.gates.add(own);
+  wakeRefreshGates(entry);
+  if (!signal) return;
+  const left = (): void => {
+    signal.removeEventListener('abort', left);
+    if (!entry.gates.delete(own)) return;
+    if (!entry.gates.size && entry.fallback) {
+      cancelQueuedRefresh(key);
+      entry.fallback.abort();
+      entry.fallback = null;
+    }
+    wakeRefreshGates(entry);
+  };
+  signal.addEventListener('abort', left);
+  entry.unlisten.push(() => signal.removeEventListener('abort', left));
+}
+
+function wakeRefreshGates(lent: RefreshGates): void {
+  for (const waker of lent.wakers.splice(0)) waker();
+}
+
+function releaseRefreshGates(key: string): void {
+  const lent = refreshGates.get(key);
+  if (!lent) return;
+  refreshGates.delete(key);
+  for (const unlisten of lent.unlisten.splice(0)) unlisten();
+  lent.gates.clear();
+  wakeRefreshGates(lent);
+}
+
+// Resolves with the signal of a per-category load once a caller still
+// waiting lets it; with none left, it fails.
+async function refreshGate(key: string): Promise<AbortSignal> {
+  const lent = refreshGates.get(key);
+  const none = (): WholeCatalogUnavailable => {
+    cancelQueuedRefresh(key);
+    return new WholeCatalogUnavailable();
+  };
+  if (!lent) throw none();
+  for (;;) {
+    if (!lent.gates.size || refreshGates.get(key) !== lent) throw none();
+    const woken = new Promise<null>(resolve => lent.wakers.push(() => resolve(null)));
+    const opened = await Promise.race<PageLoadGate | null>([
+      woken,
+      ...Array.from(lent.gates, gate => gate().then(() => gate, (error: unknown) => {
+        if (lent.gates.has(gate)) throw error;
+        return null;
+      })),
+    ]);
+    if (opened && lent.gates.has(opened)) {
+      const fallback = new AbortController();
+      lent.fallback = fallback;
+      return fallback.signal;
+    }
+  }
+}
+
+// One cold download per list and cache generation, whoever asks: it stops
+// only once every caller has stopped waiting for it.
+interface ColdSync {
+  generation: number;
+  controller: AbortController;
+  callers: number;
+  // The callers still waiting that let the page load per category, each with its gate.
+  gates: Set<PageLoadGate>;
+  // Wakes a gate wait whenever such a caller joins or leaves.
+  wakers: Array<() => void>;
+  // The per-category load under way, which stops once the last of them left;
+  // each attempt has its own, so a caller joining later can start another.
+  fallback: AbortController | null;
+  // Set once the download is in and being written, which no abort stops.
+  committing: boolean;
+  // Its per-category load was stopped, so it fails: a caller arriving
+  // meanwhile waits for that, then starts another.
+  doomed: boolean;
+  promise: Promise<SearchCacheRecord | null>;
+}
+
+const coldSyncs = new Map<string, ColdSync>();
+
+function joinColdSync<T>(
+  key: string,
+  generation: number,
+  signal: AbortSignal | undefined,
+  gate: PageLoadGate | null | undefined,
+  refetchWith: (gate: PageLoadGate | null | undefined) => RefetchList<T>,
+): Promise<SearchCacheRecord | null> {
+  let sync = coldSyncs.get(key);
+  if (sync && sync.generation === generation
+    && ((sync.controller.signal.aborted && sync.committing) || (sync.doomed && !sync.committing))) {
+    // Every caller left once it was in, but its write still lands: serve
+    // what it wrote. Or its per-category load was stopped: once that has
+    // failed, start another.
+    const writing = sync.promise;
+    return writing.then(() => undefined, () => undefined)
+      .then(() => syncedList(key, signal, gate, refetchWith));
+  }
+  // A download every caller left is stopping: a new caller starts another.
+  if (!sync || sync.generation !== generation || sync.controller.signal.aborted) {
+    const controller = new AbortController();
+    const gates = new Set<PageLoadGate>();
+    // A per-category load waits for a caller still waiting that allows one,
+    // and is allowed by that caller's gate alone; with none left, it fails.
+    const shared: PageLoadGate = async () => {
+      for (;;) {
+        if (!gates.size) throw new WholeCatalogUnavailable();
+        const woken = new Promise<null>(resolve => started.wakers.push(() => resolve(null)));
+        const opened = await Promise.race<PageLoadGate | null>([
+          woken,
+          ...Array.from(gates, gate => gate().then(() => gate, (error: unknown) => {
+            if (gates.has(gate)) throw error;
+            return null;
+          })),
+        ]);
+        if (opened && gates.has(opened)) {
+          const fallback = new AbortController();
+          started.fallback = fallback;
+          return fallback.signal;
+        }
+      }
+    };
+    const started: ColdSync = {
+      generation,
+      controller,
+      callers: 0,
+      gates,
+      wakers: [],
+      fallback: null,
+      committing: false,
+      doomed: false,
+      promise: Promise.resolve().then(() => syncCold(key, generation, controller.signal, refetchWith(shared), () => {
+        started.committing = true;
+      })),
+    };
+    sync = started;
+    coldSyncs.set(key, started);
+    const done = (): void => {
+      if (coldSyncs.get(key) === started) coldSyncs.delete(key);
+    };
+    started.promise.then(done, done);
+  }
+  const joined = sync;
+  joined.callers++;
+  const own: PageLoadGate | null = gate === null ? null : gate ?? (() => Promise.resolve());
+  const wake = (): void => {
+    for (const waker of joined.wakers.splice(0)) waker();
+  };
+  if (own) {
+    joined.gates.add(own);
+    wake();
+  }
+  return new Promise<SearchCacheRecord | null>((resolve, reject) => {
+    let waiting = true;
+    const leave = (): void => {
+      if (!waiting) return;
+      waiting = false;
+      signal?.removeEventListener('abort', aborted);
+      if (own) {
+        joined.gates.delete(own);
+        // A caller left waiting, such as the phone's, never loads per category alone.
+        if (!joined.gates.size && joined.fallback) {
+          joined.fallback.abort();
+          joined.fallback = null;
+          if (!joined.committing) joined.doomed = true;
+        }
+        wake();
+      }
+      joined.callers--;
+    };
+    const aborted = (): void => {
+      leave();
+      if (!joined.callers) joined.controller.abort();
+      try {
+        ensureActive(signal);
+      } catch (error) {
+        reject(error);
+      }
+    };
+    if (signal?.aborted) {
+      aborted();
+      return;
+    }
+    signal?.addEventListener('abort', aborted);
+    joined.promise.then((ref) => {
+      if (!waiting) return;
+      leave();
+      resolve(ref);
+    }, (error: unknown) => {
+      if (!waiting) return;
+      leave();
+      reject(error);
+    });
+  });
+}
+
+// A list's whole download, run once for every caller waiting on it.
+async function syncCold<T>(
+  key: string,
+  generation: number,
+  signal: AbortSignal,
+  refetch: RefetchList<T>,
+  committing: () => void,
+): Promise<SearchCacheRecord | null> {
   const result = listResult(await refetch(signal));
   try {
     ensureCatalogActive(generation, signal);
@@ -282,6 +640,7 @@ async function syncedList<T>(
     releaseHeldRecord(result.data);
     throw error;
   }
+  committing();
   if (!listCount(result) && !result.state) {
     log.warn(
       'Catalog returned no items and has no cache',
@@ -291,11 +650,17 @@ async function syncedList<T>(
     releaseHeldRecord(result.data);
     return null;
   }
-  const timestamp = await storeList(key, result);
-  if (timestamp === null) return null;
+  const stored = await storeOrAdopt(key, generation, result);
+  if (stored === null) return null;
+  if (adoptedLists.has(key)) return { store: CATALOG_STORE, key, timestamp: stored };
   log.debug('synced', key, `(${listCount(result)})`);
   notifyListWritten(key);
-  return { store: CATALOG_STORE, key, timestamp };
+  return { store: CATALOG_STORE, key, timestamp: stored };
+}
+
+/** Forgets a list the worker kept without a cache write, which it may have let go of since. */
+export function forgetAdoptedList(key: string): void {
+  adoptedLists.delete(key);
 }
 
 // Single-object variant of cachedList: caches a truthy result, otherwise serves
@@ -866,43 +1231,69 @@ function syncedRefetch<T extends { categoryId: string }>(
   sync: (categoryIds: string[], signal?: AbortSignal, options?: SyncCatalogOptions) => Promise<SyncedCatalog>,
   fetchCategories: (signal?: AbortSignal) => Promise<Array<{ id: string }>>,
   listRefetch: RefetchList<T>,
-  pageLoadGate?: () => Promise<void>,
+  pageLoadGate?: PageLoadGate | null,
 ): RefetchList<T> {
   const key = `${account.id}|${resource}`;
   return async (signal, cached) => {
-    // Only a list with a state can renew its freshness without a rewrite.
+    // Only a list with a state can renew its freshness without a rewrite,
+    // and only while it stays as complete: the worker then sends the list
+    // again, so the record that is rewritten says so.
     const previous = cached?.state ? { key, timestamp: cached.timestamp } : undefined;
+    const complete = cached?.state?.complete;
     const whole = await fetchCatalogInOneRequest<T>(
       account.id, resource, signal,
-      (categoryIds, requestSignal, options) =>
-        sync(categoryIds, requestSignal, { ...options, ...(previous ? { previous } : {}) }),
+      (categoryIds, requestSignal, options) => sync(categoryIds, requestSignal, {
+        ...options,
+        ...(previous && complete === !options?.keepUnknownCategories ? { previous } : {}),
+      }),
       fetchCategories,
     );
     if (whole) return whole;
+    if (pageLoadGate === null) throw new WholeCatalogUnavailable();
     // The whole request just failed, so this loads per category, on this
     // thread, once the caller lets it.
-    if (pageLoadGate) await pageLoadGate();
-    const loaded = cached ? await getCachedCatalog<T[]>(key) : null;
-    return listRefetch(signal, loaded ?? undefined);
+    const allowed = pageLoadGate ? await pageLoadGate() : undefined;
+    const loadSignal = allowed ? eitherSignal(signal, allowed) : signal;
+    try {
+      const loaded = cached ? await getCachedCatalog<T[]>(key) : null;
+      return await listRefetch(loadSignal, loaded ?? undefined);
+    } catch (error) {
+      if (allowed?.aborted && !signal?.aborted) throw new WholeCatalogUnavailable();
+      throw error;
+    }
   };
 }
 
-/** The cached movie catalog's record, synced off the UI thread; null means use loadAllVodStreams. */
+function eitherSignal(first: AbortSignal | undefined, second: AbortSignal): AbortSignal {
+  if (!first) return second;
+  const controller = new AbortController();
+  const abort = (): void => controller.abort();
+  if (first.aborted || second.aborted) abort();
+  first.addEventListener('abort', abort);
+  second.addEventListener('abort', abort);
+  return controller.signal;
+}
+
+/**
+ * The cached movie catalog's record, synced off the UI thread; null means use
+ * loadAllVodStreams. A null gate forbids per-category loads on the page.
+ */
 export function syncAllVodStreams(
   account: PlaylistEntry,
   signal?: AbortSignal,
-  pageLoadGate?: () => Promise<void>,
+  pageLoadGate?: (() => Promise<void>) | null,
 ): Promise<SearchCacheRecord | null> {
   if (typeof Worker === 'undefined') return Promise.resolve(null);
   const client = clientFor(account);
   return syncedList<VodItem>(
     `${account.id}|vod_all`,
     signal,
-    syncedRefetch<VodItem>(account, 'vod_all', client.syncAllVodStreams, client.getVodCategories,
+    pageLoadGate,
+    gate => syncedRefetch<VodItem>(account, 'vod_all', client.syncAllVodStreams, client.getVodCategories,
       (requestSignal, cached) => fetchWholeCatalog(
         account.id, 'vod_all', requestSignal, client.getVodStreams, client.getVodCategories,
         item => item.streamId, cached?.data,
-      ), pageLoadGate),
+      ), gate),
   );
 }
 
@@ -910,17 +1301,18 @@ export function syncAllVodStreams(
 export function syncAllSeries(
   account: PlaylistEntry,
   signal?: AbortSignal,
-  pageLoadGate?: () => Promise<void>,
+  pageLoadGate?: (() => Promise<void>) | null,
 ): Promise<SearchCacheRecord | null> {
   if (typeof Worker === 'undefined') return Promise.resolve(null);
   const client = clientFor(account);
   return syncedList<SeriesItem>(
     `${account.id}|series_all`,
     signal,
-    syncedRefetch<SeriesItem>(account, 'series_all', client.syncAllSeries, client.getSeriesCategories,
+    pageLoadGate,
+    gate => syncedRefetch<SeriesItem>(account, 'series_all', client.syncAllSeries, client.getSeriesCategories,
       (requestSignal, cached) => fetchWholeCatalog(
         account.id, 'series_all', requestSignal, client.getSeries, client.getSeriesCategories,
         item => item.seriesId, cached?.data,
-      ), pageLoadGate),
+      ), gate),
   );
 }

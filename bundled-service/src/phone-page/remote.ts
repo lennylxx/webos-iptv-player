@@ -900,14 +900,25 @@ function channelRows(list: CompanionChannelRow[]): HTMLElement[] {
   }));
 }
 
+// Which of a channel's programs starting together a row stands for, when it
+// ends, and which list place of its stream it is on.
+function ordinalOf(program: CompanionProgramRow): { ordinal?: number; stop: number; index?: number } {
+  return {
+    ...(program.ordinal ? { ordinal: program.ordinal } : {}),
+    stop: program.stop,
+    ...(typeof program.index === 'number' ? { index: program.index } : {}),
+  };
+}
+
 function programRows(list: CompanionProgramRow[]): HTMLElement[] {
   return list.map((program) => {
     const detail = `${program.live ? tr('liveNow') : timeLabel(program.start)} · ${program.channel}`;
     // Aired: catch-up plays it, or else its channel plays live.
     if (program.aired) {
       return resultRow(program.title, detail, tr(program.replay ? 'playCatchup' : 'playChannel'), false, (button) => {
-        act(program.replay ? { type: 'replay', key: program.key, start: program.start }
-          : { type: 'play-channel', key: program.key }, 'catchupUnavailable').then((data) => {
+        act(program.replay ? { type: 'replay', key: program.key, start: program.start, ...ordinalOf(program) }
+          : typeof program.index === 'number' ? { type: 'play-channel', key: program.key, index: program.index }
+            : { type: 'play-channel', key: program.key }, 'catchupUnavailable').then((data) => {
           // The archive lacks it: the row plays the channel live from now on.
           if (!program.replay || !data || data.ok || data.error !== 'unavailable') return;
           program.replay = false;
@@ -919,7 +930,9 @@ function programRows(list: CompanionProgramRow[]): HTMLElement[] {
     return resultRow(program.title, detail, actionText, !program.live && program.reminder, (button) => {
       // A set reminder is only ever removed, even if its program has started since.
       const type = !program.live && program.reminder ? 'unremind' : 'program';
-      act({ type, key: program.key, start: program.start }).then((data) => {
+      act(type === 'program'
+        ? { type, key: program.key, start: program.start, ...ordinalOf(program) }
+        : { type, key: program.key, start: program.start }).then((data) => {
         if (!data || !data.ok || program.live) return;
         program.reminder = data.reminder === true;
         button.textContent = tr(program.reminder ? 'reminderSet' : 'setReminder');

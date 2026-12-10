@@ -37,6 +37,8 @@ const {
     onCatalogListRefreshed: vi.fn((_listener: (key: string, changed?: boolean) => void) => (): void => undefined),
     syncAllVodStreams: vi.fn(),
     syncAllSeries: vi.fn(),
+    forgetAdoptedList: vi.fn(),
+    isPartialCatalogList: vi.fn((_list: object) => false),
   },
   playlistMock: {
     channels: [] as unknown[],
@@ -44,6 +46,7 @@ const {
     indexOf: vi.fn((_channel: { name: string }) => 0),
     localSearchHasScript: vi.fn((_script: string) => false),
     getChannelCacheSource: vi.fn((): unknown => null),
+    indicesOfKey: (_key: string): number[] => [],
     getEpgEligibleChannels(): unknown[] { return this.channels; },
   },
   epgMock: {
@@ -59,6 +62,7 @@ const {
     findChannelId: vi.fn((channel: { id: string }) => channel.id),
     getSourceUrl: vi.fn(() => 'http://host/epg.xml'),
     programmeCacheOrigin: vi.fn((): unknown => null),
+    programmeShiftMinutes: vi.fn(() => 0),
     searchGuideSources: vi.fn((): unknown => null),
     searchMatchSample: vi.fn((): [string, number] => ['', 0]),
   },
@@ -106,7 +110,10 @@ vi.mock('../services/playlist-service', () => ({ PlaylistService: playlistMock }
 vi.mock('../services/epg-service', () => ({ EpgService: epgMock }));
 vi.mock('../services/channel-customization', async importOriginal => ({
   ...await importOriginal<typeof import('../services/channel-customization')>(),
-  ChannelCustomizationService: { epgMappings: (): Array<[string, string]> => [] },
+  ChannelCustomizationService: {
+    epgMappings: (): Array<[string, string]> => [],
+    epgOffsets: (): Array<[string, number]> => [],
+  },
 }));
 vi.mock('../services/reminder-service', () => ({ ReminderService: reminderMock }));
 vi.mock('../services/storage-service', () => ({ StorageService: storageMock }));
@@ -149,6 +156,10 @@ vi.mock('../workers/app-worker-client', async () => {
     if (task === 'search.query') return index.query(payload as SearchQueryRequest);
     if (task === 'search.release') return index.release(payload as SearchReleaseRequest);
     if (task === 'search.persist') return index.persist(payload as SearchIndexPersistRequest);
+    if (task === 'search.programmes') return index.programmes(payload as never);
+    if (task === 'search.vocabulary') return index.vocabulary(payload as never);
+    if (task === 'search.channels') return index.channels(payload as never);
+    if (task === 'search.catalog') return index.catalog(payload as never);
     throw new Error(`Unexpected worker task: ${task}`);
   });
   return {
@@ -159,6 +170,8 @@ vi.mock('../workers/app-worker-client', async () => {
 });
 
 import { Search } from './search';
+import { channelKey } from '../utils/channel';
+import type { Channel } from '../types';
 import { SearchSession, type SearchSessionHost } from '../services/search/search-engine';
 import { SearchCatalogSources } from '../services/search/search-catalog-sources';
 import { CONFIG } from '../config';
@@ -196,6 +209,8 @@ beforeEach(() => {
   playlistMock.complete = true;
   playlistMock.indexOf.mockReturnValue(0);
   playlistMock.getChannelCacheSource.mockReturnValue(null);
+  playlistMock.indicesOfKey = key => playlistMock.channels
+    .flatMap((channel, index) => (channelKey(channel as Channel) === key ? [index] : []));
   epgMock.programmeCacheOrigin.mockReturnValue(null);
   cacheMock.records.clear();
   epgMock.programmes = {};
@@ -4428,6 +4443,48 @@ describe('Search AI search', () => {
     expect(container.textContent).not.toContain('Bravo Movie');
   });
 
+  it('loads a named category on the TV when the worker\'s whole list lacks it', async () => {
+    catalogMock.loadVodCategories.mockResolvedValue([{ id: '1', name: 'Cat A' }, { id: '2', name: 'Cat B' }]);
+    catalogMock.loadSeriesCategories.mockResolvedValue([{ id: '1', name: 'Cat A' }]);
+    cacheMock.records.set('catalog-cache|x1|vod_all', {
+      timestamp: 3, data: [vod('10', 'Alpha Movie')], state: { complete: false, refreshAfter: 0 },
+    });
+    cacheMock.records.set('catalog-cache|x1|series_all', { timestamp: 4, data: [] });
+    catalogMock.syncAllVodStreams.mockResolvedValue({ store: 'catalog-cache', key: 'x1|vod_all', timestamp: 3 });
+    catalogMock.syncAllSeries.mockResolvedValue({ store: 'catalog-cache', key: 'x1|series_all', timestamp: 4 });
+    catalogMock.loadVodStreams.mockImplementationOnce(async (_account: unknown, id: string) => (
+      id === '2' ? [{ ...vod('11', 'Bravo Movie'), categoryId: '2' }] : []
+    ));
+    askMock.mockResolvedValue(reply({ types: ['movie'], categories: ['Cat B'] }));
+    llmMock.isReady.mockImplementation((feature?: string) => feature === 'search-ask');
+    const { view } = await openWith();
+    await view.setQuery('cat b films');
+    pressAsk(view);
+    await asked(view, 'shown');
+    expect(catalogMock.loadVodStreams.mock.calls.map(call => call[1])).toEqual(['2']);
+    expect(container.textContent).toContain('Bravo Movie');
+    expect(container.textContent).not.toContain('Alpha Movie');
+  });
+
+  it('loads a named category on the TV when the list it loaded itself lacks categories', async () => {
+    catalogMock.loadVodCategories.mockResolvedValue([{ id: '1', name: 'Cat A' }, { id: '2', name: 'Cat B' }]);
+    catalogMock.loadSeriesCategories.mockResolvedValue([{ id: '1', name: 'Cat A' }]);
+    const partial = [vod('10', 'Alpha Movie')];
+    catalogMock.isPartialCatalogList.mockImplementation(list => list === partial);
+    onTestFinished(() => { catalogMock.isPartialCatalogList.mockImplementation(() => false); });
+    catalogMock.loadVodStreams.mockImplementationOnce(async (_account: unknown, id: string) => (
+      id === '2' ? [{ ...vod('11', 'Bravo Movie'), categoryId: '2' }] : []
+    ));
+    askMock.mockResolvedValue(reply({ types: ['movie'], categories: ['Cat B'] }));
+    llmMock.isReady.mockImplementation((feature?: string) => feature === 'search-ask');
+    const { view } = await openWith({ vod: partial });
+    await view.setQuery('cat b films');
+    pressAsk(view);
+    await asked(view, 'shown');
+    expect(catalogMock.loadVodStreams.mock.calls.map(call => call[1])).toEqual(['2']);
+    expect(container.textContent).toContain('Bravo Movie');
+  });
+
   it('never names a locked group or its guide to the AI, even in lock mode', async () => {
     const now = Date.now();
     playlistMock.channels = [grouped('ch1', 'Group A'), grouped('ch2', 'Group B')];
@@ -5137,6 +5194,54 @@ describe('SearchSession', () => {
     await session.start('');
     expect(workerMock.retain).not.toHaveBeenCalled();
     expect(session.active).toBe(false);
+  });
+
+  it('aborts its finished catalog load\'s signal once it leaves, so no stale list\'s refresh loads for it', async () => {
+    let signal: AbortSignal | undefined;
+    catalogMock.syncAllVodStreams.mockImplementation(async (_account: unknown, loadSignal: AbortSignal) => {
+      signal = loadSignal;
+      return null;
+    });
+    catalogMock.loadAllVodStreams.mockResolvedValue([]);
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    playlistMock.channels = [chan('Alpha')];
+    const session = mkSession([]);
+    session.prepare(account);
+    await session.start('');
+    await vi.waitFor(() => expect(session.pendingIndex).toBeNull());
+    await vi.waitFor(() => expect(SearchCatalogSources.loadingOther(session, 'x2')).toBe(false));
+    expect(signal!.aborted).toBe(false);
+    session.deactivate();
+    expect(signal!.aborted).toBe(true);
+    session.dispose();
+  });
+
+  it('keeps the other list\'s refresh allowed when one list\'s refresh lands while Search stays open', async () => {
+    const seriesSignals: AbortSignal[] = [];
+    catalogMock.syncAllVodStreams.mockResolvedValue(null);
+    catalogMock.syncAllSeries.mockImplementation(async (_account: unknown, loadSignal: AbortSignal) => {
+      seriesSignals.push(loadSignal);
+      return null;
+    });
+    catalogMock.loadAllVodStreams.mockResolvedValue([]);
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    playlistMock.channels = [chan('Alpha')];
+    const session = mkSession([]);
+    session.prepare(account);
+    await session.start('');
+    await vi.waitFor(() => expect(session.pendingIndex).toBeNull());
+    await vi.waitFor(() => expect(SearchCatalogSources.loadingOther(session, 'x2')).toBe(false));
+    const lent = seriesSignals[0];
+    const listeners = catalogMock.onCatalogListRefreshed.mock.calls;
+    const refreshed = listeners[listeners.length - 1][0];
+
+    refreshed('x1|vod_all', true);
+    await vi.waitFor(() => expect(seriesSignals.length).toBe(2));
+    expect(lent.aborted).toBe(false);
+
+    session.prepare({ ...account, id: 'x2' });
+    expect(lent.aborted).toBe(true);
+    session.dispose();
   });
 });
 

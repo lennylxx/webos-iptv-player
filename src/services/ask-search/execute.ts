@@ -12,6 +12,8 @@ export interface AskProgram {
   channel: Channel;
   channelIndex: number;
   programme: Programme;
+  // Which of the channel's programmes starting at the same time, where several do.
+  ordinal?: number;
 }
 
 export function programDocument(result: AskProgram): string[] {

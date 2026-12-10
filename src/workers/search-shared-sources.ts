@@ -48,6 +48,8 @@ export interface LoadStats {
 export interface CatalogView {
   names: PreparedNameSearchIndex<number>;
   items: unknown[];
+  // False when some categories failed to load: a title may be missing.
+  complete: boolean;
 }
 
 // What a shared value was built from, as version tokens rather than the
@@ -170,6 +172,9 @@ export class SharedSearchSources {
   // The latest catalog record read or written, by key prefix, in LRU order.
   private readonly catalogRecords = new Map<string, CachedRecord>();
   private readonly catalogReadsInFlight = new Map<string, Promise<CachedRecord>>();
+  // Adopted lists whose cache write was refused: they serve only their own
+  // version, never a durable ref to an older one the page went back to.
+  private readonly workerOnly = new WeakSet<CachedRecord>();
   // The latest index of each source record, by key prefix, for this worker's life.
   private readonly sources = new Map<string, SourceIndex>();
   // Index keys already stored or offered for storing, so none is offered twice.
@@ -354,13 +359,18 @@ export class SharedSearchSources {
     const list = record.data as Array<Record<string, unknown>>;
     if (index.length !== list.length) throw new SearchCacheError('record_changed');
     const rules = { idField, concealment: request.concealment };
-    return this.take([versionToken(record), index.key], rules, () => filteredView(list, index, rules), record);
+    const complete = (record.state as { complete?: boolean } | undefined)?.complete !== false;
+    return this.take([versionToken(record), index.key], rules, () => filteredView(list, index, rules, complete), record);
   }
 
-  /** The catalog list stored under `ref`, or null when it is gone or unreadable. */
-  async catalogList(ref: SearchCacheRecord): Promise<unknown[] | null> {
+  /**
+   * The catalog list stored under `ref`, or null when it is gone or unreadable.
+   * `exact`: only that version, never a newer one kept here.
+   */
+  async catalogList(ref: SearchCacheRecord, exact = false): Promise<unknown[] | null> {
     try {
-      return (await this.catalogRecord(ref)).data as unknown[];
+      const record = await this.catalogRecord(ref);
+      return exact && cacheRecordTimestamp(record) !== ref.timestamp ? null : record.data as unknown[];
     } catch {
       return null;
     }
@@ -381,8 +391,9 @@ export class SharedSearchSources {
   /** Keeps a catalog record the worker just wrote, so search need not read it back. */
   // Writes arrive in order, so the one just written wins even if a clock
   // moved backwards gave it an older timestamp.
-  retainCatalogRecord(store: string, record: CachedRecord): void {
+  retainCatalogRecord(store: string, record: CachedRecord, workerOnly = false): void {
     if (store !== CATALOG_RECORD_STORE || !Array.isArray(record.data)) return;
+    if (workerOnly) this.workerOnly.add(record);
     // The put has already cloned the record, so sharing in place is safe.
     shareCatalogFields(record.data);
     const prefix = sourceIndexPrefix(store, String(record.key));
@@ -422,11 +433,13 @@ export class SharedSearchSources {
     keep = true,
     pin = false,
     timeoutMs: number = CONFIG.SEARCH.CATALOG_READ_TIMEOUT_MS,
+    // The caller checks the version itself, so an older one is no error.
+    olderServes = false,
   ): Promise<CachedRecord> {
     const prefix = sourceIndexPrefix(ref.store, ref.key);
     let record = this.catalogRecords.get(prefix);
     // A newer kept version serves as well; catalogView takes its timestamp.
-    if (!record || cacheRecordTimestamp(record) < ref.timestamp) {
+    if (!record || !this.serves(record, ref.timestamp)) {
       // One read per record at a time; a caller that wants a newer version
       // than the one in flight returned reads again.
       const inFlight = this.catalogReadsInFlight.get(prefix);
@@ -440,6 +453,13 @@ export class SharedSearchSources {
         started.then(done, done);
         read = await started;
       }
+      // Only an older version is stored: the newer one asked for was a list
+      // this worker kept and has let go of, which the page syncs again.
+      const kept = this.catalogRecords.get(prefix);
+      if (!olderServes && cacheRecordTimestamp(read) < ref.timestamp
+        && !(kept && this.serves(kept, ref.timestamp))) {
+        throw new SearchCacheError('record_missing');
+      }
       record = this.canonicalRecord(prefix, read, keep);
     } else if (keep) {
       this.keepCatalogRecord(prefix, record);
@@ -449,14 +469,23 @@ export class SharedSearchSources {
     return record;
   }
 
+  private serves(kept: CachedRecord, timestamp: number): boolean {
+    const keptAt = cacheRecordTimestamp(kept);
+    return this.workerOnly.has(kept) ? keptAt === timestamp : keptAt >= timestamp;
+  }
+
   // The kept object of the same or a newer version stands for `read`.
   private canonicalRecord(prefix: string, read: CachedRecord, keep: boolean): CachedRecord {
     const kept = this.catalogRecords.get(prefix);
-    if (kept && cacheRecordTimestamp(kept) >= cacheRecordTimestamp(read)) {
+    if (kept && this.serves(kept, cacheRecordTimestamp(read))) {
       if (keep) this.keepCatalogRecord(prefix, kept);
       return kept;
     }
-    if (keep) this.keepCatalogRecord(prefix, read);
+    if (keep) {
+      // The page went back to a durable version, so the adopted one goes.
+      if (kept && this.workerOnly.has(kept)) this.catalogRecords.delete(prefix);
+      this.keepCatalogRecord(prefix, read);
+    }
     return read;
   }
 
@@ -610,11 +639,12 @@ function filteredView(
   list: Array<Record<string, unknown>>,
   index: SourceIndex,
   rules: { idField: 'streamId' | 'seriesId'; concealment: SearchCatalogRecord['concealment'] },
+  complete: boolean,
 ): CatalogView {
   if (!rules.concealment) {
     const names: string[] = new Array(list.length);
     for (let i = 0; i < list.length; i++) names[i] = sourceIndexValue(index, i, 0);
-    return { names: foldedNames(names), items: list };
+    return { names: foldedNames(names), items: list, complete };
   }
   const concealed = catalogConcealmentTest(rules.concealment);
   const names: string[] = [];
@@ -625,7 +655,7 @@ function filteredView(
     names.push(sourceIndexValue(index, i, 0));
     items.push(item);
   }
-  return { names: foldedNames(names), items };
+  return { names: foldedNames(names), items, complete };
 }
 
 export function foldedNames(values: string[]): PreparedNameSearchIndex<number> {
