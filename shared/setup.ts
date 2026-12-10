@@ -49,6 +49,13 @@ export interface SetupState {
     uploadId: string;
     enabled?: boolean;
   }>;
+  // Never carries the MAC: it is the subscription's credential.
+  stalkerAccounts?: Array<{
+    id: string;
+    name: string;
+    portalUrl: string;
+    enabled?: boolean;
+  }>;
   manualEpgSources: ManualEpgSource[];
   onlineSubtitles: OnlineSubtitleState;
   ai: AiState;
@@ -63,6 +70,7 @@ export interface OpenSubtitlesCredentials {
 export type SetupActionPayload =
   | { type: 'playlist'; name: string; url: string }
   | { type: 'xtream'; serverUrl: string; username: string; password: string }
+  | { type: 'stalker'; portalUrl: string; mac: string }
   | { type: 'manual-epg-sources'; sources: ManualEpgSource[] }
   | { type: 'remove-source'; sourceId: string }
   | { type: 'set-source-enabled'; sourceId: string; enabled: boolean }
