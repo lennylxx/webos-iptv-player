@@ -2,6 +2,10 @@ import type { Channel, PlaylistEntry } from '../types';
 import { parseStalkerChannelUrl } from '../utils/stalker-url';
 import { STALKER_CMD_ATTRIBUTE } from './stalker-playlist';
 import { stalkerClient, type StalkerClient } from './stalker-client';
+import { createLogger } from '../utils/logger';
+import { cmdShape } from '../../shared/stalker-shape';
+
+const log = createLogger('StalkerPlayback');
 
 /**
  * `reason` is a short code for the log: the service's errorCode, or one of
@@ -52,5 +56,8 @@ export async function resolveStalkerLink(
   if (!account || !account.stalker) return failed('no_account');
   const result = await client.link({ portalUrl: account.url, mac: account.stalker.mac }, cmd);
   if (!result.ok) return failed(result.reason);
+  // Shapes only: never the portal, MAC, token, or channel.
+  log.info('Stalker link resolved', 'event=stalker.link.resolved', `via=${result.value.via ?? 'unknown'}`,
+    `cmd=${cmdShape(cmd)}`, `link=${cmdShape(result.value.url)}`);
   return { ok: true, url: result.value.url };
 }

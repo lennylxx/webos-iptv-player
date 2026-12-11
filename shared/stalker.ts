@@ -56,6 +56,8 @@ export interface StalkerLinkReply {
   returnValue: true;
   /** A playable URL, short-lived on most portals. */
   url: string;
+  /** Where it came from: the portal create_link, or the channel own cmd when the portal gave none. */
+  via?: 'portal' | 'cmd';
 }
 
 export interface StalkerEpgReply {
