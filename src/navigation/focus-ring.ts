@@ -202,7 +202,13 @@ export const FocusRing = {
     return FocusRing.reveal('key', action, REVEAL_ACTIONS.has(action));
   },
 
+  /** Forget what the pointer rested on once a re-render or a dropped view removed it. */
+  dropDetachedHover(): void {
+    if (hoverTarget && !hoverTarget.isConnected) setHoverTarget(null);
+  },
+
   sync(): void {
+    FocusRing.dropDetachedHover();
     const resolved = resolver?.();
     const owner = resolved?.root ?? null;
     const modal = !!resolved?.modal;

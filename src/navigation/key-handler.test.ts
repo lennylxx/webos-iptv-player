@@ -461,6 +461,22 @@ describe('KeyHandler', () => {
         expect(seen).toEqual(['out:pointer', 'hover:pointer']);
       });
 
+      it('lets go of a hovered element removed after the last key, as a reminder does', () => {
+        const from = focusable();
+        const to = focusable();
+        const x = restPointerOver(from);
+        const onUnhover = vi.fn();
+        from.addEventListener('nav:unhover', onUnhover);
+        press(K.UP);
+        vi.runOnlyPendingTimers();
+        // No key follows: the removal's own focus pass is all there is.
+        from.remove();
+        Focus.reconcile();
+        Focus.flush();
+        pointer('mouseover', to, x + 20);
+        expect(onUnhover).not.toHaveBeenCalled();
+      });
+
       it('still ignores the mouseout and mouseover of content moving under a resting pointer', () => {
         const from = focusable();
         const to = focusable();

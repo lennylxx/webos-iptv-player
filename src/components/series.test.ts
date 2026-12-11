@@ -810,6 +810,22 @@ describe('Series detail', () => {
     }
   });
 
+  it('lets go of the detail\'s episodes when the section is left', async () => {
+    catalogMock.loadSeriesInfo.mockResolvedValue(SERIES_INFO);
+    const { view } = await openWith();
+    await openDetail(view);
+    const state = view as unknown as {
+      currentInfo: unknown; episodeList: unknown; episodeSource: unknown; itemsByCategory: Record<string, unknown>;
+    };
+    expect(state.episodeSource).not.toBeNull();
+    view.deactivate();
+    expect(state.currentInfo).toBeNull();
+    expect(state.episodeList).toBeNull();
+    expect(state.episodeSource).toBeNull();
+    expect(state.itemsByCategory).toEqual({});
+    expect(container.querySelector('.series-episodes, .catalog-tile')).toBeNull();
+  });
+
   it('shows an episode shorter than a minute as 1 min, not 0', async () => {
     catalogMock.loadSeriesInfo.mockResolvedValue({
       ...SERIES_INFO,

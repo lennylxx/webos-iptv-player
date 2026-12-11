@@ -3008,6 +3008,46 @@ describe('Movies progressive rails', () => {
     return view;
   }
 
+  it('drops every category list and the detail when the section is left, and a late rail keeps them dropped', async () => {
+    tallScreen();
+    catalogMock.loadVodCategories.mockResolvedValue(cats(3));
+    catalogMock.loadVodInfo.mockResolvedValue({
+      plot: 'A plot.', cast: '', director: '', genre: '', releaseDate: '', durationSecs: 0,
+      poster: '', backdrop: '', subtitles: [], imdbId: '', tmdbId: '', year: 0,
+    });
+    const resolve = deferLoads(['3']);
+    const view = newView();
+    void view.open(account);
+    await settle();
+    hover(container.querySelector<HTMLElement>('.catalog-tile[data-item-id="10"]')!);
+    view.handleAction('select');
+    await settle();
+    const state = view as unknown as {
+      categories: unknown[]; railSlots: unknown[]; sidebarCategoryIndex: Map<string, number>;
+      itemsByCategory: Record<string, unknown>; serverItemsByCategory: Record<string, unknown>;
+      sortedByCategory: Record<string, unknown>; currentVod: unknown; currentInfo: unknown;
+    };
+    expect(state.currentInfo).not.toBeNull();
+    expect(Object.keys(state.serverItemsByCategory).sort()).toEqual(['1', '2']);
+
+    view.deactivate();
+    const dropped = () => {
+      expect(state.categories).toEqual([]);
+      expect(state.railSlots).toEqual([]);
+      expect(state.sidebarCategoryIndex.size).toBe(0);
+      expect(state.itemsByCategory).toEqual({});
+      expect(state.serverItemsByCategory).toEqual({});
+      expect(state.sortedByCategory).toEqual({});
+      expect(state.currentVod).toBeNull();
+      expect(state.currentInfo).toBeNull();
+      expect(container.querySelector('.catalog-tile, .movies-detail')).toBeNull();
+    };
+    dropped();
+    resolve('3');
+    await settle();
+    dropped();
+  });
+
   it('shows a fast rail without waiting for a slower one above it', async () => {
     tallScreen();
     catalogMock.loadVodCategories.mockResolvedValue(cats(3));
@@ -3394,7 +3434,7 @@ describe('Movies progressive rails', () => {
     resolve('1');
     await settle();
     expect(container.querySelector('.catalog-tile[data-item-id="10"]')).toBeNull();
-    expect(container.querySelector('[data-rail-key="cat:1"]')?.hasAttribute('data-rail-pending')).toBe(true);
+    expect(container.querySelector('[data-rail-key="cat:1"]')).toBeNull();
     expect(requested().filter((id) => id === '1')).toHaveLength(1);
 
     const resolveAgain = deferLoads(['1']);

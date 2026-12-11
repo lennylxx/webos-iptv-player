@@ -663,6 +663,11 @@ class ParentalControlServiceImpl {
       `conceal=${this.config.concealMode}`, ...extra);
   }
 
+  // What a shown PIN prompt will run once the PIN is entered, if anything.
+  pendingRequest(): ParentalAccessRequest | null {
+    return this.pending?.request ?? null;
+  }
+
   cancelChallenge(): void {
     if (this.pending) {
       log.info('Parental challenge cancelled', 'event=parental.challenge.cancelled',

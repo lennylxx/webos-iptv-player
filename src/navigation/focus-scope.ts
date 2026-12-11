@@ -299,6 +299,7 @@ const pointerListeners = new Set<(x: number, y: number) => void>();
 let settleFrame: number | null = null;
 // KeyHandler's hover, so a settled panel's hover is one it tracks.
 let hoverAt: ((x: number, y: number, within: HTMLElement) => void) | null = null;
+let afterRender: (() => void) | null = null;
 const SETTLE_MAX_FRAMES = 60;
 // Per scope, so one surface's reveal never makes another's jump.
 const lastReveal = new WeakMap<Scope, { key: string; at: number; hidden: number }>();
@@ -335,7 +336,15 @@ function touches(root: HTMLElement, owner: Scope): boolean {
   return false;
 }
 
+// A removed node must not stay referenced as the pointer's hover, whether or
+// not its removal needed a focus pass.
+function dropDetachedHover(): void {
+  afterRender?.();
+  FocusRing.dropDetachedHover();
+}
+
 function run(): void {
+  afterRender?.();
   paint();
   const kept = held;
   held = [];
@@ -346,6 +355,9 @@ function run(): void {
   const owner = Focus.owner();
   const keys = InputMode.current === 'keys';
   for (const scope of Array.from(registry.values())) {
+    // A scope that lost the keys keeps its ring for their return, but not
+    // once a re-render or a dropped view took that element off the page.
+    if (scope !== owner && scope.painted && !scope.painted.isConnected) scope.painted = null;
     if (scope === owner || !scope.hoverLit) continue;
     if (keys) scope.unlight();
     else scope.lightHovered();
@@ -635,6 +647,11 @@ export const Focus = {
     hoverAt = hook;
   },
 
+  /** Run after every morph() and every reconcile pass, which may have removed nodes. */
+  setAfterRender(hook: (() => void) | null): void {
+    afterRender = hook;
+  },
+
   /** Note an input (key, hover, click, wheel): the next pass may reveal the ring. */
   input(kind: 'hover' | 'other' = 'other'): void {
     if (kind === 'hover') pendingHover = true;
@@ -679,7 +696,10 @@ export const Focus = {
     }
     const before = lastOwner;
     const owner = Focus.owner() as Scope | null;
-    if (root && owner && lastOwner === before && !touches(root, owner)) return;
+    if (root && owner && lastOwner === before && !touches(root, owner)) {
+      dropDetachedHover();
+      return;
+    }
     Focus.reconcile();
   },
 

@@ -775,6 +775,58 @@ test('a reminder launch for a hidden locked channel asks for the PIN and plays',
   await expect(page.locator('#view-player')).toContainText('Channel One');
 });
 
+// Regression: a movie waiting for its PIN kept its prompt when a reminder
+// tuned a channel, and the PIN then went on with the movie over Live, whose
+// Back led to a Movies view already let go.
+test('a reminder tuning a channel drops a movie still waiting for its PIN', async ({ page }) => {
+  await neuterVideo(page);
+  await routeLiveManifest(page);
+  await routeVodCatalog(page, [{ category_id: '1', category_name: 'Cat A' }], () => [
+    { stream_id: 10, name: 'Movie One', stream_icon: '', container_extension: 'mp4', category_id: '1' },
+  ]);
+  await page.route('**/get.php*', route => route.fulfill({
+    status: 200, contentType: 'application/x-mpegurl',
+    body: '#EXTM3U\n#EXTINF:-1 group-title="News",Channel One\nhttp://streams.example.com/one.m3u8\n',
+  }));
+  // No live API answer, so the channels come from the M3U above.
+  await page.route('**/player_api.php*', route =>
+    (new URL(route.request().url()).searchParams.get('action') ?? '').startsWith('get_live')
+      ? route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
+      : route.fallback());
+  await page.goto('/');
+  await createPinFromSettings(page);
+  const view = page.locator('#view-parental-controls');
+  await view.locator('#parental-kind [data-value="vod"]').click();
+  const category = view.locator('[data-parental-group]').filter({ hasText: 'Cat A' });
+  // Cat A starts selected, so one click locks it.
+  await expect(category).toHaveClass(/\bactive\b/);
+  await category.click();
+  await expect(category).toContainText('Locked');
+  await leaveLocked(page);
+
+  await enterTab(page, 'movies');
+  const tile = page.locator('#view-movies .catalog-tile[data-item-id="10"]');
+  await expect(tile).toBeVisible();
+  await tile.click();
+  const play = page.locator('#view-movies [data-action="play"]');
+  await expect(play).toBeVisible();
+  await play.click();
+  const prompt = page.locator('.parental-pin-prompt');
+  await expect(prompt).toBeVisible();
+  await expect(prompt.locator('h2')).toContainText('Movie One');
+
+  await page.evaluate(() => {
+    const url = 'http://streams.example.com/one.m3u8';
+    let h = 0x811c9dc5;
+    for (let i = 0; i < url.length; i++) { h ^= url.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    const reminderChannelKey = (h >>> 0).toString(16).padStart(8, '0');
+    document.dispatchEvent(new CustomEvent('webOSRelaunch', { detail: { reminderChannelKey } }));
+  });
+  await expect(page.locator('#view-player')).toBeVisible();
+  await expect(page.locator('#view-player')).toContainText('Channel One');
+  await expect(prompt).toBeHidden();
+});
+
 test('removing a source with locks asks for the PIN', async ({ page }) => {
   await openManagerWithNewPin(page);
   await page.locator('[data-parental-group]').filter({ hasText: 'News' }).click();

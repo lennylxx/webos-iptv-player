@@ -90,6 +90,9 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
     this.detailController?.abort();
     this.detailController = null;
     this.currentSeries = null;
+    this.currentInfo = null;
+    this.episodeList = null;
+    this.episodeSource = null;
   }
   protected onRequestSessionReset(): void {
     this.detailController?.abort();

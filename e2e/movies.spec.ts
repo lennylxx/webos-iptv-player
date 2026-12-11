@@ -514,6 +514,91 @@ test('Back walks Movies detail -> browse -> Live instead of ejecting', async ({ 
   await liveLoaded(page);
 });
 
+// Regression: a tile the pointer last rested on stayed held after a real key
+// left Movies, and the next pointer move still told it the pointer left.
+test('a real key leaving Movies lets go of the tile the pointer rested on', async ({ page }) => {
+  await seedMovies(page);
+  await routeLiveManifest(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'movies');
+  const tile = page.locator('#view-movies .catalog-tile[data-item-id="10"]');
+  await expect(tile).toContainText('Movie One');
+  const box = await tile.boundingBox();
+  if (!box) throw new Error('tile has no bounding box');
+  await page.mouse.move(box.x + box.width / 2 - 5, box.y + box.height / 2);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(tile).toHaveAttribute('data-ring-hover', '');
+  await tile.evaluate((el) => {
+    (window as unknown as { unhovers: number }).unhovers = 0;
+    el.addEventListener('nav:unhover', () => { (window as unknown as { unhovers: number }).unhovers++; });
+  });
+
+  await page.keyboard.press('Escape');
+  await liveLoaded(page);
+  await expect(page.locator('#view-movies .catalog-tile')).toHaveCount(0);
+  await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 40);
+  await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + 60);
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+  expect(await page.evaluate(() => (window as unknown as { unhovers: number }).unhovers)).toBe(0);
+});
+
+// channelKey mirrors src/utils/channel.ts (fnv1a of the URL sans query/fragment).
+function channelKey(url: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < url.length; i++) { h ^= url.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+// Regression: a channel tuned over a Movies detail, as a reminder does, kept
+// the catalog loaded for the whole live session, though Back goes to Live.
+test('a reminder tuning a channel over a Movies detail lets go of the catalog', async ({ page }) => {
+  await seedMovies(page);
+  await routeLiveManifest(page);
+  await neuterVideo(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'movies');
+  const tile = page.locator('#view-movies .catalog-tile[data-item-id="10"]');
+  await expect(tile).toContainText('Movie One');
+  await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#view-movies .detail-plot')).toContainText('A plot.');
+
+  await page.evaluate((reminderChannelKey) => document.dispatchEvent(
+    new CustomEvent('webOSRelaunch', { detail: { reminderChannelKey } })),
+  channelKey('http://streams.example.com/one.m3u8'));
+  await expect(page.locator('#view-player')).toBeVisible();
+  await expect(page.locator('#view-movies .catalog-tile, #view-movies .detail-plot')).toHaveCount(0);
+  await expect(page.locator('#view-player')).toBeVisible();
+});
+
+// Regression: Red and Blue left Movies without letting go of its catalog,
+// which stayed loaded behind the guide and Settings.
+for (const [key, view] of [[CONFIG.KEYS.RED, 'epg'], [CONFIG.KEYS.BLUE, 'settings']] as const) {
+  test(`leaving a Movies detail for ${view} with a color key lets go of the catalog`, async ({ page }) => {
+    await seedMovies(page);
+    await routeLiveManifest(page);
+    await page.goto('/');
+    await liveLoaded(page);
+    await enterTab(page, 'movies');
+    const tile = page.locator('#view-movies .catalog-tile[data-item-id="10"]');
+    await expect(tile).toContainText('Movie One');
+    await tile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#view-movies .detail-plot')).toContainText('A plot.');
+
+    await page.evaluate((code) => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: code, bubbles: true })), key);
+    await expect(page.locator(`#view-${view}`)).toBeVisible();
+    await expect(page.locator('#view-movies .catalog-tile, #view-movies .detail-plot')).toHaveCount(0);
+
+    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
+    await liveLoaded(page);
+    await enterTab(page, 'movies');
+    await expect(tile).toContainText('Movie One');
+  });
+}
+
 test('Back from a detail finds browse scrolled and focused as it was left', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('iptv_animation_mode', JSON.stringify('full')));
   await seedMovies(page, { streams: 20 });

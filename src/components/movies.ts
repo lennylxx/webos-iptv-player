@@ -55,6 +55,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
     this.detailController?.abort();
     this.detailController = null;
     this.currentVod = null;
+    this.currentInfo = null;
     this.openedFromWatchlist = false;
   }
   protected onRequestSessionReset(): void {

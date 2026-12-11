@@ -209,6 +209,8 @@ class App {
       const request = liveParentalRequest(channel, preview ? 'preview' : 'play');
       if (!ask && !ParentalControlService.decision(request).allowed) return false;
       return ParentalControlService.authorize(request, () => {
+        // Back from live playback goes to Live, never to a catalog it replaced.
+        if (!preview) this.leaveCatalogs();
         if (!preview && !this.isCurrentView('player')) this.showView('player');
         action();
       });
@@ -838,6 +840,15 @@ class App {
     this.showView('settings');
   }
 
+  private leaveCatalogs(): void {
+    // A title still waiting for its PIN would play with no catalog to go back to.
+    const pending = ParentalControlService.pendingRequest()?.target.kind;
+    if (pending === 'vod-item' || pending === 'series-item') this.parentalPinPrompt.dismiss();
+    this.movies.deactivate();
+    this.series.deactivate();
+    this.searchDetailViews.clear();
+  }
+
   private showView(name: ViewName, preserveChannelFocus = false, resumeChannelFocus = false): void {
     // Every way out of the manager (Back, color keys, tab bar, a reminder)
     // ends management so concealment returns; the manager never stays stacked.
@@ -848,6 +859,11 @@ class App {
       this.viewStack = ['settings'];
     }
     this.historyDropdown?.close('view-change');
+    // Only the player (a title's playback) and Search (its results' details)
+    // come back to a catalog as they left it; any other view lets go of it.
+    if (name !== 'movies' && name !== 'series' && name !== 'search' && name !== 'player') {
+      this.leaveCatalogs();
+    }
     this.livePreview?.beforeViewChange(name);
     if (name !== 'channels' && this.channelList.isEditing) this.channelList.exitEditMode();
     // Re-assert the persisted theme on every view transition. This reverts any

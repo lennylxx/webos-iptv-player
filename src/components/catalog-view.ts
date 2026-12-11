@@ -521,7 +521,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   protected abstract readonly parentalKind: 'vod' | 'series';
   protected abstract openDetail(item: I): Promise<void>;
   protected abstract renderDetail(restoreFocus?: boolean): void;
-  protected abstract clearDetail(): void;                 // drop detail state on deep-link back
+  protected abstract clearDetail(): void;                 // drop detail state on Back or leaving
   // Section-specific selects (play/resume/season/episode). Returns true if handled.
   protected abstract selectExtra(el: HTMLElement): boolean;
   protected moveExtraFocus(_action: Action): boolean { return false; }
@@ -921,6 +921,41 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     this.requestController = null;
     this.artRequests.forEach((_, url) => this.retireArt(url));
     this.onRequestSessionReset();
+    this.dropBrowse();
+  }
+
+  // Every way back in reloads the catalog (open(), or ensureLoaded() once
+  // browseStale is set), so a left section keeps no category lists or DOM.
+  private dropBrowse(): void {
+    if (this.filterTimer) clearTimeout(this.filterTimer);
+    this.filterTimer = null;
+    this.railGeneration++;
+    this.railRequests = {};
+    this.railsDirty = false;
+    this.categories = [];
+    this.railSlots = [];
+    this.sidebarCategoryIndex = new Map();
+    this.itemsByCategory = {};
+    this.serverItemsByCategory = {};
+    this.sortedByCategory = {};
+    this.filtered = null;
+    this.gridGenres = [];
+    this.genreCache = new WeakMap();
+    this.foldedNames = new WeakMap();
+    this.itemGenres = new WeakMap();
+    this.hiddenGenres = new WeakMap();
+    this.gridCategory = null;
+    this.collection = null;
+    this.managing = false;
+    this.browseReturn = null;
+    this.deepLinkBack = null;
+    this.clearDetail();
+    this.place(null, null);
+    this.clearLayer('detail');
+    this.clearLayer('grid');
+    this.clearLayer('browse');
+    this.showLayer('browse');
+    this.browseStale = true;
   }
 
   async open(account: PlaylistEntry): Promise<void> {

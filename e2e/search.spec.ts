@@ -595,13 +595,23 @@ test('the phone opening Movies over a Search-opened detail makes Back go to Movi
 
 // Search opens Movie One's detail and plays it; Back from playback shows the
 // detail, its box closed, under the Movies tab; then the keys go up to the bar.
-async function detailUnderBar(page: import('@playwright/test').Page): Promise<import('@playwright/test').Locator> {
+// With `visitMovies`, Movies was shown and left for Live before Search.
+async function detailUnderBar(
+  page: import('@playwright/test').Page,
+  visitMovies = false,
+): Promise<import('@playwright/test').Locator> {
   await seedSearch(page);
   await routeLiveManifest(page);
   await holdVideoReady(page);
   await trackWorkerTasks(page);
   await page.goto('/');
   await liveLoaded(page);
+  if (visitMovies) {
+    await enterTab(page, 'movies');
+    await expect(page.locator('#view-movies .catalog-browse .catalog-tile[data-item-id="10"]')).toBeVisible();
+    await enterTab(page, 'live');
+    await liveLoaded(page);
+  }
   await enterSearch(page);
   await page.locator('.tab-bar-search-input').fill('one');
   const tile = page.locator('#view-search .catalog-tile[data-stream-id="10"]');
@@ -640,6 +650,24 @@ test('Back from a Search-opened detail goes to Movies once OK chose the Movies t
   await expect(page.locator('#view-search')).toBeHidden();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect((await workerTasks(page)).posted.slice(before).filter(task => task === 'search.index')).toEqual([]);
+});
+
+// Movies let go of its browse when left for Live, so Back from a detail
+// Search opened, once OK chose the Movies tab, loads that browse again.
+test('Back from a Search-opened detail reloads the Movies browse left before Search', async ({ page }) => {
+  const plot = await detailUnderBar(page, true);
+  await pressKey(page, 13);
+  await expect(page.locator('.tab-bar .focused')).toHaveCount(0);
+  await expect(plot).toBeVisible();
+  const events: string[] = [];
+  page.on('console', (msg) => events.push(msg.text()));
+  await pressKey(page, 461);
+  const tile = page.locator('#view-movies .catalog-browse .catalog-tile[data-item-id="10"]');
+  await expect(tile).toBeVisible();
+  await expect(page.locator('#view-search')).toBeHidden();
+  expect(events.some((text) => /event=xtream\.view\.reload operation=browse mode=vod reason=stale/.test(text))).toBe(true);
+  await expect(page.locator('#view-movies .focused')).toHaveCount(1);
+  await expect(tile).toHaveClass(/focused/);
 });
 
 // A peek at the bar is not a choice of its tab: the detail stays Search's.

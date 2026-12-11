@@ -194,6 +194,11 @@ export const KeyHandler = {
     // Mouse support for desktop preview. Skip re-dispatching when the focusable hasn't changed.
     let lastHover: HTMLElement | null = null;
     let suppressedHovers = 0;
+    // A re-render or a torn-down section may have removed what the pointer
+    // last hovered; the morph or focus pass that follows lets it go.
+    Focus.setAfterRender(() => {
+      if (lastHover && !lastHover.isConnected) lastHover = null;
+    });
     // A key or a wheel step moves focus without the pointer, so the hover it
     // left behind is stale: the next pointer use re-hovers even the same element.
     let hoverStale = false;

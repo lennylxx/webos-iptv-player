@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Focus, Tier, type FocusScope, type ScopeSpec } from './focus-scope';
-import { FocusRing, hasRing, ringsIn, setRing } from './focus-ring';
+import { FocusRing, hasRing, isHovered, ringsIn, setRing } from './focus-ring';
 import { setInputMode } from './input-mode';
 import { morph } from '../utils/morph';
 import { hide, html, inShownView, show } from '../utils/dom';
@@ -496,6 +496,47 @@ describe('Focus reconcile', () => {
     await Promise.resolve();
     expect(shown()).toEqual(['r2']);
     expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets go of a ring a scope without the keys painted once its node leaves the page', () => {
+    list(view, ['r1', 'r2']);
+    list(prompt, ['p1']);
+    const a = logical('test.list', view);
+    const b = logical('test.other', prompt);
+    let base = a;
+    Focus.setBase(() => base);
+    a.focus('r2', 'key');
+    Focus.flush();
+    const state = a as unknown as { painted: Element | null };
+    expect(state.painted).toBe(row(view, 'r2'));
+    base = b;
+    morph(view, html``);
+    Focus.reconcile();
+    Focus.flush();
+    expect(state.painted).toBeNull();
+  });
+
+  it('lets go of a hovered node a morph away from the owner removed, without a focus pass', () => {
+    installRing();
+    list(view, ['r1']);
+    list(prompt, ['p1']);
+    const a = logical('test.list', view);
+    Focus.setBase(() => a);
+    a.focus('r1', 'key');
+    Focus.flush();
+    const hovered = row(prompt, 'p1');
+    FocusRing.hover(hovered);
+    expect(isHovered(hovered)).toBe(true);
+    Focus.flush();
+    const afterRender = vi.fn();
+    Focus.setAfterRender(afterRender);
+    try {
+      morph(prompt, html``);
+      expect(afterRender).toHaveBeenCalled();
+      expect(isHovered(hovered)).toBe(false);
+    } finally {
+      Focus.setAfterRender(null);
+    }
   });
 
   it('moves the ring with the key without reporting a repair', () => {

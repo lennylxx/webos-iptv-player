@@ -55,7 +55,8 @@ export class SpatialNav {
   private lastScrollFocusAt = 0;
   // Per-container memory for `data-nav-enter="last-focused"`: re-entering a
   // container returns to where focus left it instead of the nearest edge item.
-  private lastFocusedIn = new Map<HTMLElement, HTMLElement>();
+  // Weak, so a container a re-render or a dropped view removed is not kept.
+  private lastFocusedIn = new WeakMap<HTMLElement, HTMLElement>();
   // The last key move into a container marked `data-nav-remember`: the
   // opposite key from where it landed goes back.
   private lastMove: { from: HTMLElement; to: HTMLElement; direction: NavDirection } | null = null;
