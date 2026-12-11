@@ -488,6 +488,14 @@ export class SearchSession {
   private workerIndexedVod: VodItem[] | null = null;
   private workerIndexedSeries: SeriesItem[] | null = null;
   private releaseWorker: (() => void) | null = null;
+  // What the index served when leaving let go of the page's catalog, so a
+  // resume can keep its results while the index loads again.
+  private droppedIndex: {
+    channels: Channel[] | null;
+    guideRevision: number | null;
+    guideKey: string | null;
+    accountId: string | null;
+  } | null = null;
   // The session the worker indexed for this engine, until it is released.
   private workerHeld: { sessionId: number; generation: number | null } | null = null;
   private askNameCache: { key: string; list: Channel[]; channels: Channel[]; genres: string[] } | null = null;
@@ -576,6 +584,7 @@ export class SearchSession {
   prepare(account: PlaylistEntry | null): boolean {
     if (this.disposed) return false;
     this.isActive = true;
+    this.droppedIndex = null;
     // Another task may have started a new, empty worker since the index was built.
     const generation = appWorkerGeneration();
     if (generation === null || generation !== this.workerIndexedGeneration) {
@@ -662,8 +671,9 @@ export class SearchSession {
       const ahead = typeof Worker === 'undefined' ? primary : Promise.resolve();
       const seen = { ...this.catalogRefreshes };
       const catalogIndexed = ahead.then(() => {
-        if (sessionId !== this.workerSession) return false;
-        // A closed session still loads and caches the catalog, but posts
+        // A load starting once Search closed would land lists nothing drops.
+        if (sessionId !== this.workerSession || !this.active) return false;
+        // A session closed while it loads still caches the catalog, but posts
         // nothing: that would start a worker nothing holds.
         return this.loadCatalog(account).then(async (sources) => {
           if (!await workerReset || sessionId !== this.workerSession || !this.active) return false;
@@ -698,8 +708,13 @@ export class SearchSession {
       // A rebuild or repost still running after the close finishes on its own
       // lists; an initial build stops at the close and never settles.
       const building = this.recovery || this.channelRepost;
-      if (!building && (this.workerIndexedGuideRevision !== EpgService.guideRevision
-        || this.workerIndexedChannels !== PlaylistService.channels)) this.releasePrograms();
+      // After the page's catalog was let go, what the index served stands for it.
+      const held = this.droppedIndex ?? {
+        guideRevision: this.workerIndexedGuideRevision,
+        channels: this.workerIndexedChannels,
+      };
+      if (!building && (held.guideRevision !== EpgService.guideRevision
+        || held.channels !== PlaylistService.channels)) this.releasePrograms();
       return;
     }
     const sessionId = this.workerSession;
@@ -775,6 +790,7 @@ export class SearchSession {
     this.seriesRecord = null;
     this.delivered = deliveredItems(-1);
     this.loadedFor = null;
+    this.droppedIndex = null;
     this.invalidateWorkerIndex();
   }
 
@@ -812,6 +828,43 @@ export class SearchSession {
     this.releaseWorker?.();
     this.releaseWorker = null;
     this.delivered = deliveredItems(-1);
+    this.dropPageCatalog();
+  }
+
+  // A catalog loaded on this thread can take hundreds of MiB, so it goes
+  // with the session: the worker's index points into it, so that goes too,
+  // and the next open loads both again. Catalogs the worker holds as
+  // records stay for a fast reopen.
+  private dropPageCatalog(): void {
+    const pageHeld = (list: unknown[] | null): boolean => !!list && list.length > 0 && !isRecordList(list);
+    // What the worker was last marked holding can trail a list a refresh replaced.
+    if (![this.allVod, this.allSeries, this.indexedVod, this.indexedSeries,
+      this.workerIndexedVod, this.workerIndexedSeries].some(pageHeld)) return;
+    this.droppedIndex = this.canReuseWorkerIndex(this.openAccount) ? {
+      channels: this.workerIndexedChannels,
+      guideRevision: this.workerIndexedGuideRevision,
+      guideKey: this.workerIndexedGuideKey,
+      accountId: this.workerIndexedAccountId,
+    } : null;
+    this.releaseWorkerSession();
+    // Continuations of the session find it gone and adopt no list.
+    this.workerSession++;
+    this.pendingSources = null;
+    this.completion = null;
+    this.catalogKinds = null;
+    this.invalidateWorkerIndex();
+    this.allVod = [];
+    this.allSeries = [];
+    this.indexedVod = [];
+    this.indexedSeries = [];
+    this.vodCache = null;
+    this.seriesCache = null;
+    this.vodRecord = null;
+    this.seriesRecord = null;
+    delete this.fallbacks.movies;
+    delete this.fallbacks.series;
+    this.loadedFor = null;
+    this.catalogExpiresAt = 0;
   }
 
   // The channels-only repost a query of this session waits for, if any.
@@ -909,6 +962,7 @@ export class SearchSession {
   // Closed over a guide or playlist since replaced, Search cannot reuse its
   // index on reopen, so it lets the old programmes and channels go.
   private releasePrograms(): void {
+    this.droppedIndex = null;
     this.releaseWorkerSession();
     // The build the close abandoned left its sources pending; a late settle
     // of the old session must not land on the next one.
@@ -1180,6 +1234,8 @@ export class SearchSession {
     if (this.loadedFor !== account.id) {
       // A load still indexes the copy this replaced: it is indexed after it.
       if (changed) this.catalogRefreshes[kind]++;
+      // Results kept from a catalog let go may show titles gone from this one.
+      if (changed) this.droppedIndex = null;
       return;
     }
     if (!changed) {
@@ -1679,6 +1735,8 @@ export class SearchSession {
       if (source === 'movies') {
         const data = await SearchCatalogSources.loadMovies(account, signal);
         if (!current()) return 'replaced';
+        // A list served once Search closed is not kept on this thread.
+        if (signal.aborted && !this.active) return null;
         this.allVod = selectCatalogItems(data, concealing, isVodConcealed).items;
         if (SearchCatalogSources.partial(data)) this.partialHeld.add(this.allVod);
         this.vodRecord = null;
@@ -1686,6 +1744,7 @@ export class SearchSession {
       }
       const data = await SearchCatalogSources.loadSeries(account, signal);
       if (!current()) return 'replaced';
+      if (signal.aborted && !this.active) return null;
       this.allSeries = selectCatalogItems(data, concealing, isSeriesConcealed).items;
       if (SearchCatalogSources.partial(data)) this.partialHeld.add(this.allSeries);
       this.seriesRecord = null;
@@ -2114,6 +2173,19 @@ export class SearchSession {
         ? (kept ? keptAt(kept.series, response.series.indices) : [])
         : itemsAt(series, response.series.indices),
     };
+  }
+
+  // Results shown before leaving still answer on `account`: the index is
+  // reusable, or only the page's catalog was let go since.
+  canResumeOver(account: PlaylistEntry | null): boolean {
+    if (this.canReuseWorkerIndex(account)) return true;
+    const dropped = this.droppedIndex;
+    return !!dropped
+      && dropped.channels === PlaylistService.channels
+      && PlaylistService.complete
+      && dropped.guideRevision === EpgService.guideRevision
+      && dropped.guideKey === guideView()
+      && dropped.accountId === (account?.id ?? null);
   }
 
   canReuseWorkerIndex(account: PlaylistEntry | null): boolean {

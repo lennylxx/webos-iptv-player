@@ -318,7 +318,7 @@ export class Search {
         && (this.visibleChannels.length > 0 || this.visiblePrograms.length > 0
           || this.visibleMovies.length > 0 || this.visibleSeries.length > 0);
       // Results cleared or out of date while away: search again from the start.
-      if (!this.query.trim() || !shown || !this.engine.canReuseWorkerIndex(account)) {
+      if (!this.query.trim() || !shown || !this.engine.canResumeOver(account)) {
         mode = 'fresh';
         const target = this.leftFocus;
         this.queryPending = !!this.query.trim();

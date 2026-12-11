@@ -94,6 +94,35 @@ interface CatalogListResult<T> {
 // A cached list's version; `data` only when the caller loaded the list.
 type CatalogSnapshot<T> = CachedCatalogMetadata & { data?: T[] };
 
+// The list a refresh compares against, read only once it needs it: a refresh
+// waiting in the queue holds no catalog. `required`: a fallback fills titles
+// in from it, so a list evicted or rewritten since fails the refresh rather
+// than publish a catalog missing them.
+type PreviousList<T> = (required?: boolean) => Promise<T[] | undefined>;
+
+class PreviousCatalogGone extends Error {
+  constructor() {
+    super('The catalog a refresh falls back to is no longer cached');
+  }
+}
+
+const previousGone = (): Promise<never> => Promise.reject(new PreviousCatalogGone());
+
+function previousList<T>(key: string, cached: CatalogSnapshot<T> | undefined): PreviousList<T> | undefined {
+  if (!cached) return undefined;
+  const data = cached.data;
+  if (data) return () => Promise.resolve(data);
+  let read: Promise<T[] | undefined> | null = null;
+  return (required = false) => {
+    if (!read) {
+      read = getCachedCatalog<T[]>(key).then(loaded => (
+        loaded && loaded.timestamp === cached.timestamp ? loaded.data : undefined
+      ));
+    }
+    return required ? read.then(old => old ?? previousGone()) : read;
+  };
+}
+
 type RefetchList<T> = (
   signal?: AbortSignal,
   cached?: CatalogSnapshot<T>,
@@ -241,7 +270,8 @@ export function onCatalogListRefreshed(listener: (key: string, changed?: boolean
 // preserving the payload version and its prepared worker index.
 function refreshListInBackground<T>(
   key: string,
-  cached: CatalogSnapshot<T>,
+  // `count`: the size of a list the refresh reads only if it needs it.
+  cached: CatalogSnapshot<T> & { count?: number },
   refetch: RefetchList<T>,
   allowEmpty: boolean,
 ): void {
@@ -277,7 +307,7 @@ function refreshListInBackground<T>(
           'event=xtream.catalog.stale',
           `resource=${resourceFor(key)}`,
           'reason=empty',
-          `items=${cached.data?.length ?? 'unloaded'}`,
+          `items=${cached.data?.length ?? cached.count ?? 'unloaded'}`,
         );
         releaseHeldRecord(result.data);
         return;
@@ -317,7 +347,7 @@ function refreshListInBackground<T>(
         'event=xtream.catalog.stale',
         `resource=${resourceFor(key)}`,
         'reason=request_failed',
-        `items=${cached.data?.length ?? 'unloaded'}`,
+        `items=${cached.data?.length ?? cached.count ?? 'unloaded'}`,
         err,
       );
     } finally {
@@ -350,7 +380,14 @@ async function cachedList<T>(
   const cached = await getCachedCatalog<T[]>(key);
   ensureCatalogActive(generation, signal);
   if (cached) {
-    if (Date.now() >= listExpiresAt(cached)) refreshListInBackground(key, cached, refetch, allowEmpty);
+    if (Date.now() >= listExpiresAt(cached)) {
+      // The refresh reads the list again if it needs it, so none waits in the queue.
+      const version: CachedCatalogMetadata & { count: number } = {
+        timestamp: cached.timestamp, count: cached.data.length,
+      };
+      if (cached.state) version.state = cached.state;
+      refreshListInBackground(key, version, refetch, allowEmpty);
+    }
     log.debug('hit', key, `(${cached.data.length})`);
     if (cached.state?.complete === false) partialLists.add(cached.data);
     return cached.data;
@@ -841,7 +878,7 @@ async function fetchPartition<T>(
   key: string,
   context: CatalogLoadContext,
   refetch: (signal?: AbortSignal) => Promise<T[]>,
-  previous?: T[],
+  previous?: T[] | PreviousList<T>,
   keepStaleOnEmpty = false,
 ): Promise<CatalogPartition<T>> {
   const { generation, signal } = context;
@@ -850,10 +887,18 @@ async function fetchPartition<T>(
   if (cached && fresh(cached.timestamp)) {
     return { ok: true, data: cached.data, expiresAt: listExpiresAt(cached) };
   }
-  const stale = cached?.data ?? previous;
+  // The list this falls back to, read only once the request cannot serve.
+  const staleData = async (): Promise<T[] | undefined> => {
+    if (cached) return cached.data;
+    if (typeof previous !== 'function') return previous;
+    const old = await previous(true);
+    ensureCatalogActive(generation, signal);
+    return old;
+  };
   const budgetError = (): XtreamRequestError =>
     new XtreamRequestError('timeout', 'Catalog load exceeded its time budget');
   if (context.timedOut()) {
+    const stale = await staleData();
     return {
       ok: false, data: stale ?? [], available: stale !== undefined,
       error: budgetError(), deferred: true,
@@ -864,6 +909,7 @@ async function fetchPartition<T>(
     data = await refetch(context.requestSignal);
     ensureCatalogActive(generation, signal);
     if (keepStaleOnEmpty && !data.length) {
+      const stale = await staleData();
       if (stale?.length) {
         log.warn(
           'Catalog refresh was empty; keeping stale data',
@@ -879,6 +925,7 @@ async function fetchPartition<T>(
     ensureCatalogActive(generation, signal);
     const deferred = context.timedOut();
     if (isXtreamRequestCancelled(error) && !deferred) throw error;
+    const stale = await staleData();
     return {
       ok: false, data: stale ?? [], available: stale !== undefined,
       error: deferred ? budgetError() : error, deferred,
@@ -898,7 +945,7 @@ async function fetchWholeCatalog<T extends { categoryId: string }>(
   fetchItems: (categoryId: string, signal?: AbortSignal) => Promise<T[]>,
   fetchCategories: (signal?: AbortSignal) => Promise<Array<{ id: string }>>,
   itemId: (item: T) => string,
-  previous?: T[],
+  previous?: PreviousList<T>,
   fetchAll?: WholeCatalogFetch<T>,
 ): Promise<CatalogListResult<T>> {
   ensureActive(signal);
@@ -959,7 +1006,7 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
   signal: AbortSignal | undefined,
   fetchAll: WholeCatalogFetch<T>,
   fetchCategories: (signal?: AbortSignal) => Promise<Array<{ id: string }>>,
-  previous?: T[],
+  previous?: PreviousList<T>,
 ): Promise<CatalogListResult<T> | null> {
   const generation = catalogCacheGeneration();
   const fallbackKey = `${accountId}|${resource}_whole`;
@@ -976,15 +1023,18 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
     requestSignal: controller.signal,
     timedOut: () => false,
   };
-  const oldCategories = Array.from(new Set((previous ?? []).map(item => item.categoryId)))
-    .filter(id => !!id)
-    .map(id => ({ id }));
+  const oldCategories = previous ? async (required?: boolean): Promise<Array<{ id: string }> | undefined> => {
+    const ids = Array.from(new Set(((await previous(required)) ?? []).map(item => item.categoryId)))
+      .filter(id => !!id)
+      .map(id => ({ id }));
+    return ids.length ? ids : undefined;
+  } : undefined;
   try {
     // The worker orders the catalog by category, so it needs the ids first.
     const categories = await fetchPartition(
       `${accountId}|${resource === 'vod_all' ? 'vod_categories' : 'series_categories'}`,
       context, fetchCategories,
-      oldCategories.length ? oldCategories : undefined,
+      oldCategories,
       true,
     );
     ensureCatalogActive(generation, signal);
@@ -1031,11 +1081,16 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
     }
     const list: WholeList<T> = whole.ok ? whole.list : { data: [], count: 0 };
     const result = list.data ?? [];
+    let unchanged = list.unchanged;
+    if (unchanged === undefined) {
+      const old = previous ? await previous() : undefined;
+      unchanged = old !== undefined && sameCatalogItems(old, result);
+    }
     const now = Date.now();
     return {
       data: result,
       count: list.count,
-      unchanged: list.unchanged ?? (previous !== undefined && sameCatalogItems(previous, result)),
+      unchanged,
       // Stale category ids put newer categories' items last; reorder later.
       state: categories.ok
         ? {
@@ -1058,9 +1113,13 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
   fetchItems: (categoryId: string, signal?: AbortSignal) => Promise<T[]>,
   fetchCategories: (signal?: AbortSignal) => Promise<Array<{ id: string }>>,
   itemId: (item: T) => string,
-  previous?: T[],
+  loadPrevious?: PreviousList<T>,
 ): Promise<CatalogListResult<T>> {
   const { generation, signal } = context;
+  const previous = loadPrevious ? await loadPrevious() : undefined;
+  ensureCatalogActive(generation, signal);
+  // The list was evicted since it was served: a category that must fall back has none.
+  const gone = !!loadPrevious && previous === undefined;
   const oldPartitions = new Map<string, T[]>();
   for (const item of previous ?? []) {
     const partition = oldPartitions.get(item.categoryId);
@@ -1076,7 +1135,7 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
   const [categories, cursor] = await Promise.all([
     fetchPartition(
       `${accountId}|${categoryResource}`, context, fetchCategories,
-      oldCategories.length ? oldCategories : undefined,
+      gone ? previousGone : oldCategories.length ? oldCategories : undefined,
       true,
     ),
     getCachedCatalog<{ nextCategory: string }>(cursorKey),
@@ -1100,7 +1159,7 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
           lastStarted = categoryId;
           return fetchItems(categoryId, requestSignal);
         }),
-        oldPartitions.get(categoryId),
+        gone ? previousGone : oldPartitions.get(categoryId),
       );
       partitions.set(categoryId, partition);
     }
@@ -1192,7 +1251,7 @@ export function loadAllVodStreams(
         client.getVodStreams,
         client.getVodCategories,
         item => item.streamId,
-        cached?.data,
+        previousList(`${account.id}|vod_all`, cached),
         typeof Worker === 'undefined' ? undefined : client.getAllVodStreams,
       );
     },
@@ -1215,7 +1274,7 @@ export function loadAllSeries(
         client.getSeries,
         client.getSeriesCategories,
         item => item.seriesId,
-        cached?.data,
+        previousList(`${account.id}|series_all`, cached),
         typeof Worker === 'undefined' ? undefined : client.getAllSeries,
       );
     },
@@ -1255,8 +1314,9 @@ function syncedRefetch<T extends { categoryId: string }>(
     const allowed = pageLoadGate ? await pageLoadGate() : undefined;
     const loadSignal = allowed ? eitherSignal(signal, allowed) : signal;
     try {
-      const loaded = cached ? await getCachedCatalog<T[]>(key) : null;
-      return await listRefetch(loadSignal, loaded ?? undefined);
+      // The version alone: the loader reads the list only if a fallback needs
+      // it, and fails the refresh if it was evicted or replaced since.
+      return await listRefetch(loadSignal, cached);
     } catch (error) {
       if (allowed?.aborted && !signal?.aborted) throw new WholeCatalogUnavailable();
       throw error;
@@ -1292,7 +1352,7 @@ export function syncAllVodStreams(
     gate => syncedRefetch<VodItem>(account, 'vod_all', client.syncAllVodStreams, client.getVodCategories,
       (requestSignal, cached) => fetchWholeCatalog(
         account.id, 'vod_all', requestSignal, client.getVodStreams, client.getVodCategories,
-        item => item.streamId, cached?.data,
+        item => item.streamId, previousList(`${account.id}|vod_all`, cached),
       ), gate),
   );
 }
@@ -1312,7 +1372,7 @@ export function syncAllSeries(
     gate => syncedRefetch<SeriesItem>(account, 'series_all', client.syncAllSeries, client.getSeriesCategories,
       (requestSignal, cached) => fetchWholeCatalog(
         account.id, 'series_all', requestSignal, client.getSeries, client.getSeriesCategories,
-        item => item.seriesId, cached?.data,
+        item => item.seriesId, previousList(`${account.id}|series_all`, cached),
       ), gate),
   );
 }

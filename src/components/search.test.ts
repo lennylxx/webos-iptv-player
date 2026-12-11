@@ -351,26 +351,50 @@ describe('Search', () => {
     expect(container.querySelector('.search-results')?.textContent?.trim()).toBe('');
   });
 
-  it('reuses a complete worker index when Search reopens before idle termination', async () => {
+  it('lets go of a catalog loaded on the page when it closes, and loads it again on reopen', async () => {
     playlistMock.channels = [chan('Alpha')];
-    const { view } = await openWith({ vod: [vod('10', 'Alpha Movie')] });
-    const initialResets = workerMock.run.mock.calls.filter(
-      ([task, payload]) => task === 'search.index' && (payload as SearchIndexRequest).reset,
-    ).length;
-
-    const info = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    view.deactivate();
-    await view.open(account);
+    const movies = [vod('10', 'Alpha Movie'), vod('11', 'Bravo Movie')];
+    const series = [ser('s1', 'Bravo Show')];
+    const { view } = await openWith({ vod: movies, series });
     await view.setQuery('alpha');
-
-    expect(workerMock.run.mock.calls.filter(
-      ([task, payload]) => task === 'search.index' && (payload as SearchIndexRequest).reset,
-    )).toHaveLength(initialResets);
-    expect(diagEvents(info, 'search.index.ready'))
-      .toEqual([expect.stringContaining('mode=reused channels=1 programmes=0 items=1')]);
-    info.mockRestore();
-    expect(catalogMock.loadAllVodStreams).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('Alpha Movie');
+    expect(retains(view, movies[1])).toBe(true);
+    expect(retains(view, series[0])).toBe(true);
+
+    view.deactivate();
+
+    expect(retains(view, movies)).toBe(false);
+    expect(retains(view, movies[1])).toBe(false);
+    expect(retains(view, series[0])).toBe(false);
+    // The worker's copy of the catalog names goes with it.
+    expect(workerMock.run.mock.calls.some(([task]) => task === 'search.release')).toBe(true);
+
+    await view.open(account);
+    await indexReady(view);
+    await view.setQuery('bravo');
+    expect(catalogMock.loadAllVodStreams).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Bravo Movie');
+    expect(container.textContent).toContain('Bravo Show');
+  });
+
+  it('starts no catalog load for a session closed before its channels were indexed', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    const movies = [vod('10', 'Alpha Movie')];
+    catalogMock.loadAllVodStreams.mockResolvedValue(movies);
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    const hold = holdWorkerTask((task, payload) => task === 'search.index' && payload.chunk?.source === 'channels');
+    onTestFinished(() => { hold.release(); hold.restore(); });
+    const view = mkSearch(mkHandlers());
+    const opened = view.open(account);
+    await vi.waitFor(() => expect(hold.held).toBe(true));
+
+    view.deactivate();
+    hold.release();
+    await opened;
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(catalogMock.loadAllVodStreams).not.toHaveBeenCalled();
+    expect(retains(view, movies)).toBe(false);
   });
 
   it('reloads the account catalog after it is invalidated', async () => {
@@ -409,7 +433,6 @@ describe('Search', () => {
     catalogMock.loadAllSeries.mockResolvedValue(copiedSeries);
     catalogMock.getSearchCatalogExpiresAt.mockResolvedValue(Date.now() + 60_000);
 
-    view.deactivate();
     await view.open(account);
     await vi.waitFor(() => expect(catalogMock.loadAllVodStreams).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(catalogMock.getSearchCatalogExpiresAt).toHaveBeenCalledTimes(2));
@@ -433,7 +456,6 @@ describe('Search', () => {
     const stale = new Promise<unknown[]>(resolve => { finishStale = resolve; });
     catalogMock.loadAllVodStreams.mockReturnValueOnce(stale);
 
-    view.deactivate();
     await view.open(account);
     await vi.waitFor(() => expect(catalogMock.loadAllVodStreams).toHaveBeenCalledTimes(2));
     catalogMock.getSearchCatalogExpiresAt.mockResolvedValue(Date.now() + 60_000);
@@ -966,7 +988,6 @@ describe('Search', () => {
     await indexReady(view);
     await vi.waitFor(() => expect(container.textContent).toContain('Alpha Movie'));
     const info = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    view.deactivate();
     await view.open(account);
     await view.setQuery('alpha');
     expect(diagEvents(info, 'search.index.ready')).toEqual([expect.stringContaining('mode=reused')]);
@@ -1015,7 +1036,6 @@ describe('Search', () => {
     expect(diagEvents(warn, 'search.worker.index.missing')).toHaveLength(1);
     expect(diagEvents(error, 'search.worker.index.missing')).toEqual([]);
 
-    view.deactivate();
     await view.open(account);
     await view.setQuery('alpha');
 
@@ -1111,7 +1131,6 @@ describe('Search', () => {
       expect(container.textContent).not.toContain('Alpha Movie');
 
       info.mockClear();
-      view.deactivate();
       await view.open(account);
       await view.setQuery('alpha');
       expect(diagEvents(info, 'search.index.ready'))
@@ -1490,6 +1509,7 @@ describe('Search', () => {
     expect(container.textContent).not.toContain('Alpha Old Show');
     view.deactivate();
     await view.open(account);
+    await indexReady(view);
     await view.setQuery('alpha');
     expect(container.textContent).toContain('Alpha New Show');
     expect(container.textContent).not.toContain('Alpha Old Show');
@@ -3936,6 +3956,29 @@ describe('Search with worker-held catalog records', () => {
     expect(handlers.onOpenMovie).toHaveBeenCalledWith(account, expect.objectContaining({ streamId: '10' }));
   });
 
+  it('reuses the worker\'s record index when Search reopens before idle termination', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    syncRecords([vod('10', 'Alpha Movie')]);
+    const { view } = await openWith();
+    const resets = (): number => workerMock.run.mock.calls.filter(
+      ([task, payload]) => task === 'search.index' && (payload as SearchIndexRequest).reset,
+    ).length;
+    const initialResets = resets();
+
+    const info = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    view.deactivate();
+    await view.open(account);
+    await view.setQuery('alpha');
+
+    expect(resets()).toBe(initialResets);
+    expect(diagEvents(info, 'search.index.ready'))
+      .toEqual([expect.stringContaining('mode=reused channels=1 programmes=0')]);
+    info.mockRestore();
+    expect(catalogMock.syncAllVodStreams).toHaveBeenCalledTimes(1);
+    expect(catalogMock.loadAllVodStreams).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Alpha Movie');
+  });
+
   it('keeps the worker\'s record results when AI alternatives arrive while ranking falls back to the page', async () => {
     syncRecords([vod('10', 'Zorb Movie')]);
     Object.assign(playlistMock, { searchLocalRanked: vi.fn(() => ({ items: [] })) });
@@ -4068,6 +4111,69 @@ describe('Search with worker-held catalog records', () => {
     await vi.waitFor(() => expect(signal).toBeDefined());
     view.deactivate();
     expect(signal!.aborted).toBe(true);
+  });
+
+  it('holds no stand-in list that lands after Search closed', async () => {
+    syncRecords([]);
+    cacheMock.records.delete('catalog-cache|x1|vod_all');
+    const movies = [vod('10', 'Alpha Movie')];
+    let land!: (list: unknown[]) => void;
+    catalogMock.loadAllVodStreams.mockReturnValue(new Promise(resolve => { land = resolve; }));
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const view = mkSearch(mkHandlers());
+    await view.open(account);
+    await vi.waitFor(() => expect(catalogMock.loadAllVodStreams).toHaveBeenCalled());
+
+    view.deactivate();
+    // A cached list is served at once, whatever the abort.
+    land(movies);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+
+    expect(retains(view, movies)).toBe(false);
+  });
+
+  it('keeps indexing a stand-in list a catalog refresh landed while Search is open', async () => {
+    syncRecords([]);
+    cacheMock.records.delete('catalog-cache|x1|vod_all');
+    let land!: (list: unknown[]) => void;
+    catalogMock.loadAllVodStreams.mockReturnValue(new Promise(resolve => { land = resolve; }));
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const view = mkSearch(mkHandlers());
+    await view.open(account);
+    await vi.waitFor(() => expect(catalogMock.loadAllVodStreams).toHaveBeenCalled());
+
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls[0][0] as (key: string) => void;
+    refreshed('x1|vod_all');
+    land([vod('10', 'Alpha Movie')]);
+    await indexReady(view);
+    await view.setQuery('alpha');
+
+    expect(diagEvents(warn, 'search.index.lost')).toEqual([]);
+    expect(container.textContent).toContain('Alpha Movie');
+  });
+
+  it('holds no page list the worker last served once a refresh moved it to a record', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    const movies = [vod('10', 'Alpha Movie')];
+    const { view } = await openWith({ vod: movies });
+    expect(retains(view, movies[0])).toBe(true);
+    syncRecords([vod('10', 'Alpha Movie')], [ser('s1', 'Alpha Show')]);
+    // The series record can't be read, so its list loads on the page, slowly.
+    cacheMock.records.delete('catalog-cache|x1|series_all');
+    catalogMock.loadAllSeries.mockReturnValue(new Promise(() => undefined));
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const internals = engineOf(view) as { indexedVod: unknown[]; allVod: unknown[] };
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls[0][0] as (key: string) => void;
+
+    refreshed('x1|vod_all');
+    await vi.waitFor(() => expect(catalogMock.loadAllSeries).toHaveBeenCalledTimes(2));
+    expect(internals.indexedVod).toBe(internals.allVod);
+    view.deactivate();
+
+    expect(retains(view, movies[0])).toBe(false);
   });
 
   it('does not adopt a list that a newer refresh replaced while the worker read it', async () => {
@@ -5314,6 +5420,71 @@ describe('Search resume', () => {
     await indexReady(view);
     await vi.waitFor(() => expect(container.textContent).toContain('Alpha Late'));
     expect(container.textContent).not.toContain('Alpha Show');
+  });
+
+  async function shownWithCatalog(): Promise<Search> {
+    const now = Date.now();
+    playlistMock.channels = [chan('ch1')];
+    epgMock.programmes = { ch1: [prog('Alpha Show', now + hour, now + 2 * hour)] };
+    const { view } = await openWith({ vod: [vod('10', 'Alpha Movie')] });
+    await view.setQuery('alpha');
+    expect(container.textContent).toContain('Alpha Movie');
+    return view;
+  }
+
+  it('keeps its results over a page catalog let go when the guide refresh changed nothing', async () => {
+    const view = await shownWithCatalog();
+    view.deactivate();
+    await view.refreshPrograms();
+
+    const resumed = view.resume(account);
+    expect(container.textContent).toContain('Alpha Movie');
+    expect(container.textContent).toContain('Alpha Show');
+    await resumed;
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.textContent).toContain('Alpha Movie'));
+  });
+
+  it('searches again over a page catalog let go when the guide changed while away', async () => {
+    const view = await shownWithCatalog();
+    view.deactivate();
+    const now = Date.now();
+    epgMock.programmes = { ch1: [prog('Alpha Late', now + 3 * hour, now + 4 * hour)] };
+    await view.refreshPrograms();
+
+    const resumed = view.resume(account);
+    expect(container.textContent).not.toContain('Alpha Show');
+    expect(preparing()).toBe('Preparing search…');
+    await resumed;
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.textContent).toContain('Alpha Late'));
+  });
+
+  it('shows no titles of a page catalog let go once a refresh replaced it while away', async () => {
+    const view = await shownWithCatalog();
+    view.deactivate();
+    catalogMock.loadAllVodStreams.mockResolvedValue([vod('11', 'Alpha Sequel')]);
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls[0][0] as (key: string, changed?: boolean) => void;
+    refreshed('x1|vod_all');
+
+    const resumed = view.resume(account);
+    expect(container.textContent).not.toContain('Alpha Movie');
+    await resumed;
+    await indexReady(view);
+    await vi.waitFor(() => expect(container.textContent).toContain('Alpha Sequel'));
+    expect(container.textContent).not.toContain('Alpha Movie');
+  });
+
+  it('keeps its results over a page catalog let go when only its freshness was renewed', async () => {
+    const view = await shownWithCatalog();
+    view.deactivate();
+    const refreshed = catalogMock.onCatalogListRefreshed.mock.calls[0][0] as (key: string, changed?: boolean) => void;
+    refreshed('x1|vod_all', false);
+
+    const resumed = view.resume(account);
+    expect(container.textContent).toContain('Alpha Movie');
+    await resumed;
+    await indexReady(view);
   });
 
   it('searches again, showing no stale results, when concealment changed while away', async () => {
