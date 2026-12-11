@@ -29,9 +29,10 @@ const {
       id?: string;
       name: string;
       url: string;
-      source?: 'upload' | 'url' | 'xtream';
+      source?: 'upload' | 'url' | 'xtream' | 'stalker';
       enabled?: boolean;
       count?: number;
+      stalker?: { mac: string };
       xtream?: {
         username: string;
         password: string;
