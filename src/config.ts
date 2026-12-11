@@ -247,6 +247,10 @@ export const CONFIG = {
     RESUME_MAX_ITEMS: 50,                // Continue Watching entries per account and kind
     ARCHIVE_TTL_MS: 10 * 60 * 1000,      // per-channel get_simple_data_table freshness
     WATCHLIST_MAX_ITEMS: 200,            // per account and content type
+    // Art load states and opened titles' backdrops a catalog view remembers.
+    // Art on screen is never dropped (at most a hero and a detail's ~8 URLs);
+    // the rest keeps the last few dozen titles' art from being checked again.
+    ART_CACHE_MAX_ITEMS: 100,
   },
 
   // Catch-up (time-shift) resume and history store tuning.

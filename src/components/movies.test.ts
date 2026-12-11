@@ -60,6 +60,7 @@ vi.mock('../services/storage-service', () => ({ StorageService: storageMock }));
 vi.mock('./toast', () => ({ showToast: toastMock.showToast }));
 
 import { Movies } from './movies';
+import { CONFIG } from '../config';
 import { Focus, Tier } from '../navigation/focus-scope';
 import { FocusRing } from '../navigation/focus-ring';
 import { setInputMode } from '../navigation/input-mode';
@@ -585,6 +586,8 @@ describe('Movies browse + grid', () => {
         onerror: (() => void) | null = null;
         url = '';
         set src(value: string) { this.url = value; images.push(this); }
+        removeAttribute(name: string) { if (name === 'src') this.removed = true; }
+        removed = false;
       });
     });
     afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -603,6 +606,30 @@ describe('Movies browse + grid', () => {
       vi.advanceTimersByTime(400);
       image('http://host/b1.jpg')!.onload!();
       expect(hero.style.backgroundImage).toContain('b1.jpg');
+    });
+
+    it('keeps a backdrop the hero showed again ahead of older art', async () => {
+      vi.useFakeTimers();
+      const limits = CONFIG.XTREAM as { ART_CACHE_MAX_ITEMS: number };
+      const cap = limits.ART_CACHE_MAX_ITEMS;
+      limits.ART_CACHE_MAX_ITEMS = 3;
+      try {
+        const ids = ['10', '11', '12', '13'];
+        await openWith([{ id: '1', name: 'Cat A' }], ids.map(id =>
+          ({ ...vod(id, `Movie ${id}`), poster: `http://host/p${id}.jpg`, backdrop: `http://host/b${id}.jpg` })));
+        const rest = (id: string) => {
+          hover(id);
+          vi.advanceTimersByTime(400);
+          image(`http://host/b${id}.jpg`)!.onload!();
+        };
+        rest('10'); rest('11'); rest('12');
+        hover('10');
+        rest('13');
+        hover('10');
+        expect(container.querySelector<HTMLElement>('.catalog-hero')!.style.backgroundImage).toContain('b10.jpg');
+      } finally {
+        limits.ART_CACHE_MAX_ITEMS = cap;
+      }
     });
 
     it('keeps the hero\'s wait running through a re-render of the same hero', async () => {
@@ -771,6 +798,25 @@ describe('Movies browse + grid', () => {
       const { view, handlers } = await openWith();
       await view.openAndPlay(account, vod('10', 'Movie One'), vi.fn());
       expect(handlers.onPlayVod).toHaveBeenCalledTimes(1);
+    });
+
+    it('plays a title asked for twice only once, with the newer request\'s details', async () => {
+      const resolvers: Array<(value: unknown) => void> = [];
+      catalogMock.loadVodInfo.mockImplementation(() => new Promise((resolve) => { resolvers.push(resolve); }));
+      const { view, handlers } = await openWith();
+      const movie = vod('10', 'Movie One');
+      const first = view.openAndPlay(account, movie, vi.fn());
+      await microtasks();
+      const second = view.openAndPlay(account, movie, vi.fn());
+      await microtasks();
+      expect(resolvers).toHaveLength(2);
+      resolvers[0]({ ...info, subtitles: [{ id: 's1', name: 'Track 1', lang: 'l1', url: 'http://host/s1.srt' }] });
+      await first;
+      expect(handlers.onPlayVod).not.toHaveBeenCalled();
+      resolvers[1]({ ...info, subtitles: [{ id: 's2', name: 'Track 2', lang: 'l2', url: 'http://host/s2.srt' }] });
+      await second;
+      expect(handlers.onPlayVod).toHaveBeenCalledTimes(1);
+      expect(handlers.onPlayVod.mock.calls[0][0].subtitles).toEqual([{ id: 's2', name: 'Track 2', lang: 'l2', url: 'http://host/s2.srt' }]);
     });
 
     it('does not play once the viewer has left Movies while the detail loaded', async () => {
@@ -2337,7 +2383,7 @@ describe('Movies browse + grid', () => {
 
 describe('Movies detail', () => {
   describe('art', () => {
-    const images: Array<{ url: string; onload: (() => void) | null; onerror: (() => void) | null }> = [];
+    const images: Array<{ url: string; onload: (() => void) | null; onerror: (() => void) | null; removed: boolean }> = [];
     const image = (url: string) => images.find((img) => img.url === url)!;
     beforeEach(() => {
       images.length = 0;
@@ -2348,6 +2394,8 @@ describe('Movies detail', () => {
         onerror: (() => void) | null = null;
         url = '';
         set src(value: string) { this.url = value; images.push(this); }
+        removeAttribute(name: string) { if (name === 'src') this.removed = true; }
+        removed = false;
       });
     });
     afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -2448,6 +2496,119 @@ describe('Movies detail', () => {
       image('http://host/slow.jpg').onload!();
       expect(backdropStyle()).toContain('slow.jpg');
       expect(posterCard()).toBeNull();
+    });
+
+    it('remembers art for only so many titles, keeping what is on screen', async () => {
+      const limits = CONFIG.XTREAM as { ART_CACHE_MAX_ITEMS: number };
+      const cap = limits.ART_CACHE_MAX_ITEMS;
+      limits.ART_CACHE_MAX_ITEMS = 4;
+      try {
+        catalogMock.loadVodInfo.mockImplementation((_account: unknown, id: string) => Promise.resolve({
+          plot: 'A plot.', cast: '', director: '', genre: '', releaseDate: '', durationSecs: 0,
+          poster: 'http://host/p.jpg', backdrop: `http://host/b${id}.jpg`,
+          subtitles: [], imdbId: '', tmdbId: '', year: 0,
+        }));
+        const ids = Array.from({ length: 10 }, (_, i) => `${10 + i}`);
+        const { view } = await openWith(undefined, ids.map(id => vod(id, `Movie ${id}`)));
+        const maps = view as unknown as { art: Map<string, string>; itemBackdrops: Map<string, string> };
+        const openTitle = async (id: string) => {
+          container.querySelector(`.catalog-tile[data-item-id="${id}"]`)!
+            .dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+          pressKey(view, 'select');
+          await microtasks();
+        };
+        for (const id of ids) {
+          await openTitle(id);
+          images.filter(img => img.url === `http://host/b${id}.jpg`).pop()!.onload!();
+          expect(backdropStyle()).toContain(`b${id}.jpg`);
+          expect(maps.art.size).toBeLessThanOrEqual(4);
+          expect(maps.itemBackdrops.size).toBeLessThanOrEqual(4);
+          pressKey(view, 'back');
+        }
+        // A title whose art was dropped checks it again and still shows it.
+        await openTitle('10');
+        images.filter(img => img.url === 'http://host/b10.jpg').pop()!.onload!();
+        expect(backdropStyle()).toContain('b10.jpg');
+      } finally {
+        limits.ART_CACHE_MAX_ITEMS = cap;
+      }
+    });
+
+    it('drops art requests past the cap once they settle or are given up, ignoring late answers', async () => {
+      const limits = CONFIG.XTREAM as { ART_CACHE_MAX_ITEMS: number };
+      const cap = limits.ART_CACHE_MAX_ITEMS;
+      limits.ART_CACHE_MAX_ITEMS = 3;
+      try {
+        const { view } = await openWith(undefined, [vod('10', 'Movie One')]);
+        const internals = view as unknown as { art: Map<string, string>; artState(url: string): string };
+        const request = (prefix: string) => {
+          const urls = [1, 2, 3, 4, 5].map(n => `http://host/${prefix}${n}.jpg`);
+          urls.forEach(url => internals.artState(url));
+          return urls;
+        };
+        const settled = request('a');
+        expect(internals.art.size).toBe(5);
+        settled.forEach((url, i) => (i % 2 ? image(url).onerror! : image(url).onload!)());
+        expect(internals.art.size).toBeLessThanOrEqual(3);
+        // Only one answers; the rest answer only after they are given up.
+        const stalled = request('b');
+        image(stalled[0]).onload!();
+        const late = stalled.slice(1).map(url => image(url).onload!);
+        vi.advanceTimersByTime(60000);
+        expect(internals.art.size).toBeLessThanOrEqual(3);
+        const before = [...internals.art];
+        late.forEach(answer => answer());
+        expect([...internals.art]).toEqual(before);
+      } finally {
+        limits.ART_CACHE_MAX_ITEMS = cap;
+      }
+    });
+
+    it('cancels a backdrop given up on and asks again on a revisit, keeping the poster meanwhile', async () => {
+      const view = await openDetail('http://host/slow.jpg');
+      vi.advanceTimersByTime(7000);
+      image('http://host/p.jpg').onload!();
+      expect(posterCard()).toBe('http://host/p.jpg');
+      const stalled = image('http://host/slow.jpg');
+      vi.advanceTimersByTime(60000 - 7000);
+      expect(stalled.removed).toBe(true);
+      expect(stalled.onload).toBeNull();
+      expect(stalled.onerror).toBeNull();
+      expect((view as unknown as { art: Map<string, string> }).art.has('http://host/slow.jpg')).toBe(false);
+      pressKey(view, 'back');
+      container.querySelector('.catalog-tile[data-item-id="10"]')!
+        .dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+      pressKey(view, 'select');
+      await Promise.resolve(); await Promise.resolve();
+      expect(images.filter(img => img.url === 'http://host/slow.jpg')).toHaveLength(2);
+      expect(posterCard()).toBe('http://host/p.jpg');
+      images.filter(img => img.url === 'http://host/slow.jpg')[1].onload!();
+      expect(backdropStyle()).toContain('slow.jpg');
+    });
+
+    it('ignores details that arrive after the section was left', async () => {
+      let resolveInfo: (info: unknown) => void = () => {};
+      const view = await openDetail('', new Promise((resolve) => { resolveInfo = resolve; }));
+      view.deactivate();
+      const render = vi.spyOn(view as unknown as { renderDetail(): void }, 'renderDetail');
+      resolveInfo({
+        plot: 'A plot.', cast: '', director: '', genre: '', releaseDate: '', durationSecs: 0,
+        poster: 'http://host/p.jpg', backdrop: 'http://host/b.jpg', subtitles: [], imdbId: '', tmdbId: '', year: 0,
+      });
+      await microtasks();
+      expect(render).not.toHaveBeenCalled();
+      expect(images).toEqual([]);
+    });
+
+    it('cancels every art download when the section is left', async () => {
+      const view = await openDetail('http://host/b.jpg');
+      const pending = image('http://host/b.jpg');
+      view.deactivate();
+      expect(pending.removed).toBe(true);
+      expect(pending.onload).toBeNull();
+      expect((view as unknown as { art: Map<string, string>; artRequests: Map<string, unknown> }).art
+        .has('http://host/b.jpg')).toBe(false);
+      expect((view as unknown as { artRequests: Map<string, unknown> }).artRequests.size).toBe(0);
     });
 
     it('re-renders the detail only for its own art', async () => {

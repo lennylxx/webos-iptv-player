@@ -343,7 +343,10 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
     this.detailLoading = true;
     this.renderDetail();
     try {
-      this.currentInfo = await loadSeriesInfo(account, series.seriesId, signal);
+      const info = await loadSeriesInfo(account, series.seriesId, signal);
+      // Left or replaced while the details were still being stored.
+      if (signal.aborted) return;
+      this.currentInfo = info;
     } catch (err) {
       if (!this.requestFailed('Series detail load', err, signal)) return;
       this.currentInfo = null;

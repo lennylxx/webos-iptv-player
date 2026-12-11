@@ -2201,6 +2201,9 @@ export class Player {
     const key = channelKey(channel);
     const now = Date.now();
     if (now - (this.archiveAskedAt.get(key) ?? -Infinity) < CONFIG.PLAYER.START_OVER_ARCHIVE_RETRY) return;
+    this.archiveAskedAt.forEach((at, asked) => {
+      if (now - at >= CONFIG.PLAYER.START_OVER_ARCHIVE_RETRY) this.archiveAskedAt.delete(asked);
+    });
     this.archiveAskedAt.set(key, now);
     XtreamArchiveService.load(channel).catch(() => {});
   }

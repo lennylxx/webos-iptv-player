@@ -199,7 +199,10 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
     this.infoPending = true;
     this.renderDetail();
     try {
-      this.currentInfo = await loadVodInfo(account, vod.streamId, signal);
+      const info = await loadVodInfo(account, vod.streamId, signal);
+      // Left or replaced while the details were still being stored.
+      if (signal.aborted) return;
+      this.currentInfo = info;
     } catch (err) {
       if (!this.requestFailed('Movie detail load', err, signal)) return;
       this.currentInfo = null;
@@ -219,9 +222,13 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
     onDetailBack: () => void,
     stillOpen: () => boolean = () => true,
   ): Promise<void> {
-    await this.openItem(account, vod, onDetailBack);
-    // Leaving Movies while the detail loaded drops its request: nothing to play.
-    const current = !!this.detailController && !this.detailController.signal.aborted && stillOpen();
+    const opening = this.openItem(account, vod, onDetailBack);
+    // openItem opens the detail at once, so this is this call's own request.
+    const own = this.detailController;
+    await opening;
+    // Leaving Movies or a newer open while the detail loaded drops its request:
+    // nothing to play.
+    const current = !!own && own === this.detailController && !own.signal.aborted && stillOpen();
     if (current && this.mode === 'detail' && this.currentVod === vod && this.account?.id === account.id) this.play(true);
   }
 

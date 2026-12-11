@@ -15,6 +15,10 @@ interface CacheEntry {
 const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<Availability>>();
 
+export function archiveCacheSizeForTests(): number {
+  return cache.size;
+}
+
 function keyFor(channel: Channel): string {
   return channel.catchupAccountId && channel.catchupStreamId
     ? `${channel.catchupAccountId}:${channel.catchupStreamId}`
@@ -59,8 +63,11 @@ async function load(channel: Channel): Promise<Availability> {
   inFlight.set(key, request);
   try {
     const availability = await request;
+    const now = Date.now();
+    // Channels never asked about again would otherwise keep expired entries.
+    cache.forEach((entry, stale) => { if (entry.expiresAt <= now) cache.delete(stale); });
     cache.set(key, {
-      expiresAt: Date.now() + CONFIG.XTREAM.ARCHIVE_TTL_MS,
+      expiresAt: now + CONFIG.XTREAM.ARCHIVE_TTL_MS,
       availability,
     });
     return availability;

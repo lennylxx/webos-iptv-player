@@ -13,7 +13,8 @@ vi.mock('./xtream-client', () => ({
   createXtreamClient: () => ({ getArchiveListings }),
 }));
 
-import { XtreamArchiveService } from './xtream-archive';
+import { CONFIG } from '../config';
+import { archiveCacheSizeForTests, XtreamArchiveService } from './xtream-archive';
 
 const START = 1709978400;
 const channel = (over: Partial<Channel> = {}): Channel => ({
@@ -118,6 +119,23 @@ describe('XtreamArchiveService', () => {
     ]);
     await XtreamArchiveService.load(ch);
     expect(getArchiveListings).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops expired entries of channels not asked about again when caching another', async () => {
+    vi.useFakeTimers();
+    try {
+      getArchiveListings.mockResolvedValue([{ start: START, stop: START + 3600, hasArchive: true }]);
+      await XtreamArchiveService.load(channel({ catchupStreamId: '101' }));
+      await XtreamArchiveService.load(channel({ catchupStreamId: '102' }));
+      expect(archiveCacheSizeForTests()).toBe(2);
+      vi.advanceTimersByTime(CONFIG.XTREAM.ARCHIVE_TTL_MS);
+      const fresh = channel({ catchupStreamId: '103' });
+      await XtreamArchiveService.load(fresh);
+      expect(archiveCacheSizeForTests()).toBe(1);
+      expect(XtreamArchiveService.getCached(fresh)).not.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps generic M3U catch-up independent of the Xtream endpoint', () => {

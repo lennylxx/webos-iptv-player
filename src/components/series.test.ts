@@ -770,6 +770,8 @@ describe('Series detail', () => {
       onerror: (() => void) | null = null;
       url = '';
       set src(value: string) { this.url = value; images.push(this); }
+      removeAttribute(name: string) { if (name === 'src') this.removed = true; }
+      removed = false;
     });
     try {
       catalogMock.loadSeriesInfo.mockResolvedValue(SERIES_INFO);
@@ -779,6 +781,30 @@ describe('Series detail', () => {
       images.find((img) => img.url === 'http://host/series.jpg')!.onload!();
       expect(container.querySelector<HTMLImageElement>('.series-detail .detail-poster-art img')?.src)
         .toBe('http://host/series.jpg');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('ignores details that arrive after the section was left', async () => {
+    const images: string[] = [];
+    vi.stubGlobal('Image', class {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(value: string) { images.push(value); }
+      removeAttribute(): void {}
+    });
+    try {
+      let resolveInfo: (info: unknown) => void = () => {};
+      catalogMock.loadSeriesInfo.mockReturnValue(new Promise((resolve) => { resolveInfo = resolve; }));
+      const { view } = await openWith();
+      await openDetail(view);
+      view.deactivate();
+      const render = vi.spyOn(view as unknown as { renderDetail(): void }, 'renderDetail');
+      resolveInfo(SERIES_INFO);
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(render).not.toHaveBeenCalled();
+      expect(images).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
     }

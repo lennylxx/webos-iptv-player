@@ -204,8 +204,12 @@ interface HeroArt { poster: string; backdrop: string }
 // The art a detail shows: its backdrop or its poster card, by title.
 interface DetailArt { title: string; backdrop: string; poster: string }
 // Wait this long for a backdrop before trying the poster, as Chromium has no
-// timeout for a stalled image; a late backdrop still replaces the poster.
+// timeout for a stalled image; a backdrop that loads before it is given up
+// still replaces the poster.
 const ART_SLOW_MS = 7000;
+// A download still unanswered this long is canceled and forgotten, so it
+// frees its connection and the next render or visit asks for it again.
+const ART_ABANDON_MS = 60000;
 // Focus must rest this long on a tile before its hero backdrop loads, so a
 // fast pass along a rail starts no downloads.
 const HERO_ART_DELAY_MS = 400;
@@ -259,6 +263,8 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   private readonly art = new Map<string, 'loading' | 'loaded' | 'failed'>();
   // Backdrops still loading after ART_SLOW_MS: the poster is tried meanwhile.
   private readonly slowArt = new Set<string>();
+  // The download in flight per URL, so a retired one's late answer is ignored.
+  private readonly artRequests = new Map<string, { img: HTMLImageElement; timers: Array<ReturnType<typeof setTimeout>> }>();
   // The art behind the browse hero, so a backdrop that loads later swaps in.
   private heroArt: HeroArt | null = null;
   private heroTimer: ReturnType<typeof setTimeout> | null = null;
@@ -269,6 +275,8 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   private detailArtShown: DetailArt | null = null;
   private detailArtUrls: string[] = [];
   private detailCandidateUrls: string[] = [];
+  // The candidates' compact copies, which may stand in for them on screen.
+  private detailCompactUrls: string[] = [];
   // Each opened title's backdrop by account and id, so reopening it paints the
   // backdrop before its details load instead of flashing the poster card.
   private readonly itemBackdrops = new Map<string, string>();
@@ -911,6 +919,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     this.dismissSort(null);
     this.requestController?.abort();
     this.requestController = null;
+    this.artRequests.forEach((_, url) => this.retireArt(url));
     this.onRequestSessionReset();
   }
 
@@ -1714,7 +1723,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
         }, HERO_ART_DELAY_MS);
       }
     }
-    return cssUrl(url && this.art.get(url) === 'loaded' ? url : art.poster);
+    return cssUrl(url && this.cachedArt(url) === 'loaded' ? url : art.poster);
   }
 
   // The hero always takes the compact 1280px backdrop.
@@ -2118,14 +2127,21 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     const candidates = [info, this.itemBackdrops.get(key), listed].filter((b): b is string => !!b);
     // A skipped candidate that settles later re-renders the detail too.
     this.detailCandidateUrls = candidates.map(b => backdropUrl(cleanUrl(b)));
+    this.detailCompactUrls = candidates.map(b => backdropUrl(cleanUrl(b), true));
     // A failed or stalled candidate is skipped, unless its compact copy loaded.
     const usable = (b: string): boolean => {
       const url = backdropUrl(cleanUrl(b));
       return (this.art.get(url) !== 'failed' && !this.slowArt.has(url))
-        || this.art.get(backdropUrl(cleanUrl(b), true)) === 'loaded';
+        || this.cachedArt(backdropUrl(cleanUrl(b), true)) === 'loaded';
     };
     const backdrop = candidates.find(usable) ?? '';
-    if (backdrop && this.art.get(backdropUrl(cleanUrl(backdrop))) === 'loaded') this.itemBackdrops.set(key, backdrop);
+    if (backdrop && this.art.get(backdropUrl(cleanUrl(backdrop))) === 'loaded') {
+      this.itemBackdrops.delete(key);
+      this.itemBackdrops.set(key, backdrop);
+      this.itemBackdrops.forEach((_, k) => {
+        if (this.itemBackdrops.size > CONFIG.XTREAM.ART_CACHE_MAX_ITEMS) this.itemBackdrops.delete(k);
+      });
+    }
     return backdrop;
   }
 
@@ -2144,7 +2160,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     // and stays if the original fails.
     const compact = b ? backdropUrl(cleanUrl(backdrop), true) : '';
     if (bs === 'loaded') next = { title, backdrop: b, poster: '' };
-    else if ((bs === 'loading' || bs === 'failed') && compact !== b && this.art.get(compact) === 'loaded') {
+    else if ((bs === 'loading' || bs === 'failed') && compact !== b && this.cachedArt(compact) === 'loaded') {
       next = { title, backdrop: compact, poster: '' };
     }
     else if ((bs === 'none' || bs === 'failed' || this.slowArt.has(b)) && !pending) {
@@ -2191,25 +2207,78 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   // broken icon), so art shows only once it has loaded.
   private artState(url: string): 'none' | 'loading' | 'loaded' | 'failed' {
     if (!url) return 'none';
-    const known = this.art.get(url);
+    const known = this.cachedArt(url);
     if (known) return known;
     this.art.set(url, 'loading');
+    this.trimArt();
     const img = new Image();
-    const slow = setTimeout(() => {
-      if (this.art.get(url) !== 'loading') return;
-      this.slowArt.add(url);
-      this.artChanged(url, 'failed');
-    }, ART_SLOW_MS);
+    const request = {
+      img,
+      timers: [
+        setTimeout(() => {
+          if (this.art.get(url) !== 'loading') return;
+          this.slowArt.add(url);
+          this.artChanged(url, 'failed');
+        }, ART_SLOW_MS),
+        setTimeout(() => this.retireArt(url), ART_ABANDON_MS),
+      ],
+    };
+    this.artRequests.set(url, request);
     const settle = (state: 'loaded' | 'failed') => () => {
-      clearTimeout(slow);
+      if (this.artRequests.get(url) !== request) return;
+      request.timers.forEach(clearTimeout);
+      this.artRequests.delete(url);
       this.art.set(url, state);
       this.slowArt.delete(url);
       this.artChanged(url, state);
+      this.trimArt();
     };
     img.onload = settle('loaded');
     img.onerror = settle('failed');
     img.src = url;
     return 'loading';
+  }
+
+  // Cancel a download and forget its URL. What shows meanwhile stays until a
+  // later ask loads the URL afresh.
+  private retireArt(url: string): void {
+    const request = this.artRequests.get(url);
+    if (!request) return;
+    this.artRequests.delete(url);
+    request.timers.forEach(clearTimeout);
+    request.img.onload = request.img.onerror = null;
+    request.img.removeAttribute('src');
+    if (this.art.get(url) === 'loading') this.art.delete(url);
+    this.slowArt.delete(url);
+  }
+
+  // A known image's state, marking it recently used without loading it.
+  private cachedArt(url: string): 'loading' | 'loaded' | 'failed' | undefined {
+    const known = this.art.get(url);
+    if (known) {
+      this.art.delete(url);
+      this.art.set(url, known);
+    }
+    return known;
+  }
+
+  // Drop the least recently asked art beyond the cap. Art still loading or
+  // on screen stays, so a dropped entry only costs a re-check later.
+  private trimArt(): void {
+    let excess = this.art.size - CONFIG.XTREAM.ART_CACHE_MAX_ITEMS;
+    if (excess <= 0) return;
+    const shown = this.detailArtShown;
+    const keep = new Set<string>([
+      this.heroArt ? this.heroBackdrop(this.heroArt) : '',
+      shown?.backdrop ?? '', shown?.poster ?? '',
+      ...this.detailArtUrls, ...this.detailCandidateUrls, ...this.detailCompactUrls,
+    ]);
+    this.art.forEach((state, url) => {
+      if (excess > 0 && state !== 'loading' && !keep.has(url)) {
+        this.art.delete(url);
+        excess--;
+      }
+    });
   }
 
   // Re-render only for art the shown screen uses; a hidden view (the player

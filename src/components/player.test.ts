@@ -4108,6 +4108,25 @@ describe('Player start over', () => {
     cached.mockRestore();
   });
 
+  it('forgets when archives were asked for once the retry wait has passed', async () => {
+    const archive = vi.spyOn(XtreamArchiveService, 'load').mockResolvedValue(null);
+    const cached = vi.spyOn(XtreamArchiveService, 'getCached').mockReturnValue(undefined);
+    const asked = (player as unknown as { archiveAskedAt: Map<string, number> }).archiveAskedAt;
+    for (const n of [1, 2, 3]) {
+      playlistMock.getByIndex.mockReturnValue({
+        ...XTREAM_CHANNEL, id: `ch${n}`, url: `http://host/play/ch${n}`, catchupStreamId: `${n}`,
+      });
+      player.play(0);
+      await flush();
+      player.seekState();
+      if (n < 3) vi.advanceTimersByTime(CONFIG.PLAYER.START_OVER_ARCHIVE_RETRY);
+    }
+    expect(archive).toHaveBeenCalledTimes(3);
+    expect(asked.size).toBe(1);
+    archive.mockRestore();
+    cached.mockRestore();
+  });
+
   it('keeps Rewind and the bar in a DVR window that holds the whole program', async () => {
     const { video: live } = fakeLiveVideo(0, 900, 900);
     player.init(live);
