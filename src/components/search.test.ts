@@ -1942,7 +1942,7 @@ describe('Search', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       await view.setQuery('alpha');
-      expect(searchLocalRanked).toHaveBeenCalledWith('alpha', CONFIG.SEARCH.RESULTS, undefined, CONFIG.SEARCH.FUZZY_FILL, false, false);
+      expect(searchLocalRanked).toHaveBeenCalledWith('alpha', CONFIG.SEARCH.RESULTS, undefined, CONFIG.SEARCH.FUZZY_FILL, false, false, false);
       expect(container.querySelector('.search-program-row')?.textContent).toContain('Alhpa');
     } finally {
       workerMock.run.mockImplementation(originalRun);

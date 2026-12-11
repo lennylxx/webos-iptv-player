@@ -160,6 +160,8 @@ const performanceMetricPaths = [
   'search.m3u.queries.programsBroad.p50',
   'search.m3u.queries.programsSparse.p50',
   'search.m3u.queries.noMatch.p50',
+  ...['xtream', 'm3u'].flatMap(source =>
+    ['shorka', 'football'].map(query => `search.${source}.settled.${query}.p50`)),
   'interactions.groupSwitching.p95',
   'parental.live.navigation.p95',
   'parental.live.navigation.frame.p95',

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 import type { Channel } from '../types';
-import { stripCombiningDiacritics } from './unicode-text';
+import { isLetterOrNumber, stripCombiningDiacritics } from './unicode-text';
 import {
   expandedQueries,
   hasMultilingualSynonyms,
@@ -10,12 +10,15 @@ import {
   foldSearchText,
   prepareSearchItems,
   prepareNameSearchItems,
+  queryVariants,
   rankByName,
   rankChannels,
   rankByFields,
   rankPrepared,
   rankPreparedNamesTopK,
   rankPreparedTopK,
+  type PreparedNameSearchIndex,
+  type PreparedSearchItem,
 } from './channel-search';
 
 function ch(name: string, id = name): Channel {
@@ -283,5 +286,215 @@ describe('expanded search queries', () => {
     expect(rankExpanded(['q', 'a1', 'a2', 'a3'], 4, query => results[query], contributed))
       .toEqual(['ch2', 'ch1', 'ch3', 'ch4']);
     expect([...contributed]).toEqual(['a1', 'a2']);
+  });
+});
+
+// The ranking as it was before items were skipped by script and synonyms
+// bucketed: every item, every variant, sorted in full.
+const reference = (() => {
+  function withinOneEdit(a: string, b: string): boolean {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    if (a.length === b.length) {
+      let edits = 0;
+      for (let i = 0; i < a.length;) {
+        if (a[i] === b[i]) { i++; continue; }
+        if (edits > 0) return false;
+        edits++;
+        if (i + 1 < a.length && a[i] === b[i + 1] && a[i + 1] === b[i]) i += 2;
+        else i++;
+      }
+      return true;
+    }
+    const shorter = a.length < b.length ? a : b;
+    const longer = a.length < b.length ? b : a;
+    let s = 0;
+    let l = 0;
+    let edits = 0;
+    while (s < shorter.length && l < longer.length) {
+      if (shorter[s] === longer[l]) { s++; l++; continue; }
+      if (edits > 0) return false;
+      edits++;
+      l++;
+    }
+    return true;
+  }
+  function tokenScore(expanded: string[], tokens: string[], start: number, end: number, strict: boolean): number | null {
+    let best: number | null = null;
+    expanded.forEach((variant, variantIndex) => {
+      for (let t = start; t < end; t++) {
+        const token = tokens[t];
+        let score: number | null = null;
+        if (token === variant) score = variantIndex === 0 ? 0 : 4;
+        else if (token.startsWith(variant)) score = variantIndex === 0 ? 1 : 5;
+        else if (!strict && variantIndex === 0 && variant.length >= 4 && withinOneEdit(variant, token)) score = 2;
+        if (score !== null && (best === null || score < best)) best = score;
+      }
+    });
+    return best;
+  }
+  function tier(value: string, q: string, pos: number): number {
+    return value === q ? 0 : pos === 0 ? 1 : !isLetterOrNumber(value[pos - 1]) ? 2 : 3;
+  }
+  function rankFields<T>(
+    items: PreparedSearchItem<T>[], query: string, limit: number, fuzzyFill: number, multilingual: boolean, strict: boolean,
+  ): T[] {
+    const q = foldSearchText(query.trim());
+    const terms = queryVariants(query, multilingual);
+    if (!q || !terms.length || limit <= 0) return [];
+    const scored: Array<{ item: T; score: number; idx: number }> = [];
+    const direct = new Set<number>();
+    items.forEach((prepared, idx) => {
+      let best: number | null = null;
+      prepared.values.forEach((value, field) => {
+        const pos = value.indexOf(q);
+        if (pos === -1 || (strict && tier(value, q, pos) === 3)) return;
+        const score = tier(value, q, pos) * 1000 + field * 100 + pos * 10 + value.length;
+        if (best === null || score < best) best = score;
+      });
+      if (best === null) return;
+      direct.add(idx);
+      scored.push({ item: prepared.item, score: best, idx });
+    });
+    if (direct.size < fuzzyFill) {
+      items.forEach((prepared, idx) => {
+        if (direct.has(idx)) return;
+        let total = 10000;
+        for (const term of terms) {
+          let best: number | null = null;
+          for (let field = 0; field < prepared.values.length; field++) {
+            const score = tokenScore(
+              term, prepared.fieldTokens, prepared.fieldTokenOffsets[field], prepared.fieldTokenOffsets[field + 1], strict,
+            );
+            if (score !== null && (best === null || score + field * 10 < best)) best = score + field * 10;
+          }
+          if (best === null) return;
+          total += best;
+        }
+        scored.push({ item: prepared.item, score: total, idx });
+      });
+    }
+    return scored.sort((a, b) => a.score - b.score || a.idx - b.idx).slice(0, limit).map(value => value.item);
+  }
+  function rankNames<T>(index: PreparedNameSearchIndex<T>, query: string, limit: number, strict: boolean): T[] {
+    const q = foldSearchText(query.trim());
+    if (!q || limit <= 0) return [];
+    const scored: Array<{ item: T; tier: number; pos: number; len: number; idx: number }> = [];
+    index.values.forEach((value, idx) => {
+      const pos = value.indexOf(q);
+      if (pos === -1 || (strict && tier(value, q, pos) === 3)) return;
+      scored.push({ item: index.items[idx], tier: tier(value, q, pos), pos, len: value.length, idx });
+    });
+    return scored
+      .sort((a, b) => a.tier - b.tier || a.pos - b.pos || a.len - b.len || a.idx - b.idx)
+      .slice(0, limit)
+      .map(value => value.item);
+  }
+  return { rankFields, rankNames };
+})();
+
+describe('settled ranking by script', () => {
+  const WORDS = [
+    'alpha', 'bravo', 'shorka', 'shork', 'shorkа', 'sports', 'sport', 'football', 'futbol', 'soccer', 'kino',
+    'kinoteka', 'news', 'novosti', 'abce', 'abcd', 'zzz', 'hd', '24', 'current', 'affairs', 'channel', 'spotr',
+    'шорка', 'шорк', 'шорки', 'спорт', 'спортивный', 'футбол', 'фоотбалл', 'кино', 'новости', 'канал', 'абвг',
+    'зззз', 'щука', 'Їжак', 'новини', 'спорті', 'ґанок', 'єва', 'abcд', 'шоrка', 'sportтв', '体育', 'Fußball',
+    'fútbol', 'çocuk', 'x-1', 'a.b', 'ZORBEL', 'zorbеl',
+  ];
+  const QUERIES = [
+    'shorka', 'Shorka 24', 'sport', 'sports', 'football', 'futbol', 'kino', 'novosti', 'news', 'current affairs',
+    'find me sport', 'abcд', 'abce', 'шорка', 'спорт', 'футбол', 'Їжак', 'yizhak', 'hanok', 'ganok', 'zzzz', 'spotr',
+    'soccer hd', '体育', 'fußball', 'channel 2', 'a', '24', 'x', 'shork', 'zorbel', 'shorkа', 'abcde', 'спрот',
+  ];
+  let seed = 12345;
+  const random = (): number => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return seed / 0x100000000;
+  };
+  const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)];
+  const field = (): string => {
+    if (random() < 0.1) return '';
+    const words: string[] = [];
+    const count = 1 + Math.floor(random() * 3);
+    for (let i = 0; i < count; i++) words.push(random() < 0.2 ? pick(WORDS).toUpperCase() : pick(WORDS));
+    return words.join(random() < 0.8 ? ' ' : '-');
+  };
+  const entries = (count: number, from: number): Array<{ id: number; fields: string[] }> =>
+    Array.from({ length: count }, (_, i) => ({ id: from + i, fields: Array.from({ length: 1 + Math.floor(random() * 3) }, field) }));
+  const ids = (list: Array<{ id: number }>): number[] => list.map(entry => entry.id);
+
+  function compareFields(items: PreparedSearchItem<{ id: number }>[], label: string): void {
+    const query = pick(QUERIES);
+    const limit = pick([1, 3, 8, 20]);
+    const fuzzyFill = pick([0, 1, limit, 100]);
+    const strict = random() < 0.25;
+    const settled = random() < 0.75;
+    const alternatives = random() < 0.3 ? [pick(QUERIES), pick(QUERIES)] : undefined;
+    const queries = expandedQueries(query, alternatives, settled ? script => preparedHaveScript(items, script) : null);
+    const expectedTerms = new Set<string>();
+    const actualTerms = new Set<string>();
+    const expected = rankExpanded(
+      queries, limit, q => reference.rankFields(items, q, limit, fuzzyFill, settled, strict), expectedTerms,
+    );
+    const actual = rankExpanded(
+      queries,
+      limit,
+      q => rankPreparedTopK(items, q, limit, fuzzyFill, settled, strict, settled || q !== queries[0]).items,
+      actualTerms,
+    );
+    const context = `${label} ${JSON.stringify({ query, limit, fuzzyFill, strict, settled, alternatives })}`;
+    expect(ids(actual), context).toEqual(ids(expected));
+    expect([...actualTerms], context).toEqual([...expectedTerms]);
+  }
+
+  it('ranks channel fields exactly as the full scan did', () => {
+    for (let list = 0; list < 300; list++) {
+      const items = prepareSearchItems(entries(Math.floor(random() * 60), 0), entry => entry.fields);
+      for (let run = 0; run < 6; run++) compareFields(items, `list ${String(list)}`);
+      const subset = items.filter(() => random() < 0.5);
+      for (let run = 0; run < 3; run++) compareFields(subset, `subset of list ${String(list)}`);
+      items.push(...prepareSearchItems(entries(1 + Math.floor(random() * 10), items.length), entry => entry.fields));
+      for (let run = 0; run < 3; run++) compareFields(items, `grown list ${String(list)}`);
+    }
+  });
+
+  it('ranks names exactly as the full scan did', () => {
+    for (let list = 0; list < 200; list++) {
+      const index = prepareNameSearchItems(
+        Array.from({ length: Math.floor(random() * 60) }, (_, id) => ({ id, name: field() })),
+      );
+      for (let run = 0; run < 6; run++) {
+        const query = pick(QUERIES);
+        const limit = pick([1, 3, 8, 20]);
+        const strict = random() < 0.25;
+        const queries = expandedQueries(query, undefined, () => true);
+        const expected = rankExpanded(queries, limit, q => reference.rankNames(index, q, limit, strict));
+        const actual = rankExpanded(queries, limit, q => rankPreparedNamesTopK(index, q, limit, strict, true).items);
+        expect(ids(actual), JSON.stringify({ query, limit, strict })).toEqual(ids(expected));
+      }
+    }
+  });
+
+  it('keeps a typo that drops the only character of a script', () => {
+    const items = prepareSearchItems([{ id: 0, fields: ['abce'] }, { id: 1, fields: ['шорк'] }], entry => entry.fields);
+    expect(ids(rankPreparedTopK(items, 'abcд', 8, 8, false, false, true).items)).toEqual([0]);
+    expect(ids(rankPreparedTopK(items, 'abcд', 8, 8, false, true, true).items)).toEqual([]);
+    expect(ids(rankPreparedTopK(items, 'shorka', 8, 8, false, false, true).items)).toEqual([]);
+  });
+
+  it('keeps a synonym in another script', () => {
+    const items = prepareSearchItems([{ id: 0, fields: ['Футбол 1'] }, { id: 1, fields: ['Alpha'] }], entry => entry.fields);
+    expect(ids(rankPreparedTopK(items, 'football', 8, 8, true, false, true).items)).toEqual([0]);
+  });
+
+  it('works out the scripts again once a list grows in place', () => {
+    const items = prepareSearchItems([{ id: 0, fields: ['Alpha'] }], entry => entry.fields);
+    expect(ids(rankPreparedTopK(items, 'шорка', 8, 8, true, false, true).items)).toEqual([]);
+    items.push(...prepareSearchItems([{ id: 1, fields: ['Шорка'] }], entry => entry.fields));
+    expect(ids(rankPreparedTopK(items, 'шорка', 8, 8, true, false, true).items)).toEqual([1]);
+    const names: PreparedNameSearchIndex<number> = { items: [0], values: ['alpha'] };
+    expect(rankPreparedNamesTopK(names, 'шорка', 8, false, true).items).toEqual([]);
+    names.items.push(1);
+    names.values.push('шорка');
+    expect(rankPreparedNamesTopK(names, 'шорка', 8, false, true).items).toEqual([1]);
   });
 });

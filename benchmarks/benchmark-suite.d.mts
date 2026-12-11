@@ -3,6 +3,8 @@ export interface BenchmarkFixtureOptions {
   accountId: string;
   epgUrl: string;
   backupKey: string;
+  /** Install again over a run's state, keeping the first install's backup. */
+  keepBackup?: boolean;
 }
 
 export interface BenchmarkRunOptions {
@@ -250,6 +252,37 @@ export interface BenchmarkAssertOptions {
 export function assertM3USearchBenchmark(
   report: Record<string, any>,
   options?: BenchmarkAssertOptions,
+): void;
+
+export interface MixedScriptSearchFixture {
+  channels: number;
+  programmes: number;
+  guideTitle: string;
+  expected: { shorka: number[]; football: number[] };
+}
+
+export function installMixedScriptSearchFixture(options: {
+  epgUrl: string;
+  now?: number;
+}): Promise<MixedScriptSearchFixture>;
+
+export function installSettledWorkerProbe(): void;
+
+export function rebuildBenchmarkCacheAccounting(): Promise<{ bytes: number; entries: number }>;
+
+export function runSettledSearchBenchmark(options: {
+  querySamples: number;
+  catalogs: boolean;
+  channels: number;
+  programmes: number;
+  guideTitle: string;
+  expected: MixedScriptSearchFixture['expected'];
+}): Promise<Record<string, any>>;
+
+export function assertSettledSearchBenchmark(
+  label: string,
+  report: Record<string, any>,
+  fixture: MixedScriptSearchFixture,
 ): void;
 
 export function runGroupBenchmark(

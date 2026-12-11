@@ -21,6 +21,9 @@ import {
   installColdLoadFixture,
   installGuideTimelineFixture,
   installM3USearchFixture,
+  installMixedScriptSearchFixture,
+  rebuildBenchmarkCacheAccounting,
+  installSettledWorkerProbe,
   installUniqueGroupFixture,
   inspectPointerBenchmark,
   measureDerivedIndexBenchmark,
@@ -32,6 +35,8 @@ import {
   runGroupBenchmark,
   runGuideTimelineBenchmark,
   runM3USearchBenchmark,
+  runSettledSearchBenchmark,
+  assertSettledSearchBenchmark,
   runParentalBenchmark,
   measureXMLTVPipelineBenchmark,
   measureXMLTVCatalogBenchmark,
@@ -48,6 +53,8 @@ import {
 } from './large-playlist-suite.mjs';
 import type { LargePlaylistBenchmarkOptions } from './large-playlist-suite.mjs';
 import { mergeProfiles, observeWorkers, workerBusySamples } from './worker-observer.mjs';
+import { releaseAppPage, withAppStopped, stopAppPage } from './app-teardown.mjs';
+import type { TeardownClient } from './app-teardown.mjs';
 import {
   listEnv,
   nonNegativeIntegerEnv,
@@ -266,12 +273,31 @@ test('records 50,000-item application benchmarks', async ({
   if (CPU_RATE !== 1) {
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU_RATE });
   }
+  const teardownClient: TeardownClient = {
+    call: (method, params) => cdp.send(method as never, params as never),
+    on: (method, listener) => {
+      cdp.on(method as never, listener);
+      return () => { cdp.off(method as never, listener); };
+    },
+  };
+  const stopApp = () => stopAppPage(teardownClient, fn => page.evaluate(fn));
 
   await page.goto('/benchmark-seed.html');
   await page.evaluate(rebuildBenchmarkDatabase);
   const fixtureStarted = Date.now();
   await page.evaluate(installBenchmarkFixture, FIXTURE);
   const fixtureSetupMs = Date.now() - fixtureStarted;
+  // The fixture leaves the app's cache accounting to be rebuilt; the
+  // bundle's copy of the app's storage code does it before the app starts,
+  // so no timed suite pays for it.
+  const rebuildCacheAccounting = async () => {
+    // Evaluated rather than added as a tag: the stopped app document has no
+    // element to hold one.
+    const bundle = await readFile('test-output/benchmarks/parser-bundle.js', 'utf8');
+    await page.evaluate((source) => { (0, eval)(source); }, bundle);
+    await page.evaluate(rebuildBenchmarkCacheAccounting);
+  };
+  await rebuildCacheAccounting();
 
   try {
     const startupStarted = Date.now();
@@ -412,6 +438,45 @@ test('records 50,000-item application benchmarks', async ({
       },
     );
     assertBenchmarkScale(suites, SCALE);
+    // Settled Search runs last, on a fixture installed again, so its renamed
+    // channels and stored indexes reach no other suite.
+    const settledFixture = await (async () => {
+      const stopped = await stopApp();
+      try {
+        await page.evaluate(cleanupBenchmarkFixture, {
+          accountId: FIXTURE.accountId,
+          epgUrl: FIXTURE.epgUrl,
+          backupKey: FIXTURE.backupKey,
+        });
+        await page.evaluate(rebuildBenchmarkDatabase);
+        await page.evaluate(installBenchmarkFixture, FIXTURE);
+        const fixture = await page.evaluate(installMixedScriptSearchFixture, { epgUrl: FIXTURE.epgUrl });
+        await rebuildCacheAccounting();
+        return fixture;
+      } finally {
+        await releaseAppPage(teardownClient, stopped);
+      }
+    })();
+    await page.addInitScript(installSettledWorkerProbe);
+    const runSettledSearch = async (label: string, catalogs: boolean) => {
+      if (catalogs) await page.goto('/');
+      else await page.reload();
+      await page.evaluate(waitForPlaylistLoaded, PLAYLIST_LOADED);
+      await page.evaluate(waitForStartupSettled, {});
+      const settled = await page.evaluate(runSettledSearchBenchmark, {
+        querySamples: QUERY_SAMPLES,
+        catalogs,
+        channels: settledFixture.channels,
+        programmes: settledFixture.programmes,
+        guideTitle: settledFixture.guideTitle,
+        expected: settledFixture.expected,
+      });
+      assertSettledSearchBenchmark(label, settled, settledFixture);
+      return settled;
+    };
+    suites.search.xtream.settled = await runSettledSearch('Xtream', true);
+    await page.evaluate(installM3USearchFixture);
+    suites.search.m3u.settled = await runSettledSearch('M3U', false);
     const report = {
       version: 1,
       target: 'desktop-chromium',
@@ -441,12 +506,17 @@ test('records 50,000-item application benchmarks', async ({
     };
     await writeBenchmarkReport('latest.json', report);
   } finally {
-    await page.goto('/benchmark-seed.html');
-    await page.evaluate(cleanupBenchmarkFixture, {
-      accountId: FIXTURE.accountId,
-      epgUrl: FIXTURE.epgUrl,
-      backupKey: FIXTURE.backupKey,
-    });
+    // As on the TV: the app's page stops before the restore, which runs only
+    // once that is confirmed, and the page stays stopped if it fails.
+    await withAppStopped(
+      teardownClient,
+      fn => page.evaluate(fn),
+      () => page.evaluate(cleanupBenchmarkFixture, {
+        accountId: FIXTURE.accountId,
+        epgUrl: FIXTURE.epgUrl,
+        backupKey: FIXTURE.backupKey,
+      }),
+    );
   }
 });
 

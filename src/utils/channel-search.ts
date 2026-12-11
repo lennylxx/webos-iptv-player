@@ -117,6 +117,11 @@ function variants(token: string, multilingual: boolean): string[] {
   return group ? [token, ...group.filter(value => value !== token)] : [token];
 }
 
+/** Each query word with its synonyms, as fuzzy matching tries them. */
+export function queryVariants(query: string, multilingual: boolean): string[][] {
+  return queryTokens(query).map(token => variants(token, multilingual));
+}
+
 /** Whether a query has a genre word the UI languages translate, which a settled ranking tries. */
 export function hasMultilingualSynonyms(query: string): boolean {
   return queryTokens(query).some(token => variants(token, true).length > variants(token, false).length);
@@ -157,26 +162,128 @@ function withinOneEdit(a: string, b: string): boolean {
   return true;
 }
 
+// A query word and its synonyms, the synonyms bucketed by first character:
+// a field token can only equal or start with those sharing its first one.
+interface FuzzyTerm {
+  word: string;
+  typos: boolean;
+  synonyms: Map<number, string[]> | null;
+}
+
+function fuzzyTerm(variants: string[], strict: boolean): FuzzyTerm {
+  const word = variants[0];
+  let synonyms: Map<number, string[]> | null = null;
+  for (let index = 1; index < variants.length; index++) {
+    const synonym = variants[index];
+    if (!synonyms) synonyms = new Map();
+    const first = synonym.charCodeAt(0);
+    const bucket = synonyms.get(first);
+    if (bucket) bucket.push(synonym);
+    else synonyms.set(first, [synonym]);
+  }
+  return { word, typos: !strict && word.length >= 4, synonyms };
+}
+
+function synonymScore(synonyms: string[] | undefined, token: string): number | null {
+  if (!synonyms) return null;
+  let best: number | null = null;
+  for (const synonym of synonyms) {
+    if (token === synonym) return 4;
+    if (best === null && token.startsWith(synonym)) best = 5;
+  }
+  return best;
+}
+
 function tokenScore(
-  expanded: string[],
+  term: FuzzyTerm,
   fieldTokens: string[],
   start: number,
   end: number,
-  strict: boolean,
 ): number | null {
   let best: number | null = null;
-  for (let variantIndex = 0; variantIndex < expanded.length; variantIndex++) {
-    const variant = expanded[variantIndex];
-    for (let tokenIndex = start; tokenIndex < end; tokenIndex++) {
-      const fieldToken = fieldTokens[tokenIndex];
-      let score: number | null = null;
-      if (fieldToken === variant) score = variantIndex === 0 ? 0 : 4;
-      else if (fieldToken.startsWith(variant)) score = variantIndex === 0 ? 1 : 5;
-      else if (!strict && variantIndex === 0 && variant.length >= 4 && withinOneEdit(variant, fieldToken)) score = 2;
-      if (score !== null && (best === null || score < best)) best = score;
-    }
+  for (let tokenIndex = start; tokenIndex < end; tokenIndex++) {
+    const fieldToken = fieldTokens[tokenIndex];
+    let score: number | null;
+    if (fieldToken === term.word) return 0;
+    if (fieldToken.startsWith(term.word)) score = 1;
+    else if (term.typos && withinOneEdit(term.word, fieldToken)) score = 2;
+    else if (term.synonyms) score = synonymScore(term.synonyms.get(fieldToken.charCodeAt(0)), fieldToken);
+    else continue;
+    if (score !== null && (best === null || score < best)) best = score;
   }
   return best;
+}
+
+const LATIN_CLASS = 1;
+const CYRILLIC_CLASS = 2;
+const UKRAINIAN_CLASS = 4;
+const ALL_CLASSES = LATIN_CLASS | CYRILLIC_CLASS | UKRAINIAN_CLASS;
+
+// The scripts `hasScript` tells apart, one bit each.
+function classesOf(value: string): number {
+  if (!hasScript(value, 'cyrillic')) return hasScript(value, 'latin') ? LATIN_CLASS : 0;
+  return (hasScript(value, 'latin') ? LATIN_CLASS : 0) | CYRILLIC_CLASS
+    | (hasScript(value, 'ukrainian') ? UKRAINIAN_CLASS : 0);
+}
+
+// One character's classes, as `classesOf` finds them.
+function charClasses(code: number): number {
+  if (code >= 97 && code <= 122) return LATIN_CLASS;
+  if (code < 0x400 || code > 0x4ff) return 0;
+  return code === 0x454 || code === 0x456 || code === 0x491 ? CYRILLIC_CLASS | UKRAINIAN_CLASS : CYRILLIC_CLASS;
+}
+
+// The classes of two or more characters: a token one edit away from the
+// value still has each of them.
+function classesAfterEdit(value: string): number {
+  let once = 0;
+  let twice = 0;
+  for (let index = 0; index < value.length; index++) {
+    const classes = charClasses(value.charCodeAt(index));
+    twice |= once & classes;
+    once |= classes;
+  }
+  return twice;
+}
+
+// What an item's values must contain for a direct match, and for a fuzzy one:
+// every term matches some token, which holds a variant or the word with a typo.
+function scriptNeeds(query: string, terms: string[][], strict: boolean): { direct: number; fuzzy: number } {
+  let fuzzy = 0;
+  for (const term of terms) {
+    let need = ALL_CLASSES;
+    for (let index = 0; index < term.length; index++) {
+      const variant = term[index];
+      need &= index === 0 && !strict && variant.length >= 4 ? classesAfterEdit(variant) : classesOf(variant);
+    }
+    fuzzy |= need;
+  }
+  return { direct: classesOf(query), fuzzy };
+}
+
+const classMemo = new WeakMap<object, Uint8Array>();
+
+// Each entry's script classes, worked out once per list and length.
+function listClasses(key: { length: number }, classesAt: (index: number) => number): Uint8Array {
+  const cached = classMemo.get(key);
+  if (cached && cached.length === key.length) return cached;
+  const classes = new Uint8Array(key.length);
+  for (let index = 0; index < classes.length; index++) classes[index] = classesAt(index);
+  classMemo.set(key, classes);
+  return classes;
+}
+
+function preparedClasses<T>(items: PreparedSearchItem<T>[]): Uint8Array {
+  return listClasses(items, (index) => {
+    const values = items[index].values;
+    let classes = 0;
+    for (let field = 0; field < values.length && classes !== ALL_CLASSES; field++) classes |= classesOf(values[field]);
+    return classes;
+  });
+}
+
+function nameClasses<T>(index: PreparedNameSearchIndex<T>): Uint8Array {
+  return listClasses(index.values, position => classesOf(index.values[position]));
 }
 
 export interface PreparedSearchItem<T> {
@@ -281,8 +388,7 @@ function directScore<T>(
 
 function fuzzyScore<T>(
   prepared: PreparedSearchItem<T>,
-  terms: string[][],
-  strict: boolean,
+  terms: FuzzyTerm[],
 ): number | null {
   let total = 10000;
   for (const term of terms) {
@@ -293,7 +399,6 @@ function fuzzyScore<T>(
         prepared.fieldTokens,
         prepared.fieldTokenOffsets[fieldIndex],
         prepared.fieldTokenOffsets[fieldIndex + 1],
-        strict,
       );
       if (score !== null) {
         const weighted = score + fieldIndex * 10;
@@ -358,7 +463,8 @@ class BoundedHeap<T> {
 
 /**
  * `strict` matches whole words and word starts only, without typos, for
- * keywords an AI model chose rather than a person typed.
+ * keywords an AI model chose rather than a person typed. `byScript` skips
+ * the items whose scripts cannot match, from classes kept with the list.
  */
 export function rankPreparedTopK<T>(
   items: PreparedSearchItem<T>[],
@@ -367,15 +473,18 @@ export function rankPreparedTopK<T>(
   fuzzyFill = limit,
   multilingual = false,
   strict = false,
+  byScript = false,
 ): RankedSearchResult<T> {
   const q = fold(query.trim());
-  const tokens = queryTokens(query);
-  if (!q || !tokens.length || limit <= 0) return { items: [] };
-  const terms = tokens.map(token => variants(token, multilingual));
+  const variantLists = queryVariants(query, multilingual);
+  if (!q || !variantLists.length || limit <= 0) return { items: [] };
+  const classes = byScript ? preparedClasses(items) : null;
+  const needs = classes ? scriptNeeds(q, variantLists, strict) : { direct: 0, fuzzy: 0 };
   const heap = new BoundedHeap<ScoredSearchItem<T>>(limit, compareScored);
   const directMatches = new Uint8Array(items.length);
   let matches = 0;
   for (let i = 0; i < items.length; i++) {
+    if (classes && (classes[i] & needs.direct) !== needs.direct) continue;
     const prepared = items[i];
     const score = directScore(prepared, q, strict);
     if (score === null) continue;
@@ -384,10 +493,12 @@ export function rankPreparedTopK<T>(
     heap.add({ item: prepared.item, score, idx: i });
   }
   if (matches < fuzzyFill) {
+    const terms = variantLists.map(list => fuzzyTerm(list, strict));
     for (let i = 0; i < items.length; i++) {
-      const prepared = items[i];
       if (directMatches[i]) continue;
-      const score = fuzzyScore(prepared, terms, strict);
+      if (classes && (classes[i] & needs.fuzzy) !== needs.fuzzy) continue;
+      const prepared = items[i];
+      const score = fuzzyScore(prepared, terms);
       if (score === null) continue;
       heap.add({ item: prepared.item, score, idx: i });
     }
@@ -400,11 +511,15 @@ export function rankPreparedNamesTopK<T>(
   query: string,
   limit: number,
   strict = false,
+  byScript = false,
 ): RankedSearchResult<T> {
   const q = fold(query.trim());
   if (!q || limit <= 0) return { items: [] };
+  const classes = byScript ? nameClasses(index) : null;
+  const need = classes ? classesOf(q) : 0;
   const heap = new BoundedHeap<ScoredNameItem<T>>(limit, compareNameScored);
   for (let i = 0; i < index.items.length; i++) {
+    if (classes && (classes[i] & need) !== need) continue;
     const value = index.values[i];
     const pos = value.indexOf(q);
     if (pos === -1) continue;

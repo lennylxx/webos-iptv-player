@@ -991,6 +991,7 @@ function rankedFields(
       request.limit,
       query => rankPreparedTopK(
         index, query, request.limit, request.fuzzyFill ?? CONFIG.SEARCH.FUZZY_FILL, request.settled, request.strict,
+        request.settled || query !== queries[0],
       ).items,
       expanded,
     ),
@@ -1011,7 +1012,9 @@ function rankedNames(
     indices: rankExpanded(
       queries,
       request.limit,
-      query => rankPreparedNamesTopK(index, query, request.limit, request.strict).items,
+      query => rankPreparedNamesTopK(
+        index, query, request.limit, request.strict, request.settled || query !== queries[0],
+      ).items,
       expanded,
     ),
   };

@@ -1483,13 +1483,14 @@ class PlaylistServiceImpl {
     fuzzyFill?: number,
     multilingual = false,
     strict = false,
+    byScript = false,
   ): RankedSearchResult<Channel> {
     if (!query.trim()) return { items: [] };
     this.ensureLocalSearchIndexes();
     const index = playlist
       ? this.channelSearchByPlaylist.get(playlist) ?? []
       : this.channelSearchIndex;
-    return rankPreparedTopK(index, query, limit, fuzzyFill, multilingual, strict);
+    return rankPreparedTopK(index, query, limit, fuzzyFill, multilingual, strict, byScript);
   }
 
   getPlaylistIdsForGroup(group: ChannelGroupId): string[] {

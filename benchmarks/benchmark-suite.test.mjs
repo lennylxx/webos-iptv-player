@@ -2,6 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertM3USearchBenchmark,
+  installSettledWorkerProbe,
+  runSettledSearchBenchmark,
   waitForPlaylistLoaded,
   waitForStartupSettled,
 } from './benchmark-suite.mjs';
@@ -80,5 +82,134 @@ describe('assertM3USearchBenchmark', () => {
       report({ workerStarted: false, built: 0, storedIndexes: 1 }),
       { tvQuirks: true },
     )).toThrow('warm Search open');
+  });
+});
+
+describe('installSettledWorkerProbe', () => {
+  it('records each app worker that failed, beside the live count', () => {
+    const log = console.log;
+    const error = console.error;
+    const quiet = vi.fn();
+    console.log = quiet;
+    console.error = quiet;
+    try {
+      installSettledWorkerProbe();
+      console.log('[AppWorker]', 'App worker created', 'event=worker.lifecycle.created', 'generation=1');
+      console.error('[AppWorker]', 'App worker failed', 'event=worker.lifecycle.failed', 'reason=error', 'generation=1');
+      expect(window.__benchmarkSettledWorkers.live).toBe(0);
+      expect(window.__benchmarkSettledWorkers.failures).toEqual(['event=worker.lifecycle.failed reason=error generation=1']);
+    } finally {
+      console.log = log;
+      console.error = error;
+      delete window.__benchmarkSettledWorkers;
+    }
+  });
+});
+
+describe('runSettledSearchBenchmark', () => {
+  // A stand-in for the app: Live shows the guide, Search answers each query
+  // on a worker, settling the query words, and the last settled answer is
+  // followed by a worker failure in the same moment its view is ready.
+  function installFakeApp(options) {
+    document.body.innerHTML = `
+      <div id="view-channels"><div class="channel-item" data-channel-index="1"><div class="channel-now">${options.guideTitle}</div></div></div>
+      <button data-section="search"></button>
+      <input class="tab-bar-search-input">
+      <div id="view-search"><div class="search-view" data-search-query="" data-search-pending="false"></div></div>`;
+    const view = document.querySelector('.search-view');
+    const workers = { live: 0, failures: [] };
+    window.__benchmarkSettledWorkers = workers;
+    let nextId = 1;
+    let settledAnswers = 0;
+    const lastSettled = 2 * (1 + options.querySamples);
+    class FakeWorker {
+      constructor() { this.listeners = []; }
+      addEventListener(type, listener) { if (type === 'message') this.listeners.push(listener); }
+      postMessage(message) {
+        const { query, settled } = message.payload;
+        setTimeout(() => {
+          const result = {
+            channels: { indices: settled ? options.expected[query] : [] },
+            programmes: { indices: query === 'rareprogramneedle' ? [0] : [] },
+            movies: { indices: [] },
+            series: { indices: [] },
+          };
+          for (const listener of this.listeners) listener.call(this, { data: { kind: 'success', id: message.id, result } });
+          if (settled) settledAnswers++;
+          if (settled && settledAnswers === lastSettled) {
+            setTimeout(() => {
+              workers.failures.push('event=worker.lifecycle.failed reason=error');
+              view.dataset.searchPending = 'false';
+            }, 60);
+          } else if (settled || !options.expected[query]) {
+            view.dataset.searchPending = 'false';
+          }
+        }, 1);
+      }
+    }
+    globalThis.Worker = FakeWorker;
+    let worker = null;
+    document.querySelector('[data-section="search"]').addEventListener('click', () => {
+      worker = new FakeWorker();
+      worker.addEventListener('message', () => {});
+      console.log('[Search]', 'Search index ready', 'event=search.index.ready',
+        `channels=${String(options.channels)}`, `programmes=${String(options.programmes)}`);
+    });
+    document.querySelector('.tab-bar-search-input').addEventListener('input', (event) => {
+      const query = event.target.value;
+      view.dataset.searchQuery = query;
+      if (!query) {
+        view.dataset.searchPending = 'false';
+        return;
+      }
+      view.dataset.searchPending = 'true';
+      worker.postMessage({ id: nextId++, task: 'search.query', payload: { query, settled: false } });
+      if (options.expected[query]) {
+        setTimeout(() => worker.postMessage({ id: nextId++, task: 'search.query', payload: { query, settled: true } }), 5);
+      }
+    });
+  }
+
+  it('fails on a worker that failed at startup, not on the guide wait', async () => {
+    const options = {
+      querySamples: 1, catalogs: false, channels: 3, programmes: 4, guideTitle: 'SettledGuideNeedle',
+      expected: { shorka: [1], football: [2] },
+    };
+    const log = console.log;
+    console.log = () => {};
+    try {
+      installFakeApp(options);
+      document.querySelector('.channel-now').textContent = '';
+      window.__benchmarkSettledWorkers.failures.push('event=worker.lifecycle.failed reason=error');
+      await expect(runSettledSearchBenchmark(options)).rejects.toThrow('An app worker failed during the settled samples');
+    } finally {
+      console.log = log;
+      delete globalThis.Worker;
+      delete window.__benchmarkSettledWorkers;
+    }
+  });
+
+  it('fails when a worker failed as the last sample\'s view became ready', async () => {
+    const options = {
+      querySamples: 1,
+      catalogs: false,
+      channels: 3,
+      programmes: 4,
+      guideTitle: 'SettledGuideNeedle',
+      expected: { shorka: [1], football: [2] },
+    };
+    const raf = window.requestAnimationFrame;
+    window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 0);
+    const log = console.log;
+    console.log = () => {};
+    try {
+      installFakeApp(options);
+      await expect(runSettledSearchBenchmark(options)).rejects.toThrow('An app worker failed during the settled samples');
+    } finally {
+      console.log = log;
+      window.requestAnimationFrame = raf;
+      delete globalThis.Worker;
+      delete window.__benchmarkSettledWorkers;
+    }
   });
 });

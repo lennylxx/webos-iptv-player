@@ -3,6 +3,7 @@ import { parseXMLTVWithStats } from '../src/parsers/xmltv-parser';
 import { fetchAndParseXMLTV } from '../src/parsers/xmltv-loader';
 import { appWorkerGeneration } from '../src/workers/app-worker-client';
 import { PlaylistService } from '../src/services/playlist-service';
+import { getCacheUsage } from '../src/services/idb-cache';
 
 interface BenchmarkParseResult {
   channels: number;
@@ -29,6 +30,8 @@ interface BenchmarkParserApi {
   loadXMLTV(url: string, options?: BenchmarkXMLTVOptions): Promise<BenchmarkXMLTVLoadResult>;
   profileXMLTV(url: string, options?: BenchmarkXMLTVOptions): Promise<BenchmarkParseResult>;
   workerRunning(): boolean;
+  /** The app's own rebuild of its cache accounting, when the entry index is missing. */
+  rebuildCacheAccounting(): Promise<{ bytes: number; entries: number }>;
 }
 
 interface BenchmarkDerivedIndexSample {
@@ -70,6 +73,9 @@ declare global {
 window.__IPTV_BENCHMARK__ = {
   workerRunning() {
     return appWorkerGeneration() !== null;
+  },
+  async rebuildCacheAccounting() {
+    return (await getCacheUsage()).total;
   },
   parseM3U(text) {
     const parsed = parseM3U(text, 'http://host/list.m3u');

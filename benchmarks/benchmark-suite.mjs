@@ -36,7 +36,6 @@ export async function installBenchmarkFixture(options) {
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
     });
-    const cacheEntries = [];
     const cacheRecord = (
       store,
       category,
@@ -54,7 +53,6 @@ export async function installBenchmarkFixture(options) {
         byteSize: 0,
       };
       record.byteSize = new TextEncoder().encode(JSON.stringify(record)).byteLength;
-      cacheEntries.push({ store, record });
       return record;
     };
 
@@ -66,103 +64,106 @@ export async function installBenchmarkFixture(options) {
       requestValue(existingTx.objectStore('catalog-cache').get(options.backupKey)),
     ]);
     const existing = userBackup || legacyBackup;
-    if (existing) {
+    // `keepBackup` installs the fixture again over a run's own state and keeps
+    // the backup the first install took of the device.
+    if (options.keepBackup) {
+      if (!existing || !existing.data) {
+        db.close();
+        throw new Error('No benchmark backup to keep for the second fixture install');
+      }
+    } else if (existing) {
       db.close();
       throw new Error(
         'An interrupted TV benchmark backup exists. Run npm run benchmark:tv:cleanup first.',
       );
     }
 
-    const backup = {};
-    for (let index = 0; index < localStorage.length; index++) {
-      const key = localStorage.key(index);
-      if (key !== null) backup[key] = localStorage.getItem(key);
-    }
-    let playlistCache = null;
-    let playlistChunks = null;
-    if (db.objectStoreNames.contains('playlist-cache')) {
-      const playlistTx = db.transaction('playlist-cache', 'readonly');
-      const playlistStore = playlistTx.objectStore('playlist-cache');
-      [playlistCache, playlistChunks] = await Promise.all([
-        requestValue(playlistStore.get('combined-v5')),
-        requestValue(playlistStore.getAll(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'))),
-      ]);
-      playlistCache = playlistCache || null;
-    }
-    let cacheMeta = null;
-    if (db.objectStoreNames.contains('cache-meta')) {
-      const metaTx = db.transaction('cache-meta', 'readonly');
-      cacheMeta = await requestValue(metaTx.objectStore('cache-meta').getAll());
-    }
-    let recentlyWatched = null;
-    if (db.objectStoreNames.contains('recently-watched')) {
-      const recentTx = db.transaction('recently-watched', 'readonly');
-      recentlyWatched = await requestValue(
-        recentTx.objectStore('recently-watched').getAll(),
-      );
-    }
-    let playbackProgress = null;
-    if (db.objectStoreNames.contains('playback-progress')) {
-      const progressTx = db.transaction('playback-progress', 'readonly');
-      playbackProgress = await requestValue(
-        progressTx.objectStore('playback-progress').getAll(),
-      );
-    }
-    const hasParental = db.objectStoreNames.contains('parental-control');
-    // The device's own Parental Controls record is read, backed up, and removed
-    // in one transaction, so no suite runs behind the user's PIN or locks and
-    // a concurrent app write can't slip between the read and the delete. The
-    // pending-backup check repeats here so a concurrent install can't replace
-    // the backup with an already-emptied parental store.
-    const backupTx = db.transaction(
-      hasParental ? [...backupStores, 'parental-control'] : backupStores,
-      'readwrite',
-    );
-    let pendingBackup = false;
-    const putBackup = (parentalConfig) => backupTx.objectStore('user-meta').put({
-      key: options.backupKey,
-      data: {
-        localStorage: backup,
-        playlistCache,
-        playlistChunks,
-        cacheMeta,
-        recentlyWatched,
-        playbackProgress,
-        parentalConfig,
-      },
-    });
-    const backupParental = () => {
-      if (!hasParental) {
-        putBackup(null);
-        return;
+    let playlistChunks = options.keepBackup ? existing.data.playlistChunks || null : null;
+    if (!options.keepBackup) {
+      const backup = {};
+      for (let index = 0; index < localStorage.length; index++) {
+        const key = localStorage.key(index);
+        if (key !== null) backup[key] = localStorage.getItem(key);
       }
-      const parental = backupTx.objectStore('parental-control');
-      const read = parental.get('config');
-      read.onsuccess = () => {
-        putBackup(read.result || null);
-        parental.delete('config');
-      };
-    };
-    const userMarker = backupTx.objectStore('user-meta').get(options.backupKey);
-    const legacyMarker = backupTx.objectStore('catalog-cache').get(options.backupKey);
-    legacyMarker.onsuccess = () => {
-      if (userMarker.result || legacyMarker.result) {
-        pendingBackup = true;
-        backupTx.abort();
-        return;
+      let playlistCache = null;
+      if (db.objectStoreNames.contains('playlist-cache')) {
+        const playlistTx = db.transaction('playlist-cache', 'readonly');
+        const playlistStore = playlistTx.objectStore('playlist-cache');
+        [playlistCache, playlistChunks] = await Promise.all([
+          requestValue(playlistStore.get('combined-v5')),
+          requestValue(playlistStore.getAll(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'))),
+        ]);
+        playlistCache = playlistCache || null;
       }
-      backupParental();
-    };
-    try {
-      await transactionDone(backupTx);
-    } catch (error) {
-      db.close();
-      if (pendingBackup) {
-        throw new Error(
-          'An interrupted TV benchmark backup exists. Run npm run benchmark:tv:cleanup first.',
+      let recentlyWatched = null;
+      if (db.objectStoreNames.contains('recently-watched')) {
+        const recentTx = db.transaction('recently-watched', 'readonly');
+        recentlyWatched = await requestValue(
+          recentTx.objectStore('recently-watched').getAll(),
         );
       }
-      throw error;
+      let playbackProgress = null;
+      if (db.objectStoreNames.contains('playback-progress')) {
+        const progressTx = db.transaction('playback-progress', 'readonly');
+        playbackProgress = await requestValue(
+          progressTx.objectStore('playback-progress').getAll(),
+        );
+      }
+      const hasParental = db.objectStoreNames.contains('parental-control');
+      // The device's own Parental Controls record is read, backed up, and removed
+      // in one transaction, so no suite runs behind the user's PIN or locks and
+      // a concurrent app write can't slip between the read and the delete. The
+      // pending-backup check repeats here so a concurrent install can't replace
+      // the backup with an already-emptied parental store.
+      const backupTx = db.transaction(
+        hasParental ? [...backupStores, 'parental-control'] : backupStores,
+        'readwrite',
+      );
+      let pendingBackup = false;
+      const putBackup = (parentalConfig) => backupTx.objectStore('user-meta').put({
+        key: options.backupKey,
+        data: {
+          localStorage: backup,
+          playlistCache,
+          playlistChunks,
+          recentlyWatched,
+          playbackProgress,
+          parentalConfig,
+        },
+      });
+      const backupParental = () => {
+        if (!hasParental) {
+          putBackup(null);
+          return;
+        }
+        const parental = backupTx.objectStore('parental-control');
+        const read = parental.get('config');
+        read.onsuccess = () => {
+          putBackup(read.result || null);
+          parental.delete('config');
+        };
+      };
+      const userMarker = backupTx.objectStore('user-meta').get(options.backupKey);
+      const legacyMarker = backupTx.objectStore('catalog-cache').get(options.backupKey);
+      legacyMarker.onsuccess = () => {
+        if (userMarker.result || legacyMarker.result) {
+          pendingBackup = true;
+          backupTx.abort();
+          return;
+        }
+        backupParental();
+      };
+      try {
+        await transactionDone(backupTx);
+      } catch (error) {
+        db.close();
+        if (pendingBackup) {
+          throw new Error(
+            'An interrupted TV benchmark backup exists. Run npm run benchmark:tv:cleanup first.',
+          );
+        }
+        throw error;
+      }
     }
 
     let firstUrl = 'http://host/0';
@@ -429,40 +430,11 @@ export async function installBenchmarkFixture(options) {
     }
     await transactionDone(fixtureTx);
 
-    const usage = {
-      playlist: { bytes: 0, entries: 0 },
-      epg: { bytes: 0, entries: 0 },
-      catalog: { bytes: 0, entries: 0 },
-      subtitle: { bytes: 0, entries: 0 },
-    };
-    for (const { record } of cacheEntries) {
-      usage[record.cacheCategory].bytes += record.byteSize;
-      usage[record.cacheCategory].entries++;
-    }
-    const total = Object.keys(usage).reduce((sum, category) => ({
-      bytes: sum.bytes + usage[category].bytes,
-      entries: sum.entries + usage[category].entries,
-    }), { bytes: 0, entries: 0 });
+    // The app rebuilds its cache accounting from the stored records when
+    // the entry index is missing; the runner has it do so before the app
+    // starts (rebuildBenchmarkCacheAccounting).
     const metaTx = db.transaction('cache-meta', 'readwrite');
-    const meta = metaTx.objectStore('cache-meta');
-    const now = Date.now();
-    for (const category of Object.keys(usage)) {
-      meta.put({ category, ...usage[category], updatedAt: now });
-    }
-    meta.put({ category: 'total', ...total, updatedAt: now });
-    for (const { store, record } of cacheEntries) {
-      const key = store === 'epg-cache' ? record.url : record.key;
-      meta.put({
-        category: `entry:${store}:${String(key)}`,
-        cacheCategory: record.cacheCategory,
-        store,
-        key,
-        byteSize: record.byteSize,
-        expiresAt: record.expiresAt,
-        lastAccessedAt: record.lastAccessedAt,
-      });
-    }
-    meta.put({ category: 'entry-index', version: 1, updatedAt: now });
+    metaTx.objectStore('cache-meta').delete('entry-index');
     await transactionDone(metaTx);
     db.close();
     return { channels: channels.length };
@@ -706,6 +678,12 @@ export function assertPointerBenchmark(report, scale) {
   if (!report.documentAlive) throw new Error('App document terminated during pointer benchmark');
 }
 
+// Restores what the fixture replaced from its backup. It runs in the app's
+// stopped document, which has none of the app's polyfills, so it keeps to
+// plain syntax and APIs. The stores are restored in one transaction, which a
+// failure while queuing it aborts; localStorage follows once it commits, and
+// only then does the backup go, so a failure leaves the backup for a retry.
+// The app rebuilds its cache accounting on its next start.
 export async function cleanupBenchmarkFixture(options) {
     const openDb = () => new Promise((resolve, reject) => {
       const request = indexedDB.open('iptv');
@@ -716,118 +694,134 @@ export async function cleanupBenchmarkFixture(options) {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
+    // A failed request reaches the transaction before tx.error is set, so the
+    // transaction's abort reports it, with the request's error if need be.
     const transactionDone = (tx) => new Promise((resolve, reject) => {
+      let requestError = null;
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
+      tx.onerror = (event) => {
+        if (!requestError && event && event.target) requestError = event.target.error;
+      };
+      tx.onabort = () => reject(tx.error || requestError || new Error('The restore was aborted'));
     });
 
     const db = await openDb();
-    const readTx = db.transaction(['catalog-cache', 'user-meta'], 'readonly');
-    const [userBackup, legacyBackup] = await Promise.all([
-      requestValue(readTx.objectStore('user-meta').get(options.backupKey)),
-      requestValue(readTx.objectStore('catalog-cache').get(options.backupKey)),
-    ]);
-    const backupEntry = userBackup || legacyBackup;
-    if (backupEntry && backupEntry.data) {
-      const backupData = backupEntry.data.localStorage
-        ? backupEntry.data.localStorage
-        : backupEntry.data;
-      localStorage.clear();
-      for (const key of Object.keys(backupData)) {
-        const value = backupData[key];
-        if (value === null) localStorage.removeItem(key);
-        else localStorage.setItem(key, value);
-      }
-    }
+    try {
+      const readTx = db.transaction(['catalog-cache', 'user-meta'], 'readonly');
+      const backups = await Promise.all([
+        requestValue(readTx.objectStore('user-meta').get(options.backupKey)),
+        requestValue(readTx.objectStore('catalog-cache').get(options.backupKey)),
+      ]);
+      const backupEntry = backups[0] || backups[1];
+      // Without a backup the fixture never replaced the device's playlist,
+      // guide, or Search indexes, so they stay as they are.
+      const data = backupEntry && backupEntry.data ? backupEntry.data : null;
 
-    const cleanupStores = ['epg-cache', 'catalog-cache'];
-    for (const store of [
-      'playlist-cache',
-      'recently-watched',
-      'playback-progress',
-      'cache-meta',
-      'user-meta',
-      'parental-control',
-    ]) {
-      if (db.objectStoreNames.contains(store)) cleanupStores.push(store);
-    }
-    const cleanupTx = db.transaction(cleanupStores, 'readwrite');
-    cleanupTx.objectStore('epg-cache').delete(options.epgUrl);
-    const catalog = cleanupTx.objectStore('catalog-cache');
-    const cursorRequest = catalog.openCursor();
-    cursorRequest.onsuccess = () => {
-      const cursor = cursorRequest.result;
-      if (!cursor) return;
-      const key = String(cursor.key);
-      if (key === options.backupKey || key.indexOf(`${options.accountId}|`) === 0) {
-        cursor.delete();
+      const cleanupStores = ['epg-cache', 'catalog-cache'];
+      const optionalStores = [
+        'playlist-cache',
+        'recently-watched',
+        'playback-progress',
+        'cache-meta',
+        'parental-control',
+      ];
+      for (const store of optionalStores) {
+        if (db.objectStoreNames.contains(store)) cleanupStores.push(store);
       }
-      cursor.continue();
-    };
-    if (cleanupStores.indexOf('user-meta') >= 0) {
-      cleanupTx.objectStore('user-meta').delete(options.backupKey);
-    }
-    if (cleanupStores.indexOf('playlist-cache') >= 0) {
-      const playlist = cleanupTx.objectStore('playlist-cache');
-      const savedPlaylist = backupEntry?.data?.playlistCache;
-      playlist.delete(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'));
-      if (savedPlaylist) playlist.put(savedPlaylist);
-      else playlist.delete('combined-v5');
-      const savedChunks = backupEntry?.data?.playlistChunks;
-      if (Array.isArray(savedChunks)) for (const chunk of savedChunks) playlist.put(chunk);
-    }
-    if (cleanupStores.indexOf('parental-control') >= 0
-        && backupEntry?.data && 'parentalConfig' in backupEntry.data) {
-      const parental = cleanupTx.objectStore('parental-control');
-      if (backupEntry.data.parentalConfig) parental.put(backupEntry.data.parentalConfig);
-      else parental.delete('config');
-    }
-    if (cleanupStores.indexOf('cache-meta') >= 0
-        && Array.isArray(backupEntry?.data?.cacheMeta)) {
-      const meta = cleanupTx.objectStore('cache-meta');
-      meta.clear();
-      for (const record of backupEntry.data.cacheMeta) meta.put(record);
-    }
-    const benchmarkChannelKeys = new Set();
-    const fnv1a = (value) => {
-      let hash = 0x811c9dc5;
-      for (let index = 0; index < value.length; index++) {
-        hash ^= value.charCodeAt(index);
-        hash = Math.imul(hash, 0x01000193);
+      const has = (store) => cleanupStores.indexOf(store) >= 0;
+      const cleanupTx = db.transaction(cleanupStores, 'readwrite');
+      const restored = transactionDone(cleanupTx);
+      try {
+        if (data) cleanupTx.objectStore('epg-cache').delete(options.epgUrl);
+        const catalog = cleanupTx.objectStore('catalog-cache');
+        const cursorRequest = catalog.openCursor();
+        cursorRequest.onsuccess = () => {
+          const cursor = cursorRequest.result;
+          if (!cursor) return;
+          if (String(cursor.key).indexOf(options.accountId + '|') === 0) cursor.delete();
+          cursor.continue();
+        };
+        if (data && has('playlist-cache')) {
+          const playlist = cleanupTx.objectStore('playlist-cache');
+          playlist.delete(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'));
+          if (data.playlistCache) playlist.put(data.playlistCache);
+          else playlist.delete('combined-v5');
+          if (Array.isArray(data.playlistChunks)) {
+            for (const chunk of data.playlistChunks) playlist.put(chunk);
+          }
+        }
+        if (data && has('parental-control') && 'parentalConfig' in data) {
+          const parental = cleanupTx.objectStore('parental-control');
+          if (data.parentalConfig) parental.put(data.parentalConfig);
+          else parental.delete('config');
+        }
+        // The app rebuilds its cache accounting from what is stored, Search
+        // indexes dropped, once the entry index is gone.
+        if (data && has('cache-meta')) cleanupTx.objectStore('cache-meta').delete('entry-index');
+        const benchmarkChannelKeys = new Set();
+        const fnv1a = (value) => {
+          let hash = 0x811c9dc5;
+          for (let index = 0; index < value.length; index++) {
+            hash ^= value.charCodeAt(index);
+            hash = Math.imul(hash, 0x01000193);
+          }
+          return ('0000000' + (hash >>> 0).toString(16)).slice(-8);
+        };
+        for (let index = 0; index < 50; index++) {
+          benchmarkChannelKeys.add(fnv1a('http://host/' + String(index)));
+        }
+        if (has('recently-watched') && data && Array.isArray(data.recentlyWatched)) {
+          const recent = cleanupTx.objectStore('recently-watched');
+          recent.clear();
+          for (const record of data.recentlyWatched) recent.put(record);
+        } else if (has('recently-watched')) {
+          const recent = cleanupTx.objectStore('recently-watched');
+          for (const key of benchmarkChannelKeys) recent.delete('live:' + key);
+        }
+        if (has('playback-progress') && data && Array.isArray(data.playbackProgress)) {
+          const progress = cleanupTx.objectStore('playback-progress');
+          progress.clear();
+          for (const record of data.playbackProgress) progress.put(record);
+        } else if (has('playback-progress')) {
+          const progressCursor = cleanupTx.objectStore('playback-progress').openCursor();
+          progressCursor.onsuccess = () => {
+            const cursor = progressCursor.result;
+            if (!cursor) return;
+            const value = cursor.value && cursor.value.value;
+            if (value && benchmarkChannelKeys.has(value.channelKey)) cursor.delete();
+            cursor.continue();
+          };
+        }
+      } catch (error) {
+        try {
+          cleanupTx.abort();
+        } catch (abortError) {
+          // Already finished; its outcome is reported below.
+        }
+        await restored.catch(() => {});
+        throw error;
       }
-      return (hash >>> 0).toString(16).padStart(8, '0');
-    };
-    for (let index = 0; index < 50; index++) {
-      benchmarkChannelKeys.add(fnv1a(`http://host/${String(index)}`));
+      await restored;
+
+      if (data) {
+        const backupData = data.localStorage ? data.localStorage : data;
+        localStorage.clear();
+        for (const key of Object.keys(backupData)) {
+          const value = backupData[key];
+          if (value === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, value);
+        }
+      }
+      if (backupEntry) {
+        const backupTx = db.transaction(['catalog-cache', 'user-meta'], 'readwrite');
+        backupTx.objectStore('user-meta').delete(options.backupKey);
+        backupTx.objectStore('catalog-cache').delete(options.backupKey);
+        await transactionDone(backupTx);
+      }
+      return { restored: Boolean(backupEntry) };
+    } finally {
+      db.close();
     }
-    if (cleanupStores.indexOf('recently-watched') >= 0
-        && Array.isArray(backupEntry?.data?.recentlyWatched)) {
-      const recent = cleanupTx.objectStore('recently-watched');
-      recent.clear();
-      for (const record of backupEntry.data.recentlyWatched) recent.put(record);
-    } else if (cleanupStores.indexOf('recently-watched') >= 0) {
-      const recent = cleanupTx.objectStore('recently-watched');
-      for (const key of benchmarkChannelKeys) recent.delete(`live:${key}`);
-    }
-    if (cleanupStores.indexOf('playback-progress') >= 0
-        && Array.isArray(backupEntry?.data?.playbackProgress)) {
-      const progress = cleanupTx.objectStore('playback-progress');
-      progress.clear();
-      for (const record of backupEntry.data.playbackProgress) progress.put(record);
-    } else if (cleanupStores.indexOf('playback-progress') >= 0) {
-      const progressCursor = cleanupTx.objectStore('playback-progress').openCursor();
-      progressCursor.onsuccess = () => {
-        const cursor = progressCursor.result;
-        if (!cursor) return;
-        const channelKey = cursor.value?.value?.channelKey;
-        if (benchmarkChannelKeys.has(channelKey)) cursor.delete();
-        cursor.continue();
-      };
-    }
-    await transactionDone(cleanupTx);
-    db.close();
-    return { restored: Boolean(backupEntry) };
 }
 
 export function buildXMLTVPipelineFixture(scale) {
@@ -1712,7 +1706,7 @@ export async function runM3USearchBenchmark(options) {
       const openMs = performance.now() - started;
       while (!ready) {
         if (performance.now() - started > timeout) {
-          throw new Error('Timed out waiting for the Search worker index');
+          throw new Error('Timed out waiting for the Search index');
         }
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
@@ -1870,6 +1864,376 @@ export function assertM3USearchBenchmark(report, options = {}) {
   }
   if (report.sparseSearch.channels !== 1 || report.sparseSearch.programs !== 1) {
     throw new Error('M3U Search sparse queries did not return exactly one result');
+  }
+}
+
+// Prepares a freshly installed fixture for the settled Search samples.
+// Every tenth channel gets a Cyrillic name; a few get a word only a
+// transliteration finds (`Шорка`) or only a genre word's translation finds
+// (`Футбол`). The playlist is written under a new timestamp, so no Search
+// index stored for the old names matches it. The second guide channel gets
+// a programme on air from an hour ago to two hours ahead (`guideTitle`),
+// which Live shows once the app has restored the cached guide, and the
+// guide's timestamp moves on too. Reports the guide's programme count.
+// `options.now` stands in for the clock. `options.now` stands in for the clock.
+export async function installMixedScriptSearchFixture(options) {
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('iptv');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  const tx = db.transaction(['playlist-cache', 'epg-cache'], 'readwrite');
+  const store = tx.objectStore('playlist-cache');
+  const guideStore = tx.objectStore('epg-cache');
+  const read = (source, key, all = false) => new Promise((resolve, reject) => {
+    const request = all ? source.getAll(key) : source.get(key);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  const [cached, chunks, guide] = await Promise.all([
+    read(store, 'combined-v5'),
+    read(store, IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'), true),
+    read(guideStore, options.epgUrl),
+  ]);
+  const channels = cached && cached.data && cached.data.chunkCount === chunks.length
+    && chunks.every(chunk => chunk.timestamp === cached.timestamp)
+    ? [].concat(...chunks.map(chunk => chunk.channels))
+    : [];
+  const blocks = guide && guide.data && guide.data.format === 'epg-packed-v2' ? guide.data.programmes : null;
+  if (!channels.length || channels.length !== cached.data.channelCount || !blocks) {
+    db.close();
+    throw new Error('Cannot install mixed-script names without the channel and guide fixture');
+  }
+  const expected = { shorka: [], football: [] };
+  for (let index = 5; index < channels.length - 1; index += 10) {
+    const name = index % 10_000 === 15 ? `Шорка ${String(index)}`
+      : index % 10_000 === 25 ? `Футбол ${String(index)}` : `Канал ${String(index)}`;
+    channels[index].name = name;
+    if (name.startsWith('Шорка')) expected.shorka.push(index);
+    if (name.startsWith('Футбол')) expected.football.push(index);
+  }
+  // The packed guide's programme blocks hold channel ids, each followed by
+  // its programmes' six fields in a row, in start order. The needle covers
+  // an hour before now to two hours after, so it stays on air through the
+  // run; ch1's programmes in that window move after its last one, keeping
+  // their count whatever the time of day.
+  const now = options.now ?? Date.now();
+  const hour = 60 * 60_000;
+  const needle = [now - hour, now + 2 * hour, 'SettledGuideNeedle', '', '', ''];
+  let edited = false;
+  let programmes = 0;
+  for (let block = 0; block < blocks.length; block++) {
+    const entries = JSON.parse(blocks[block]);
+    for (let index = 1; index < entries.length; index += 2) {
+      if (entries[index - 1] === 'ch1') {
+        const list = [];
+        for (let field = 0; field < entries[index].length; field += 6) list.push(entries[index].slice(field, field + 6));
+        const clear = list.filter(([start, stop]) => stop <= needle[0] || start >= needle[1]);
+        const moved = list.filter(([start, stop]) => !(stop <= needle[0] || start >= needle[1]));
+        let next = clear.reduce((end, [, stop]) => Math.max(end, stop), needle[1]);
+        for (const programme of moved) {
+          const length = programme[1] - programme[0];
+          clear.push([next, next + length].concat(programme.slice(2)));
+          next += length;
+        }
+        clear.push(needle);
+        clear.sort((x, y) => x[0] - y[0]);
+        entries[index] = [].concat(...clear);
+        blocks[block] = JSON.stringify(entries);
+        edited = true;
+      }
+      programmes += entries[index].length / 6;
+    }
+  }
+  if (!edited) {
+    db.close();
+    throw new Error('The guide fixture has no programmes for ch1');
+  }
+  const timestamp = Math.max(Date.now(), cached.timestamp + 1, guide.timestamp + 1);
+  cached.timestamp = timestamp;
+  if (typeof cached.updatedAt === 'number') cached.updatedAt = timestamp;
+  store.put(cached);
+  for (const chunk of chunks) {
+    chunk.timestamp = timestamp;
+    store.put(chunk);
+  }
+  guide.timestamp = timestamp;
+  if (typeof guide.updatedAt === 'number') guide.updatedAt = timestamp;
+  guideStore.put(guide);
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+  db.close();
+  return { channels: channels.length, programmes, guideTitle: needle[2], expected };
+}
+
+// Has the app rebuild its cache accounting from the stored records, with
+// the benchmark bundle's copy of its storage code, before the app starts, so
+// no timed suite pays for the rebuild. Needs the bundle installed.
+export async function rebuildBenchmarkCacheAccounting() {
+  const api = window.__IPTV_BENCHMARK__;
+  if (!api || !api.rebuildCacheAccounting) throw new Error('The benchmark bundle is not installed');
+  const total = await api.rebuildCacheAccounting();
+  const marker = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('iptv');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const read = db.transaction('cache-meta', 'readonly').objectStore('cache-meta').get('entry-index');
+      read.onerror = () => reject(read.error);
+      read.onsuccess = () => {
+        db.close();
+        resolve(read.result);
+      };
+    };
+  });
+  if (!marker) throw new Error('The app did not rebuild its cache accounting');
+  return total;
+}
+
+// Runs before the app on each load: counts the app's live workers from
+// its lifecycle logs and records each that failed.
+export function installSettledWorkerProbe() {
+  const workers = { live: 0, failures: [] };
+  window.__benchmarkSettledWorkers = workers;
+  const log = console.log;
+  console.log = function (...args) {
+    if (args.indexOf('event=worker.lifecycle.created') !== -1) workers.live++;
+    if (args.indexOf('event=worker.lifecycle.terminated') !== -1) workers.live = Math.max(0, workers.live - 1);
+    return log.apply(this, args);
+  };
+  const error = console.error;
+  console.error = function (...args) {
+    if (args.indexOf('event=worker.lifecycle.failed') !== -1) {
+      workers.live = Math.max(0, workers.live - 1);
+      workers.failures.push(args.filter((arg) => typeof arg === 'string' && arg.indexOf('=') > 0).join(' '));
+    }
+    return error.apply(this, args);
+  };
+}
+
+// Times the ranking Search runs once typing pauses (`settled`): from the
+// settled query's post to the worker until the page receives its answer,
+// before the app handles it (p50/p95/…), and until the frame after that
+// (`frame`). `shorka` finds only the Cyrillic spelling; `football` only a
+// translated genre word. Sampling starts once Live shows the guide's
+// programme on air (`options.guideTitle`) and Search's index holds every
+// channel and programme; untimed probes then check the programmes and,
+// with `options.catalogs`, the movies and series. Every answer must be the
+// worker's success with exactly the channels in `options.expected`.
+export async function runSettledSearchBenchmark(options) {
+  const round = (value) => Math.round(value * 10) / 10;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const distribution = (values) => {
+    const sorted = values.slice().sort((a, b) => a - b);
+    const sum = values.reduce((total, value) => total + value, 0);
+    return {
+      p50: round(sorted[Math.floor(sorted.length * 0.5)] || 0),
+      p95: round(sorted[Math.min(
+        sorted.length - 1,
+        Math.floor(sorted.length * 0.95),
+      )] || 0),
+      max: round(sorted[sorted.length - 1] || 0),
+      mean: round(sum / Math.max(1, values.length)),
+    };
+  };
+  let failed = () => null;
+  // A failure is checked before each look at the condition, so a worker that
+  // failed while the condition came true still fails the wait.
+  const waitUntil = async (done, what, timeout = 120_000) => {
+    const started = Date.now();
+    for (;;) {
+      const failure = failed();
+      if (failure) throw new Error(failure);
+      if (done()) return;
+      if (Date.now() - started > timeout) throw new Error(`Timed out waiting for ${what}`);
+      await sleep(25);
+    }
+  };
+  const waitForSearchQuery = (query) => waitUntil(() => {
+    const view = document.querySelector('#view-search .search-view');
+    return view?.dataset.searchQuery === query && view.dataset.searchPending === 'false';
+  }, `Search query '${query}'`);
+
+  const workers = window.__benchmarkSettledWorkers;
+  if (!workers) throw new Error('The settled Search worker probe is not installed');
+  let unstamped = false;
+  // A worker that failed fails the run, even when Search retried on a new
+  // one, and from the first wait on.
+  failed = () => {
+    if (workers.failures.length) return `An app worker failed during the settled samples: ${workers.failures.join('; ')}`;
+    return unstamped ? 'Search queried a worker started before the benchmark' : null;
+  };
+  await waitUntil(() => {
+    const now = document.querySelector('#view-channels .channel-item[data-channel-index="1"] .channel-now');
+    return !!now && now.textContent.indexOf(options.guideTitle) !== -1;
+  }, 'Live to show the cached guide');
+
+  // The answer is stamped by a listener wrapped around the app's own, so a
+  // worker must start after this: the app ends an idle one within a second.
+  let indexReady = null;
+  const originalLog = console.log;
+  console.log = function (...args) {
+    if (args.indexOf('event=search.index.ready') !== -1) {
+      const field = (name) => {
+        const arg = args.find((value) => typeof value === 'string' && value.startsWith(`${name}=`));
+        return arg ? Number(arg.slice(name.length + 1)) : -1;
+      };
+      indexReady = { channels: field('channels'), programmes: field('programmes') };
+    }
+    return originalLog.apply(this, args);
+  };
+  const workerPrototype = Worker.prototype;
+  const originalPost = workerPrototype.postMessage;
+  const ownListen = Object.prototype.hasOwnProperty.call(workerPrototype, 'addEventListener');
+  const originalListen = workerPrototype.addEventListener;
+  const requests = new WeakMap();
+  const stamped = new WeakSet();
+  let active = true;
+  const queries = [];
+  workerPrototype.postMessage = function (message, ...rest) {
+    if (active && message && message.task === 'search.query' && message.payload) {
+      if (!stamped.has(this)) unstamped = true;
+      const entry = {
+        query: message.payload.query,
+        settled: message.payload.settled === true,
+        posted: performance.now(),
+        worker: this,
+        answered: 0,
+        frame: 0,
+        data: null,
+      };
+      if (!requests.has(this)) requests.set(this, new Map());
+      requests.get(this).set(message.id, entry);
+      queries.push(entry);
+    }
+    return originalPost.call(this, message, ...rest);
+  };
+  workerPrototype.addEventListener = function (type, listener, ...rest) {
+    if (type !== 'message' || typeof listener !== 'function') {
+      return originalListen.call(this, type, listener, ...rest);
+    }
+    stamped.add(this);
+    return originalListen.call(this, type, function (event) {
+      const data = event.data;
+      const entry = active && data && requests.get(this)?.get(data.id);
+      if (entry && (data.kind === 'success' || data.kind === 'failure')) {
+        entry.answered = performance.now();
+        entry.data = data;
+        requestAnimationFrame(() => { entry.frame = performance.now(); });
+      }
+      return listener.call(this, event);
+    }, ...rest);
+  };
+  const input = document.querySelector('.tab-bar-search-input');
+  const type = (value) => {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const answer = async (query, settled) => {
+    const from = queries.length;
+    let entry = null;
+    await waitUntil(() => {
+      entry = queries.slice(from).find((value) => value.query === query && value.settled === settled
+        && value.frame) || null;
+      return !!entry;
+    }, `the ${settled ? 'settled ' : ''}Search answer for '${query}'`, 60_000);
+    if (entry.data.kind !== 'success') {
+      throw new Error(`Search query '${query}' failed: ${JSON.stringify(entry.data.error)}`);
+    }
+    const failure = failed();
+    if (failure) throw new Error(failure);
+    return entry;
+  };
+  const run = async (query, settled) => {
+    type('');
+    await waitForSearchQuery('');
+    const answered = answer(query, settled);
+    type(query);
+    const entry = await answered;
+    await waitForSearchQuery(query);
+    return entry;
+  };
+  try {
+    if (!input) throw new Error('Missing Search input');
+    const icon = document.querySelector('[data-section="search"]');
+    if (!icon) throw new Error('Missing Search icon');
+    await waitUntil(() => workers.live === 0, 'the app worker to go idle');
+    const rect = icon.getBoundingClientRect();
+    icon.dispatchEvent(new MouseEvent('click', {
+      clientX: rect.left + rect.width / 2,
+      clientY: rect.top + rect.height / 2,
+      bubbles: true,
+    }));
+    await waitUntil(() => indexReady && indexReady.channels === options.channels, 'the Search index', 180_000);
+    if (indexReady.programmes !== options.programmes) {
+      throw new Error(`Search indexed ${String(indexReady.programmes)} programmes; the guide holds ${String(options.programmes)}`);
+    }
+    const probe = async (query, source, count) => {
+      const entry = await run(query, false);
+      const found = entry.data.result[source].indices.length;
+      if (found !== count) {
+        throw new Error(`Search found ${String(found)} ${source} for '${query}'; expected ${String(count)}`);
+      }
+    };
+    await probe('rareprogramneedle', 'programmes', 1);
+    if (options.catalogs) {
+      await probe('raremovieneedle', 'movies', 1);
+      await probe(`series ${String(options.channels - 1)}`, 'series', 1);
+    }
+    const sample = async (query) => {
+      const entry = await run(query, true);
+      const channels = entry.data.result.channels.indices;
+      const expected = options.expected[query];
+      if (JSON.stringify(channels) !== JSON.stringify(expected)) {
+        throw new Error(`Settled Search ranked channels ${JSON.stringify(channels)} for '${query}'; expected ${JSON.stringify(expected)}`);
+      }
+      return { answerMs: entry.answered - entry.posted, frameMs: entry.frame - entry.posted, channels };
+    };
+    const measure = async (query) => {
+      // The first ranking works out what the index keeps for it; only the ones after it count.
+      await sample(query);
+      const answers = [];
+      const frames = [];
+      let channels = null;
+      for (let index = 0; index < options.querySamples; index++) {
+        const timing = await sample(query);
+        answers.push(timing.answerMs);
+        frames.push(timing.frameMs);
+        channels = timing.channels;
+      }
+      return { ...distribution(answers), frame: distribution(frames), channels };
+    };
+    const report = {
+      programmes: indexReady.programmes,
+      shorka: await measure('shorka'),
+      football: await measure('football'),
+    };
+    const failure = failed();
+    if (failure) throw new Error(failure);
+    return report;
+  } finally {
+    active = false;
+    console.log = originalLog;
+    workerPrototype.postMessage = originalPost;
+    if (ownListen) workerPrototype.addEventListener = originalListen;
+    else delete workerPrototype.addEventListener;
+    if (input) type('');
+  }
+}
+
+export function assertSettledSearchBenchmark(label, report, fixture) {
+  for (const query of ['shorka', 'football']) {
+    const ranked = JSON.stringify(report[query].channels);
+    const expected = JSON.stringify(fixture.expected[query]);
+    if (ranked !== expected) {
+      throw new Error(`${label} settled Search ranked channels ${ranked} for '${query}'; expected ${expected}`);
+    }
+  }
+  if (report.programmes !== fixture.programmes) {
+    throw new Error(`${label} settled Search indexed ${String(report.programmes)} programmes; expected ${String(fixture.programmes)}`);
   }
 }
 
@@ -2897,7 +3261,7 @@ export async function runBenchmarkSuites(options) {
         const openMs = performance.now() - started;
         while (!ready) {
           if (performance.now() - started > timeout) {
-            throw new Error('Timed out waiting for the Search worker index');
+            throw new Error('Timed out waiting for the Search index');
           }
           await new Promise((resolve) => setTimeout(resolve, 5));
         }

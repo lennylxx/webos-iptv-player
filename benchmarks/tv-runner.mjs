@@ -23,9 +23,14 @@ import {
   runViewReopenCycle,
   installUniqueGroupFixture,
   installM3USearchFixture,
+  installMixedScriptSearchFixture,
+  rebuildBenchmarkCacheAccounting,
+  installSettledWorkerProbe,
   measureHostedXMLTVPipelineBenchmark,
   startTvRendererRssSampler,
   runM3USearchBenchmark,
+  runSettledSearchBenchmark,
+  assertSettledSearchBenchmark,
   assertM3USearchBenchmark,
   assertPointerBenchmark,
   assertStartupHoverBenchmark,
@@ -56,6 +61,16 @@ import {
   startLargePlaylistBenchmarkServer,
   waitForLargePlaylistChannelCount,
 } from './large-playlist-suite.mjs';
+import {
+  automaticCleanup,
+  bounded,
+  boundedCall,
+  checkDebuggerSupport,
+  errorMessage,
+  navigateWithoutCache,
+  waitForLoad,
+  withAppStopped,
+} from './app-teardown.mjs';
 
 const APP_ID = 'com.lennylxx.iptv';
 const ACCOUNT_ID = 'benchmark-x1';
@@ -141,13 +156,22 @@ async function connect() {
   });
 }
 
-async function evaluate(client, fn, argument) {
+// With `timeoutMs`, the evaluation fails once that passes without an answer.
+async function evaluate(client, fn, argument, timeoutMs = null) {
   const expression = `(${fn.toString()})(${JSON.stringify(argument)})`;
-  const { result, exceptionDetails } = await client.call('Runtime.evaluate', {
+  // A transport failure after the command went out leaves its outcome unknown.
+  const evaluated = client.call('Runtime.evaluate', {
     expression,
     returnByValue: true,
     awaitPromise: true,
+  }).catch((error) => {
+    const lost = new Error(`The TV did not answer ${fn.name || 'a page function'} (${errorMessage(error)})`);
+    lost.outcomeUnknown = true;
+    throw lost;
   });
+  const { result, exceptionDetails } = timeoutMs === null
+    ? await evaluated
+    : await bounded(evaluated, timeoutMs, `Evaluating ${fn.name || 'a page function'}`);
   if (exceptionDetails) {
     throw new Error(
       exceptionDetails.exception?.description
@@ -158,15 +182,40 @@ async function evaluate(client, fn, argument) {
   return result.value;
 }
 
+// The functions a benchmark run injects use syntax from Chromium 80
+// (optional chaining). Cleanup injects only plain code, so it needs no more
+// than the debugger support `checkDebuggerSupport` probes.
+const MIN_CHROMIUM = 80;
+
+// Limits for the page work on the install, restore, and cleanup paths, so
+// a TV that stops answering fails them instead of stalling the run.
+const INSTALL_TIMEOUT_MS = 300_000;
+const RESTORE_TIMEOUT_MS = 120_000;
+const LOOKUP_TIMEOUT_MS = 10_000;
+// The settled Search samples: their startup waits (guide, idle worker,
+// index), then for each probe and sample its own waits (the cleared query,
+// the answer, the shown query), generous for a slow TV.
+const STARTUP_SETTLE_TIMEOUT_MS = 180_000;
+const SETTLED_RUN_TIMEOUT_MS = 300_000;
+const SETTLED_TIMEOUT_MS = 420_000 + SETTLED_RUN_TIMEOUT_MS * (3 + 2 * (1 + QUERY_SAMPLES));
+
+// The fixture leaves the app's cache accounting to be rebuilt; this has the
+// benchmark bundle's copy of the app's storage code do it before the app
+// starts again, so no timed suite pays for it.
+async function rebuildCacheAccounting(client) {
+  await installParserBundle(client);
+  await evaluate(client, rebuildBenchmarkCacheAccounting, undefined, INSTALL_TIMEOUT_MS);
+}
+
 async function installParserBundle(client) {
   const parserBundle = await readFile(
     path.join(process.cwd(), 'test-output', 'benchmarks', 'parser-bundle.js'),
     'utf8',
   );
-  const parserInstall = await client.call('Runtime.evaluate', {
+  const parserInstall = await boundedCall(client, 'Runtime.evaluate', {
     expression: parserBundle,
     returnByValue: true,
-  });
+  }, 60_000);
   if (parserInstall.exceptionDetails) {
     throw new Error(
       parserInstall.exceptionDetails.exception?.description
@@ -217,30 +266,19 @@ async function readDevice(client) {
   });
 }
 
-async function waitForLoad(client, action) {
-  await client.call('Page.enable');
-  let removeListener = () => {};
-  const loaded = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      removeListener();
-      reject(new Error('Timed out waiting for the TV app to reload'));
-    }, 30_000);
-    removeListener = client.on('Page.loadEventFired', () => {
-      clearTimeout(timer);
-      removeListener();
-      resolve();
-    });
-  });
-  await action();
-  await loaded;
-}
-
 const CHANNEL_ROW = '#view-channels:not(.hidden) .channel-main .channel-item';
 
 // By default waits for the whole playlist, as an older build's Live view did.
-async function reloadApp(client, selectors = [CHANNEL_ROW], { loaded = true } = {}) {
-  await waitForLoad(client, () => client.call('Page.reload', { ignoreCache: true }));
-  await evaluate(client, async (readySelectors) => {
+// Loads the app from `url` or reloads it, either way bypassing the cache.
+// Every debugger command on the way is bounded, as this is also how cleanup
+// loads the app again.
+async function reloadApp(client, selectors = [CHANNEL_ROW], { loaded = true, url = null } = {}) {
+  if (url) {
+    await navigateWithoutCache(client, url);
+  } else {
+    await waitForLoad(client, () => client.call('Page.reload', { ignoreCache: true }));
+  }
+  await bounded(evaluate(client, async (readySelectors) => {
     const started = Date.now();
     while (Date.now() - started < 30_000) {
       for (const selector of readySelectors) {
@@ -250,25 +288,62 @@ async function reloadApp(client, selectors = [CHANNEL_ROW], { loaded = true } = 
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     throw new Error(`Timed out waiting for ${readySelectors.join(' or ')}`);
-  }, selectors);
-  if (loaded) await evaluate(client, waitForPlaylistLoaded);
+  }, selectors), 45_000, 'Waiting for the app to show');
+  if (loaded) await evaluate(client, waitForPlaylistLoaded, undefined, 180_000);
 }
 
-async function installFixture(client) {
+// Whether a benchmark backup is left on the TV, which cleanup restores.
+async function hasBenchmarkBackup({ backupKey }) {
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('iptv');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    const stores = ['user-meta', 'catalog-cache'].filter((name) => db.objectStoreNames.contains(name));
+    if (!stores.length) return false;
+    const tx = db.transaction(stores, 'readonly');
+    const found = await Promise.all(stores.map((name) => new Promise((resolve, reject) => {
+      const request = tx.objectStore(name).get(backupKey);
+      request.onsuccess = () => resolve(!!request.result);
+      request.onerror = () => reject(request.error);
+    })));
+    return found.indexOf(true) >= 0;
+  } finally {
+    db.close();
+  }
+}
+
+async function installFixture(client, { keepBackup = false } = {}) {
   return evaluate(client, installBenchmarkFixture, {
     scale: SCALE,
     accountId: ACCOUNT_ID,
     epgUrl: EPG_URL,
     backupKey: BACKUP_KEY,
-  });
+    keepBackup,
+  }, INSTALL_TIMEOUT_MS);
 }
 
+// Stops the app's page first, so nothing it had running can write after
+// the restore; when that cannot be confirmed, nothing is restored and the
+// app loads again. The app loads again after a restore only once it
+// succeeded; after a failed one it stays stopped with the backup kept, for
+// `benchmark:tv:cleanup` to finish. Automatic and manual cleanup both end
+// this way.
 async function cleanupFixture(client) {
-  return evaluate(client, cleanupBenchmarkFixture, {
-    accountId: ACCOUNT_ID,
-    epgUrl: EPG_URL,
-    backupKey: BACKUP_KEY,
-  });
+  return withAppStopped(
+    client,
+    (fn) => evaluate(client, fn),
+    () => evaluate(client, cleanupBenchmarkFixture, {
+      accountId: ACCOUNT_ID,
+      epgUrl: EPG_URL,
+      backupKey: BACKUP_KEY,
+    }, RESTORE_TIMEOUT_MS),
+    {
+      retry: 'npm run benchmark:tv:cleanup',
+      reload: (url) => reloadApp(client, ['#view-channels', '#view-settings'], { loaded: false, url }),
+    },
+  );
 }
 
 
@@ -320,6 +395,7 @@ async function runColdLoad(client) {
       () => pending.delete(operation),
     );
   });
+  let coldError = null;
   try {
     const started = performance.now();
     await reloadApp(client);
@@ -336,10 +412,25 @@ async function runColdLoad(client) {
       readyMs: Math.round((performance.now() - started) * 10) / 10,
       ...result,
     };
+  } catch (error) {
+    coldError = error;
+    throw error;
   } finally {
+    // Draining the paused requests and turning interception off are each
+    // bounded and both tried; a failure in either goes with the cold load's
+    // own error rather than replacing it.
     removeListener();
-    await Promise.allSettled([...pending]);
-    await client.call('Fetch.disable');
+    const teardown = [];
+    await bounded(Promise.allSettled([...pending]), 30_000, 'Answering the paused requests')
+      .catch((error) => teardown.push(errorMessage(error)));
+    await boundedCall(client, 'Fetch.disable').catch((error) => teardown.push(errorMessage(error)));
+    if (teardown.length) {
+      if (coldError && coldError instanceof Error) {
+        coldError.message += ` (ending request interception also failed: ${teardown.join('; ')})`;
+      } else if (!coldError) {
+        throw new Error(`Ending request interception failed: ${teardown.join('; ')}`);
+      }
+    }
   }
 }
 
@@ -364,7 +455,7 @@ function readRendererMemory() {
 }
 
 async function verifyInstalledBuild(client) {
-  const installed = await evaluate(client, async () => {
+  const installed = await evaluate(client, async function readInstalledBuild() {
     const appInfoResponse = await fetch(`appinfo.json?benchmark=${String(Date.now())}`);
     if (!appInfoResponse.ok) throw new Error('Cannot read installed appinfo.json');
     const appInfo = await appInfoResponse.json();
@@ -378,7 +469,7 @@ async function verifyInstalledBuild(client) {
       version: String(appInfo.version || ''),
       bundleSha256,
     };
-  });
+  }, undefined, 30_000);
   const packageJson = JSON.parse(await readFile(
     path.join(process.cwd(), 'package.json'),
     'utf8',
@@ -528,10 +619,17 @@ async function runTvBenchmark() {
   const onSignal = () => connection.close();
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
+  try {
+    await checkDebuggerSupport(client, cleanupOnly ? {} : { minChromium: MIN_CHROMIUM });
+  } catch (error) {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    connection.close();
+    throw error;
+  }
   if (cleanupOnly) {
     try {
       const cleanup = await cleanupFixture(client);
-      await reloadApp(client, ['#view-channels', '#view-settings'], { loaded: false });
       console.log(JSON.stringify(cleanup, null, 2));
       return;
     } finally {
@@ -541,15 +639,27 @@ async function runTvBenchmark() {
     }
   }
   let fixtureAttempted = false;
+  let failure = null;
   try {
     const build = await verifyInstalledBuild(client);
-    fixtureAttempted = true;
-    const fixtureStarted = Date.now();
-    await installFixture(client);
-    const fixtureSetupMs = Date.now() - fixtureStarted;
-    const startupStarted = Date.now();
-    await reloadApp(client);
-    const startupReadyMs = Date.now() - startupStarted;
+    // The app stays stopped while the fixture and its accounting go in, so
+    // nothing it had running or deferred writes over them.
+    let fixtureSetupMs = 0;
+    let startupReadyMs = 0;
+    await withAppStopped(client, (fn) => evaluate(client, fn), async () => {
+      fixtureAttempted = true;
+      const fixtureStarted = Date.now();
+      await installFixture(client);
+      fixtureSetupMs = Date.now() - fixtureStarted;
+      await rebuildCacheAccounting(client);
+    }, {
+      action: 'fixture install',
+      reload: async (url) => {
+        const startupStarted = Date.now();
+        await reloadApp(client, [CHANNEL_ROW], { url });
+        startupReadyMs = Date.now() - startupStarted;
+      },
+    });
     const startupSettle = await evaluate(client, waitForStartupSettled, {});
     const startupHover = await evaluate(client, measureStartupHoverBenchmark);
     assertStartupHoverBenchmark(startupHover);
@@ -649,6 +759,56 @@ async function runTvBenchmark() {
       },
     );
     assertBenchmarkScale(suites, SCALE, { tvQuirks: true });
+    // Read before the settled samples, so the memory report covers the same
+    // work as before them.
+    const rendererMemory = readRendererMemory();
+    // Settled Search runs last, on a fixture installed again over the run's
+    // state, so its renamed channels and stored indexes reach no other suite.
+    // The device's backup from the first install stays for the teardown.
+    let appUrl = null;
+    const settledFixture = await withAppStopped(client, (fn) => evaluate(client, fn), async () => {
+      await installFixture(client, { keepBackup: true });
+      const fixture = await evaluate(client, installMixedScriptSearchFixture, { epgUrl: EPG_URL }, INSTALL_TIMEOUT_MS);
+      await rebuildCacheAccounting(client);
+      return fixture;
+    }, {
+      action: 'fixture install',
+      reload: async (url) => { appUrl = url; },
+    });
+    const workerProbe = await boundedCall(client, 'Page.addScriptToEvaluateOnNewDocument', {
+      source: `(${installSettledWorkerProbe.toString()})()`,
+    });
+    let sampleError = null;
+    try {
+      const runSettledSearch = async (label, catalogs) => {
+        await reloadApp(client, [CHANNEL_ROW], { url: appUrl });
+        await evaluate(client, waitForStartupSettled, {}, STARTUP_SETTLE_TIMEOUT_MS);
+        const settled = await evaluate(client, runSettledSearchBenchmark, {
+          querySamples: QUERY_SAMPLES,
+          catalogs,
+          channels: settledFixture.channels,
+          programmes: settledFixture.programmes,
+          guideTitle: settledFixture.guideTitle,
+          expected: settledFixture.expected,
+        }, SETTLED_TIMEOUT_MS);
+        assertSettledSearchBenchmark(label, settled, settledFixture);
+        return settled;
+      };
+      suites.search.xtream.settled = await runSettledSearch('Xtream', true);
+      await evaluate(client, installM3USearchFixture, undefined, INSTALL_TIMEOUT_MS);
+      suites.search.m3u.settled = await runSettledSearch('M3U', false);
+    } catch (error) {
+      sampleError = error;
+      throw error;
+    } finally {
+      // A failed removal goes with the samples' own error rather than replacing it.
+      try {
+        await boundedCall(client, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: workerProbe.identifier });
+      } catch (error) {
+        if (!sampleError) throw error;
+        sampleError.message += ` (removing the worker probe also failed: ${errorMessage(error)})`;
+      }
+    }
     const device = await readDevice(client);
     const report = {
       version: 1,
@@ -675,7 +835,7 @@ async function runTvBenchmark() {
           usedHeapMiB: Math.round(heap.usedSize / 1_048_576 * 10) / 10,
           totalHeapMiB: Math.round(heap.totalSize / 1_048_576 * 10) / 10,
           retained,
-          ...readRendererMemory(),
+          ...rendererMemory,
           largePlaylist,
           largePlaylistFiltered,
         },
@@ -686,12 +846,18 @@ async function runTvBenchmark() {
     const outputPath = path.join(outputDir, 'tv-latest.json');
     await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`);
     console.log(`TV benchmark report: ${outputPath}`);
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    if (fixtureAttempted) {
-      try {
-        await cleanupFixture(client);
-        await reloadApp(client, ['#view-channels', '#view-settings'], { loaded: false });
-        const restored = await evaluate(client, async () => {
+    const outcome = await automaticCleanup({
+      fixtureStarted: fixtureAttempted,
+      backupExists: () => evaluate(client, hasBenchmarkBackup, { backupKey: BACKUP_KEY }, LOOKUP_TIMEOUT_MS),
+      failure,
+      retry: 'npm run benchmark:tv:cleanup',
+      cleanup: () => cleanupFixture(client),
+      describe: async () => {
+        const restored = await evaluate(client, async function readRestoredChannels() {
           const db = await new Promise((resolve, reject) => {
             const request = indexedDB.open('iptv');
             request.onsuccess = () => resolve(request.result);
@@ -705,13 +871,11 @@ async function runTvBenchmark() {
           });
           db.close();
           return cached?.data?.channels?.length ?? cached?.data?.channelCount ?? 0;
-        });
-        console.log(`Restored TV playlist cache: ${String(restored)} channels`);
-      } catch (error) {
-        console.error(`Automatic cleanup failed: ${error.message}`);
-        process.exitCode = 1;
-      }
-    }
+        }, undefined, LOOKUP_TIMEOUT_MS);
+        return `the TV playlist cache holds ${String(restored)} channels`;
+      },
+    });
+    if (outcome === 'failed' || outcome === 'relaunch-failed') process.exitCode = 1;
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
     connection.close();

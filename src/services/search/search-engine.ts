@@ -1857,25 +1857,38 @@ export class SearchSession {
     const alternatives = this.host.expansion.alternativesFor(query);
     const settled = this.host.expansion.settledOn(query);
     const expanded = new Set<string>();
+    const channelQueries = expandedQueries(
+      query, alternatives, settled ? script => PlaylistService.localSearchHasScript(script) : null,
+    );
     const channels = rankExpanded(
-      expandedQueries(query, alternatives, settled ? script => PlaylistService.localSearchHasScript(script) : null),
+      channelQueries,
       RESULTS,
-      q => PlaylistService.searchLocalRanked(q, RESULTS, undefined, FUZZY_FILL, settled, strict).items,
+      q => PlaylistService.searchLocalRanked(
+        q, RESULTS, undefined, FUZZY_FILL, settled, strict, settled || q !== channelQueries[0],
+      ).items,
       expanded,
     );
     const programs = indexes.programs;
+    const programmeQueries = expandedQueries(
+      query, alternatives, settled ? script => preparedHaveScript(programs, script) : null,
+    );
     const programmes = rankExpanded(
-      expandedQueries(query, alternatives, settled ? script => preparedHaveScript(programs, script) : null),
+      programmeQueries,
       RESULTS,
-      q => rankPreparedTopK(programs, q, RESULTS, FUZZY_FILL, settled, strict).items,
+      q => rankPreparedTopK(
+        programs, q, RESULTS, FUZZY_FILL, settled, strict, settled || q !== programmeQueries[0],
+      ).items,
       expanded,
     );
     const names = <T extends { name: string }>(index: PreparedNameSearchIndex<T>): T[] => {
       if (!this.account) return [];
+      const nameQueries = expandedQueries(
+        query, alternatives, settled ? script => namesHaveScript(index, script) : null,
+      );
       return rankExpanded(
-        expandedQueries(query, alternatives, settled ? script => namesHaveScript(index, script) : null),
+        nameQueries,
         RESULTS,
-        q => rankPreparedNamesTopK(index, q, RESULTS, strict).items,
+        q => rankPreparedNamesTopK(index, q, RESULTS, strict, settled || q !== nameQueries[0]).items,
         expanded,
       );
     };

@@ -251,6 +251,32 @@ Xtream Search uses broad and no-match query shapes:
 Each collection also uses a unique synthetic needle query to capture the
 sparse-result case independently of broad-result sorting and rendering.
 
+`search.{xtream,m3u}.settled` times the ranking Search runs once typing
+pauses, which also tries a query's spelling in another script and a genre
+word's translations. It runs after every other suite, on the fixture
+installed again, so nothing it renames or stores reaches them (the TV run
+installs it over the run's state and keeps the device backup of the first
+install for the final cleanup): every tenth
+channel is renamed in Cyrillic, a few to a word only the Cyrillic spelling
+of `shorka` finds and a few to a translation only the genre word `football`
+finds, under a new playlist timestamp, and the second guide channel gets a
+programme on air from an hour ago to two hours ahead, its other programmes
+in that window moved after its last one. Sampling starts once Live shows that programme, the app
+worker has gone idle, and Search reports its index ready
+(`event=search.index.ready`) with every channel and every guide programme
+(`programmes`); untimed probes then require the programme needle and, for
+Xtream, a movie and a series to be found. A listener wrapped around the
+app's own, on the worker Search starts, stamps each answer. Each sample
+types the query and times the settled query from its post to the worker
+until the page receives the answer, before the app handles it (p50), and
+until the frame after it (`frame`); a first ranking per query is not
+counted. The p50 values become regression-gated once a baseline that has
+them is recorded; until then the comparator reports them as new. A query
+sent to a worker started before the benchmark, a failed answer, an app
+worker that failed since the page loaded (even when Search recovered on a
+new one), or an answer whose channels are not exactly the renamed ones
+fails the run.
+
 Sidebar channel search, EPG channel search, and EPG mapping each record empty,
 broad, sparse, and no-match searches separately. Each result includes
 synchronous input-handler time and input-to-result-frame latency so worker
@@ -318,6 +344,22 @@ does not reuse a process already listening on port 3000, because that could
 measure a stale bundle.
 
 ## LG webOS runner
+
+Run the TV benchmark only on a disposable or development installation of
+the app. Its writes can make the app's cache budget evict the device's
+other caches (catalogs, guide, subtitles); cleanup restores only what the
+fixture replaced and lets the app rebuild its accounting, so those caches
+come back only as the app downloads them again.
+
+The TV runner needs webOS 22 or later (Chromium 87): the functions it
+injects use syntax from Chromium 80. `npm run benchmark:tv:cleanup` injects
+only plain code, so it needs just a debugger that runs scripts before a
+page's own and awaits promises in evaluation, which webOS 5 and later have;
+it can restore a backup an older runner left on such a TV. Both check what
+they need first and stop with a clear message, before touching any data.
+A restore that fails leaves the app stopped and the backup in place, and
+the message says to rerun `npm run benchmark:tv:cleanup`; the app loads
+again only after a restore succeeds.
 
 Install and cold-start the exact build that should be measured, then run:
 
@@ -392,6 +434,26 @@ streaming report marks this explicitly and includes only the cloned result once
 it reaches the page. These heap readings and RSS deltas/high-water values remain
 informational because run order, process lifetime, and allocator reuse
 contaminate them. The comparator gates streaming duration and frame gap instead.
+
+Before either runner restores the fixture's backup, it stops the app's
+page: the page loads the app's URL with `?benchmark-teardown`, which a
+script registered to run first stops before any of the app's own scripts,
+and the restore runs in that same-origin document once the debugger shows
+none of the app's workers left (`app-teardown.mjs`). Every debugger command
+on the way to stopping and loading the app again has a time limit, so a
+command the TV never answers fails cleanup instead of stalling it. When that cannot be
+confirmed, nothing is restored and the backup stays for
+`npm run benchmark:tv:cleanup` to retry.
+
+The benchmark does not keep the app's cache accounting itself. Installing
+the fixture and restoring the backup both remove the accounting's entry
+index, so the app rebuilds it from the records actually stored, dropping
+its stored Search indexes as a rebuild does. After each install the runner
+has the benchmark bundle's copy of the app's storage code run that rebuild
+before the app loads again, so no timed suite pays for it; after a restore
+the app does it on its next start. On the TV the app's page is stopped, as
+for a restore, while the fixture goes in and the accounting is rebuilt, so
+nothing the app had running or deferred writes over them.
 
 Desktop and TV reports are intentionally incompatible. The TV comparator also
 requires the same app version, browser user agent, model, SDK version, scale,
