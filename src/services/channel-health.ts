@@ -4,6 +4,7 @@ import { channelKey } from '../utils/channel';
 import { createLogger } from '../utils/logger';
 import { FetchSession } from '../utils/fetch-session';
 import { expandLiveUrl } from '../utils/catchup-url';
+import { isStalkerChannelUrl } from '../utils/stalker-url';
 import { isMpdText } from '../utils/url';
 import {
   clearCachedChannelHealth,
@@ -201,6 +202,8 @@ class ChannelHealthServiceImpl {
     const unique: Channel[] = [];
     const seen = new Set<string>();
     for (const channel of channels) {
+      // A portal's link is asked for when the channel plays; this address cannot be probed.
+      if (isStalkerChannelUrl(channel.url)) continue;
       const key = channelKey(channel);
       if (seen.has(key)) continue;
       seen.add(key);
