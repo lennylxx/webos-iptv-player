@@ -869,7 +869,9 @@ export class Settings {
     this.aiRender++;
     this.pendingLiveCategories.clear();
     const allPlaylists = StorageService.getPlaylists();
-    const playlists = allPlaylists.filter(pl => pl.source !== 'upload' && pl.source !== 'xtream');
+    // A Stalker portal is managed from the phone page: it has no row here, and save() keeps it as stored.
+    const playlists = allPlaylists.filter(pl =>
+      pl.source !== 'upload' && pl.source !== 'xtream' && pl.source !== 'stalker');
     const accounts = allPlaylists.filter(pl => pl.source === 'xtream');
     const enabledAccounts = accounts.filter(isSourceEnabled);
     const selectedAccountId = StorageService.getSelectedXtreamAccountId();
@@ -2794,7 +2796,10 @@ export class Settings {
         name: playlist.name,
         url: playlist.url,
       }));
-    return [...playlists, ...accounts, ...uploads];
+    const portals = StorageService.getPlaylists()
+      .filter(playlist => playlist.source === 'stalker')
+      .map(playlist => ({ id: playlist.id, name: playlist.name, url: playlist.url }));
+    return [...playlists, ...accounts, ...uploads, ...portals];
   }
 
   private refreshManualEpgScopes(): void {
@@ -3480,7 +3485,9 @@ export class Settings {
       );
       return withEnabledState(playlist, toggle?.dataset.enabled !== 'false');
     });
-    const nextSources = [...nonUpload, ...uploads];
+    // Portals are not edited here: keep them exactly as stored.
+    const portals = stored.filter(pl => pl.source === 'stalker');
+    const nextSources = [...nonUpload, ...uploads, ...portals];
     const manualEpgSources = this.manualEpgSourcesFromEditor(
       new Set(nextSources.map(source => source.id)),
     );
