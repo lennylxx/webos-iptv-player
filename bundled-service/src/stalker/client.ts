@@ -31,6 +31,8 @@ import {
   type StalkerGenre,
 } from '../shared/stalker-protocol';
 import type { StalkerFailure } from '../shared/stalker';
+import { cmdShape } from '../shared/stalker-shape';
+import { linkBlanksAddress } from '../shared/stalker-link';
 
 const log = createLogger('stalker');
 
@@ -233,8 +235,15 @@ function link(s: Session, mac: string, cmd: string, done: Done): void {
   const direct = stalkerCmdNeedsLink(cmd) ? '' : stripStalkerCmdPrefix(cmd);
   call(s.api, mac, s.token, { type: 'itv', action: 'create_link', cmd: cmd }, DATA_TIMEOUT_MS, (r) => {
     if (r.ok) {
-      const url = parseStalkerCreateLink(r.js) || direct;
-      if (url) done({ returnValue: true, url: url }, false);
+      const linked = parseStalkerCreateLink(r.js);
+      // A portal may answer an address, where it expected a template, with a link that blanks
+      // what the address had filled in: that names no stream, so the address is the better link.
+      const portalLink = linked && direct && linkBlanksAddress(direct, linked) ? '' : linked;
+      const url = portalLink || direct;
+      // Field names and shapes only, never the portal, MAC, token, or channel.
+      log.info('create_link answered keys=' + (r.js && typeof r.js === 'object' ? Object.keys(r.js as object).join(',') : typeof r.js) +
+        ' cmd=' + cmdShape(cmd) + ' link=' + cmdShape(linked || ''));
+      if (url) done({ returnValue: true, url: url, via: portalLink ? 'portal' : 'cmd' }, false);
       else done(fail('no_link', 'The portal gave no stream link'), false);
       return;
     }
@@ -242,7 +251,7 @@ function link(s: Session, mac: string, cmd: string, done: Done): void {
       done(r.failure, true);
       return;
     }
-    if (direct) done({ returnValue: true, url: direct }, false);
+    if (direct) done({ returnValue: true, url: direct, via: 'cmd' }, false);
     else done(r.failure, false);
   });
 }
