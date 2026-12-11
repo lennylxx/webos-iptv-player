@@ -281,6 +281,11 @@ function nextFrameOrTimeout(): Promise<void> {
   return new Promise(resolve => onFrameOrTimeout(resolve, FRAME_WAIT_MS));
 }
 
+interface PageGuideList {
+  offsetMs: number;
+  programmes: Programme[];
+}
+
 // A catalog the worker holds as a record: an empty list stands in for it, so
 // identity checks still see a change, and answers carry the ranked items.
 const recordLists = new WeakSet<unknown[]>();
@@ -369,6 +374,10 @@ export class SearchSession {
   private allVod: VodItem[] = [];
   private allSeries: SeriesItem[] = [];
   private programIndex: ProgramResult[] = [];
+  // The guide lists the page's program index holds, by the unshifted list
+  // each was copied from, so AI search reuses them; weak, so a refreshed
+  // guide's old lists can go.
+  private pageGuideLists: WeakMap<readonly Programme[], PageGuideList> | null = null;
   private programRuns = new ProgrammeRuns();
   // Programmes the worker matched to the channels itself; the page then holds
   // no program index and builds a result only when it is shown.
@@ -811,6 +820,7 @@ export class SearchSession {
     this.indexedGuideKey = null;
     this.workerPrograms = null;
     this.programIndex = [];
+    this.pageGuideLists = null;
     this.programRuns = new ProgrammeRuns();
     this.pageProgrammesFor = null;
     this.guardBuild = null;
@@ -971,6 +981,7 @@ export class SearchSession {
     this.workerSession++;
     this.invalidateWorkerIndex();
     this.programIndex = [];
+    this.pageGuideLists = null;
     this.programRuns = new ProgrammeRuns();
     this.workerPrograms = null;
     this.pageProgrammesFor = null;
@@ -1464,6 +1475,7 @@ export class SearchSession {
       // queries itself and names none of its runs.
       this.workerPrograms = null;
       this.programIndex = [];
+      this.pageGuideLists = null;
       this.programRuns = new ProgrammeRuns();
       this.indexedChannels = channels;
       this.indexedGuideRevision = guideRevision;
@@ -1483,6 +1495,7 @@ export class SearchSession {
     }
     this.workerPrograms = workerPrograms(channels, guideRevision, runs);
     this.programIndex = [];
+    this.pageGuideLists = null;
     this.programRuns = new ProgrammeRuns();
     this.indexedChannels = channels;
     this.indexedGuideRevision = guideRevision;
@@ -1520,6 +1533,9 @@ export class SearchSession {
     let channelIndex = 0;
     let channelPrograms: Programme[] = [];
     let programmeIndex = 0;
+    // Playlist channels sharing a guide channel share one shifted copy of it.
+    const byGuideId = new Map<string, Programme[]>();
+    const byList = new WeakMap<readonly Programme[], PageGuideList>();
     const shouldContinue = (): boolean =>
       this.active && generation === this.programIndexGeneration;
     const collected = await runInFrameSlices(() => {
@@ -1534,7 +1550,16 @@ export class SearchSession {
       if (channelIndex >= channels.length) return true;
       const channel = channels[channelIndex++];
       const epgId = EpgService.findChannelId(channel);
-      channelPrograms = epgId ? EpgService.getProgrammes(epgId) ?? [] : [];
+      channelPrograms = [];
+      if (epgId) {
+        let listed = byGuideId.get(epgId);
+        if (!listed) {
+          const raw = EpgService.getUnshiftedProgrammes(epgId);
+          byGuideId.set(epgId, listed = EpgService.scanProgrammes(epgId) ?? []);
+          if (raw) byList.set(raw.programmes, { offsetMs: raw.offsetMs, programmes: listed });
+        }
+        channelPrograms = listed;
+      }
       programmeIndex = 0;
       if (epgId && channelPrograms.length) {
         runs.add(
@@ -1549,12 +1574,21 @@ export class SearchSession {
     if (!collected) return false;
 
     this.programIndex = programs;
+    this.pageGuideLists = byList;
     this.programRuns = runs;
     this.workerPrograms = null;
     this.indexedChannels = channels;
     this.indexedGuideRevision = guideRevision;
     this.indexedGuideKey = guideKey;
     return true;
+  }
+
+  // A guide channel's programmes as the page's program index holds them,
+  // while the guide still lists the same programmes for it at the same offset.
+  private pageGuideList(guideId: string): Programme[] | null {
+    const raw = this.pageGuideLists ? EpgService.getUnshiftedProgrammes(guideId) : null;
+    const held = raw ? this.pageGuideLists?.get(raw.programmes) : undefined;
+    return held && held.offsetMs === raw?.offsetMs ? held.programmes : null;
   }
 
   // The page ranks or posts programmes itself only on a fallback path.
@@ -2649,7 +2683,7 @@ export class SearchSession {
       const id = EpgService.findChannelId(channels[index++]);
       if (!id || listed.has(id)) return false;
       listed.add(id);
-      for (const programme of EpgService.getProgrammes(id) ?? []) {
+      for (const programme of EpgService.getUnshiftedProgrammes(id)?.programmes ?? []) {
         const genre = programGenreName(programme);
         if (genre) categories.push(genre);
       }
@@ -2726,7 +2760,7 @@ export class SearchSession {
         const collector = collectPrograms({
           channels: channelList,
           guideId: channel => EpgService.findChannelId(channel),
-          programmes: id => EpgService.getProgrammes(id),
+          programmes: id => this.pageGuideList(id) ?? EpgService.scanProgrammes(id),
           genre: programGenreName,
         }, filter, windows);
         if (!await runInFrameSlices(collector.step, { shouldContinue: current })) return null;

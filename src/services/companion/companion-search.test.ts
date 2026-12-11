@@ -22,6 +22,8 @@ const { state, spies, genres, refreshListeners, rulesListeners } = vi.hoisted(()
     loadAllVodStreams: vi.fn(async () => [] as unknown[]),
     loadAllSeries: vi.fn(async () => [] as unknown[]),
     getProgrammes: vi.fn((_id: string): Programme[] | null => null),
+    scanProgrammes: vi.fn((_id: string): Programme[] | null => null),
+    getUnshiftedProgrammes: vi.fn((_id: string): { programmes: Programme[]; offsetMs: number } | null => null),
     startingInRange: vi.fn((): Programme[] => []),
     syncAllVodStreams: vi.fn(),
     syncAllSeries: vi.fn(),
@@ -87,6 +89,8 @@ vi.mock('../epg-service', async () => {
         return delta ? `${channel.id}@${String(delta)}` : channel.id;
       },
       getProgrammes: spies.getProgrammes,
+      scanProgrammes: spies.scanProgrammes,
+      getUnshiftedProgrammes: spies.getUnshiftedProgrammes,
       getNowPlaying: () => null,
       getProgrammeAtStart: (id: string, start: number, ordinal = 0) => {
         const listed = shownGuide(id);
@@ -358,6 +362,8 @@ function expectNoPageSearchWork(): void {
   expect(rankChannels).not.toHaveBeenCalled();
   expect(collectPrograms).not.toHaveBeenCalled();
   expect(spies.getProgrammes).not.toHaveBeenCalled();
+  expect(spies.scanProgrammes).not.toHaveBeenCalled();
+  expect(spies.getUnshiftedProgrammes).not.toHaveBeenCalled();
   expect(runInFrameSlices).not.toHaveBeenCalled();
   expect(PlaylistService.indexOfKey).not.toHaveBeenCalled();
 }

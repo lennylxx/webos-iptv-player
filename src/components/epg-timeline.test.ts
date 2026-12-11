@@ -195,6 +195,27 @@ describe('GuideTimeline', () => {
     expect(rect.y + rect.h).toBeLessThanOrEqual(52 + 80 * 3);
     expect(titles(tl, 3)).toEqual(['X']);
   });
+
+  it('steps on from a program the guide serves again as a fresh copy', () => {
+    // Before ends ahead of the page, so the page's cell of Now starts earlier than its span.
+    rows[0] = [prog(10, 0, 11, 50, 'Before'), prog(11, 40, 13, 0, 'Now'), prog(13, 0, 14, 0, 'Next')];
+    const copying: TimelineSource = {
+      ...source,
+      programmes: (index, from, to) => source.programmes(index, from, to).map(p => ({ ...p })),
+    };
+    const tl = new GuideTimeline(copying);
+    tl.setFontScale(1);
+    tl.setHeight(52 + 80 * 4);
+    tl.reset(Date.now());
+    expect(tl.focusedProgramme()?.title).toBe('Now');
+
+    expect(tl.move('right', false)).toBe('moved');
+    expect(tl.focusedProgramme()?.title).toBe('Next');
+    expect(tl.move('left', false)).toBe('moved');
+    expect(tl.focusedProgramme()?.title).toBe('Now');
+    expect(tl.pointAt(tl.cellsLeft + 0.5, 52 + 40)).toBe('same');
+  });
+
   it('steps through and points at programs that share a start', () => {
     rows[0] = [prog(12, 0, 13, 0, 'A'), prog(13, 0, 13, 30, 'B1'), prog(13, 0, 14, 0, 'B2'), prog(14, 0, 15, 0, 'C')];
     const tl = timeline();

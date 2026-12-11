@@ -68,6 +68,8 @@ vi.mock('../epg-service', async () => {
       // An entry may name a guide of its own, as a second copy of a stream can.
       findChannelId: (channel: Channel) => channel.extras?.guide ?? channel.id,
     getProgrammes: (id: string) => state.guide[id] ?? null,
+    scanProgrammes: (id: string) => state.guide[id] ?? null,
+    getUnshiftedProgrammes: (id: string) => (state.guide[id] ? { programmes: state.guide[id], offsetMs: 0 } : null),
     getNowPlaying: (id: string) => (state.guide[id] ?? [])
       .find(p => p.start.getTime() <= Date.now() && p.stop.getTime() > Date.now()) ?? null,
     // The guide's time index keeps programmes starting together in feed order.

@@ -59,6 +59,11 @@ const {
       this.guideRevision++;
     },
     getProgrammes(id: string): Programme[] | null { return this.published[id] ?? null; },
+    scanProgrammes(id: string): Programme[] | null { return this.published[id] ?? null; },
+    getUnshiftedProgrammes(id: string): { programmes: Programme[]; offsetMs: number } | null {
+      const programmes = this.published[id];
+      return programmes ? { programmes, offsetMs: 0 } : null;
+    },
     findChannelId: vi.fn((channel: { id: string }) => channel.id),
     getSourceUrl: vi.fn(() => 'http://host/epg.xml'),
     programmeCacheOrigin: vi.fn((): unknown => null),
@@ -899,6 +904,23 @@ describe('Search', () => {
     } finally {
       releaseTail();
       workerMock.run.mockImplementation(originalRun);
+    }
+  });
+
+  it('shifts a guide channel once for every playlist channel sharing it in the page index', async () => {
+    const later = (offset: number) => [Date.now() + offset * 3600000, Date.now() + (offset + 1) * 3600000] as const;
+    playlistMock.channels = ['Alpha', 'Bravo', 'Charlie'].map(name => chan(name));
+    epgMock.programmes = { shared: [prog('Late Report', ...later(1))] };
+    epgMock.findChannelId.mockImplementation(() => 'shared');
+    const scan = vi.spyOn(epgMock, 'scanProgrammes');
+    try {
+      const { view } = await openWith({ vod: [] });
+      await view.setQuery('report');
+
+      expect(scan.mock.calls.filter(([id]) => id === 'shared')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-key^="p:"]')).toHaveLength(3);
+    } finally {
+      scan.mockRestore();
     }
   });
 
@@ -4453,6 +4475,36 @@ describe('Search AI search', () => {
     });
   }
 
+  it('filters the programs the page index holds, without copying the guide again', async () => {
+    const now = Date.now();
+    playlistMock.channels = [grouped('ch1', 'Group A'), grouped('ch2', 'Group B')];
+    playlistMock.indexOf.mockImplementation((ch: { name: string }) => (ch.name === 'ch1' ? 0 : 1));
+    epgMock.programmes = {
+      ch1: [prog('Alpha Cup', now + hour, now + 2 * hour), prog('Bravo Cup', now + 2 * hour, now + 3 * hour)],
+      ch2: [prog('Alpha News', now + hour, now + 2 * hour)],
+    };
+    // An offset guide channel outside the service's cache is copied on every scan.
+    const scan = vi.spyOn(epgMock, 'scanProgrammes')
+      .mockImplementation(id => epgMock.published[id]?.map(programme => ({ ...programme })) ?? null);
+    askMock.mockResolvedValue(reply({ types: ['program'], groups: ['Group A'] }));
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const { view } = await openReady();
+      await view.setQuery('cup');
+      const scans = scan.mock.calls.length;
+      expect(scans).toBeGreaterThan(0);
+
+      pressAsk(view);
+      await asked(view, 'shown');
+
+      expect(Array.from(container.querySelectorAll('.search-program-title'), el => el.textContent))
+        .toEqual(['Alpha Cup', 'Bravo Cup']);
+      expect(scan.mock.calls.length).toBe(scans);
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
   it('shows the filtered programs with the filter, and Back returns to all results', async () => {
     const now = Date.now();
     playlistMock.channels = [grouped('ch1', 'Group A'), grouped('ch2', 'Group B')];
@@ -4781,7 +4833,7 @@ describe('Search AI search', () => {
     epgMock.programmes = { ch1: [prog('Alpha Cup', now + hour, now + 2 * hour)] };
     const enabled = vi.spyOn(ParentalControlService, 'enabled', 'get').mockReturnValue(true);
     const protects = vi.spyOn(ParentalControlService, 'protects').mockReturnValue(false);
-    const walk = vi.spyOn(epgMock, 'getProgrammes');
+    const walk = vi.spyOn(epgMock, 'getUnshiftedProgrammes');
     askMock.mockResolvedValue(reply({ types: ['channel'], groups: ['Group A'] }));
     try {
       const { view } = await openReady();
@@ -4805,7 +4857,7 @@ describe('Search AI search', () => {
     const now = Date.now();
     playlistMock.channels = [grouped('ch1', 'Group A')];
     epgMock.programmes = { ch1: [prog('Alpha Cup', now + hour, now + 2 * hour)] };
-    const walk = vi.spyOn(epgMock, 'getProgrammes');
+    const walk = vi.spyOn(epgMock, 'getUnshiftedProgrammes');
     askMock.mockResolvedValue(reply({ types: ['channel'], groups: ['Group A'] }));
     try {
       const { view } = await openReady();

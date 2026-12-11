@@ -70,6 +70,8 @@ vi.mock('../epg-service', async () => {
       programmeCacheOrigin: () => null,
       findChannelId: (channel: Channel) => channel.id,
       getProgrammes: (id: string) => state.guide[id] ?? null,
+      scanProgrammes: (id: string) => state.guide[id] ?? null,
+      getUnshiftedProgrammes: (id: string) => (state.guide[id] ? { programmes: state.guide[id], offsetMs: 0 } : null),
       getNowPlaying: (id: string) => (state.guide[id] ?? [])
         .find(p => p.start.getTime() <= Date.now() && p.stop.getTime() > Date.now()) ?? null,
       // Sorted, as the guide's time index is, whatever the feed's order.

@@ -224,6 +224,7 @@ function stopStale(stale: () => boolean = jobStale): boolean {
 // Visits each program of the unhidden, unprotected channels that is on in the
 // next 24 hours, a channel at a time; false when `current` stops it. Channels
 // the user hid stay out even while edit mode or "show hidden" lists them.
+// A visit sees the guide's own programme, its times before any offset.
 function walkWindow(visit: (programme: Programme) => void, current: () => boolean): Promise<boolean> {
   const now = Date.now();
   const end = now + WINDOW_MS;
@@ -238,9 +239,13 @@ function walkWindow(visit: (programme: Programme) => void, current: () => boolea
     const id = EpgService.findChannelId(channels[index++]);
     if (!id || listed.has(id)) return false;
     listed.add(id);
-    for (const programme of EpgService.getProgrammes(id) ?? []) {
-      if (programme.start.getTime() >= end) break;
-      if (programme.stop.getTime() > now) visit(programme);
+    const guide = EpgService.getUnshiftedProgrammes(id);
+    if (!guide) return false;
+    const from = now - guide.offsetMs;
+    const until = end - guide.offsetMs;
+    for (const programme of guide.programmes) {
+      if (programme.start.getTime() >= until) break;
+      if (programme.stop.getTime() > from) visit(programme);
     }
     return false;
   }, { shouldContinue: current });

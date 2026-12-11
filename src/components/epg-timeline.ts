@@ -62,6 +62,17 @@ export type TimelineMove = 'up' | 'down' | 'left' | 'right' | 'page-up' | 'page-
 
 interface Span { programme: Programme; start: number; stop: number }
 
+// The guide may serve a programme again as a fresh copy, so the focus
+// follows its times and title rather than the object.
+function sameProgramme(a: Programme | null, b: Programme | null): boolean {
+  if (a === b) return true;
+  return !!a && !!b
+    && a.start.getTime() === b.start.getTime()
+    && a.stop.getTime() === b.stop.getTime()
+    && a.title === b.title
+    && a.catchupId === b.catchupId;
+}
+
 // The timeline's state: its page, rows, focus, and scroll. TimelineView shows it.
 export class GuideTimeline {
   readonly width: number;
@@ -71,7 +82,7 @@ export class GuideTimeline {
   private scale = 1;
   private textScale = 0;
   private rowIndex = 0;
-  // Two programmes may share a start, so the focus holds the programme itself.
+  // Two programmes may share a start, so the focus holds the programme.
   private focusProg: Programme | null = null;
   private anchor = 0;
   private windowStart = 0;
@@ -259,7 +270,7 @@ export class GuideTimeline {
     const cell = cells.find(c => x >= c.x0 && x < c.x1);
     if (!cell && cells.length) return null;
     const programme = cell ? cell.programme : null;
-    if (index === this.rowIndex && programme === this.focusProg) return 'same';
+    if (index === this.rowIndex && sameProgramme(programme, this.focusProg)) return 'same';
     this.rowIndex = index;
     this.focusProg = programme;
     if (cell) this.anchor = Math.max(cell.start, this.windowStart);
@@ -422,7 +433,8 @@ export class GuideTimeline {
 
   private focusedCell(): Cell | null {
     if (this.focusProg === null || !this.source.rowCount()) return null;
-    return this.cellsOf(this.rowIndex).find(c => c.programme === this.focusProg) ?? null;
+    const focus = this.focusProg;
+    return this.cellsOf(this.rowIndex).find(c => sameProgramme(c.programme, focus)) ?? null;
   }
 
   // The programme airing at the anchor, else the next one, else the last before it.
@@ -483,7 +495,7 @@ export class GuideTimeline {
       return 'moved';
     }
     const spans = this.spans(cell.start - LOOKAROUND_MS, cell.stop + LOOKAROUND_MS);
-    const i = spans.findIndex(span => span.programme === cell.programme);
+    const i = spans.findIndex(span => sameProgramme(span.programme, cell.programme));
     // A clipped cell shows only part of a programme too short for a span of its own.
     let target: Span | undefined;
     if (i >= 0) target = spans[i + dir];
@@ -502,7 +514,7 @@ export class GuideTimeline {
     this.focusProg = target.programme;
     this.anchor = Math.max(tStart, this.windowStart);
     if (!this.focusedCell()) this.refocus();
-    return this.focusProg === cell.programme && this.windowStart === before ? 'none' : 'moved';
+    return sameProgramme(this.focusProg, cell.programme) && this.windowStart === before ? 'none' : 'moved';
   }
 
   // The row's programmes as cellsOf trims them, keeping only those wide

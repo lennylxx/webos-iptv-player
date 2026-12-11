@@ -609,6 +609,91 @@ describe('EpgService guide lookups', () => {
     expect(EpgService.getProgrammes(id)).toBe(shifted);
   });
 
+  describe('channel lookup cache', () => {
+    const SIZE = CONFIG.EPG.CHANNEL_LOOKUP_CACHE_SIZE;
+    const COUNT = SIZE + 20;
+    const cached = () => (EpgService as unknown as { lookups: Map<string, unknown> }).lookups;
+
+    function wideGuide(): ParsedEpg {
+      const data: ParsedEpg = { channels: {}, programmes: {}, tzOffsetMinutes: null };
+      for (let i = 0; i < COUNT; i++) {
+        data.channels[`ch${String(i)}`] = { name: `Channel ${String(i)}`, icon: '' };
+        data.programmes[`ch${String(i)}`] = [
+          prog({ title: `Now ${String(i)}`, start: h(-1), stop: h(1) }),
+          prog({ title: `Next ${String(i)}`, start: h(1), stop: h(2) }),
+        ];
+      }
+      return data;
+    }
+    const id = (i: number) => keyOf('http://a', `ch${String(i)}`);
+
+    it('keeps at most its size of channels and answers an evicted one again', async () => {
+      parseXMLTVMock.mockReturnValue(wideGuide());
+      await EpgService.load([{ ...source('http://a', ['a']), offsetMinutes: 60 }]);
+
+      for (let i = 0; i < COUNT; i++) EpgService.getNowPlaying(id(i));
+
+      expect(cached().size).toBe(SIZE);
+      expect(EpgService.getNowPlaying(id(0))).toMatchObject({ title: 'Now 0', start: h(0), stop: h(2) });
+      expect(EpgService.getUpcoming(id(0), 1)[0]).toMatchObject({ title: 'Next 0', start: h(2) });
+      expect(cached().size).toBe(SIZE);
+    });
+
+    it('keeps a channel in use, with the same programmes, while others come and go', async () => {
+      parseXMLTVMock.mockReturnValue(wideGuide());
+      await EpgService.load([{ ...source('http://a', ['a']), offsetMinutes: 60 }]);
+      const hot = id(COUNT - 1);
+      const programmes = EpgService.getProgrammes(hot);
+      const now = EpgService.getNowPlaying(hot);
+
+      for (let i = 0; i < COUNT - 1; i++) {
+        EpgService.getNowPlaying(id(i));
+        if (i % 50 === 0) EpgService.getNowPlaying(hot);
+      }
+
+      expect(EpgService.getProgrammes(hot)).toBe(programmes);
+      expect(EpgService.getNowPlaying(hot)).toBe(now);
+    });
+
+    it('walks the whole guide without caching it or displacing a channel in use', async () => {
+      parseXMLTVMock.mockReturnValue(wideGuide());
+      await EpgService.load([{ ...source('http://a', ['a']), offsetMinutes: 60 }]);
+      const hot = id(0);
+      const programmes = EpgService.getProgrammes(hot);
+
+      for (let i = 1; i < COUNT; i++) {
+        expect(EpgService.scanProgrammes(id(i))?.[0]).toMatchObject({ title: `Now ${String(i)}`, start: h(0) });
+      }
+
+      expect(cached().size).toBe(1);
+      expect(EpgService.scanProgrammes(hot)).toBe(programmes);
+      expect(EpgService.getProgrammes(hot)).toBe(programmes);
+      const unshifted = EpgService.getUnshiftedProgrammes(id(1))!;
+      expect(unshifted.offsetMs).toBe(60 * 60_000);
+      expect(unshifted.programmes[0]).toMatchObject({ title: 'Now 1', start: h(-1) });
+      expect(EpgService.getUnshiftedProgrammes(id(1))!.programmes).toBe(unshifted.programmes);
+      expect(cached().size).toBe(1);
+    });
+
+    it('rebuilds a per-channel offset channel evicted from the cache', async () => {
+      parseXMLTVMock.mockReturnValue(wideGuide());
+      const customized = channel({ id: 'ch0', name: 'Channel 0', url: 'http://host/a', playlistIds: ['a'] });
+      channelOverrideMock.mockImplementation(key =>
+        key === channelKey(customized) ? { epgOffsetDeltaMinutes: -30 } : null);
+      await EpgService.load([{ ...source('http://a', ['a']), offsetMinutes: 60 }], [customized]);
+      const derived = EpgService.findChannelId(customized)!;
+      expect(EpgService.getNowPlaying(derived)).toMatchObject({ title: 'Now 0', start: h(-0.5) });
+
+      for (let i = 1; i < COUNT; i++) EpgService.getNowPlaying(id(i));
+
+      expect(cached().has(derived)).toBe(false);
+      expect(EpgService.findChannelId(customized)).toBe(derived);
+      expect(EpgService.getNowPlaying(derived)).toMatchObject({ title: 'Now 0', start: h(-0.5), stop: h(1.5) });
+      expect(EpgService.getProgrammeAtStart(derived, h(1.5).getTime())?.title).toBe('Next 0');
+      expect(cached().size).toBe(SIZE);
+    });
+  });
+
   it('serves a refreshed guide instead of the shifted copy of the old one', async () => {
     parseXMLTVMock.mockReturnValue(parsed('a', 'Alpha', 'Old'));
     await EpgService.load([{ ...source('http://a', ['a']), offsetMinutes: 60 }]);

@@ -188,6 +188,11 @@ export const CONFIG = {
     // twice as many hours ahead, for browsing and reminders, as behind, for
     // replay, which is mostly of the last hours.
     RETAINED_PAST_WEIGHT: 2,
+    // Channels whose time index, and time-shifted copy for a guide with an
+    // offset, stay cached. Search shows up to 100 program and 100 channel
+    // results, and the Guide, channel list and sidebar a few dozen rows; this
+    // holds all of them at once, with room to scroll back. A miss rebuilds.
+    CHANNEL_LOOKUP_CACHE_SIZE: 256,
     // Visibility and mapping edits arrive one per keypress; coalesce them.
     CHANNEL_CHANGE_RELOAD_DELAY: 2000,
     // AI program genres stopped by a channel or lock edit start over once edits pause this long.
