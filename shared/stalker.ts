@@ -19,6 +19,8 @@ export interface StalkerRequestPayload {
   channelId?: string;
   /** `epg`: how many programmes, 1 to 20. */
   size?: number;
+  /** catalog: where to continue, from the previous page nextOffset; omitted for the first page. */
+  offset?: number;
 }
 
 // Every errorCode a failed request answers with.
@@ -34,12 +36,20 @@ export type StalkerFailure =
   | 'network'
   | 'too_large'
   | 'bad_response'
-  | 'no_link';
+  | 'no_link'
+  | 'stale';
 
 export interface StalkerCatalogReply {
   returnValue: true;
   genres: StalkerGenre[];
   channels: StalkerChannel[];
+}
+
+/** One page of a catalog. The first page has the genres and starts the list; the rest is read with offset. */
+export interface StalkerCatalogPage extends StalkerCatalogReply {
+  total: number;
+  /** Where the next page starts, or null on the last. */
+  nextOffset: number | null;
 }
 
 export interface StalkerLinkReply {

@@ -10,6 +10,7 @@
 
 import { fetchManifest, type FetchLimits } from '../fetch/manifest-fetch';
 import { lunaFailure, type LunaFailure } from '../luna-reply';
+import { createLogger } from '../logger';
 import { httpUrl } from '../upstream';
 import {
   normalizeStalkerMac,
@@ -26,14 +27,26 @@ import {
   stalkerRequestUrl,
   stripStalkerCmdPrefix,
   type StalkerAction,
+  type StalkerChannel,
+  type StalkerGenre,
 } from '../shared/stalker-protocol';
 import type { StalkerFailure } from '../shared/stalker';
 
-// A full channel list is several MB; the manifest fetch's 1 MB cap is too small.
+const log = createLogger('stalker');
+
+// Most answers are small, but the manifest fetch's 1 MB cap is too small for them.
 const MAX_BYTES = 8 * 1024 * 1024;
+// The whole channel list is the one big answer: a portal can list tens of thousands.
+const CATALOG_MAX_BYTES = 32 * 1024 * 1024;
 const LOGIN_TIMEOUT_MS = 8000;
 const DATA_TIMEOUT_MS = 20000;
-const LIMITS: FetchLimits = { hardMaxBytes: MAX_BYTES, maxTimeoutMs: DATA_TIMEOUT_MS };
+const CATALOG_TIMEOUT_MS = 90000;
+const LIMITS: FetchLimits = { hardMaxBytes: CATALOG_MAX_BYTES, maxTimeoutMs: CATALOG_TIMEOUT_MS };
+
+// The list reaches the app in pages, so no one Luna answer is huge; the parsed
+// list waits here for the app to read the rest.
+export const CATALOG_PAGE_SIZE = 2000;
+const CATALOG_CACHE_MS = 5 * 60 * 1000;
 
 const MAX_CMD_LENGTH = 2048;
 const MAX_CHANNEL_ID_LENGTH = 64;
@@ -46,6 +59,7 @@ export interface StalkerRequestInput {
   cmd?: unknown;
   channelId?: unknown;
   size?: unknown;
+  offset?: unknown;
 }
 
 export type StalkerResult = { returnValue: true; [key: string]: unknown } | LunaFailure;
@@ -55,13 +69,21 @@ interface Session {
   token: string;
 }
 
-type Reply = { ok: true; js: unknown } | { ok: false; failure: LunaFailure; authFailed: boolean };
+type Reply = { ok: true; js: unknown; bytes: number } | { ok: false; failure: LunaFailure; authFailed: boolean };
 type Waiter = (session: Session | null, failure: LunaFailure | null) => void;
 // `authFailed`: the token may be stale, so the caller may renew it once.
 type Done = (result: StalkerResult, authFailed: boolean) => void;
 
 const sessions: Record<string, Session> = {};
 const pending: Record<string, Waiter[]> = {};
+
+interface CachedCatalog {
+  genres: StalkerGenre[];
+  channels: StalkerChannel[];
+  at: number;
+}
+
+const catalogs: Record<string, CachedCatalog> = {};
 
 function fail(code: StalkerFailure, text: string): LunaFailure {
   return lunaFailure(code, text);
@@ -82,7 +104,7 @@ function call(
   done: (reply: Reply) => void,
 ): void {
   fetchManifest(
-    { url: stalkerRequestUrl(api, action), headers: stalkerHeaders(mac, token), maxBytes: MAX_BYTES, timeoutMs: timeoutMs },
+    { url: stalkerRequestUrl(api, action), headers: stalkerHeaders(mac, token), maxBytes: (action as { action?: string }).action === 'get_all_channels' ? CATALOG_MAX_BYTES : MAX_BYTES, timeoutMs: timeoutMs },
     (res) => {
       if (!res.returnValue) {
         const authFailed = res.errorCode === 'http_401' || res.errorCode === 'http_403';
@@ -95,7 +117,7 @@ function call(
         done({ ok: false, authFailed: true, failure: fail('bad_response', 'The portal did not answer with data') });
         return;
       }
-      done({ ok: true, js: js });
+      done({ ok: true, js: js, bytes: res.text.length });
     },
     LIMITS,
   );
@@ -154,7 +176,38 @@ function session(key: string, portal: string, mac: string, done: Waiter): void {
   });
 }
 
-function catalog(s: Session, mac: string, done: Done): void {
+function catalogPage(entry: CachedCatalog, offset: number): StalkerResult {
+  const end = Math.min(entry.channels.length, offset + CATALOG_PAGE_SIZE);
+  return {
+    returnValue: true,
+    genres: offset === 0 ? entry.genres : [],
+    channels: entry.channels.slice(offset, end),
+    total: entry.channels.length,
+    nextOffset: end < entry.channels.length ? end : null,
+  };
+}
+
+// The first page; a longer list is kept for the app's next requests.
+function firstCatalogPage(key: string, entry: CachedCatalog): StalkerResult {
+  const page = catalogPage(entry, 0);
+  if (page.returnValue && page.nextOffset !== null) catalogs[key] = entry;
+  else delete catalogs[key];
+  return page;
+}
+
+// A later page, cut from the kept list; null when none is kept, it has expired, or the offset is past its end.
+function laterCatalogPage(key: string, offset: number): StalkerResult | null {
+  const entry = catalogs[key];
+  if (!entry || Date.now() - entry.at > CATALOG_CACHE_MS || offset >= entry.channels.length) {
+    delete catalogs[key];
+    return null;
+  }
+  const page = catalogPage(entry, offset);
+  if (page.returnValue && page.nextOffset === null) delete catalogs[key];
+  return page;
+}
+
+function catalog(s: Session, mac: string, key: string, done: Done): void {
   call(s.api, mac, s.token, { type: 'itv', action: 'get_genres' }, DATA_TIMEOUT_MS, (g) => {
     if (!g.ok && g.authFailed) {
       done(g.failure, true);
@@ -162,12 +215,15 @@ function catalog(s: Session, mac: string, done: Done): void {
     }
     // Genres only group the list; a portal that refuses them still has channels.
     const genres = g.ok ? parseStalkerGenres(g.js) : [];
-    call(s.api, mac, s.token, { type: 'itv', action: 'get_all_channels' }, DATA_TIMEOUT_MS, (c) => {
+    call(s.api, mac, s.token, { type: 'itv', action: 'get_all_channels' }, CATALOG_TIMEOUT_MS, (c) => {
       if (!c.ok) {
         done(c.failure, c.authFailed);
         return;
       }
-      done({ returnValue: true, genres: genres, channels: parseStalkerChannels(c.js) }, false);
+      const channels = parseStalkerChannels(c.js);
+      // Sizes only, never the portal, MAC, or a channel.
+      log.info('catalog loaded chars=' + String(c.bytes) + ' channels=' + String(channels.length));
+      done(firstCatalogPage(key, { genres: genres, channels: channels, at: Date.now() }), false);
     });
   });
 }
@@ -252,7 +308,15 @@ export function stalkerRequest(input: StalkerRequestInput, done: (result: Stalke
   const key = mac + ' ' + portal;
 
   if (input.op === 'catalog') {
-    withSession(key, portal, mac, (s, d) => { catalog(s, mac, d); }, done);
+    const offset = typeof input.offset === 'number' && isFinite(input.offset) && input.offset > 0
+      ? Math.floor(input.offset)
+      : 0;
+    if (offset > 0) {
+      // A later page comes from the list the first one kept, with no request to the portal.
+      done(laterCatalogPage(key, offset) || fail('stale', 'The channel list expired; start again'));
+      return;
+    }
+    withSession(key, portal, mac, (s, d) => { catalog(s, mac, key, d); }, done);
     return;
   }
   if (input.op === 'link') {

@@ -2,12 +2,13 @@ import { CONFIG } from '../config';
 import { createLogger } from '../utils/logger';
 import {
   STALKER_METHOD,
+  type StalkerCatalogPage,
   type StalkerCatalogReply,
   type StalkerEpgReply,
   type StalkerLinkReply,
   type StalkerRequestPayload,
 } from '../../shared/stalker';
-import type { StalkerCredentials } from '../../shared/stalker-protocol';
+import type { StalkerChannel, StalkerCredentials, StalkerGenre } from '../../shared/stalker-protocol';
 import { lunaRequest, type LunaRequestHandle, type LunaRequestOptions, type LunaResponse } from './luna';
 
 const log = createLogger('StalkerClient');
@@ -72,8 +73,27 @@ export function createStalkerClient(requestLuna: RequestLuna = lunaRequest): Sta
     });
   }
 
+  // The service answers a long channel list in pages; this joins them.
+  async function catalog(c: StalkerCredentials): Promise<StalkerResult<StalkerCatalogReply>> {
+    let genres: StalkerGenre[] = [];
+    const channels: StalkerChannel[] = [];
+    let offset = 0;
+    for (;;) {
+      const page = await call<StalkerCatalogPage>({
+        portalUrl: c.portalUrl, mac: c.mac, op: 'catalog', ...(offset > 0 ? { offset: offset } : {}),
+      });
+      if (!page.ok) return { ok: false, reason: page.reason, text: page.text };
+      if (offset === 0) genres = page.value.genres;
+      for (const channel of page.value.channels) channels.push(channel);
+      const next = page.value.nextOffset;
+      if (typeof next !== 'number' || next <= offset) break;
+      offset = next;
+    }
+    return { ok: true, value: { returnValue: true, genres: genres, channels: channels } };
+  }
+
   return {
-    catalog: (c) => call<StalkerCatalogReply>({ portalUrl: c.portalUrl, mac: c.mac, op: 'catalog' }),
+    catalog: catalog,
     link: (c, cmd) => call<StalkerLinkReply>({ portalUrl: c.portalUrl, mac: c.mac, op: 'link', cmd: cmd }),
     epg: (c, channelId, size) => call<StalkerEpgReply>({
       portalUrl: c.portalUrl, mac: c.mac, op: 'epg', channelId: channelId, size: size,
