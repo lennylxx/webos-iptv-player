@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
+import { budgetFails, budgetRows, formatBudget } from './memory-budget.mjs';
 
 const compare = path.join(import.meta.dirname, 'compare.mjs');
 let dir;
@@ -95,5 +96,123 @@ describe('compare', () => {
   it('fails refresh heap growth that keeps a list per round', async () => {
     const growth = (heapGrowthMiB) => ({ memory: { largePlaylistRefresh: { heapGrowthMiB } } });
     await expect(run(growth(0.2), growth(30))).rejects.toThrow();
+  });
+});
+
+describe('webOS memory budget', () => {
+  const tvReport = {
+    target: 'webos-tv',
+    suites: {
+      parsers: { xmltvPipeline: { peakRssMiB: 220, peakRssDeltaMiB: 90, rendererHighWaterMiB: 300 } },
+      memory: {
+        rssMiB: 70,
+        highWaterMiB: 300,
+        largePlaylist: { peakRssMiB: 125, peakRssDeltaMiB: 60, baselineRssMiB: 65, rendererHighWaterMiB: 300 },
+        // No sampler: peakRssMiB is the VmHWM fallback.
+        largePlaylistFiltered: { peakRssMiB: 300, peakRssDeltaMiB: null, rendererHighWaterMiB: 300 },
+        largePlaylistRefresh: { peakRssMiB: 140, rendererHighWaterMiB: 300 },
+      },
+    },
+  };
+
+  it('reports the TV renderer high water once and only sampled phase peaks', () => {
+    expect(budgetRows(tvReport).map(row => [row.metric, row.valueMiB])).toEqual([
+      ['memory.highWaterMiB', 300],
+      ['parsers.xmltvPipeline.peakRssMiB', 220],
+      ['memory.largePlaylist.peakRssMiB', 125],
+      ['memory.largePlaylistRefresh.peakRssMiB', 140],
+    ]);
+  });
+
+  it('reads interactive heap peaks but never desktop RSS', () => {
+    const rows = budgetRows({
+      target: 'desktop-chromium',
+      suites: {
+        memory: { largePlaylist: { peakRssMiB: 1300, peakRssDeltaMiB: 400, retainedRssMiB: 1250 } },
+        interactive: { unthrottled: { m3u: { heap: { totalPeakMiB: { p50: 240, max: 280 }, retainedMiB: { p50: 100 } } } } },
+      },
+    });
+    expect(rows).toEqual([{
+      metric: 'interactive.unthrottled.m3u.heap.totalPeakMiB',
+      valueMiB: 240,
+      share: 0.96,
+      over: false,
+      maxMiB: 280,
+      maxShare: 1.12,
+      maxOver: true,
+    }]);
+  });
+
+  it('marks a p50 or only a max over the budget', () => {
+    const rows = budgetRows({
+      target: 'desktop-chromium',
+      suites: {
+        interactive: {
+          unthrottled: {
+            a: { heap: { totalPeakMiB: { p50: 300, max: 310 } } },
+            b: { heap: { totalPeakMiB: { p50: 240, max: 280 } } },
+            c: { heap: { totalPeakMiB: { p50: 125, max: 130 } } },
+          },
+        },
+      },
+    });
+    const lines = formatBudget(rows);
+    expect(lines[0]).toContain('250 MiB');
+    expect(lines[0]).toContain('report only');
+    expect(lines[2]).toMatch(/300\.0 +120\.0% +310\.0 +124\.0% OVER BUDGET$/);
+    expect(lines[3]).toMatch(/240\.0 +96\.0% +280\.0 +112\.0% MAX OVER BUDGET$/);
+    expect(lines[4]).toMatch(/125\.0 +50\.0% +130\.0 +52\.0%$/);
+    expect(lines.join('\n')).toContain('sum of the page and Worker JS heaps');
+  });
+
+  it('gates only a p50 over the budget once enforced', () => {
+    const rows = peaks => budgetRows({
+      target: 'desktop-chromium',
+      suites: { interactive: { unthrottled: { m3u: { heap: { totalPeakMiB: peaks } } } } },
+    });
+    expect(budgetFails(rows({ p50: 240, max: 280 }), true)).toBe(false);
+    expect(budgetFails(rows({ p50: 260, max: 280 }), true)).toBe(true);
+    expect(budgetFails(rows({ p50: 260, max: 280 }), false)).toBe(false);
+  });
+
+  const runCompare = async (mode, file, latest, baseline = latest) => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'bench-compare-'));
+    await mkdir(path.join(dir, 'benchmarks'));
+    await mkdir(path.join(dir, 'test-output', 'benchmarks'), { recursive: true });
+    await writeFile(path.join(dir, 'benchmarks', `${mode === '--tv' ? 'tv-' : ''}baseline.json`), JSON.stringify(baseline));
+    await writeFile(path.join(dir, 'test-output', 'benchmarks', file), JSON.stringify(latest));
+    const { stdout } = await promisify(execFile)(process.execPath, [compare, ...(mode ? [mode] : [])], { cwd: dir });
+    return stdout;
+  };
+
+  it('reports an over-budget interactive peak without failing the comparison', async () => {
+    const stdout = await runCompare('--interactive', 'interactive-latest.json', {
+      version: 1,
+      target: 'desktop-chromium',
+      interactive: { networks: ['unthrottled'] },
+      suites: { interactive: { unthrottled: { m3u: { heap: { totalPeakMiB: { p50: 400, max: 410 } } } } } },
+    });
+    expect(stdout).toMatch(/interactive\.unthrottled\.m3u\.heap\.totalPeakMiB +400\.0 +160\.0% +410\.0 +164\.0% OVER BUDGET/);
+  });
+
+  it('reports an over-budget TV high water without failing the comparison', async () => {
+    const stdout = await runCompare('--tv', 'tv-latest.json', { version: 1, scale: 1, ...tvReport });
+    expect(stdout).toMatch(/memory\.highWaterMiB +300\.0 +120\.0% +OVER BUDGET/);
+    expect(stdout).not.toContain('rendererHighWaterMiB');
+  });
+
+  it('says so when a plain desktop run has no budget metrics, ignoring a merged interactive part', async () => {
+    const report = {
+      version: 1,
+      target: 'desktop-chromium',
+      suites: {
+        memory: { largePlaylist: { peakRssMiB: 1300, peakRssDeltaMiB: 400 } },
+        interactive: { unthrottled: { m3u: { heap: { totalPeakMiB: { p50: 400, max: 410 } } } } },
+      },
+    };
+    const stdout = await runCompare(null, 'latest.json', report);
+    expect(stdout).toContain('webOS memory budget: 250 MiB');
+    expect(stdout).toContain('no applicable metrics in this report (run --interactive or --tv)');
+    expect(stdout).not.toContain('OVER BUDGET');
   });
 });

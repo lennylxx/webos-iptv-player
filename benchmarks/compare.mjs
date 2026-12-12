@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
+import { budgetFails, budgetRows, formatBudget } from './memory-budget.mjs';
 
 const root = process.cwd();
 const tv = process.argv.includes('--tv');
@@ -303,5 +304,12 @@ for (const metricPath of metricPaths) {
     regression ? ' REGRESSION' : '',
   );
 }
+
+// A plain desktop run has no interactive phase; one merged from a baseline is not this run's.
+const budget = budgetRows(tv || interactive
+  ? latest
+  : { ...latest, suites: { ...latest.suites, interactive: undefined } });
+console.log(['', ...formatBudget(budget)].join('\n'));
+if (budgetFails(budget)) failed = true;
 
 if (failed) process.exitCode = 1;

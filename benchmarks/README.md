@@ -365,6 +365,31 @@ The benchmark starts its own freshly built preview server. It intentionally
 does not reuse a process already listening on port 3000, because that could
 measure a stale bundle.
 
+### webOS memory budget
+
+After its table, the comparator lists the current run's memory against
+LG's recommendation for a webOS app, ["less than 250MB"](https://forum.webostv.developer.lge.com/t/this-app-will-now-restart-to-free-up-memory/5605),
+read as 250 MiB. Each line shows the value and its share of the budget,
+marked `OVER BUDGET` above 100%. It is report only: an over-budget value
+never fails the comparison, and regressions are still judged by the
+relative gates above. `enforced` in `memory-budget.mjs` would make it a
+gate: an enforced budget gates the p50; the max is a warning only.
+
+Only two modes have metrics to list; a plain desktop run prints a line
+saying it has none:
+
+- `--interactive`: each flow's `heap.totalPeakMiB`, the highest sampled
+  sum of the page's and the Worker's JS heaps. The line shows the p50 of
+  the runs and their max, and marks `MAX OVER BUDGET` when only the max
+  is over.
+- `--tv`: renderer RSS. `memory.highWaterMiB` is the renderer's peak since
+  its process started (VmHWM), never reset, so it is listed once; each
+  phase's `peakRssMiB` is the peak its RSS sampler saw. A phase that fell
+  back to VmHWM, without a sampler, is left out.
+
+Desktop RSS (`memory.largePlaylist*.*RssMiB`) is left out: it includes the
+desktop browser's own processes, so it does not compare with a TV.
+
 ## LG webOS runner
 
 Run the TV benchmark only on a disposable or development installation of
