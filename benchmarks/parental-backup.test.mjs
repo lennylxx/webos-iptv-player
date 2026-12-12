@@ -171,3 +171,43 @@ describe('TV benchmark parental backup', () => {
     expect(await readConfig()).toEqual({ key: 'config', value: { pin: 'p1' } });
   });
 });
+
+describe('TV benchmark channel-state backup', () => {
+  const key = 'live-categories:benchmark-large-playlist-refresh';
+  const states = run => new Promise((resolve, reject) => {
+    const open = indexedDB.open('iptv');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('channel-state', 'readwrite');
+      const request = run(tx.objectStore('channel-state'));
+      tx.oncomplete = () => {
+        open.result.close();
+        resolve(request.result);
+      };
+      tx.onerror = () => reject(tx.error);
+    };
+  });
+  const withKeys = { ...fixture, channelStateKeys: [key] };
+
+  beforeEach(async () => {
+    globalThis.indexedDB = new IDBFactory();
+    globalThis.IDBKeyRange = IDBKeyRange;
+    localStorage.clear();
+    await rebuildBenchmarkDatabase();
+  });
+
+  it('removes the snapshot a benchmark account left on a device that had none', async () => {
+    await installBenchmarkFixture(withKeys);
+    await states(store => store.put({ key, value: { ids: ['1'] } }));
+    await cleanupBenchmarkFixture(fixture);
+    expect(await states(store => store.get(key))).toBeUndefined();
+  });
+
+  it('puts back a snapshot the device already had under that key', async () => {
+    await states(store => store.put({ key, value: { ids: ['device'] } }));
+    await installBenchmarkFixture(withKeys);
+    await states(store => store.put({ key, value: { ids: ['benchmark'] } }));
+    await cleanupBenchmarkFixture(fixture);
+    expect(await states(store => store.get(key))).toEqual({ key, value: { ids: ['device'] } });
+  });
+});

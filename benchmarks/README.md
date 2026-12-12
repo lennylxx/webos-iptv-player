@@ -56,6 +56,28 @@ with an include Live-category filter keeping 30 of the 605 categories (about
 their RSS and heap measurements remain informational because allocator and
 process lifetime effects vary between runs.
 
+`memory.largePlaylistRefresh` loads the full large playlist once, then runs
+the app's own automatic refresh `BENCHMARK_LARGE_PLAYLIST_REFRESH_ROUNDS`
+times (default 4, at least 2) and records the page heap and renderer RSS
+after each refresh and a forced GC. A script injected before the app loads
+keeps every timer of an hour or more, so the runner fires the six-hour
+playlist refresh timer at once instead of waiting; the guide's interval is
+set to 24 hours so its timer stays out of the way, though each refresh still
+refreshes the guide as it always does. A round ends once the refresher has
+re-armed its six-hour timer, which it does only after the guide and views
+caught up, and the playlist cache write has landed
+(`event=playlist.cache.write.completed`), plus a 3 s settle for the Search
+prewarm that write schedules, which logs nothing when it has nothing to build. The desktop and the TV run the same shim
+and round loop (`runLargePlaylistRefreshBenchmark`).
+
+Two heap metrics are regression-gated with the 8 MiB heap allowance:
+`firstRefreshHeapDeltaMiB`, from the loaded list to the first refresh, catches
+a refresh that keeps the list it replaced once; `heapGrowthMiB`, from the
+first refresh to the last, catches one that keeps a list every round, tens of
+MiB a round. `compare.mjs` refuses to gate them against a baseline measured
+over other rounds, entry counts, or playlist size. `peakHeapMiB`, `peakRssMiB`, and
+the per-round RSS are informational.
+
 ### Cold-launch time to interactive
 
 The `interactive` phase launches the app with an empty profile against a
@@ -369,6 +391,19 @@ npm run benchmark:tv
 npm run benchmark:tv:update
 npm run benchmark:tv:check
 ```
+
+To run only the three large-playlist memory phases, which take minutes
+instead of the full run's time, use:
+
+```bash
+BENCHMARK_LARGE_PLAYLIST_ONLY=1 npm run benchmark:tv
+```
+
+It prints each phase's result, as the desktop's
+`BENCHMARK_LARGE_PLAYLIST_ONLY=1` run does, and writes no report. It installs
+the fixture and cleans up as the full run does, so the TV's own data is
+backed up first and restored, with the app stopped, at the end, including
+the Live-category records the app keeps for the large-playlist accounts.
 
 The TV runner connects to the running app's page over CDP using the same
 connection flow as `scripts/tv.sh`. It does not use Playwright or desktop CPU

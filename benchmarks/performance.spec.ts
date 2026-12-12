@@ -50,6 +50,9 @@ import {
   largePlaylistCategoryFilter,
   largePlaylistFilteredChannels,
   measureLargePlaylistMemory,
+  LARGE_PLAYLIST_REFRESH_ACCOUNT_ID,
+  largePlaylistRefreshRounds,
+  measureLargePlaylistRefreshMemory,
 } from './large-playlist-suite.mjs';
 import type { LargePlaylistBenchmarkOptions } from './large-playlist-suite.mjs';
 import { mergeProfiles, observeWorkers, workerBusySamples } from './worker-observer.mjs';
@@ -129,6 +132,12 @@ const LARGE_PLAYLIST_FILTERED = {
   liveCategories: LARGE_PLAYLIST_FILTER,
   expectedChannels: largePlaylistFilteredChannels(LARGE_PLAYLIST_LIVE, LARGE_PLAYLIST_FILTER),
 };
+const LARGE_PLAYLIST_REFRESH = {
+  ...LARGE_PLAYLIST,
+  accountId: LARGE_PLAYLIST_REFRESH_ACCOUNT_ID,
+  sampleIntervalMs: 250,
+  refreshRounds: largePlaylistRefreshRounds(),
+};
 const LARGE_PLAYLIST_ONLY = process.env.BENCHMARK_LARGE_PLAYLIST_ONLY === '1';
 const INTERACTIVE_DEVICE_NAME = process.env.BENCHMARK_INTERACTIVE_DEVICE ?? 'webos4';
 if (!(INTERACTIVE_DEVICE_NAME in INTERACTIVE_DEVICES)) {
@@ -197,6 +206,8 @@ test('records 50,000-item application benchmarks', async ({
     console.log(`Large playlist benchmark result: ${JSON.stringify(result)}`);
     const filtered = await runDesktopLargePlaylistBenchmark(browser, LARGE_PLAYLIST_FILTERED);
     console.log(`Filtered large playlist benchmark result: ${JSON.stringify(filtered)}`);
+    const refresh = await runDesktopLargePlaylistRefreshBenchmark(browser);
+    console.log(`Large playlist refresh benchmark result: ${JSON.stringify(refresh)}`);
     return;
   }
   // The cold-launch phase takes many minutes at full scale, so it runs only on
@@ -427,6 +438,7 @@ test('records 50,000-item application benchmarks', async ({
       browser,
       LARGE_PLAYLIST_FILTERED,
     );
+    const largePlaylistRefresh = await runDesktopLargePlaylistRefreshBenchmark(browser);
     await page.addScriptTag({
       content: await readFile('test-output/benchmarks/parser-bundle.js', 'utf8'),
     });
@@ -501,6 +513,7 @@ test('records 50,000-item application benchmarks', async ({
           retained,
           largePlaylist,
           largePlaylistFiltered,
+          largePlaylistRefresh,
         },
       },
     };
@@ -553,6 +566,28 @@ async function runDesktopLargePlaylistBenchmark(
     const browserCdp = await browser.newBrowserCDPSession();
     const pageCdp = await context.newCDPSession(page);
     return await measureLargePlaylistMemory(options, {
+      page,
+      browserCdp,
+      pageCdp,
+      collectGarbage: () => pageCdp.send('HeapProfiler.collectGarbage'),
+      delay: (milliseconds: number) =>
+        new Promise<void>(resolve => setTimeout(resolve, milliseconds)),
+    });
+  } finally {
+    await context.close();
+  }
+}
+
+async function runDesktopLargePlaylistRefreshBenchmark(browser: Browser) {
+  const context = await browser.newContext({
+    baseURL: `http://localhost:${process.env.PREVIEW_PORT || 3000}`,
+    viewport: { width: 1920, height: 1080 },
+  });
+  try {
+    const page = await context.newPage();
+    const browserCdp = await browser.newBrowserCDPSession();
+    const pageCdp = await context.newCDPSession(page);
+    return await measureLargePlaylistRefreshMemory(LARGE_PLAYLIST_REFRESH, {
       page,
       browserCdp,
       pageCdp,

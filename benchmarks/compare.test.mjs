@@ -65,4 +65,35 @@ describe('compare', () => {
   it('keeps the small allowance for a handler metric', async () => {
     await expect(run({ epg: { maxLongTaskMs: 16.7 } }, { epg: { maxLongTaskMs: 33.4 } })).rejects.toThrow();
   });
+
+  it('allows refresh heap growth a few MiB of GC noise', async () => {
+    const growth = (heapGrowthMiB) => ({ memory: { largePlaylistRefresh: { heapGrowthMiB } } });
+    await expect(run(growth(0.2), growth(6))).resolves.toBeDefined();
+  });
+
+  it('fails a refresh that keeps one stale list, which the rounds after it hide', async () => {
+    const refresh = (firstRefreshHeapDeltaMiB) => ({
+      memory: { largePlaylistRefresh: { firstRefreshHeapDeltaMiB, heapGrowthMiB: 0.2 } },
+    });
+    await expect(run(refresh(1), refresh(6))).resolves.toBeDefined();
+    await expect(run(refresh(1), refresh(30))).rejects.toThrow();
+  });
+
+  it('refuses to gate refresh heap measured over a different shape', async () => {
+    const refresh = (rounds) => ({
+      memory: {
+        largePlaylistRefresh: {
+          rounds, liveEntries: 5, totalEntries: 10, playlistBytes: 4096, heapGrowthMiB: 0.2,
+        },
+      },
+    });
+    await expect(run(refresh(4), refresh(4))).resolves.toBeDefined();
+    await expect(run(refresh(4), refresh(8)))
+      .rejects.toThrow('memory.largePlaylistRefresh rounds mismatch: baseline=4, latest=8');
+  });
+
+  it('fails refresh heap growth that keeps a list per round', async () => {
+    const growth = (heapGrowthMiB) => ({ memory: { largePlaylistRefresh: { heapGrowthMiB } } });
+    await expect(run(growth(0.2), growth(30))).rejects.toThrow();
+  });
 });

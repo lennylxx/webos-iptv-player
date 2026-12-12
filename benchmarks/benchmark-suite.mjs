@@ -109,6 +109,17 @@ export async function installBenchmarkFixture(options) {
           progressTx.objectStore('playback-progress').getAll(),
         );
       }
+      // The records the app keeps for the benchmark's own accounts, such as
+      // a Live-category snapshot, which cleanup puts back as they were.
+      let channelState = null;
+      if (options.channelStateKeys && db.objectStoreNames.contains('channel-state')) {
+        const stateTx = db.transaction('channel-state', 'readonly');
+        const states = stateTx.objectStore('channel-state');
+        channelState = await Promise.all(options.channelStateKeys.map(async (key) => ({
+          key,
+          record: (await requestValue(states.get(key))) || null,
+        })));
+      }
       const hasParental = db.objectStoreNames.contains('parental-control');
       // The device's own Parental Controls record is read, backed up, and removed
       // in one transaction, so no suite runs behind the user's PIN or locks and
@@ -129,6 +140,7 @@ export async function installBenchmarkFixture(options) {
           recentlyWatched,
           playbackProgress,
           parentalConfig,
+          channelState,
         },
       });
       const backupParental = () => {
@@ -724,6 +736,7 @@ export async function cleanupBenchmarkFixture(options) {
         'playback-progress',
         'cache-meta',
         'parental-control',
+        'channel-state',
       ];
       for (const store of optionalStores) {
         if (db.objectStoreNames.contains(store)) cleanupStores.push(store);
@@ -754,6 +767,13 @@ export async function cleanupBenchmarkFixture(options) {
           const parental = cleanupTx.objectStore('parental-control');
           if (data.parentalConfig) parental.put(data.parentalConfig);
           else parental.delete('config');
+        }
+        if (data && has('channel-state') && Array.isArray(data.channelState)) {
+          const states = cleanupTx.objectStore('channel-state');
+          for (const entry of data.channelState) {
+            if (entry.record) states.put(entry.record);
+            else states.delete(entry.key);
+          }
         }
         // The app rebuilds its cache accounting from what is stored, Search
         // indexes dropped, once the entry index is gone.

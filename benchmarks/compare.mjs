@@ -75,7 +75,9 @@ const countAllowance = 1;
 const heapAllowanceMiB = 8;
 const isInteractive = metricPath => metricPath.startsWith('interactive.');
 const isCount = metricPath => isInteractive(metricPath) && metricPath.includes('.idb.');
-const isHeap = metricPath => isInteractive(metricPath) && metricPath.includes('.heap.');
+const isHeap = metricPath => (isInteractive(metricPath) && metricPath.includes('.heap.'))
+  || metricPath.endsWith('.heapGrowthMiB')
+  || metricPath.endsWith('.firstRefreshHeapDeltaMiB');
 // A frame time moves in whole frames, so one missed vsync is not a regression.
 const isFrame = metricPath => !isInteractive(metricPath)
   && /\.frame\.|FrameMs$|FrameGapMs$/.test(metricPath);
@@ -92,6 +94,11 @@ const performanceMetricPaths = [
   'startup.settle.maxLongTaskMs',
   'memory.largePlaylist.readyMs',
   'memory.largePlaylistFiltered.readyMs',
+  // Heap left by automatic refreshes: from the loaded list to the first
+  // refresh, which a single stale list kept shows, and from the first
+  // refresh to the last, which a list kept every round shows.
+  'memory.largePlaylistRefresh.firstRefreshHeapDeltaMiB',
+  'memory.largePlaylistRefresh.heapGrowthMiB',
   'parsers.derivedIndexes.durationMs',
   'channelList.navigation.p95',
   'channelList.navigation.frame.p95',
@@ -242,6 +249,21 @@ for (const field of compatibilityFields) {
       `Benchmark ${field} mismatch: baseline=${JSON.stringify(baseline[field])}, `
         + `latest=${JSON.stringify(latest[field])}`,
     );
+  }
+}
+
+// Heap growth scales with the playlist and the rounds it is measured over.
+const refreshShape = report => report.suites?.memory?.largePlaylistRefresh;
+if (!interactive && refreshShape(baseline) && refreshShape(latest)) {
+  for (const field of ['rounds', 'liveEntries', 'totalEntries', 'playlistBytes']) {
+    const before = refreshShape(baseline)[field];
+    const after = refreshShape(latest)[field];
+    if (before !== after) {
+      throw new Error(
+        `memory.largePlaylistRefresh ${field} mismatch: baseline=${JSON.stringify(before)}, `
+          + `latest=${JSON.stringify(after)}`,
+      );
+    }
   }
 }
 

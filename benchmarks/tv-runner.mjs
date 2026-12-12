@@ -55,6 +55,10 @@ import {
 import {
   installLargePlaylistSource,
   LARGE_PLAYLIST_CATEGORIES,
+  LARGE_PLAYLIST_REFRESH_ACCOUNT_ID,
+  largePlaylistRefreshRounds,
+  liveCategorySnapshotKey,
+  runLargePlaylistRefreshBenchmark,
   largePlaylistCategoryFilter,
   largePlaylistFilteredChannels,
   readLargePlaylistChannelCount,
@@ -93,11 +97,13 @@ const LARGE_PLAYLIST = {
   timeoutMs: Number(process.env.BENCHMARK_LARGE_PLAYLIST_TIMEOUT_MS ?? '600000'),
   accountId: 'benchmark-large-playlist',
 };
+const LARGE_PLAYLIST_REFRESH_ROUNDS = largePlaylistRefreshRounds();
 const PORT = Number(process.env.TV_CDP_PORT ?? '9998');
 const SERVER_HOST = process.env.BENCHMARK_SERVER_HOST;
 const SERVER_PORT_VALUE = process.env.BENCHMARK_SERVER_PORT;
 const SERVER_PORT = SERVER_PORT_VALUE === undefined ? undefined : Number(SERVER_PORT_VALUE);
 const cleanupOnly = process.argv.includes('--cleanup');
+const LARGE_PLAYLIST_ONLY = process.env.BENCHMARK_LARGE_PLAYLIST_ONLY === '1';
 
 for (const [name, value] of [
   ['BENCHMARK_SCALE', SCALE],
@@ -192,6 +198,8 @@ const MIN_CHROMIUM = 80;
 const INSTALL_TIMEOUT_MS = 300_000;
 const RESTORE_TIMEOUT_MS = 120_000;
 const LOOKUP_TIMEOUT_MS = 10_000;
+// A forced GC over the large playlist's heap is slow on a TV.
+const GC_TIMEOUT_MS = 60_000;
 // The settled Search samples: their startup waits (guide, idle worker,
 // index), then for each probe and sample its own waits (the cleared query,
 // the answer, the shown query), generous for a slow TV.
@@ -321,6 +329,8 @@ async function installFixture(client, { keepBackup = false } = {}) {
     epgUrl: EPG_URL,
     backupKey: BACKUP_KEY,
     keepBackup,
+    channelStateKeys: [LARGE_PLAYLIST.accountId, LARGE_PLAYLIST_REFRESH_ACCOUNT_ID]
+      .map(liveCategorySnapshotKey),
   }, INSTALL_TIMEOUT_MS);
 }
 
@@ -613,6 +623,46 @@ async function runLargePlaylistMemory(client, liveCategories) {
   }
 }
 
+// The TV side of runLargePlaylistRefreshBenchmark, over CDP.
+async function runLargePlaylistRefreshMemory(client) {
+  const result = await runLargePlaylistRefreshBenchmark({
+    ...LARGE_PLAYLIST,
+    accountId: LARGE_PLAYLIST_REFRESH_ACCOUNT_ID,
+    refreshRounds: LARGE_PLAYLIST_REFRESH_ROUNDS,
+    deviceIp: resolveConfiguredDeviceIp(),
+    advertisedHost: SERVER_HOST,
+    port: SERVER_PORT,
+  }, {
+    evaluate: (fn, arg, timeoutMs = LOOKUP_TIMEOUT_MS) => evaluate(client, fn, arg, timeoutMs),
+    delay: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    addPreloadScript: async (source) => {
+      await boundedCall(client, 'Page.enable');
+      const { identifier } = await boundedCall(client, 'Page.addScriptToEvaluateOnNewDocument', { source });
+      return () => boundedCall(client, 'Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    },
+    reload: () => waitForLoad(client, () => boundedCall(client, 'Page.reload', { ignoreCache: true })),
+    collectGarbage: () => boundedCall(client, 'HeapProfiler.collectGarbage', {}, GC_TIMEOUT_MS),
+    sampleMemory: async () => {
+      const heap = await boundedCall(client, 'Runtime.getHeapUsage');
+      const { rssMiB } = readRendererMemory();
+      return {
+        heapUsedBytes: heap.usedSize,
+        rssBytes: rssMiB === null ? null : rssMiB * 1_048_576,
+      };
+    },
+    // Reading RSS over tv.sh blocks, so in-flight peaks come from the sampler.
+    samplePeak: async () => ({
+      heapUsedBytes: (await boundedCall(client, 'Runtime.getHeapUsage')).usedSize,
+      rssBytes: null,
+    }),
+    startProcessSampling: () => startTvRendererRssSampler(APP_ID, LARGE_PLAYLIST.sampleIntervalMs),
+  });
+  return {
+    ...result,
+    rendererHighWaterMiB: result.rendererHighWaterMiB ?? readRendererMemory().highWaterMiB,
+  };
+}
+
 async function runTvBenchmark() {
   const connection = await connect();
   const { client } = connection;
@@ -660,6 +710,17 @@ async function runTvBenchmark() {
         startupReadyMs = Date.now() - startupStarted;
       },
     });
+    if (LARGE_PLAYLIST_ONLY) {
+      // Returning still runs the cleanup below, which restores the TV's own
+      // data from the fixture install's backup.
+      const result = await runLargePlaylistMemory(client);
+      console.log(`Large playlist benchmark result: ${JSON.stringify(result)}`);
+      const filtered = await runLargePlaylistMemory(client, largePlaylistCategoryFilter());
+      console.log(`Filtered large playlist benchmark result: ${JSON.stringify(filtered)}`);
+      const refresh = await runLargePlaylistRefreshMemory(client);
+      console.log(`Large playlist refresh benchmark result: ${JSON.stringify(refresh)}`);
+      return;
+    }
     const startupSettle = await evaluate(client, waitForStartupSettled, {});
     const startupHover = await evaluate(client, measureStartupHoverBenchmark);
     assertStartupHoverBenchmark(startupHover);
@@ -750,6 +811,7 @@ async function runTvBenchmark() {
       client,
       largePlaylistCategoryFilter(),
     );
+    const largePlaylistRefresh = await runLargePlaylistRefreshMemory(client);
     await installParserBundle(client);
     parsers.derivedIndexes = await measureDerivedIndexBenchmark(
       { scale: SCALE },
@@ -838,6 +900,7 @@ async function runTvBenchmark() {
           ...rendererMemory,
           largePlaylist,
           largePlaylistFiltered,
+          largePlaylistRefresh,
         },
       },
     };
