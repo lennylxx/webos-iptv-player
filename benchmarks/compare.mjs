@@ -212,6 +212,8 @@ function metric(report, metricPath) {
 }
 
 const latest = JSON.parse(await readFile(latestPath, 'utf8'));
+// A TV run limited by BENCHMARK_TV_SUITES lists its suites in partialSuites.
+const partialSuites = Array.isArray(latest.partialSuites) ? latest.partialSuites : null;
 const interactiveMetricPaths = (latest.interactive?.networks ?? []).flatMap((network) =>
   interactiveMetrics.map((metricPath) => `interactive.${network}.${metricPath}.p50`));
 // A run limited to some scenarios (BENCHMARK_AFTER_LEAVE_SCENARIOS) gates those.
@@ -219,6 +221,12 @@ const metricPaths = interactive ? interactiveMetricPaths
   : afterLeave ? afterLeaveMetricPaths.filter(metricPath =>
     latest.suites?.memory?.afterLeave?.[metricPath.split('.')[2]])
     : performanceMetricPaths;
+if (update && partialSuites) {
+  throw new Error(
+    `The latest report ran only ${partialSuites.join(',')}; `
+      + 'update the baseline from a run of every suite (unset BENCHMARK_TV_SUITES)',
+  );
+}
 if (update) {
   let report = latest;
   if (interactive) {
@@ -315,6 +323,9 @@ if (!interactive && guideShape(baseline) && guideShape(latest)) {
 }
 
 let failed = false;
+if (partialSuites) {
+  console.log(`Partial run (${partialSuites.join(',')}): gating only the metrics it measured`);
+}
 console.log(`Allowed regression: ${(tolerance * 100).toFixed(0)}%`);
 console.log(`Minimum absolute allowance: ${absoluteToleranceMs.toFixed(1)}ms`);
 console.log(`Minimum frame allowance: ${frameToleranceMs.toFixed(1)}ms`);
@@ -333,6 +344,8 @@ for (const metricPath of metricPaths) {
     console.log(metricPath.padEnd(width), 'new'.padStart(10), after.toFixed(1).padStart(10));
     continue;
   }
+  // A partial run gates only the metrics it measured.
+  if (partialSuites && after === null) continue;
   if (before === null || after === null) {
     console.error(`Missing metric: ${metricPath}`);
     failed = true;

@@ -498,6 +498,23 @@ the fixture and cleans up as the full run does, so the TV's own data is
 backed up first and restored, with the app stopped, at the end, including
 the Live-category records the app keeps for the large-playlist accounts.
 
+To run only some phases and still get a report, name them in
+`BENCHMARK_TV_SUITES`, comma-separated: `hover`, `rawParsers`, `core`
+(Channel List, Sidebar, guide, catalogs, Xtream Search), `pointer`,
+`reopen`, `xmltv`, `xmltvCatalog`, `parental`, `m3uSearch`, `groups`,
+`coldLoad`, `largePlaylist`, `derivedIndexes`, `afterLeave`, and
+`settledSearch`. An unknown name stops the run before it touches the TV
+and lists the valid ones; so does combining it with an `_ONLY` variable.
+The phases run in a full run's order, with the
+same fixture install and cleanup, and `tv-latest.json` lists them in
+`partialSuites`. `benchmark:tv:check` then gates only the metrics the run
+measured, and `benchmark:tv:update` refuses it, so a baseline always
+comes from a full run.
+
+```bash
+BENCHMARK_TV_SUITES=core,parental npm run benchmark:tv:check
+```
+
 The TV runner connects to the running app's page over CDP using the same
 connection flow as `scripts/tv.sh`. It does not use Playwright or desktop CPU
 throttling. Results are written to

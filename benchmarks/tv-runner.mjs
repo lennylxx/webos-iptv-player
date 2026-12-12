@@ -108,6 +108,50 @@ const cleanupOnly = process.argv.includes('--cleanup');
 const LARGE_PLAYLIST_ONLY = process.env.BENCHMARK_LARGE_PLAYLIST_ONLY === '1';
 const AFTER_LEAVE_ONLY = process.env.BENCHMARK_AFTER_LEAVE_ONLY === '1';
 const AFTER_LEAVE_SCENARIOS = afterLeaveScenarios();
+// The TV run's phases, in the order a full run measures them.
+const TV_SUITE_NAMES = [
+  'hover',
+  'rawParsers',
+  'core',
+  'pointer',
+  'reopen',
+  'xmltv',
+  'xmltvCatalog',
+  'parental',
+  'm3uSearch',
+  'groups',
+  'coldLoad',
+  'largePlaylist',
+  'derivedIndexes',
+  'afterLeave',
+  'settledSearch',
+];
+
+// BENCHMARK_TV_SUITES=core,parental runs only the named phases. Unset, or
+// naming every phase, it is a full run and this returns null; a list makes
+// the report partial (`partialSuites`).
+function tvSuites(value = process.env.BENCHMARK_TV_SUITES) {
+  if (value === undefined) return null;
+  const names = value.split(',').map(name => name.trim()).filter(Boolean);
+  for (const name of names) {
+    if (TV_SUITE_NAMES.indexOf(name) < 0) {
+      throw new Error(`Unknown TV suite ${name}; expected some of ${TV_SUITE_NAMES.join(',')}`);
+    }
+  }
+  if (!names.length) {
+    throw new Error(`BENCHMARK_TV_SUITES names no suite; expected some of ${TV_SUITE_NAMES.join(',')}`);
+  }
+  const selected = TV_SUITE_NAMES.filter(name => names.indexOf(name) >= 0);
+  return selected.length === TV_SUITE_NAMES.length ? null : selected;
+}
+
+const TV_SUITES = tvSuites();
+const runs = (phase) => !TV_SUITES || TV_SUITES.indexOf(phase) >= 0;
+if (TV_SUITES && (LARGE_PLAYLIST_ONLY || AFTER_LEAVE_ONLY)) {
+  throw new Error(
+    'BENCHMARK_TV_SUITES cannot be combined with BENCHMARK_LARGE_PLAYLIST_ONLY or BENCHMARK_AFTER_LEAVE_ONLY',
+  );
+}
 
 for (const [name, value] of [
   ['BENCHMARK_SCALE', SCALE],
@@ -772,170 +816,213 @@ async function runTvBenchmark() {
       return;
     }
     const startupSettle = await evaluate(client, waitForStartupSettled, {});
-    const startupHover = await evaluate(client, measureStartupHoverBenchmark);
-    assertStartupHoverBenchmark(startupHover);
-    await installParserBundle(client);
-    const parsers = await evaluate(client, runRawParserBenchmarks, { scale: SCALE });
-    await client.call('HeapProfiler.collectGarbage');
-    const suites = await runSuites(client);
-    suites.parsers = parsers;
-    const pointer = await evaluate(client, preparePointerBenchmark);
-    await client.call('Input.dispatchMouseEvent', {
-      type: 'mouseMoved',
-      x: pointer.x,
-      y: pointer.y,
-    });
-    await client.call('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: pointer.x,
-      y: pointer.y,
-      button: 'left',
-      buttons: 1,
-      clickCount: 1,
-    });
-    await client.call('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: pointer.x,
-      y: pointer.y,
-      button: 'left',
-      buttons: 0,
-      clickCount: 1,
-    });
-    const pointerReport = await evaluate(client, inspectPointerBenchmark);
-    assertPointerBenchmark(pointerReport, SCALE);
-    suites.interactions.magicRemote = pointerReport;
-    await client.call('HeapProfiler.collectGarbage');
-    const beforeReopen = await client.call('Runtime.getHeapUsage');
-    const reopenHeap = [];
-    for (let cycle = 0; cycle < 3; cycle++) {
-      await evaluate(client, runViewReopenCycle);
-      await client.call('HeapProfiler.collectGarbage');
-      reopenHeap.push((await client.call('Runtime.getHeapUsage')).usedSize);
+    let startupHover = null;
+    if (runs('hover')) {
+      startupHover = await evaluate(client, measureStartupHoverBenchmark);
+      assertStartupHoverBenchmark(startupHover);
     }
-    const retained = summarizeRetainedMemory(beforeReopen.usedSize, reopenHeap);
-    assertRetainedMemory(retained);
-    const heap = await client.call('Runtime.getHeapUsage');
-    parsers.xmltvPipeline = await measureHostedXMLTVPipelineBenchmark({
-      scale: SCALE,
-      deviceIp: resolveConfiguredDeviceIp(),
-      appId: APP_ID,
-      advertisedHost: SERVER_HOST,
-      port: SERVER_PORT,
-    }, {
-      evaluate: (fn, arg) => evaluate(client, fn, arg),
-      collectGarbage: () => client.call('HeapProfiler.collectGarbage'),
-      memoryUsed: () => client.call('Runtime.getHeapUsage'),
-      delay: (milliseconds) =>
-        new Promise((resolve) => setTimeout(resolve, milliseconds)),
-    });
-    // Runs last of the in-page work: its multi-megabyte feed would otherwise
-    // skew the reopen heap samples measured above.
-    parsers.xmltvCatalog = await measureXMLTVCatalogBenchmark(SCALE, {
-      evaluate: (fn, arg) => evaluate(client, fn, arg),
-      collectGarbage: () => client.call('HeapProfiler.collectGarbage'),
-      heapUsed: async () => (await client.call('Runtime.getHeapUsage')).usedSize,
-    });
-    assertXMLTVCatalogBenchmark(parsers.xmltvCatalog);
-    suites.parental = await runParental(client);
-    assertParentalBenchmark(suites.parental, SCALE);
-    await evaluate(client, installM3USearchFixture);
-    await reloadApp(client);
-    suites.search.m3u = await evaluate(
-      client,
-      runM3USearchBenchmark,
-      { querySamples: QUERY_SAMPLES },
-    );
-    assertM3USearchBenchmark(suites.search.m3u, { tvQuirks: true });
-    await evaluate(client, installUniqueGroupFixture, SCALE);
-    const groupStartupStarted = Date.now();
-    await reloadApp(client);
-    const groups = await evaluate(client, runGroupBenchmark, { keySamples: KEY_SAMPLES });
-    groups.startupMs = Date.now() - groupStartupStarted;
-    assertGroupBenchmarkScale(groups, SCALE);
-    suites.groups = groups;
-    const coldLoad = await runColdLoad(client);
-    assertColdLoadBenchmark(coldLoad, SCALE);
-    suites.coldLoad = coldLoad;
-    const largePlaylist = await runLargePlaylistMemory(client);
-    const largePlaylistFiltered = await runLargePlaylistMemory(
-      client,
-      largePlaylistCategoryFilter(),
-    );
-    const largePlaylistRefresh = await runLargePlaylistRefreshMemory(client);
     await installParserBundle(client);
-    parsers.derivedIndexes = await measureDerivedIndexBenchmark(
-      { scale: SCALE },
-      {
+    const parsers = runs('rawParsers')
+      ? await evaluate(client, runRawParserBenchmarks, { scale: SCALE })
+      : {};
+    await client.call('HeapProfiler.collectGarbage');
+    const suites = runs('core') ? await runSuites(client) : { search: {}, interactions: {} };
+    suites.parsers = parsers;
+    if (runs('pointer')) {
+      const pointer = await evaluate(client, preparePointerBenchmark);
+      await client.call('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: pointer.x,
+        y: pointer.y,
+      });
+      await client.call('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: pointer.x,
+        y: pointer.y,
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+      });
+      await client.call('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: pointer.x,
+        y: pointer.y,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+      });
+      const pointerReport = await evaluate(client, inspectPointerBenchmark);
+      assertPointerBenchmark(pointerReport, SCALE);
+      suites.interactions.magicRemote = pointerReport;
+    }
+    await client.call('HeapProfiler.collectGarbage');
+    let retained = null;
+    if (runs('reopen')) {
+      const beforeReopen = await client.call('Runtime.getHeapUsage');
+      const reopenHeap = [];
+      for (let cycle = 0; cycle < 3; cycle++) {
+        await evaluate(client, runViewReopenCycle);
+        await client.call('HeapProfiler.collectGarbage');
+        reopenHeap.push((await client.call('Runtime.getHeapUsage')).usedSize);
+      }
+      retained = summarizeRetainedMemory(beforeReopen.usedSize, reopenHeap);
+      assertRetainedMemory(retained);
+    }
+    const heap = await client.call('Runtime.getHeapUsage');
+    if (runs('xmltv')) {
+      parsers.xmltvPipeline = await measureHostedXMLTVPipelineBenchmark({
+        scale: SCALE,
+        deviceIp: resolveConfiguredDeviceIp(),
+        appId: APP_ID,
+        advertisedHost: SERVER_HOST,
+        port: SERVER_PORT,
+      }, {
         evaluate: (fn, arg) => evaluate(client, fn, arg),
         collectGarbage: () => client.call('HeapProfiler.collectGarbage'),
-      },
-    );
-    assertBenchmarkScale(suites, SCALE, { tvQuirks: true });
+        memoryUsed: () => client.call('Runtime.getHeapUsage'),
+        delay: (milliseconds) =>
+          new Promise((resolve) => setTimeout(resolve, milliseconds)),
+      });
+    }
+    // Runs last of the in-page work: its multi-megabyte feed would otherwise
+    // skew the reopen heap samples measured above.
+    if (runs('xmltvCatalog')) {
+      parsers.xmltvCatalog = await measureXMLTVCatalogBenchmark(SCALE, {
+        evaluate: (fn, arg) => evaluate(client, fn, arg),
+        collectGarbage: () => client.call('HeapProfiler.collectGarbage'),
+        heapUsed: async () => (await client.call('Runtime.getHeapUsage')).usedSize,
+      });
+      assertXMLTVCatalogBenchmark(parsers.xmltvCatalog);
+    }
+    if (runs('parental')) {
+      suites.parental = await runParental(client);
+      assertParentalBenchmark(suites.parental, SCALE);
+    }
+    // Groups also runs on the M3U account this installs, even without m3uSearch.
+    if (runs('m3uSearch') || runs('groups')) {
+      await evaluate(client, installM3USearchFixture);
+      await reloadApp(client);
+    }
+    if (runs('m3uSearch')) {
+      suites.search.m3u = await evaluate(
+        client,
+        runM3USearchBenchmark,
+        { querySamples: QUERY_SAMPLES },
+      );
+      assertM3USearchBenchmark(suites.search.m3u, { tvQuirks: true });
+    }
+    if (runs('groups')) {
+      await evaluate(client, installUniqueGroupFixture, SCALE);
+      const groupStartupStarted = Date.now();
+      await reloadApp(client);
+      const groups = await evaluate(client, runGroupBenchmark, { keySamples: KEY_SAMPLES });
+      groups.startupMs = Date.now() - groupStartupStarted;
+      assertGroupBenchmarkScale(groups, SCALE);
+      suites.groups = groups;
+    }
+    if (runs('coldLoad')) {
+      const coldLoad = await runColdLoad(client);
+      assertColdLoadBenchmark(coldLoad, SCALE);
+      suites.coldLoad = coldLoad;
+    }
+    let largePlaylist = null;
+    let largePlaylistFiltered = null;
+    let largePlaylistRefresh = null;
+    if (runs('largePlaylist')) {
+      largePlaylist = await runLargePlaylistMemory(client);
+      largePlaylistFiltered = await runLargePlaylistMemory(
+        client,
+        largePlaylistCategoryFilter(),
+      );
+      largePlaylistRefresh = await runLargePlaylistRefreshMemory(client);
+    }
+    if (runs('derivedIndexes')) {
+      await installParserBundle(client);
+      parsers.derivedIndexes = await measureDerivedIndexBenchmark(
+        { scale: SCALE },
+        {
+          evaluate: (fn, arg) => evaluate(client, fn, arg),
+          collectGarbage: () => client.call('HeapProfiler.collectGarbage'),
+        },
+      );
+    }
+    // Checks that every suite rendered, so only a full run asks it.
+    if (!TV_SUITES) assertBenchmarkScale(suites, SCALE, { tvQuirks: true });
     // Read before the settled samples, so the memory report covers the same
     // work as before them.
     const rendererMemory = readRendererMemory();
-    // The earlier suites changed the account and the guide, so the fixture
-    // goes in again, keeping the device's backup for the teardown.
-    let afterLeaveUrl = null;
-    await withAppStopped(client, (fn) => evaluate(client, fn), async () => {
-      await installFixture(client, { keepBackup: true });
-      await rebuildCacheAccounting(client);
-    }, {
-      action: 'fixture install',
-      reload: async (url) => { afterLeaveUrl = url; },
-    });
-    const afterLeave = await runAfterLeaveMemory(client, afterLeaveUrl);
-    // Settled Search runs last, on a fixture installed again over the run's
-    // state, so its renamed channels and stored indexes reach no other suite.
-    // The device's backup from the first install stays for the teardown.
-    let appUrl = null;
-    const settledFixture = await withAppStopped(client, (fn) => evaluate(client, fn), async () => {
-      await installFixture(client, { keepBackup: true });
-      const fixture = await evaluate(client, installMixedScriptSearchFixture, { epgUrl: EPG_URL }, INSTALL_TIMEOUT_MS);
-      await rebuildCacheAccounting(client);
-      return fixture;
-    }, {
-      action: 'fixture install',
-      reload: async (url) => { appUrl = url; },
-    });
-    const workerProbe = await boundedCall(client, 'Page.addScriptToEvaluateOnNewDocument', {
-      source: `(${installSettledWorkerProbe.toString()})()`,
-    });
-    let sampleError = null;
-    try {
-      const runSettledSearch = async (label, catalogs) => {
-        await reloadApp(client, [CHANNEL_ROW], { url: appUrl });
-        await evaluate(client, waitForStartupSettled, {}, STARTUP_SETTLE_TIMEOUT_MS);
-        const settled = await evaluate(client, runSettledSearchBenchmark, {
-          querySamples: QUERY_SAMPLES,
-          catalogs,
-          channels: settledFixture.channels,
-          programmes: settledFixture.programmes,
-          guideTitle: settledFixture.guideTitle,
-          expected: settledFixture.expected,
-        }, SETTLED_TIMEOUT_MS);
-        assertSettledSearchBenchmark(label, settled, settledFixture);
-        return settled;
-      };
-      suites.search.xtream.settled = await runSettledSearch('Xtream', true);
-      await evaluate(client, installM3USearchFixture, undefined, INSTALL_TIMEOUT_MS);
-      suites.search.m3u.settled = await runSettledSearch('M3U', false);
-    } catch (error) {
-      sampleError = error;
-      throw error;
-    } finally {
-      // A failed removal goes with the samples' own error rather than replacing it.
+    let afterLeave = null;
+    if (runs('afterLeave')) {
+      // The earlier suites changed the account and the guide, so the fixture
+      // goes in again, keeping the device's backup for the teardown.
+      let afterLeaveUrl = null;
+      await withAppStopped(client, (fn) => evaluate(client, fn), async () => {
+        await installFixture(client, { keepBackup: true });
+        await rebuildCacheAccounting(client);
+      }, {
+        action: 'fixture install',
+        reload: async (url) => { afterLeaveUrl = url; },
+      });
+      afterLeave = await runAfterLeaveMemory(client, afterLeaveUrl);
+    }
+    if (runs('settledSearch')) {
+      // Settled Search runs last, on a fixture installed again over the run's
+      // state, so its renamed channels and stored indexes reach no other suite.
+      // The device's backup from the first install stays for the teardown.
+      let appUrl = null;
+      const settledFixture = await withAppStopped(client, (fn) => evaluate(client, fn), async () => {
+        await installFixture(client, { keepBackup: true });
+        const fixture = await evaluate(client, installMixedScriptSearchFixture, { epgUrl: EPG_URL }, INSTALL_TIMEOUT_MS);
+        await rebuildCacheAccounting(client);
+        return fixture;
+      }, {
+        action: 'fixture install',
+        reload: async (url) => { appUrl = url; },
+      });
+      const workerProbe = await boundedCall(client, 'Page.addScriptToEvaluateOnNewDocument', {
+        source: `(${installSettledWorkerProbe.toString()})()`,
+      });
+      let sampleError = null;
       try {
-        await boundedCall(client, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: workerProbe.identifier });
+        const runSettledSearch = async (label, catalogs) => {
+          await reloadApp(client, [CHANNEL_ROW], { url: appUrl });
+          await evaluate(client, waitForStartupSettled, {}, STARTUP_SETTLE_TIMEOUT_MS);
+          const settled = await evaluate(client, runSettledSearchBenchmark, {
+            querySamples: QUERY_SAMPLES,
+            catalogs,
+            channels: settledFixture.channels,
+            programmes: settledFixture.programmes,
+            guideTitle: settledFixture.guideTitle,
+            expected: settledFixture.expected,
+          }, SETTLED_TIMEOUT_MS);
+          assertSettledSearchBenchmark(label, settled, settledFixture);
+          return settled;
+        };
+        suites.search.xtream ??= {};
+        suites.search.xtream.settled = await runSettledSearch('Xtream', true);
+        await evaluate(client, installM3USearchFixture, undefined, INSTALL_TIMEOUT_MS);
+        suites.search.m3u ??= {};
+        suites.search.m3u.settled = await runSettledSearch('M3U', false);
       } catch (error) {
-        if (!sampleError) throw error;
-        sampleError.message += ` (removing the worker probe also failed: ${errorMessage(error)})`;
+        sampleError = error;
+        throw error;
+      } finally {
+        // A failed removal goes with the samples' own error rather than replacing it.
+        try {
+          await boundedCall(client, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: workerProbe.identifier });
+        } catch (error) {
+          if (!sampleError) throw error;
+          sampleError.message += ` (removing the worker probe also failed: ${errorMessage(error)})`;
+        }
       }
     }
     const device = await readDevice(client);
     const report = {
       version: 1,
       target: 'webos-tv',
+      // compare.mjs gates only what a partial run measured and never takes
+      // it as the baseline.
+      ...(TV_SUITES ? { partialSuites: TV_SUITES } : {}),
       generatedAt: new Date().toISOString(),
       scale: SCALE,
       keySamples: KEY_SAMPLES,
@@ -949,7 +1036,7 @@ async function runTvBenchmark() {
       suites: {
         startup: {
           readyMs: startupReadyMs,
-          rendered: suites.channelList.rendered,
+          rendered: suites.channelList?.rendered,
           ...startupHover,
           settle: startupSettle,
         },
@@ -970,7 +1057,7 @@ async function runTvBenchmark() {
     await mkdir(outputDir, { recursive: true });
     const outputPath = path.join(outputDir, 'tv-latest.json');
     await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`);
-    console.log(`TV benchmark report: ${outputPath}`);
+    console.log(`${TV_SUITES ? `Partial (${TV_SUITES.join(',')}) ` : ''}TV benchmark report: ${outputPath}`);
   } catch (error) {
     failure = error;
     throw error;
