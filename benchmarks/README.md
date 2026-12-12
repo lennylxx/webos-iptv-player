@@ -78,6 +78,73 @@ MiB a round. `compare.mjs` refuses to gate them against a baseline measured
 over other rounds, entry counts, or playlist size. `peakHeapMiB`, `peakRssMiB`, and
 the per-round RSS are informational.
 
+### Memory after leaving a view
+
+`memory.afterLeave` checks that a view lets go of what it loaded once the
+user is back on Live. It runs on the fixture installed again, after the
+large-playlist phases. Each scenario waits on Live until no app Worker
+runs, forces a GC in the page and in every Worker, and samples the page
+heap, the summed Worker heaps, and the number of Workers running; then it
+does its work, samples again with the view still shown (`*HeldMiB`,
+informational), leaves to Live as a user does, waits, and samples a third
+time. The Workers are read over CDP by `worker-observer.mjs`, without
+profiling them. Each step first presses a key mapped to no action, so the
+app is in key mode and ignores hovers from a pointer an earlier suite left
+resting over the page, which would otherwise take the ring from an item
+the step clicks.
+
+| Scenario | Work, then the way back to Live | What would stay without the fix |
+|---|---|---|
+| `phone` | The phone remote's search for a channel, a movie, and a series, through the same command queue and reply route the bundled service gives the phone; the phone then goes idle, and the sample waits out the 30 s its search session lingers | The movie and series catalogs and their name indexes on the page, which phone search no longer loads there |
+| `catalogs` | Movies' largest category grid, scrolled 40 rows, then Series' grid and the detail of a title with 50,000 episodes; Live's tab | Every category list, sorted and filtered copy, the browse, grid, and detail DOM, and the title's episodes |
+| `search` | Search for programmes, movies, series, and channels, with the stored whole-catalog records made older than the cache index says, so the Worker cannot read them and Search loads both catalogs onto the page; then a channel from the results plays, Red opens the guide, and Back goes to Live | Search's session and its Worker with the index, which playback and the guide used to keep, and the page's copy of the catalogs |
+| `guide` | A guide of its own for the first 2,000 channels, 72 half-hour programmes each, under a 60-minute source offset, in the Timeline layout; Channel Down pages through all 2,000 rows; Back | A time index and a shifted copy of the programmes for every channel looked up, where at most 256 stay |
+
+On a TV the `phone` scenario acts as the phone page does: it reads the
+setup token the bundled service gives the TV on its loopback, at the port
+its Luna heartbeat reports or else one of its usual ones, and posts each
+command to the service, which relays it to the app over Luna and answers
+with the app's reply. A desktop has no Luna or service, so there a script
+installed before the app's own stands in for both, as the phone remote's
+end-to-end tests do: it fakes the service's start, captures the app's
+subscription to its events to announce a queued command, and answers the
+companion request routes. It acts only while a session flag the phase sets
+is present.
+
+Each scenario reports `pageRetainedMiB` and `workerRetainedMiB`, the
+change from the first sample to the last, and `workersAfter`. The two
+heap deltas are gated with the 8 MiB heap allowance. `workersAfter` is
+gated with no allowance: a Worker that still runs after the wait is
+retained, and the count allowance of one would let it pass. After leaving,
+each scenario waits until no Worker runs, at least 2 s (32 s for `phone`)
+and at most 15 s (50 s for `phone`). `compare.mjs` refuses to gate the
+`guide` scenario against a baseline measured over another guide.
+
+The bounded catalog art, archive, and start-over caches are not measured.
+Grid posters are plain images; the art cache holds only hero backdrops,
+which load after focus rests 400 ms on a title, and detail art, so passing
+its 100 entries takes over 40 s of rests or a hundred detail requests, and
+each entry is a URL and a state, far below the heap allowance. The archive
+cache and the start-over map only drop entries older than their 10-minute
+windows, which a benchmark run does not reach.
+
+The phase adds about 1 minute at the desktop's default settings, plus a
+fixture install and the app's start before it. To run only it:
+
+```bash
+BENCHMARK_AFTER_LEAVE_ONLY=1 npm run benchmark
+node benchmarks/compare.mjs --after-leave            # compare
+node benchmarks/compare.mjs --after-leave --update   # replace this part
+BENCHMARK_AFTER_LEAVE_ONLY=1 npm run benchmark:tv     # print the TV's result
+```
+
+The desktop run writes `test-output/benchmarks/after-leave-latest.json`,
+and `--after-leave` gates and updates only `memory.afterLeave` in
+`baseline.json`. `BENCHMARK_AFTER_LEAVE_SCENARIOS` (default
+`phone,catalogs,search,guide`) limits the run to some scenarios, and the
+comparison to those; `--update` after such a run replaces only their
+baselines and keeps the other scenarios'.
+
 ### Cold-launch time to interactive
 
 The `interactive` phase launches the app with an empty profile against a
@@ -234,7 +301,7 @@ device, Worker throttle mode, fixture, run count, or network list.
 | Interaction transitions | Rapid wheel-to-D-pad handoff, trusted Magic Remote-style pointer activation, connected focus, EPG channel/date changes, and non-empty virtual windows |
 | Frame/long tasks | Action-to-next-frame distributions, frames over 50ms, and Long Tasks observed during the suites |
 | Stress watchdog | Maximum event-loop heartbeat gap and explicit post-interaction document liveness |
-| Memory | Used/total V8 heap, three post-GC reopen cycles, and baseline/peak/retained renderer RSS plus page heap while streaming the large Xtream playlist, unfiltered and with a 5% Live-category filter |
+| Memory | Used/total V8 heap, three post-GC reopen cycles, baseline/peak/retained renderer RSS plus page heap while streaming the large Xtream playlist, unfiltered and with a 5% Live-category filter, and the page and Worker heaps Search, the phone remote's search, Movies and Series, and the guide keep after the user leaves them for Live |
 
 The key distributions record both synchronous main-thread handler time and
 action-to-next-frame latency. Search-open remains a synchronous handler
@@ -418,7 +485,8 @@ npm run benchmark:tv:check
 ```
 
 To run only the three large-playlist memory phases, which take minutes
-instead of the full run's time, use:
+instead of the full run's time, use the command below;
+`BENCHMARK_AFTER_LEAVE_ONLY=1` runs only the after-leave phase the same way.
 
 ```bash
 BENCHMARK_LARGE_PLAYLIST_ONLY=1 npm run benchmark:tv

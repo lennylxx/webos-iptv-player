@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -96,6 +96,73 @@ describe('compare', () => {
   it('fails refresh heap growth that keeps a list per round', async () => {
     const growth = (heapGrowthMiB) => ({ memory: { largePlaylistRefresh: { heapGrowthMiB } } });
     await expect(run(growth(0.2), growth(30))).rejects.toThrow();
+  });
+
+  const leave = (search) => ({ memory: { afterLeave: { search } } });
+  const kept = { pageRetainedMiB: 1, workerRetainedMiB: 0, workersAfter: 0 };
+
+  it('allows the heap a left view retains a few MiB of GC noise', async () => {
+    await expect(run(leave(kept), leave({ ...kept, pageRetainedMiB: 8.5, workerRetainedMiB: 7 })))
+      .resolves.toBeDefined();
+  });
+
+  it('fails a left view that keeps its page or Worker heap', async () => {
+    await expect(run(leave(kept), leave({ ...kept, pageRetainedMiB: 30 }))).rejects.toThrow();
+    await expect(run(leave(kept), leave({ ...kept, workerRetainedMiB: 30 }))).rejects.toThrow();
+  });
+
+  it('fails a single Worker left running after the view is left', async () => {
+    await expect(run(leave(kept), leave({ ...kept, workersAfter: 1 }))).rejects.toThrow();
+  });
+
+  it('refuses to gate the guide scenario over another guide', async () => {
+    const guide = (channels) => ({
+      memory: { afterLeave: { guide: { ...kept, channels, programmes: 72, offsetMinutes: 60 } } },
+    });
+    await expect(run(guide(2000), guide(2000))).resolves.toBeDefined();
+    await expect(run(guide(2000), guide(500)))
+      .rejects.toThrow('memory.afterLeave.guide channels mismatch: baseline=2000, latest=500');
+  });
+});
+
+describe('compare --after-leave', () => {
+  const report = (afterLeave, extra = {}) => ({
+    version: 1,
+    target: 'desktop',
+    scale: 10,
+    cpuRate: 4,
+    browser: 'b',
+    keySamples: 3,
+    querySamples: 1,
+    suites: { memory: { afterLeave }, ...extra },
+  });
+  const kept = { pageRetainedMiB: 1, workerRetainedMiB: 0, workersAfter: 0 };
+  const run = async (baseline, latest, update = false) => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'bench-compare-'));
+    await mkdir(path.join(dir, 'benchmarks'));
+    await mkdir(path.join(dir, 'test-output', 'benchmarks'), { recursive: true });
+    await writeFile(path.join(dir, 'benchmarks', 'baseline.json'), JSON.stringify(baseline));
+    await writeFile(path.join(dir, 'test-output', 'benchmarks', 'after-leave-latest.json'), JSON.stringify(latest));
+    const args = [compare, '--after-leave', ...(update ? ['--update'] : [])];
+    return promisify(execFile)(process.execPath, args, { cwd: dir });
+  };
+
+  it('gates only the scenarios the run measured', async () => {
+    const baseline = report({ search: kept, guide: kept }, { epg: { firstFrameMs: 10 } });
+    const { stdout } = await run(baseline, report({ search: kept }));
+    expect(stdout).toContain('memory.afterLeave.search.pageRetainedMiB');
+    expect(stdout).not.toContain('memory.afterLeave.guide');
+    expect(stdout).not.toContain('epg.firstFrameMs');
+    await expect(run(baseline, report({ search: { ...kept, workersAfter: 1 } }))).rejects.toThrow();
+  });
+
+  it('replaces only the scenarios the run measured', async () => {
+    const old = { ...kept, pageRetainedMiB: 3 };
+    const baseline = report({ search: old, guide: old }, { epg: { firstFrameMs: 10 } });
+    await run(baseline, report({ guide: kept }), true);
+    const merged = JSON.parse(await readFile(path.join(dir, 'benchmarks', 'baseline.json'), 'utf8'));
+    expect(merged.suites.epg).toEqual({ firstFrameMs: 10 });
+    expect(merged.suites.memory.afterLeave).toEqual({ search: old, guide: kept });
   });
 });
 

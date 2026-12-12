@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, test, type Browser, type CDPSession, type Page } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { readFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
@@ -56,6 +56,8 @@ import {
 } from './large-playlist-suite.mjs';
 import type { LargePlaylistBenchmarkOptions } from './large-playlist-suite.mjs';
 import { mergeProfiles, observeWorkers, workerBusySamples } from './worker-observer.mjs';
+import { afterLeaveScenarios, runAfterLeaveBenchmark } from './after-leave-suite.mjs';
+import type { AfterLeaveIo } from './after-leave-suite.mjs';
 import { releaseAppPage, withAppStopped, stopAppPage } from './app-teardown.mjs';
 import type { TeardownClient } from './app-teardown.mjs';
 import {
@@ -194,6 +196,10 @@ const INTERACTIVE_PROBE: Omit<InteractiveProbeConfig, 'flow'> = {
   settleTimeoutMs: 180_000,
 };
 const INTERACTIVE_ONLY = process.env.BENCHMARK_INTERACTIVE_ONLY === '1';
+const AFTER_LEAVE_ONLY = process.env.BENCHMARK_AFTER_LEAVE_ONLY === '1';
+const AFTER_LEAVE_SCENARIOS = afterLeaveScenarios();
+// The after-leave phase, with the fixture installed again before it.
+const AFTER_LEAVE_TIMEOUT_MS = 600_000;
 
 test('records 50,000-item application benchmarks', async ({
   browser,
@@ -225,6 +231,7 @@ test('records 50,000-item application benchmarks', async ({
     });
     return;
   }
+  test.setTimeout(test.info().timeout + AFTER_LEAVE_TIMEOUT_MS);
   await page.route('**/benchmark-seed.html', (route) => route.fulfill({
     contentType: 'text/html',
     body: '<!doctype html><title>Benchmark seed</title>',
@@ -309,8 +316,42 @@ test('records 50,000-item application benchmarks', async ({
     await page.evaluate(rebuildBenchmarkCacheAccounting);
   };
   await rebuildCacheAccounting();
+  // Installs the fixture again over the run's state, with `extra` fixture
+  // work before the cache accounting is rebuilt.
+  const reinstallFixture = async <T>(extra?: () => Promise<T>) => {
+    const stopped = await stopApp();
+    try {
+      await page.evaluate(cleanupBenchmarkFixture, {
+        accountId: FIXTURE.accountId,
+        epgUrl: FIXTURE.epgUrl,
+        backupKey: FIXTURE.backupKey,
+      });
+      await page.evaluate(rebuildBenchmarkDatabase);
+      await page.evaluate(installBenchmarkFixture, FIXTURE);
+      const result = extra ? await extra() : undefined;
+      await rebuildCacheAccounting();
+      return result;
+    } finally {
+      await releaseAppPage(teardownClient, stopped);
+    }
+  };
 
   try {
+    if (AFTER_LEAVE_ONLY) {
+      const afterLeave = await runDesktopAfterLeaveBenchmark(page, cdp);
+      await writeBenchmarkReport('after-leave-latest.json', {
+        version: 1,
+        target: 'desktop-chromium',
+        generatedAt: new Date().toISOString(),
+        scale: SCALE,
+        keySamples: KEY_SAMPLES,
+        querySamples: QUERY_SAMPLES,
+        cpuRate: CPU_RATE,
+        browser: await page.evaluate(() => navigator.userAgent),
+        suites: { memory: { afterLeave } },
+      });
+      return;
+    }
     const startupStarted = Date.now();
     await page.goto('/');
     await page.evaluate(waitForPlaylistLoaded, PLAYLIST_LOADED);
@@ -450,25 +491,13 @@ test('records 50,000-item application benchmarks', async ({
       },
     );
     assertBenchmarkScale(suites, SCALE);
+    // The earlier suites changed the account and the guide.
+    await reinstallFixture();
+    const afterLeave = await runDesktopAfterLeaveBenchmark(page, cdp);
     // Settled Search runs last, on a fixture installed again, so its renamed
     // channels and stored indexes reach no other suite.
-    const settledFixture = await (async () => {
-      const stopped = await stopApp();
-      try {
-        await page.evaluate(cleanupBenchmarkFixture, {
-          accountId: FIXTURE.accountId,
-          epgUrl: FIXTURE.epgUrl,
-          backupKey: FIXTURE.backupKey,
-        });
-        await page.evaluate(rebuildBenchmarkDatabase);
-        await page.evaluate(installBenchmarkFixture, FIXTURE);
-        const fixture = await page.evaluate(installMixedScriptSearchFixture, { epgUrl: FIXTURE.epgUrl });
-        await rebuildCacheAccounting();
-        return fixture;
-      } finally {
-        await releaseAppPage(teardownClient, stopped);
-      }
-    })();
+    const settledFixture = (await reinstallFixture(() =>
+      page.evaluate(installMixedScriptSearchFixture, { epgUrl: FIXTURE.epgUrl })))!;
     await page.addInitScript(installSettledWorkerProbe);
     const runSettledSearch = async (label: string, catalogs: boolean) => {
       if (catalogs) await page.goto('/');
@@ -514,6 +543,7 @@ test('records 50,000-item application benchmarks', async ({
           largePlaylist,
           largePlaylistFiltered,
           largePlaylistRefresh,
+          afterLeave,
         },
       },
     };
@@ -597,6 +627,35 @@ async function runDesktopLargePlaylistRefreshBenchmark(browser: Browser) {
     });
   } finally {
     await context.close();
+  }
+}
+
+// What Search, the phone remote's search, Movies and Series, and the guide
+// leave behind once the user is back on Live.
+async function runDesktopAfterLeaveBenchmark(page: Page, cdp: CDPSession) {
+  const workers = await observeWorkers(cdp, { cpuRate: 1, profile: false });
+  try {
+    return await runAfterLeaveBenchmark({
+      accountId: FIXTURE.accountId,
+      epgUrl: FIXTURE.epgUrl,
+      scenarios: AFTER_LEAVE_SCENARIOS,
+    }, {
+      evaluate: ((fn: unknown, arg?: unknown) => page.evaluate(fn as never, arg)) as AfterLeaveIo['evaluate'],
+      delay: (milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds)),
+      // Init scripts stay for the page's life; the probe acts only while
+      // its session flag is set.
+      addPreloadScript: async (source: string) => {
+        await page.addInitScript({ content: source });
+        return () => Promise.resolve();
+      },
+      reload: () => page.goto('/'),
+      collectGarbage: () => cdp.send('HeapProfiler.collectGarbage'),
+      pageHeapBytes: async () => (await cdp.send('Runtime.getHeapUsage')).usedSize,
+      workers,
+      log: message => console.log(message),
+    });
+  } finally {
+    await workers.stop();
   }
 }
 

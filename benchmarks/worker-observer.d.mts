@@ -14,11 +14,21 @@ export interface CpuProfile {
 }
 
 export interface WorkerObserver {
+  count(): number;
   sampleHeap(options?: { collect?: boolean }): Promise<number>;
   stop(): Promise<Array<{ url: string; chunks: CpuProfile[]; cpuMs: number; pausedMs: number }>>;
 }
 
-export function observeWorkers(cdp: CDPSession, options: { cpuRate: number }): Promise<WorkerObserver>;
+export interface WorkerCdp {
+  send(method: string, params?: Record<string, unknown>): Promise<any>;
+  on(method: string, listener: (params: any) => void): unknown;
+  off(method: string, listener: (params: any) => void): unknown;
+}
+
+export function observeWorkers(
+  cdp: CDPSession | WorkerCdp,
+  options: { cpuRate: number; profile?: boolean },
+): Promise<WorkerObserver>;
 
 export function chunkCpu(
   profile: CpuProfile,

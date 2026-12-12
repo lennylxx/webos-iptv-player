@@ -6,10 +6,16 @@ import { budgetFails, budgetRows, formatBudget } from './memory-budget.mjs';
 const root = process.cwd();
 const tv = process.argv.includes('--tv');
 const interactive = process.argv.includes('--interactive');
+// BENCHMARK_AFTER_LEAVE_ONLY=1 writes after-leave-latest.json, gated against
+// and merged into only the memory.afterLeave part of baseline.json.
+const afterLeave = process.argv.includes('--after-leave');
+if (afterLeave && (tv || interactive)) {
+  throw new Error('--after-leave compares a desktop after-leave-only run');
+}
 // BENCHMARK_INTERACTIVE_ONLY=1 writes interactive-latest.json, which is gated
 // against, and updates, only the interactive part of baseline.json; the full
 // run leaves that part alone.
-const latestPrefix = interactive ? 'interactive-' : tv ? 'tv-' : '';
+const latestPrefix = interactive ? 'interactive-' : afterLeave ? 'after-leave-' : tv ? 'tv-' : '';
 const latestPath = path.join(root, 'test-output', 'benchmarks', `${latestPrefix}latest.json`);
 const baselinePath = path.join(root, 'benchmarks', `${tv ? 'tv-' : ''}baseline.json`);
 const update = process.argv.includes('--update');
@@ -74,9 +80,15 @@ const interactiveMetrics = [
 const countAllowance = 1;
 // Retained heap after a forced GC moves by a few MiB between runs.
 const heapAllowanceMiB = 8;
+// Every Worker left running after a view is left is one too many: the count
+// allowance of one would let a Worker that never exits pass.
+const workerCountAllowance = 0;
 const isInteractive = metricPath => metricPath.startsWith('interactive.');
+const isAfterLeave = metricPath => metricPath.startsWith('memory.afterLeave.');
 const isCount = metricPath => isInteractive(metricPath) && metricPath.includes('.idb.');
+const isWorkerCount = metricPath => isAfterLeave(metricPath) && metricPath.endsWith('.workersAfter');
 const isHeap = metricPath => (isInteractive(metricPath) && metricPath.includes('.heap.'))
+  || (isAfterLeave(metricPath) && metricPath.endsWith('RetainedMiB'))
   || metricPath.endsWith('.heapGrowthMiB')
   || metricPath.endsWith('.firstRefreshHeapDeltaMiB');
 // A frame time moves in whole frames, so one missed vsync is not a regression.
@@ -85,10 +97,17 @@ const isFrame = metricPath => !isInteractive(metricPath)
 // Cold launches jitter by tens of milliseconds, so a 3ms floor would be noise.
 const allowance = metricPath => {
   if (isCount(metricPath)) return countAllowance;
+  if (isWorkerCount(metricPath)) return workerCountAllowance;
   if (isHeap(metricPath)) return heapAllowanceMiB;
   if (isFrame(metricPath)) return frameToleranceMs;
   return isInteractive(metricPath) ? interactiveAbsoluteToleranceMs : absoluteToleranceMs;
 };
+
+// What each view the user left still holds back on Live: the page heap, the
+// Worker heaps, and the Workers still running.
+const afterLeaveMetricPaths = ['phone', 'catalogs', 'search', 'guide'].flatMap(scenario =>
+  ['pageRetainedMiB', 'workerRetainedMiB', 'workersAfter'].map(field =>
+    `memory.afterLeave.${scenario}.${field}`));
 
 const performanceMetricPaths = [
   'startup.hoverFrameMs',
@@ -100,6 +119,7 @@ const performanceMetricPaths = [
   // refresh to the last, which a list kept every round shows.
   'memory.largePlaylistRefresh.firstRefreshHeapDeltaMiB',
   'memory.largePlaylistRefresh.heapGrowthMiB',
+  ...afterLeaveMetricPaths,
   'parsers.derivedIndexes.durationMs',
   'channelList.navigation.p95',
   'channelList.navigation.frame.p95',
@@ -194,13 +214,24 @@ function metric(report, metricPath) {
 const latest = JSON.parse(await readFile(latestPath, 'utf8'));
 const interactiveMetricPaths = (latest.interactive?.networks ?? []).flatMap((network) =>
   interactiveMetrics.map((metricPath) => `interactive.${network}.${metricPath}.p50`));
-const metricPaths = interactive ? interactiveMetricPaths : performanceMetricPaths;
+// A run limited to some scenarios (BENCHMARK_AFTER_LEAVE_SCENARIOS) gates those.
+const metricPaths = interactive ? interactiveMetricPaths
+  : afterLeave ? afterLeaveMetricPaths.filter(metricPath =>
+    latest.suites?.memory?.afterLeave?.[metricPath.split('.')[2]])
+    : performanceMetricPaths;
 if (update) {
   let report = latest;
   if (interactive) {
     report = JSON.parse(await readFile(baselinePath, 'utf8'));
     report.interactive = latest.interactive;
     report.suites.interactive = latest.suites.interactive;
+  } else if (afterLeave) {
+    report = JSON.parse(await readFile(baselinePath, 'utf8'));
+    // A run limited to some scenarios keeps the others' baselines.
+    report.suites.memory = {
+      ...report.suites.memory,
+      afterLeave: { ...report.suites.memory?.afterLeave, ...latest.suites.memory.afterLeave },
+    };
   } else if (!tv) {
     const previous = JSON.parse(await readFile(baselinePath, 'utf8').catch(() => '{}'));
     if (previous.interactive) {
@@ -262,6 +293,21 @@ if (!interactive && refreshShape(baseline) && refreshShape(latest)) {
     if (before !== after) {
       throw new Error(
         `memory.largePlaylistRefresh ${field} mismatch: baseline=${JSON.stringify(before)}, `
+          + `latest=${JSON.stringify(after)}`,
+      );
+    }
+  }
+}
+
+// The guide scenario's heap scales with its guide.
+const guideShape = report => report.suites?.memory?.afterLeave?.guide;
+if (!interactive && guideShape(baseline) && guideShape(latest)) {
+  for (const field of ['channels', 'programmes', 'offsetMinutes']) {
+    const before = guideShape(baseline)[field];
+    const after = guideShape(latest)[field];
+    if (before !== after) {
+      throw new Error(
+        `memory.afterLeave.guide ${field} mismatch: baseline=${JSON.stringify(before)}, `
           + `latest=${JSON.stringify(after)}`,
       );
     }

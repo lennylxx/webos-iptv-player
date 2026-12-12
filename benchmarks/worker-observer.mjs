@@ -19,7 +19,8 @@ const IDLE_PAUSE_MS = 3;
 // added to later pauses, up to this many times their own length.
 const MAX_CATCH_UP = 1;
 
-export async function observeWorkers(cdp, { cpuRate }) {
+// `profile: false` only tracks the workers and samples their heaps.
+export async function observeWorkers(cdp, { cpuRate, profile: profiling = true }) {
   let nextId = 0;
   const pending = new Map();
   const workers = new Map();
@@ -27,10 +28,10 @@ export async function observeWorkers(cdp, { cpuRate }) {
   const now = () => Number(process.hrtime.bigint()) / 1e6;
   // Profile times are Chromium monotonic microseconds, which on this host
   // differ from Node's clock by a constant offset.
-  await cdp.send('Performance.enable');
+  if (profiling || cpuRate > 1) await cdp.send('Performance.enable');
   let ticksOffsetUs = 0;
   let bestRoundTrip = Infinity;
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let attempt = 0; attempt < (profiling || cpuRate > 1 ? 5 : 0); attempt++) {
     const before = now();
     const { metrics } = await cdp.send('Performance.getMetrics');
     const after = now();
@@ -102,7 +103,7 @@ export async function observeWorkers(cdp, { cpuRate }) {
   };
 
   const rotateProfile = async (worker) => {
-    if (worker.detached) return;
+    if (worker.detached || !profiling) return;
     const stoppedProfile = await send(worker, 'Profiler.stop');
     if (stoppedProfile?.profile) {
       worker.chunks.push(stoppedProfile.profile);
@@ -130,16 +131,18 @@ export async function observeWorkers(cdp, { cpuRate }) {
       peakHeap: 0,
     };
     workers.set(sessionId, worker);
-    await send(worker, 'Profiler.enable');
-    await send(worker, 'Profiler.setSamplingInterval', { interval: 1000 });
-    await send(worker, 'Profiler.start');
+    if (profiling) {
+      await send(worker, 'Profiler.enable');
+      await send(worker, 'Profiler.setSamplingInterval', { interval: 1000 });
+      await send(worker, 'Profiler.start');
+    }
     if (cpuRate > 1) await send(worker, 'Debugger.enable');
     await send(worker, 'Runtime.runIfWaitingForDebugger');
     if (cpuRate > 1) {
       worker.resumedAt = now();
       armPause(worker);
     }
-    worker.chunkTimer = setInterval(() => void rotateProfile(worker), PROFILE_CHUNK_MS);
+    if (profiling) worker.chunkTimer = setInterval(() => void rotateProfile(worker), PROFILE_CHUNK_MS);
   };
   const onDetached = ({ sessionId }) => {
     const worker = workers.get(sessionId);
@@ -167,6 +170,12 @@ export async function observeWorkers(cdp, { cpuRate }) {
   await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
 
   return {
+    // The workers running now.
+    count() {
+      let live = 0;
+      for (const worker of workers.values()) if (!worker.detached) live++;
+      return live;
+    },
     // Sums the heap of every live worker, as the TV holds them all at once.
     // With `collect`, each worker collects garbage first, so the sum is what
     // the workers retain.

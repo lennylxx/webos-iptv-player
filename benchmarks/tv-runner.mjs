@@ -65,6 +65,8 @@ import {
   startLargePlaylistBenchmarkServer,
   waitForLargePlaylistChannelCount,
 } from './large-playlist-suite.mjs';
+import { afterLeaveScenarios, runAfterLeaveBenchmark } from './after-leave-suite.mjs';
+import { observeWorkers } from './worker-observer.mjs';
 import {
   automaticCleanup,
   bounded,
@@ -104,6 +106,8 @@ const SERVER_PORT_VALUE = process.env.BENCHMARK_SERVER_PORT;
 const SERVER_PORT = SERVER_PORT_VALUE === undefined ? undefined : Number(SERVER_PORT_VALUE);
 const cleanupOnly = process.argv.includes('--cleanup');
 const LARGE_PLAYLIST_ONLY = process.env.BENCHMARK_LARGE_PLAYLIST_ONLY === '1';
+const AFTER_LEAVE_ONLY = process.env.BENCHMARK_AFTER_LEAVE_ONLY === '1';
+const AFTER_LEAVE_SCENARIOS = afterLeaveScenarios();
 
 for (const [name, value] of [
   ['BENCHMARK_SCALE', SCALE],
@@ -663,6 +667,47 @@ async function runLargePlaylistRefreshMemory(client) {
   };
 }
 
+// The TV side of runAfterLeaveBenchmark, over CDP. `appUrl` loads the app
+// from the stopped page a fixture install leaves.
+async function runAfterLeaveMemory(client, appUrl = null) {
+  const unsubscribers = new Map();
+  const workers = await observeWorkers({
+    send: (method, params) => boundedCall(client, method, params, GC_TIMEOUT_MS),
+    on: (method, listener) => { unsubscribers.set(listener, client.on(method, listener)); },
+    off: (_method, listener) => {
+      unsubscribers.get(listener)?.();
+      unsubscribers.delete(listener);
+    },
+  }, { cpuRate: 1, profile: false });
+  try {
+    return await runAfterLeaveBenchmark({
+      accountId: ACCOUNT_ID,
+      epgUrl: EPG_URL,
+      scenarios: AFTER_LEAVE_SCENARIOS,
+      // The phone's commands go through the TV's own bundled service, on the
+      // port its heartbeat reports, else one of its usual LAN ports
+      // (bundled-service/src/lan/service.ts LAN_PORTS).
+      phoneProbe: false,
+      servicePorts: [16888, 13579, 19999],
+    }, {
+      evaluate: (fn, arg, timeoutMs = LOOKUP_TIMEOUT_MS) => evaluate(client, fn, arg, timeoutMs),
+      delay: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+      addPreloadScript: async (source) => {
+        await boundedCall(client, 'Page.enable');
+        const { identifier } = await boundedCall(client, 'Page.addScriptToEvaluateOnNewDocument', { source });
+        return () => boundedCall(client, 'Page.removeScriptToEvaluateOnNewDocument', { identifier });
+      },
+      reload: () => reloadApp(client, [CHANNEL_ROW], { url: appUrl }),
+      collectGarbage: () => boundedCall(client, 'HeapProfiler.collectGarbage', {}, GC_TIMEOUT_MS),
+      pageHeapBytes: async () => (await boundedCall(client, 'Runtime.getHeapUsage')).usedSize,
+      workers,
+      log: (message) => console.log(message),
+    });
+  } finally {
+    await workers.stop();
+  }
+}
+
 async function runTvBenchmark() {
   const connection = await connect();
   const { client } = connection;
@@ -719,6 +764,11 @@ async function runTvBenchmark() {
       console.log(`Filtered large playlist benchmark result: ${JSON.stringify(filtered)}`);
       const refresh = await runLargePlaylistRefreshMemory(client);
       console.log(`Large playlist refresh benchmark result: ${JSON.stringify(refresh)}`);
+      return;
+    }
+    if (AFTER_LEAVE_ONLY) {
+      const afterLeave = await runAfterLeaveMemory(client);
+      console.log(`After-leave benchmark result: ${JSON.stringify(afterLeave)}`);
       return;
     }
     const startupSettle = await evaluate(client, waitForStartupSettled, {});
@@ -824,6 +874,17 @@ async function runTvBenchmark() {
     // Read before the settled samples, so the memory report covers the same
     // work as before them.
     const rendererMemory = readRendererMemory();
+    // The earlier suites changed the account and the guide, so the fixture
+    // goes in again, keeping the device's backup for the teardown.
+    let afterLeaveUrl = null;
+    await withAppStopped(client, (fn) => evaluate(client, fn), async () => {
+      await installFixture(client, { keepBackup: true });
+      await rebuildCacheAccounting(client);
+    }, {
+      action: 'fixture install',
+      reload: async (url) => { afterLeaveUrl = url; },
+    });
+    const afterLeave = await runAfterLeaveMemory(client, afterLeaveUrl);
     // Settled Search runs last, on a fixture installed again over the run's
     // state, so its renamed channels and stored indexes reach no other suite.
     // The device's backup from the first install stays for the teardown.
@@ -901,6 +962,7 @@ async function runTvBenchmark() {
           largePlaylist,
           largePlaylistFiltered,
           largePlaylistRefresh,
+          afterLeave,
         },
       },
     };
