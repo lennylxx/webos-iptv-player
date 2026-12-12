@@ -568,6 +568,89 @@ describe('LunaMediaElement', () => {
     expect(warnings('event=playback.luna.seek.failed')).toHaveLength(1);
   });
 
+  it('counts only seeks that failed in a row', async () => {
+    const { element } = start();
+    await flush();
+    onEvent({ loadCompleted: true });
+    onEvent({ sourceInfo: { duration: 600000 } });
+    onEvent({ playing: true });
+    video.currentTime = 30;
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.LUNA_MEDIA_SEEK_TIMEOUT_MS);
+    expect(element.seekFailureCount()).toBe(1);
+    video.currentTime = 60;
+    onEvent({ seekDone: true });
+    expect(element.seekFailureCount()).toBe(0);
+    video.currentTime = 90;
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.LUNA_MEDIA_SEEK_TIMEOUT_MS);
+    video.currentTime = 120;
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.LUNA_MEDIA_SEEK_TIMEOUT_MS);
+    expect(element.seekFailureCount()).toBe(2);
+  });
+
+  it('clears its failures when a seek that timed out lands late', async () => {
+    const { element } = start();
+    await flush();
+    onEvent({ loadCompleted: true });
+    onEvent({ sourceInfo: { duration: 600000 } });
+    onEvent({ playing: true });
+    video.currentTime = 30;
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.LUNA_MEDIA_SEEK_TIMEOUT_MS);
+    expect(element.seekFailureCount()).toBe(1);
+    onEvent({ currentTime: { currentTime: 30500 } });
+    expect(element.seekFailureCount()).toBe(0);
+    video.currentTime = 60;
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.LUNA_MEDIA_SEEK_TIMEOUT_MS);
+    onEvent({ seekDone: true });
+    expect(element.seekFailureCount()).toBe(0);
+  });
+
+  it('keeps a failure when playing on from the start reaches the target', async () => {
+    const { element } = start();
+    await flush();
+    onEvent({ loadCompleted: true });
+    onEvent({ sourceInfo: { duration: 600000 } });
+    onEvent({ playing: true });
+    onEvent({ currentTime: { currentTime: 200000 } });
+    video.currentTime = 210;
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.LUNA_MEDIA_SEEK_TIMEOUT_MS);
+    expect(element.seekFailureCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    onEvent({ currentTime: { currentTime: 210500 } });
+    expect(element.seekFailureCount()).toBe(1);
+  });
+
+  it('keeps a failure when a second seek starts before the first one ends', async () => {
+    const { element } = start();
+    await flush();
+    onEvent({ loadCompleted: true });
+    onEvent({ sourceInfo: { duration: 600000 } });
+    onEvent({ playing: true });
+    onEvent({ currentTime: { currentTime: 200000 } });
+    video.currentTime = 230;
+    await vi.advanceTimersByTimeAsync(1000);
+    video.currentTime = 210;
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.LUNA_MEDIA_SEEK_TIMEOUT_MS);
+    expect(element.seekFailureCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(4000);
+    onEvent({ currentTime: { currentTime: 210500 } });
+    expect(element.seekFailureCount()).toBe(1);
+  });
+
+  it('counts a seek that timed out and was then refused once', async () => {
+    const { element } = start();
+    await flush();
+    onEvent({ loadCompleted: true });
+    onEvent({ sourceInfo: { duration: 600000 } });
+    onEvent({ playing: true });
+    let refuse: (error: unknown) => void = () => {};
+    media.seekMedia.mockReturnValueOnce(new Promise((_resolve, reject) => { refuse = reject; }));
+    video.currentTime = 30;
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.LUNA_MEDIA_SEEK_TIMEOUT_MS);
+    refuse(new LunaMediaError('seek failed', 9));
+    await flush();
+    expect(element.seekFailureCount()).toBe(1);
+  });
+
   it('falls back at once when the Luna service is unavailable', async () => {
     const actual = await vi.importActual<typeof import('../services/luna-media')>(
       '../services/luna-media');

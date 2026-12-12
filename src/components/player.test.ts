@@ -1258,8 +1258,634 @@ describe('Player playlist movie files', () => {
     expect(player.seekState()).toBeNull();
   });
 
+  describe('.ts channels', () => {
+    const TS_MOVIE = { ...MOVIE, url: 'http://host/movie/u1/p1/m1.ts' };
+    // What the TV reports for a .ts it loaded: a live one gives Infinity, or 0
+    // with nothing seekable on webOS 4.
+    const tsVideo = (duration: number, seekableEnd = duration, readyState = 4) => {
+      const v = fakeVideo(duration);
+      Object.assign(v, {
+        readyState,
+        seekable: seekableEnd > 0
+          ? { length: 1, start: () => 0, end: () => seekableEnd } : { length: 0 },
+      });
+      return v;
+    };
+    const playTs = (v: HTMLVideoElement, url = TS_MOVIE.url) => {
+      playlistMock.getByIndex.mockReturnValue({ ...TS_MOVIE, url });
+      video = v;
+      player.init(video);
+      player.play(0);
+    };
+    const loaded = () => {
+      video.src = 'http://host/attached';
+      video.dispatchEvent(new Event('loadstart'));
+      video.dispatchEvent(new Event('durationchange'));
+      video.dispatchEvent(new Event('loadedmetadata'));
+    };
+    const report = (duration: number, seekableEnd: number) => Object.assign(video, {
+      duration,
+      seekable: seekableEnd > 0 ? { length: 1, start: () => 0, end: () => seekableEnd } : { length: 0 },
+    });
+    const reload = () => (player as unknown as { reloadCurrentStream(): void }).reloadCurrentStream();
+    const keepElement = () => vi.spyOn(
+      player as unknown as { recreateVideoEl(): void }, 'recreateVideoEl',
+    ).mockImplementation(() => {});
+    const liveSession = () => (player as unknown as { liveSession: number }).liveSession;
+    const tsEvents = (info: { mock: { calls: unknown[][] } }) => info.mock.calls
+      .map(args => args.join(' ')).filter(text => text.includes('event=playback.movie_file.ts'));
+
+    it('seeks once the TV reports a movie length it can seek', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      playTs(tsVideo(1800));
+      expect(player.canSeek()).toBe(false);
+      loaded();
+      expect(player.canSeek()).toBe(true);
+      expect(player.playingSummary()!.session).toBeUndefined();
+      expect(tsEvents(info)).toEqual([expect.stringContaining('outcome=file duration=1800')]);
+    });
+
+    it.each([
+      ['Infinity', Infinity, Infinity],
+      ['0, as webOS 4 does', 0, 0],
+      ['a length it cannot seek through', 1800, 0],
+    ])('stays live when the TV reports %s', (_label, duration, seekableEnd) => {
+      playTs(tsVideo(duration, seekableEnd), 'http://host/live/c1.ts');
+      loaded();
+      expect(player.canSeek()).toBe(false);
+      expect(player.playingSummary()!.session).toBeDefined();
+    });
+
+    it('stays live and logs nothing when it plays through an MSE library', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const pipeline = (player as unknown as { pipeline: { isMseActive(): boolean } }).pipeline;
+      vi.spyOn(pipeline, 'isMseActive').mockReturnValue(true);
+      playTs(tsVideo(1800));
+      loaded();
+      expect(player.canSeek()).toBe(false);
+      expect(tsEvents(info)).toEqual([]);
+    });
+
+    it('waits for loadedmetadata to resume a length that came before the metadata', () => {
+      vi.mocked(StorageService.getChannelResume).mockReturnValue({
+        channelKey: channelKey(TS_MOVIE), position: 600, duration: 1800, updatedAt: 1,
+      });
+      playTs(tsVideo(1800, 1800, 0));
+      video.src = 'http://host/attached';
+      video.dispatchEvent(new Event('loadstart'));
+      video.dispatchEvent(new Event('durationchange'));
+      expect(video.currentTime).toBe(0);
+      Object.assign(video, { readyState: 1 });
+      video.dispatchEvent(new Event('loadedmetadata'));
+      expect(player.canSeek()).toBe(true);
+      expect(video.currentTime).toBe(600);
+    });
+
+    it('turns into a movie file at loadedmetadata without a durationchange', () => {
+      vi.mocked(StorageService.getChannelResume).mockReturnValue({
+        channelKey: channelKey(TS_MOVIE), position: 600, duration: 1800, updatedAt: 1,
+      });
+      playTs(tsVideo(1800));
+      video.src = 'http://host/attached';
+      video.dispatchEvent(new Event('loadstart'));
+      video.dispatchEvent(new Event('loadedmetadata'));
+      expect(player.canSeek()).toBe(true);
+      expect(container.querySelector('[data-seekbar]')).not.toBeNull();
+      expect(video.currentTime).toBe(600);
+    });
+
+    it('logs once why a length that settles after the metadata stays live', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      playTs(tsVideo(0));
+      loaded();
+      video.dispatchEvent(new Event('playing'));
+      report(1800, 0);
+      video.dispatchEvent(new Event('durationchange'));
+      video.dispatchEvent(new Event('durationchange'));
+      expect(tsEvents(info)).toEqual([expect.stringContaining('outcome=live reason=unseekable')]);
+    });
+
+    it('drops the live pause it took before it turned into a movie file', () => {
+      const internals = player as unknown as { liveDvr: { isPaused(): boolean }; dvrPauseTick: unknown };
+      playTs(tsVideo(0));
+      loaded();
+      player.handleAction('pause');
+      expect(internals.liveDvr.isPaused()).toBe(true);
+      report(1800, 1800);
+      video.dispatchEvent(new Event('durationchange'));
+      expect(player.canSeek()).toBe(true);
+      expect(internals.liveDvr.isPaused()).toBe(false);
+      expect(internals.dvrPauseTick).toBeNull();
+    });
+
+    it('resumes once where the file was left', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.mocked(StorageService.getChannelResume).mockReturnValue({
+        channelKey: channelKey(TS_MOVIE), position: 600, duration: 1800, updatedAt: 1,
+      });
+      playTs(tsVideo(1800));
+      loaded();
+      expect(video.currentTime).toBe(600);
+      expect(info.mock.calls.filter(args => args.join(' ').includes('resume seek'))).toHaveLength(1);
+    });
+
+    it('turns into a movie file when its length settles after the metadata', () => {
+      vi.mocked(StorageService.getChannelResume).mockReturnValue({
+        channelKey: channelKey(TS_MOVIE), position: 600, duration: 1800, updatedAt: 1,
+      });
+      playTs(tsVideo(0));
+      loaded();
+      expect(player.canSeek()).toBe(false);
+      Object.assign(video, { duration: 1800, seekable: { length: 1, start: () => 0, end: () => 1800 } });
+      video.dispatchEvent(new Event('durationchange'));
+      expect(player.canSeek()).toBe(true);
+      expect(container.querySelector('[data-seekbar]')).not.toBeNull();
+      expect(video.currentTime).toBe(600);
+    });
+
+    it('turns live again when a reload reports a live length', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      keepElement();
+      playTs(tsVideo(1800));
+      const session = player.playingSummary()!.session!;
+      loaded();
+      expect(player.canSeek()).toBe(true);
+      reload();
+      report(Infinity, Infinity);
+      loaded();
+      expect(player.canSeek()).toBe(false);
+      expect(player.playingSummary()!.session).toBeGreaterThan(session);
+      expect(tsEvents(info)).toEqual([
+        expect.stringContaining('outcome=file'), expect.stringContaining('outcome=live reason=reload')]);
+    });
+
+    it('stays a movie file across a reload that reports the file again', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      keepElement();
+      playTs(tsVideo(1800));
+      loaded();
+      const session = liveSession();
+      video.currentTime = 300;
+      reload();
+      video.currentTime = 0;
+      loaded();
+      expect(player.canSeek()).toBe(true);
+      expect(video.currentTime).toBe(300);
+      expect(liveSession()).toBe(session);
+      expect(tsEvents(info)).toHaveLength(1);
+    });
+
+    it('keeps a movie file through a Luna reload that reports Infinity before its length', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      keepElement();
+      const pipeline = (player as unknown as { pipeline: { isLunaActive(): boolean } }).pipeline;
+      vi.spyOn(pipeline, 'isLunaActive').mockReturnValue(true);
+      playTs(tsVideo(1800));
+      loaded();
+      const session = liveSession();
+      reload();
+      report(Infinity, 0);
+      loaded();
+      report(1800, 1800);
+      video.dispatchEvent(new Event('durationchange'));
+      expect(player.canSeek()).toBe(true);
+      expect(liveSession()).toBe(session);
+      expect(tsEvents(info)).toHaveLength(1);
+    });
+
+    it('turns live again when a reload reports a length no movie has', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      keepElement();
+      playTs(tsVideo(1800));
+      loaded();
+      video.currentTime = 300;
+      reload();
+      report(0.08, 0.08);
+      loaded();
+      expect(player.canSeek()).toBe(false);
+      expect((player as unknown as { pendingResumeSecs: number }).pendingResumeSecs).toBe(0);
+      expect(tsEvents(info).at(-1)).toContain('outcome=live reason=reload');
+    });
+
+    it('stays live when a live .ts that played reports a length as its server ends it', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      playTs(tsVideo(Infinity), 'http://host/live/c1.ts');
+      loaded();
+      video.dispatchEvent(new Event('playing'));
+      video.currentTime = 76;
+      report(79.5, 79.5);
+      video.dispatchEvent(new Event('durationchange'));
+      expect(player.canSeek()).toBe(false);
+      expect(tsEvents(info)).toEqual([]);
+      const reconnect = vi.spyOn(player as unknown as { onLiveEnded(): void }, 'onLiveEnded')
+        .mockImplementation(() => {});
+      video.dispatchEvent(new Event('ended'));
+      expect(reconnect).toHaveBeenCalledOnce();
+    });
+
+    it('turns into a movie file when its length settles after it started to play', () => {
+      playTs(tsVideo(0));
+      loaded();
+      video.dispatchEvent(new Event('playing'));
+      video.currentTime = 5;
+      report(1800, 1800);
+      video.dispatchEvent(new Event('durationchange'));
+      expect(player.canSeek()).toBe(true);
+    });
+
+    it('takes no length from the last stream before its own load starts', () => {
+      playTs(tsVideo(1800));
+      video.dispatchEvent(new Event('durationchange'));
+      expect(player.canSeek()).toBe(false);
+    });
+
+    it.each([
+      ['unseekable', 1800, 0],
+      ['too_long', 2 ** 32, 2 ** 32],
+    ])('logs once why a .ts with a length stays live: %s', (reason, duration, seekableEnd) => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      keepElement();
+      playTs(tsVideo(duration, seekableEnd));
+      loaded();
+      expect(tsEvents(info)).toEqual([]);
+      video.dispatchEvent(new Event('playing'));
+      reload();
+      loaded();
+      video.dispatchEvent(new Event('playing'));
+      expect(tsEvents(info)).toEqual([expect.stringContaining(`outcome=live reason=${reason}`)]);
+    });
+
+    it('logs nothing for a live length', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      playTs(tsVideo(Infinity), 'http://host/live/c1.ts');
+      loaded();
+      expect(tsEvents(info)).toEqual([]);
+    });
+
+    it('tells the phone a live .ts that already played cannot seek while it reconnects', () => {
+      keepElement();
+      playTs(tsVideo(Infinity), 'http://host/live/c1.ts');
+      loaded();
+      video.dispatchEvent(new Event('loadeddata'));
+      reload();
+      Object.assign(video, { duration: NaN, readyState: 0 });
+      expect(player.seekState()).toBeNull();
+    });
+
+    it('stays live for a length too short to be a movie, so its early end can try PLEX', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      playTs(tsVideo(0.08));
+      loaded();
+      video.dispatchEvent(new Event('playing'));
+      expect(player.canSeek()).toBe(false);
+      expect(tsEvents(info)).toEqual([expect.stringContaining('outcome=live reason=too_short')]);
+    });
+
+    describe('over a connection the length read took', () => {
+      type Internals = {
+        pipeline: { noteTsFailure(): boolean; retryTsOnPlex(): boolean; escalate(): boolean };
+        reloadCurrentStream(): void;
+        onEnded(): void;
+        onStartupFailure(failure: 'unsupported', probe: { readyState: number; networkState: number }, ms: number): void;
+      };
+      const internals = () => player as unknown as Internals;
+
+      it('reloads over PLEX when it ends soon after it started', () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const note = vi.spyOn(internals().pipeline, 'noteTsFailure').mockReturnValue(true);
+        const reload = vi.spyOn(internals(), 'reloadCurrentStream').mockImplementation(() => {});
+        const ended = vi.spyOn(internals(), 'onEnded').mockImplementation(() => {});
+        playTs(tsVideo(1800));
+        loaded();
+        expect(player.canSeek()).toBe(true);
+        video.currentTime = 3;
+        video.dispatchEvent(new Event('ended'));
+        expect(note).toHaveBeenCalledOnce();
+        expect(reload).toHaveBeenCalledOnce();
+        expect(ended).not.toHaveBeenCalled();
+      });
+
+      it('ends normally once it played to its end', () => {
+        const note = vi.spyOn(internals().pipeline, 'noteTsFailure').mockReturnValue(true);
+        const ended = vi.spyOn(internals(), 'onEnded').mockImplementation(() => {});
+        playTs(tsVideo(1800));
+        loaded();
+        video.currentTime = 1799.5;
+        video.dispatchEvent(new Event('ended'));
+        expect(note).not.toHaveBeenCalled();
+        expect(ended).toHaveBeenCalledOnce();
+      });
+
+      it('replays over PLEX when it never started', () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const retry = vi.spyOn(internals().pipeline, 'retryTsOnPlex').mockReturnValue(true);
+        vi.spyOn(internals().pipeline, 'escalate').mockReturnValue(false);
+        playTs(tsVideo(1800));
+        loaded();
+        expect(player.canSeek()).toBe(true);
+        internals().onStartupFailure('unsupported', { readyState: 1, networkState: 2 }, 500);
+        expect(retry).toHaveBeenCalledOnce();
+      });
+    });
+
+    describe('on a server that cannot seek', () => {
+      const seeked = (at: number) => {
+        video.currentTime = at;
+        video.dispatchEvent(new Event('seeked'));
+      };
+      const seekTo = (time: number) => (player as unknown as { seekTo(time: number): number | null }).seekTo(time);
+      const resumeAt = (position: number) => vi.mocked(StorageService.getChannelResume).mockReturnValue({
+        channelKey: channelKey(TS_MOVIE), position, duration: 1800, updatedAt: 1,
+      });
+
+      it('turns live and drops its resume point when the resume seek misses twice', () => {
+        const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        expect(video.currentTime).toBe(600);
+        seeked(4);
+        expect(video.currentTime).toBe(600);
+        expect(player.canSeek()).toBe(true);
+        seeked(5);
+        expect(player.canSeek()).toBe(false);
+        expect(player.playingSummary()!.session).toBeDefined();
+        expect(StorageService.setChannelResume).toHaveBeenLastCalledWith(
+          expect.objectContaining({ channelKey: channelKey(TS_MOVIE), position: 0 }));
+        expect(tsEvents(info)).toEqual([
+          expect.stringContaining('outcome=file'), expect.stringContaining('outcome=live reason=seek_failed')]);
+        report(1800, 1800);
+        video.dispatchEvent(new Event('durationchange'));
+        expect(player.canSeek()).toBe(false);
+      });
+
+      it('turns live when a seek that landed snaps back to where it played', () => {
+        const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(600);
+        expect(player.canSeek()).toBe(true);
+        video.currentTime = 1;
+        video.dispatchEvent(new Event('timeupdate'));
+        expect(player.canSeek()).toBe(false);
+        expect(StorageService.setChannelResume).toHaveBeenLastCalledWith(
+          expect.objectContaining({ channelKey: channelKey(TS_MOVIE), position: 0 }));
+        expect(tsEvents(info).at(-1)).toContain('outcome=live reason=seek_failed');
+        expect(showToast).toHaveBeenLastCalledWith(t('player.cannotSeek'));
+      });
+
+      it('keeps a seek that plays on from where it landed, or a jump after the check', () => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(600);
+        video.dispatchEvent(new Event('playing'));
+        now.mockReturnValue(1_001_000);
+        video.currentTime = 601;
+        video.dispatchEvent(new Event('timeupdate'));
+        now.mockReturnValue(1_000_000 + CONFIG.PLAYER.TS_SEEK_CHECK_SECS * 1000 + 1);
+        video.currentTime = 1;
+        video.dispatchEvent(new Event('timeupdate'));
+        expect(player.canSeek()).toBe(true);
+      });
+
+      it('ends like a movie once it turned live for a seek that snapped back', () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(600);
+        video.currentTime = 1;
+        video.dispatchEvent(new Event('timeupdate'));
+        expect(player.canSeek()).toBe(false);
+        video.currentTime = 1800;
+        video.dispatchEvent(new Event('ended'));
+        expect((player as unknown as { movieEnded: boolean }).movieEnded).toBe(true);
+        expect(warn.mock.calls.flat().join(' ')).not.toContain('event=playback.live.ended');
+      });
+
+      it('keeps a file that misses while the user moves on to a new target', () => {
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(4);
+        player.handleAction('right');
+        (player as unknown as { commitScrub(): boolean }).commitScrub();
+        seeked(5);
+        expect(player.canSeek()).toBe(true);
+      });
+
+      it('checks a new load on its own, not against the last load\'s seek', () => {
+        keepElement();
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(1790);
+        reload();
+        loaded();
+        video.currentTime = 0;
+        video.dispatchEvent(new Event('timeupdate'));
+        expect(player.canSeek()).toBe(true);
+      });
+
+      it('turns live when a seek made while paused snaps back once it plays', () => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        playTs(tsVideo(1800));
+        loaded();
+        video.dispatchEvent(new Event('playing'));
+        player.handleAction('select');
+        expect(video.paused).toBe(true);
+        seekTo(600);
+        seeked(600);
+        now.mockReturnValue(1_000_000 + CONFIG.PLAYER.TS_SEEK_CHECK_SECS * 1000 + 1);
+        void video.play();
+        video.dispatchEvent(new Event('playing'));
+        video.currentTime = 1;
+        video.dispatchEvent(new Event('timeupdate'));
+        expect(player.canSeek()).toBe(false);
+      });
+
+      it('stays live on its next play once it could not seek', () => {
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(600);
+        video.currentTime = 1;
+        video.dispatchEvent(new Event('timeupdate'));
+        expect(player.canSeek()).toBe(false);
+        playTs(tsVideo(1800));
+        loaded();
+        expect(player.canSeek()).toBe(false);
+      });
+
+      it('holds the stall watchdog while it sits frozen at its end', () => {
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(600);
+        video.currentTime = 1;
+        video.dispatchEvent(new Event('timeupdate'));
+        expect(player.canSeek()).toBe(false);
+        const watchdog = (player as unknown as {
+          stallWatchdog: { holdStall(recovery: unknown): boolean };
+        }).stallWatchdog;
+        const recovery = { probe: {}, frozenMs: 10000, cause: 'stall', reloadCount: 0, maxReloads: 3 };
+        expect(watchdog.holdStall(recovery)).toBe(false);
+        video.currentTime = 1799.5;
+        expect(watchdog.holdStall(recovery)).toBe(true);
+      });
+
+      it('keeps a file paused soon after a seek that landed', () => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        playTs(tsVideo(1800));
+        loaded();
+        video.dispatchEvent(new Event('playing'));
+        video.currentTime = 100;
+        seekTo(600);
+        seeked(600);
+        now.mockReturnValue(1_002_500);
+        player.handleAction('select');
+        video.currentTime = 602.5;
+        video.dispatchEvent(new Event('timeupdate'));
+        expect(player.canSeek()).toBe(true);
+      });
+
+      it('checks a resume seek once the slow start plays, not from the seek', () => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(600);
+        now.mockReturnValue(1_000_000 + CONFIG.PLAYER.TS_SEEK_CHECK_SECS * 1000 + 2000);
+        video.dispatchEvent(new Event('playing'));
+        video.currentTime = 1;
+        video.dispatchEvent(new Event('timeupdate'));
+        expect(player.canSeek()).toBe(false);
+      });
+
+      it('still ends like a movie when it plays again after it could not seek', () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(600);
+        video.currentTime = 1;
+        video.dispatchEvent(new Event('timeupdate'));
+        playTs(tsVideo(1800));
+        loaded();
+        video.currentTime = 1800;
+        video.dispatchEvent(new Event('ended'));
+        expect((player as unknown as { movieEnded: boolean }).movieEnded).toBe(true);
+      });
+
+      it('lets OK play on once it turned live while paused', () => {
+        playTs(tsVideo(1800));
+        loaded();
+        video.dispatchEvent(new Event('playing'));
+        player.handleAction('select');
+        expect(video.paused).toBe(true);
+        seekTo(600);
+        seeked(4);
+        seeked(5);
+        expect(player.canSeek()).toBe(false);
+        player.handleAction('select');
+        expect(video.paused).toBe(false);
+      });
+
+      it('turns live when two seeks made while paused snap back to where it stood', () => {
+        playTs(tsVideo(1800));
+        loaded();
+        video.dispatchEvent(new Event('playing'));
+        video.currentTime = 100;
+        player.handleAction('select');
+        seekTo(130);
+        seeked(130);
+        seekTo(160);
+        video.dispatchEvent(new Event('seeking'));
+        seeked(160);
+        void video.play();
+        video.dispatchEvent(new Event('playing'));
+        video.currentTime = 100.5;
+        video.dispatchEvent(new Event('timeupdate'));
+        expect(player.canSeek()).toBe(false);
+      });
+
+      it('shows no live lag for a pause after it turned live', () => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        const internals = player as unknown as { liveDvr: { lag(): number } };
+        playTs(tsVideo(1800));
+        loaded();
+        video.dispatchEvent(new Event('playing'));
+        seekTo(600);
+        seeked(4);
+        seeked(5);
+        expect(player.canSeek()).toBe(false);
+        player.handleAction('pause');
+        expect(video.paused).toBe(true);
+        now.mockReturnValue(1_030_000);
+        player.handleAction('select');
+        expect(video.paused).toBe(false);
+        expect(internals.liveDvr.lag()).toBe(0);
+      });
+
+      it('stays a movie file when a missed seek lands on its retry', () => {
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(4);
+        seeked(600);
+        seeked(4);
+        expect(player.canSeek()).toBe(true);
+      });
+
+      it('turns live after two Luna seeks that never land', () => {
+        const pipeline = (player as unknown as { pipeline: { lunaSeekFailures(): number } }).pipeline;
+        const failures = vi.spyOn(pipeline, 'lunaSeekFailures').mockReturnValue(1);
+        resumeAt(600);
+        playTs(tsVideo(1800));
+        loaded();
+        seeked(600);
+        expect(player.canSeek()).toBe(true);
+        failures.mockReturnValue(2);
+        seeked(600);
+        expect(player.canSeek()).toBe(false);
+      });
+    });
+
+    it('turns live again when a Luna reload reports Infinity from its source info', () => {
+      const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+      keepElement();
+      const pipeline = (player as unknown as {
+        pipeline: { isLunaActive(): boolean; lunaHasSourceInfo(): boolean };
+      }).pipeline;
+      vi.spyOn(pipeline, 'isLunaActive').mockReturnValue(true);
+      const sourceInfo = vi.spyOn(pipeline, 'lunaHasSourceInfo').mockReturnValue(false);
+      playTs(tsVideo(1800));
+      loaded();
+      const session = liveSession();
+      reload();
+      report(Infinity, 0);
+      sourceInfo.mockReturnValue(true);
+      loaded();
+      expect(player.canSeek()).toBe(false);
+      expect(liveSession()).toBeGreaterThan(session);
+      expect(tsEvents(info)).toEqual([
+        expect.stringContaining('outcome=file'), expect.stringContaining('outcome=live reason=reload')]);
+    });
+
+    it('tells the phone a .ts is live, not loading, until the TV reports a movie length', () => {
+      playTs(tsVideo(NaN, 0, 0));
+      expect(player.seekState()).toBeNull();
+      Object.assign(video, { duration: Infinity, readyState: 4 });
+      loaded();
+      expect(player.seekState()).toBeNull();
+    });
+  });
+
   it.each([
-    ['a live-format URL', 'http://host/live/c1.ts', 1800],
     ['an extensionless URL', 'http://host/play/c1', 1800],
     ['a placeholder length', 'http://host/movies/m1.mp4', 2 ** 32],
   ])('stays live for %s', (_label, url, duration) => {

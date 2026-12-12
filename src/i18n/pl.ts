@@ -273,6 +273,7 @@ export const PL_MESSAGES = {
   'player.qualityTier': '{resolution} · {bitrate} Mbps',
   'player.qualityBitrate': '{bitrate} Mbps',
   'player.playbackSpeedFailed': 'Ta szybkość nie jest obsługiwana dla bieżącego filmu.',
+  'player.cannotSeek': 'Tutaj nie można przewijać.',
   'player.play': 'Odtwórz',
   'player.pause': 'Pauza',
   'player.resync': 'Zsynchronizuj dźwięk i obraz',

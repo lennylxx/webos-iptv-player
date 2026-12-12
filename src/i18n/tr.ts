@@ -261,6 +261,7 @@ export const TR_MESSAGES = {
   'player.qualityTier': '{resolution} · {bitrate} Mbps',
   'player.qualityBitrate': '{bitrate} Mbps',
   'player.playbackSpeedFailed': 'Bu hız mevcut video için desteklenmiyor.',
+  'player.cannotSeek': 'Burada ileri veya geri sarılamaz.',
   'player.play': 'Oynat',
   'player.pause': 'Duraklat',
   'player.resync': 'Ses ve görüntüyü eşitle',

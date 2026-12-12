@@ -173,6 +173,29 @@ export class Player {
   private catchupCheckpointAt = 0;
   // The playing channel's URL names a movie file (see isMovieFile()).
   private movieFile = false;
+  // A `.ts` channel, which may be live, becomes a movie file once the TV
+  // reports a finite length: Infinity, or 0 on webOS 4, means live.
+  private movieFileCandidate = false;
+  private promotedTs = false;
+  // This load's source is attached, so its length is not the last stream's.
+  private movieFileLoadStarted = false;
+  private movieFileMissLogged = false;
+  // This load reported a live length. A live `.ts` whose server ends it
+  // cleanly reports the length it played at its end, which is no file.
+  private tsLiveReported = false;
+  // A promoted `.ts` seek that missed once already; a second miss means its
+  // server cannot seek (no Range), so it turns live.
+  private tsSeekMissed = false;
+  // Where a promoted `.ts` seek started and landed. PLEX on a server without
+  // Range fires seeked at the target, then the next timeupdate snaps back to
+  // where it was. `at` is 0 until playback runs after it.
+  private tsSeekFrom: number | null = null;
+  private tsSeekLanded: { at: number; time: number; from: number } | null = null;
+  // Channels whose `.ts` could not seek stay live for the rest of the session.
+  private readonly unseekableTsKeys = new Set<string>();
+  // A promoted `.ts` that could not seek still plays a finite file, whose
+  // ended is its end, not a lost connection.
+  private demotedTs = false;
   // Each load of a live stream starts a new timeshift timeline, whose media
   // times mean nothing in another.
   private liveSession = 0;
@@ -377,7 +400,8 @@ export class Player {
       // A source still waiting on its master or MPD has not started to stall.
       holdStall: recovery => this.holdStallForLuna(recovery)
         || this.pipeline.isLunaPending() || this.pipeline.isSourcePending()
-        || (this.startupPending && this.pipeline.canEscalate()),
+        || (this.startupPending && this.pipeline.canEscalate())
+        || this.atDemotedTsEnd(),
       // A reload reruns a header chain from its first step, past HEADER_CHAIN_CAP_MS.
       canReload: () => !this.chainUnstarted(),
       pollMs: CONFIG.PLAYER.STALL_POLL_MS,
@@ -453,11 +477,13 @@ export class Player {
     onCurrent('loadstart', () => {
       this.vodTracksLatePending = false;
       if (!el.currentSrc && !el.getAttribute('src') && !el.querySelector('source')) return;
+      this.movieFileLoadStarted = true;
       this.startupWatchdog.start();
       // The previous stream's late ticks may have cleared it since play().
       this.liveStartPending = true;
     });
     onCurrent('loadedmetadata', () => {
+      if (!this.reconcileMovieFile(el)) this.logMovieFileMiss(el);
       this.aspect.mediaReady();
       update();
       log.info('loadedmetadata', this.videoLabel(el), el.videoWidth + 'x' + el.videoHeight,
@@ -466,14 +492,7 @@ export class Player {
         this.logVodTracks(el);
         this.vodTracksLatePending = true;
       }
-      if ((this.vod || this.catchupInfo || this.movieFile || this.lunaRestore || this.reopenResume) && this.pendingResumeSecs > 0 && Number.isFinite(el.duration) && el.duration > 0) {
-        const target = Math.min(this.pendingResumeSecs, el.duration - 1);
-        log.info('resume seek', this.videoLabel(el), '| requested:', this.pendingResumeSecs,
-          '| target:', target, '| duration:', el.duration);
-        el.currentTime = target;
-        this.pendingResumeSecs = 0;
-        this.reopenResume = false;
-      }
+      this.applyPendingResume(el);
       this.tracks.applyNativeAudioSelection();
       this.tracks.applyNativeSubtitleSelection();
       if (this.osd.isVisible()) this.osd.render();
@@ -513,6 +532,7 @@ export class Player {
       if (!el.paused) this.userPaused = false;
     });
     onCurrent('playing', () => {
+      if (this.tsSeekLanded && this.tsSeekLanded.at === 0) this.tsSeekLanded.at = Date.now();
       this.aspect.mediaReady();
       this.startupPending = false;
       this.notePlayed();
@@ -557,6 +577,7 @@ export class Player {
       log.debug('stalled event', this.videoLabel(el), this.mediaState(el));
     });
     onCurrent('timeupdate', () => {
+      if (this.tsSeekSnappedBack(el)) this.demoteUnseekableTs();
       if (this.vod && !el.paused && !el.seeking) this.vodRetry.observeProgress(el.currentTime, Date.now());
       if (this.liveSessionActive && !this.catchupInfo && !el.paused && !el.seeking) {
         const recovered = this.stallWatchdog.observeProgress(el.currentTime);
@@ -583,12 +604,38 @@ export class Player {
       this.reconcileLiveDvrPosition(el);
     });
     onCurrent('durationchange', () => {
+      // A length that settles after loadedmetadata still turns the channel
+      // into a movie file, or back.
+      const changed = this.reconcileMovieFile(el);
+      if (el.readyState < HTMLMediaElement.HAVE_METADATA) {
+        // loadedmetadata, still to come, applies the change.
+      } else if (changed) {
+        this.applyPendingResume(el);
+        this.onPlaybackStateChanged();
+        if (this.osd.isVisible()) this.osd.render();
+      } else {
+        this.logMovieFileMiss(el);
+      }
       this.reconcileLiveDvrPosition(el);
+    });
+    onCurrent('seeking', () => {
+      this.tsSeekLanded = null;
     });
     onCurrent('seeked', () => {
       log.info('seeked', this.videoLabel(el), this.mediaState(el));
       this.playbackRate.reapply();
-      this.reconcilePendingSeek(el, true);
+      if (this.tsSeekFailed(el)) {
+        this.demoteUnseekableTs();
+      } else {
+        this.reconcilePendingSeek(el, true);
+        // A seek made while paused, or before the load played, snaps back
+        // only once playback runs.
+        if (this.promotedTs && el === this.videoEl && this.tsSeekFrom !== null && this.pendingSeekTarget === null) {
+          const at = el.paused || !this.loadPlayed ? 0 : Date.now();
+          this.tsSeekLanded = { at, time: el.currentTime, from: this.tsSeekFrom };
+          this.tsSeekFrom = null;
+        }
+      }
       if (this.catchupInfo) this.saveCatchupProgress();
       this.saveChannelResume();
       this.refreshProgress();
@@ -1134,7 +1181,15 @@ export class Player {
       this.pendingResumeSecs = this.lunaRestore.position;
     }
     this.movieFile = !catchup && isMovieFileUrl(channel.url);
-    if (this.movieFile && !this.pendingResumeSecs) {
+    this.movieFileCandidate = !catchup && !this.movieFile && extFromUrl(channel.url) === 'ts'
+      && !this.unseekableTsKeys.has(channelKey(channel));
+    this.promotedTs = false;
+    this.movieFileMissLogged = false;
+    this.tsSeekMissed = false;
+    this.tsSeekLanded = null;
+    this.tsSeekFrom = null;
+    this.demotedTs = false;
+    if ((this.movieFile || this.movieFileCandidate) && !this.pendingResumeSecs) {
       this.pendingResumeSecs = StorageService.getChannelResume(channelKey(channel))?.position ?? 0;
     }
 
@@ -1296,6 +1351,9 @@ export class Player {
     log.info('playVod', v.title, '| resume', v.resumeSecs);
     this.saveCatchupProgress(); // save any active catch-up before switching to VOD
     this.movieFile = false;
+    this.movieFileCandidate = false;
+    this.promotedTs = false;
+    this.demotedTs = false;
     this.currentChannel = null;
     this.currentIndex = -1;
     this.currentScope = null;
@@ -1625,6 +1683,9 @@ export class Player {
     if (this.vod) this.saveVodResume();
     this.saveCatchupProgress(); // save before the video element is torn down
     this.movieFile = false;
+    this.movieFileCandidate = false;
+    this.promotedTs = false;
+    this.demotedTs = false;
     this.releaseStream();
     this.emptyVideoEl();
     this.hideOSD();
@@ -1748,6 +1809,11 @@ export class Player {
   }
 
   private loadStream(url: string, extras: Record<string, string> | null, opts?: PipelineLoadOptions): void {
+    this.movieFileLoadStarted = false;
+    this.tsLiveReported = false;
+    this.tsSeekLanded = null;
+    this.tsSeekFrom = null;
+    this.tsSeekMissed = false;
     if (!this.vod && !this.catchupInfo && !this.movieFile) this.liveSession += 1;
     this.aspect.beginLoad(this.livePreviewMode);
     if (!opts?.reload) {
@@ -1844,7 +1910,7 @@ export class Player {
   // With no step left, a URI-transport TS replays over PLEX.
   private escalateStartup(): boolean {
     if (!this.startupPending) return false;
-    if (!this.pipeline.escalate() && !(this.playingLive() && this.pipeline.retryTsOnPlex())) return false;
+    if (!this.pipeline.escalate() && !(this.playingTs() && this.pipeline.retryTsOnPlex())) return false;
     this.startupWatchdog.start();
     if (this.liveSessionActive && !this.catchupInfo && isWebOS()) this.stallWatchdog.resume();
     return true;
@@ -1852,12 +1918,25 @@ export class Player {
 
   // A live TS that lost its connection on URI soon after it started reloads
   // over PLEX at once, not through the reconnect budget. Only a live stream's
-  // early end is a lost connection; a finite one may end.
+  // early end is a lost connection; a finite one may end. A promoted `.ts`
+  // counted as live until its length read, which is what opens the extra
+  // connection, so it keeps the reload unless it played to its end.
   private reloadLiveTsOverPlex(): boolean {
     if (!this.playbackActive || this.hidden || this.wasPlayingBeforeHide || this.liveFailure
-        || !this.playingLive() || !this.pipeline.noteTsFailure()) return false;
+        || !this.playingTs() || this.atMovieEnd() || !this.pipeline.noteTsFailure()) return false;
     this.reloadCurrentStream();
     return true;
+  }
+
+  // A live channel, or a `.ts` channel that turned out to be a movie file:
+  // both may lose a connection the TV's length read took.
+  private playingTs(): boolean {
+    return this.playingLive() || (this.promotedTs && this.liveSessionActive);
+  }
+
+  private atMovieEnd(): boolean {
+    const v = this.videoEl;
+    return this.promotedTs && !!v && Number.isFinite(v.duration) && v.currentTime >= v.duration - 1;
   }
 
   // A live channel, which a lost connection may drop; catch-up, VOD, and movie
@@ -1869,6 +1948,7 @@ export class Player {
   private notePlayed(): void {
     this.loadPlayed = true;
     this.channelPlayed = true;
+    if (this.videoEl) this.logMovieFileMiss(this.videoEl);
   }
 
   // A header channel that no step started since the user's load.
@@ -2216,7 +2296,8 @@ export class Player {
   // Live without a DVR window, which can pause but not seek: it falls behind
   // by the time it stays paused.
   private plainLive(): boolean {
-    return this.liveSessionActive && !this.movieFile && !this.vod && !this.catchupInfo && !this.liveDvrWindow();
+    return this.liveSessionActive && !this.movieFile && !this.demotedTs && !this.vod && !this.catchupInfo
+      && !this.liveDvrWindow();
   }
 
   // Plays the program on air from its archive, `offset` seconds in.
@@ -2288,7 +2369,11 @@ export class Player {
     const v = this.videoEl;
     // A file URL that serves HLS or DASH plays through an MSE library, whose
     // live streams can report a growing finite duration.
-    return this.movieFile && !this.catchupInfo && !!v && !this.pipeline.isMseActive()
+    return this.movieFile && !this.catchupInfo && !!v && this.hasMovieLength(v);
+  }
+
+  private hasMovieLength(v: HTMLVideoElement): boolean {
+    return !this.pipeline.isMseActive()
       && Number.isFinite(v.duration) && v.duration > 0
       && v.duration <= CONFIG.PLAYER.MOVIE_FILE_MAX_DURATION;
   }
@@ -2296,12 +2381,174 @@ export class Player {
   // Its ended is the file's end, even when the TV never reported a length
   // (Luna without one in sourceInfo); a placeholder length is a live stream.
   // hls.js and Shaka end a stream only at its real end, but mpegts.js also
-  // ends a live one whose server closed the connection.
+  // ends a live one whose server closed the connection. A `.ts` that turned
+  // live because it could not seek still plays a file.
   private endsAsFile(): boolean {
     const v = this.videoEl;
+    if (this.demotedTs) return true;
     if (!this.movieFile || this.catchupInfo || !v) return false;
     if (this.pipeline.isMseActive()) return true;
     return this.isMovieFile() || (!Number.isFinite(v.duration) && !this.pipeline.isMpegtsActive());
+  }
+
+  // Promotes a `.ts` candidate whose file the TV can seek end to end, and
+  // turns one back if a reload reports a live length. True on a change.
+  private reconcileMovieFile(v: HTMLVideoElement): boolean {
+    if (this.catchupInfo) return false;
+    // A channel that could not seek this session plays live, but its file
+    // still ends like one.
+    const ch = this.currentChannel;
+    if (!this.demotedTs && !this.movieFile && !this.movieFileCandidate && ch
+        && this.unseekableTsKeys.has(channelKey(ch)) && this.isTsMovieLength(v)) {
+      this.demotedTs = true;
+    }
+    if (this.movieFileCandidate && this.movieFileLoadStarted && v.readyState >= HTMLMediaElement.HAVE_METADATA
+        && this.reportsLive(v)) {
+      this.tsLiveReported = true;
+    }
+    if (this.movieFileCandidate && this.movieFileLoadStarted && this.isTsMovieLength(v) && !this.liveEndLength(v)) {
+      this.movieFileCandidate = false;
+      this.movieFile = true;
+      this.promotedTs = true;
+      // A pause taken while it still counted as live leaves no live lag.
+      this.liveDvr.joinLive();
+      this.stopDvrPauseTick();
+      log.info('ts channel is a movie file', 'event=playback.movie_file.ts outcome=file',
+        'duration=' + Math.round(v.duration));
+      return true;
+    }
+    if (this.promotedTs && v.readyState >= HTMLMediaElement.HAVE_METADATA
+        && (this.reportsLive(v) || (Number.isFinite(v.duration) && !this.isTsMovieLength(v)))) {
+      this.promotedTs = false;
+      this.movieFile = false;
+      this.movieFileCandidate = true;
+      this.pendingResumeSecs = 0;
+      this.liveSession += 1;
+      log.info('ts channel turned live', 'event=playback.movie_file.ts outcome=live reason=reload');
+      return true;
+    }
+    return false;
+  }
+
+  // The length a live `.ts` that played reports when its server ends it
+  // cleanly: about as far as it played, unlike a file's length settling late.
+  private liveEndLength(v: HTMLVideoElement): boolean {
+    return this.tsLiveReported && this.loadPlayed
+      && v.duration - v.currentTime <= CONFIG.PLAYER.TS_LIVE_END_SLACK_SECS;
+  }
+
+  // A finite length a movie has, which the TV can seek through end to end.
+  private isTsMovieLength(v: HTMLVideoElement): boolean {
+    return this.hasMovieLength(v) && v.duration >= CONFIG.PLAYER.TS_MOVIE_FILE_MIN_DURATION && this.seeksWholeFile(v);
+  }
+
+  // A `.ts` that turned live because it could not seek still plays a file,
+  // whose end sits frozen until its data runs out; ended comes then.
+  private atDemotedTsEnd(): boolean {
+    const v = this.videoEl;
+    return this.demotedTs && !!v && Number.isFinite(v.duration) && v.currentTime >= v.duration - 1;
+  }
+
+  // Luna reports Infinity until its source info arrives, so there Infinity
+  // is live only after it; webOS 4's 0 with nothing seekable is live too.
+  private reportsLive(v: HTMLVideoElement): boolean {
+    if (v.duration === Infinity) return !this.pipeline.isLunaActive() || this.pipeline.lunaHasSourceInfo();
+    return v.duration === 0 && (!v.seekable || v.seekable.length === 0);
+  }
+
+  // A `.ts` with a length that still plays live is what a "can't seek this
+  // movie" report needs; a live length (Infinity or 0) is routine.
+  private logMovieFileMiss(v: HTMLVideoElement): void {
+    // The desktop preview plays `.ts` through mpegts.js, which stays live.
+    // A live `.ts` that ended reports a length too, which is routine.
+    if (!this.movieFileCandidate || !this.loadPlayed || this.liveEndLength(v) || this.movieFileMissLogged
+      || this.pipeline.isMseActive()
+      || !Number.isFinite(v.duration) || v.duration <= 0) return;
+    this.movieFileMissLogged = true;
+    const s = v.seekable;
+    const seekableEnd = s && s.length > 0 ? s.end(s.length - 1) : 0;
+    const reason = v.duration > CONFIG.PLAYER.MOVIE_FILE_MAX_DURATION ? 'too_long'
+      : v.duration < CONFIG.PLAYER.TS_MOVIE_FILE_MIN_DURATION ? 'too_short' : 'unseekable';
+    log.info('ts channel stays live', `event=playback.movie_file.ts outcome=live reason=${reason}`,
+      'duration=' + Math.round(v.duration), 'seekableEnd=' + Math.round(seekableEnd));
+  }
+
+  private seeksWholeFile(v: HTMLVideoElement): boolean {
+    const s = v.seekable;
+    return !!s && s.length > 0 && s.end(s.length - 1) >= v.duration * 0.9;
+  }
+
+  // A seek bar on a `.ts` whose server ignores Range (or a Luna seek that
+  // never lands) moves nothing, so a promoted `.ts` whose seek snaps back,
+  // or misses twice in a row, turns live for this play and drops its
+  // resume point.
+  private tsSeekFailed(el: HTMLVideoElement): boolean {
+    if (!this.promotedTs || el !== this.videoEl) return false;
+    if (this.pipeline.lunaSeekFailures() >= 2) return true;
+    const target = this.pendingSeekTarget;
+    if (target === null || Math.abs(el.currentTime - target) <= 1) {
+      this.tsSeekMissed = false;
+      return false;
+    }
+    if (this.tsSeekMissed) return true;
+    this.tsSeekMissed = true;
+    return false;
+  }
+
+  // A seek that lands and then, with no new seek, jumps more than playback
+  // explains back to where it was never moved the file.
+  private tsSeekSnappedBack(el: HTMLVideoElement): boolean {
+    const landed = this.tsSeekLanded;
+    if (!landed || !this.promotedTs || el !== this.videoEl || el.seeking) return false;
+    const elapsed = landed.at === 0 ? 0 : (Date.now() - landed.at) / 1000;
+    if (elapsed > CONFIG.PLAYER.TS_SEEK_CHECK_SECS) {
+      this.tsSeekLanded = null;
+      return false;
+    }
+    // Back where it started, give or take what it has played since: a pause
+    // or a keyframe short of the target lands elsewhere.
+    const t = el.currentTime;
+    return Math.abs(t - landed.time) > 2
+      && t >= landed.from - 2 && t <= landed.from + elapsed * (el.playbackRate || 1) + 2;
+  }
+
+  private demoteUnseekableTs(): void {
+    this.promotedTs = false;
+    this.demotedTs = true;
+    this.movieFile = false;
+    this.movieFileCandidate = false;
+    this.tsSeekMissed = false;
+    this.tsSeekLanded = null;
+    this.tsSeekFrom = null;
+    this.pendingSeekTarget = null;
+    this.dropScrub();
+    this.liveSession += 1;
+    const ch = this.currentChannel;
+    if (ch) {
+      this.unseekableTsKeys.add(channelKey(ch));
+      StorageService.setChannelResume({ channelKey: channelKey(ch), position: 0, duration: 0, updatedAt: Date.now() });
+    }
+    log.info('ts channel cannot seek', 'event=playback.movie_file.ts outcome=live reason=seek_failed');
+    showToast(t('player.cannotSeek'));
+    this.onPlaybackStateChanged();
+    if (this.osd.isVisible()) this.osd.render();
+  }
+
+  private applyPendingResume(el: HTMLVideoElement): void {
+    if ((this.vod || this.catchupInfo || this.movieFile || this.lunaRestore || this.reopenResume) && this.pendingResumeSecs > 0 && Number.isFinite(el.duration) && el.duration > 0) {
+      const target = Math.min(this.pendingResumeSecs, el.duration - 1);
+      log.info('resume seek', this.videoLabel(el), '| requested:', this.pendingResumeSecs,
+        '| target:', target, '| duration:', el.duration);
+      // A promoted `.ts` checks that its resume lands, as it does a key seek.
+      if (this.promotedTs) {
+        this.pendingSeekTarget = target;
+        this.tsSeekMissed = false;
+        this.tsSeekFrom = el.currentTime;
+      }
+      el.currentTime = target;
+      this.pendingResumeSecs = 0;
+      this.reopenResume = false;
+    }
   }
 
   /** The [min, max] media time a seek may land on: the DVR window's playable
@@ -2537,6 +2784,10 @@ export class Player {
       return null;
     }
     const target = this.pendingSeekTarget;
+    this.tsSeekMissed = false;
+    // A seek after one not yet verified starts where that one did: the
+    // position it reports may be a target that never played.
+    if (this.promotedTs) this.tsSeekFrom = this.tsSeekLanded?.from ?? this.tsSeekFrom ?? v.currentTime;
     v.currentTime = target;
     if (showControls) {
       if (this.osd.isVisible()) this.osd.resetTimer(); else this.showOSD();
@@ -3340,7 +3591,8 @@ export class Player {
         // Paused live without one resumes too, as the frozen picture would
         // otherwise lose its OSD. A movie file that ended plays again, even
         // one with no length to seek in.
-        if (this.movieEnded || this.canSeek() || (this.liveDvr.isPaused() && this.videoEl?.paused)) {
+        if (this.movieEnded || this.canSeek()
+            || ((this.liveDvr.isPaused() || this.demotedTs) && this.videoEl?.paused)) {
           this.pauseToggle();
         } else {
           this.osd.toggle();

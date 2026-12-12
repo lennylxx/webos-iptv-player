@@ -1,11 +1,30 @@
 # Seeking and seek-bar previews
 
 On catch-up, live DVR, and VOD playback, and on a playlist channel whose URL
-names a movie file (`.mp4`, `.m4v`, `.mkv`, `.avi`, `.mov`, or `.webm`), Left
+names a movie file (`.mp4`, `.m4v`, `.mkv`, `.avi`, `.mov`, `.webm`, or a
+`.ts` the TV reports a finite length for), Left
 and Right on the remote do not seek at once. Each press moves a **pending
 target** on the seek bar, and the player seeks once, after the presses settle. A bubble above the target shows
 its time, the jump from the current position, and a preview frame when the
 source offers one.
+
+A `.ts` URL is also a common live format, so such a channel seeks only once
+the TV reports a finite length (from 1 minute up to 24 hours) and a seekable
+range that nearly reaches it; a live `.ts` reports `Infinity`, or `0` on webOS 4. A
+live `.ts` whose server ends it cleanly reports the length it played at its
+end; that stays live and reconnects.
+A shorter length is a bad read, such as the 0.08 s a server without Range
+gives on webOS 26 (see [MPEG-TS](mpeg-ts.md#finite-ts)). A server without
+Range can still report a length it cannot seek through: over PLEX the seek
+reports its target, then the next time update jumps back to where playback
+was. A seek, or the resume seek, that jumps back like that within 3 s of
+playing, or misses the same target twice in a row, turns the channel live
+until the app restarts and drops its resume point. It still ends like a
+movie: OK plays it again. Until a `.ts` turns into a movie file, the phone
+remote treats it as live. A provider's offline notice served as a finite
+`.ts` of a minute or more from a server with Range plays as a movie file
+too: it stops at its end rather than reconnecting. The desktop preview plays `.ts`
+through mpegts.js, so there it stays live.
 
 ## Keys
 

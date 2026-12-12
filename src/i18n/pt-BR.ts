@@ -265,6 +265,7 @@ export const PT_BR_MESSAGES = {
   'player.qualityTier': '{resolution} · {bitrate} Mbps',
   'player.qualityBitrate': '{bitrate} Mbps',
   'player.playbackSpeedFailed': 'Esta velocidade não é compatível com o vídeo atual.',
+  'player.cannotSeek': 'Não é possível avançar ou voltar aqui.',
   'player.play': 'Reproduzir',
   'player.pause': 'Pausar',
   'player.resync': 'Ressincronizar áudio e vídeo',

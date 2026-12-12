@@ -273,6 +273,7 @@ export const RU_MESSAGES = {
   'player.qualityTier': '{resolution} · {bitrate} Мбит/с',
   'player.qualityBitrate': '{bitrate} Мбит/с',
   'player.playbackSpeedFailed': 'Эта скорость не поддерживается для текущего видео.',
+  'player.cannotSeek': 'Здесь нельзя перематывать.',
   'player.play': 'Воспроизвести',
   'player.pause': 'Пауза',
   'player.resync': 'Синхронизировать аудио и видео',

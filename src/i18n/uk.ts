@@ -273,6 +273,7 @@ export const UK_MESSAGES = {
   'player.qualityTier': '{resolution} · {bitrate} Мбіт/с',
   'player.qualityBitrate': '{bitrate} Мбіт/с',
   'player.playbackSpeedFailed': 'Ця швидкість не підтримується для поточного відео.',
+  'player.cannotSeek': 'Тут не можна перемотувати.',
   'player.play': 'Відтворити',
   'player.pause': 'Пауза',
   'player.resync': 'Синхронізувати аудіо й відео',

@@ -116,6 +116,11 @@ export const CONFIG = {
     // A playlist channel naming a movie file seeks only below this length;
     // a longer one is a live stream reporting a placeholder duration.
     MOVIE_FILE_MAX_DURATION: 24 * 60 * 60, // seconds
+    // A `.ts` reporting less is a bad duration read (a server without Range
+    // gives 0.08 s on webOS 26), not a movie, so it stays live.
+    TS_MOVIE_FILE_MIN_DURATION: 60, // seconds
+    TS_LIVE_END_SLACK_SECS: 30, // a live .ts ended cleanly reports a length this close to where it played
+    TS_SEEK_CHECK_SECS: 3, // a promoted .ts seek that snaps back within this never moved the file
     MOVIE_FILE_RESUME_MAX_ITEMS: 50,       // resume points kept for playlist movie files
     SEEK_PREVIEW_WIDTH: 320,    // px; the seek-bar preview frame (and the thumbnail size we ask servers for)
     SEEK_PREVIEW_DEBOUNCE: 150, // ms between preview image requests while the target moves

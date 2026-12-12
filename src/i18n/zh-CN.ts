@@ -261,6 +261,7 @@ export const ZH_CN_MESSAGES = {
   'player.qualityTier': '{resolution} · {bitrate} Mbps',
   'player.qualityBitrate': '{bitrate} Mbps',
   'player.playbackSpeedFailed': '当前视频不支持此播放速度。',
+  'player.cannotSeek': '这个节目不能快进或快退。',
   'player.play': '播放',
   'player.pause': '暂停',
   'player.resync': '重新同步音视频',

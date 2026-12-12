@@ -35,7 +35,8 @@ export function nativeSourceMime(mime: string): string {
 }
 
 // A single movie file, which a live stream never is, so a playlist channel
-// that names one seeks like VOD. `.ts` is out: live streams use it too.
+// that names one seeks like VOD. `.ts` is out: live streams use it too, so
+// the player promotes one only once the TV reports a finite length.
 const MOVIE_FILE_EXTENSIONS = ['mp4', 'm4v', 'mkv', 'avi', 'mov', 'webm'];
 
 export function isMovieFileUrl(url: string): boolean {

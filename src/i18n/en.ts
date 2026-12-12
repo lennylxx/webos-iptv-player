@@ -267,6 +267,7 @@ export const EN_MESSAGES = {
   'player.qualityTier': '{resolution} · {bitrate} Mbps',
   'player.qualityBitrate': '{bitrate} Mbps',
   'player.playbackSpeedFailed': 'This playback speed is not supported for the current video.',
+  'player.cannotSeek': "This can't be skipped through.",
   'player.play': 'Play',
   'player.pause': 'Pause',
   'player.resync': 'Resync audio and video',

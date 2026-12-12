@@ -64,7 +64,10 @@ Older webOS and the desktop preview are unaffected.
     [HTTP header playback](http-header-playback.md#escalation-chain));
   - a load that ends or fails within `CONFIG.PLAYER.TS_EARLY_END_MS` of its
     first frame reloads over PLEX at once, outside the reconnect budget.
-    Catch-up, movie files, and a hidden app keep their usual handling.
+    Catch-up, movie files, and a hidden app keep their usual handling,
+    except a `.ts` channel that turned into a movie file once its length
+    read (see [Seeking](seek-preview.md)): that read is the extra
+    connection, so it keeps both PLEX retries unless it played to its end.
 
   When the PLEX attempt plays, its route (`streamRouteKey`: the channel's
   origin and first path segment, so for a standard Xtream `/live/` URL the
@@ -94,6 +97,12 @@ dropped connection starts the usual reconnect
 (`event=playback.live.ended`). A live URL that serves a finite clip, such
 as an offline notice, therefore replays it: each reload that plays more
 than `LIVE_RECONNECT_STABLE_MS` refills the reconnect budget.
+
+Over PLEX, a seek on a server without Range reports its target, falls back
+to where playback was, and catches up later at several times normal speed.
+`ended` comes only when the stream's data runs out, one file length after
+playback started, so after such a seek `currentTime` can sit at the end for
+half a minute before it.
 
 ### Diagnostics
 

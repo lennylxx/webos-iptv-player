@@ -464,6 +464,16 @@ export class PlayerPipeline {
     return this.luna !== null;
   }
 
+  /** A Luna load whose duration came from sourceInfo, not a placeholder. */
+  lunaHasSourceInfo(): boolean {
+    return this.luna?.hasSourceInfo() ?? false;
+  }
+
+  /** Seeks in a row of the Luna load that timed out or were refused. */
+  lunaSeekFailures(): number {
+    return this.luna?.seekFailureCount() ?? 0;
+  }
+
   /** A Luna load that has not played yet; its own deadline falls back. */
   isLunaStarting(): boolean {
     return this.luna?.isStarting() ?? false;
