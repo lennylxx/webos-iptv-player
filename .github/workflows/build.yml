@@ -34,13 +34,34 @@ jobs:
       - name: Unit tests
         run: npm test
 
+  playwright-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: package-lock.json
+          sparse-checkout-cone-mode: false
+
+      - name: Read @playwright/test version from the lockfile
+        id: read
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test']?.version ?? ''")
+          if [ -z "$version" ]; then
+            echo "::error::@playwright/test not found in package-lock.json"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   e2e:
     name: e2e (${{ matrix.shard }})
+    needs: playwright-version
     runs-on: ubuntu-latest
     # Chromium's system libraries come preinstalled, so no job waits on apt
-    # mirrors. Keep the tag in step with @playwright/test in the lockfile.
+    # mirrors. The tag follows @playwright/test in the lockfile.
     container:
-      image: mcr.microsoft.com/playwright:v1.64.1-resolute
+      image: mcr.microsoft.com/playwright:v${{ needs.playwright-version.outputs.version }}-resolute
       options: --ipc=host
     strategy:
       fail-fast: false
