@@ -15,7 +15,7 @@ const log = createLogger('StalkerClient');
 
 // The service renews a refused token and tries up to three endpoints, each
 // with its own timeout, so one request can legitimately take a while.
-export const STALKER_REQUEST_TIMEOUT_MS = 120000;
+export const STALKER_REQUEST_TIMEOUT_MS = 330000;
 
 const REASON = /^[a-z0-9_]{1,32}$/;
 

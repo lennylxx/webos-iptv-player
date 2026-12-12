@@ -9,6 +9,8 @@
  */
 
 import { fetchManifest, type FetchLimits } from '../fetch/manifest-fetch';
+import { ObjectScanner } from './object-scanner';
+import { fetchTextStream } from './stream-fetch';
 import { lunaFailure, type LunaFailure } from '../luna-reply';
 import { createLogger } from '../logger';
 import { httpUrl } from '../upstream';
@@ -39,10 +41,10 @@ const log = createLogger('stalker');
 // Most answers are small, but the manifest fetch's 1 MB cap is too small for them.
 const MAX_BYTES = 8 * 1024 * 1024;
 // The whole channel list is the one big answer: a portal can list tens of thousands.
-const CATALOG_MAX_BYTES = 32 * 1024 * 1024;
+const CATALOG_MAX_BYTES = 512 * 1024 * 1024;
 const LOGIN_TIMEOUT_MS = 8000;
 const DATA_TIMEOUT_MS = 20000;
-const CATALOG_TIMEOUT_MS = 90000;
+const CATALOG_TIMEOUT_MS = 300000;
 const LIMITS: FetchLimits = { hardMaxBytes: CATALOG_MAX_BYTES, maxTimeoutMs: CATALOG_TIMEOUT_MS };
 
 // The list reaches the app in pages, so no one Luna answer is huge; the parsed
@@ -178,6 +180,64 @@ function session(key: string, portal: string, mac: string, done: Waiter): void {
   });
 }
 
+type ChannelsReply =
+  | { ok: true; channels: StalkerChannel[]; bytes: number }
+  | { ok: false; failure: LunaFailure; authFailed: boolean };
+
+const CHANNEL_BATCH = 500;
+
+// The whole channel list, read as it arrives and cut into channels one at a time: a portal can
+// list 50,000, and the answer then runs to tens of MB, more than the TV's service can hold as
+// one text. Only the few fields kept per channel stay in memory.
+function streamChannels(api: string, mac: string, token: string, done: (reply: ChannelsReply) => void): void {
+  const channels: StalkerChannel[] = [];
+  let batch: unknown[] = [];
+  let bytes = 0;
+  const flush = (): void => {
+    if (!batch.length) return;
+    const parsed = parseStalkerChannels(batch);
+    for (let i = 0; i < parsed.length; i++) channels.push(parsed[i]);
+    batch = [];
+  };
+  const scanner = new ObjectScanner((text) => {
+    let object: unknown;
+    try {
+      object = JSON.parse(text);
+    } catch {
+      // One unreadable entry does not lose the rest of the list.
+      return;
+    }
+    batch.push(object);
+    if (batch.length >= CHANNEL_BATCH) flush();
+  });
+  fetchTextStream(
+    {
+      url: stalkerRequestUrl(api, { type: 'itv', action: 'get_all_channels' }),
+      headers: stalkerHeaders(mac, token),
+      timeoutMs: CATALOG_TIMEOUT_MS,
+      maxBytes: CATALOG_MAX_BYTES,
+    },
+    (text) => {
+      bytes += text.length;
+      scanner.write(text);
+    },
+    (res) => {
+      if (!res.returnValue) {
+        const authFailed = res.errorCode === 'http_401' || res.errorCode === 'http_403';
+        done({ ok: false, authFailed: authFailed, failure: fail(authFailed ? 'auth' : failureCode(res.errorCode), res.errorText) });
+        return;
+      }
+      flush();
+      // Plain text where the list should be is a refused token, as call() treats it.
+      if (!scanner.jsonLike) {
+        done({ ok: false, authFailed: true, failure: fail('bad_response', 'The portal did not answer with data') });
+        return;
+      }
+      done({ ok: true, channels: channels, bytes: bytes });
+    },
+  );
+}
+
 function catalogPage(entry: CachedCatalog, offset: number): StalkerResult {
   const end = Math.min(entry.channels.length, offset + CATALOG_PAGE_SIZE);
   return {
@@ -217,12 +277,12 @@ function catalog(s: Session, mac: string, key: string, done: Done): void {
     }
     // Genres only group the list; a portal that refuses them still has channels.
     const genres = g.ok ? parseStalkerGenres(g.js) : [];
-    call(s.api, mac, s.token, { type: 'itv', action: 'get_all_channels' }, CATALOG_TIMEOUT_MS, (c) => {
+    streamChannels(s.api, mac, s.token, (c) => {
       if (!c.ok) {
         done(c.failure, c.authFailed);
         return;
       }
-      const channels = parseStalkerChannels(c.js);
+      const channels = c.channels;
       // Sizes only, never the portal, MAC, or a channel.
       log.info('catalog loaded chars=' + String(c.bytes) + ' channels=' + String(channels.length));
       done(firstCatalogPage(key, { genres: genres, channels: channels, at: Date.now() }), false);
