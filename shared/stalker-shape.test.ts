@@ -9,7 +9,7 @@ describe('cmdShape', () => {
 
   it('hides the host and every query value, but shows a value left empty', () => {
     expect(cmdShape('ffmpeg http://203.0.113.9/play/live.php?mac=00:1A:79:00:00:01&stream=&extension=ts&play_token=abc'))
-      .toBe('ffmpeg http://<host>/play/live.php?mac=*&stream=&extension=ts&play_token=*');
+      .toBe('ffmpeg http://<host>/play/live.php?mac=*&stream=&extension=*&play_token=*');
   });
 
   it('hides the account in a path', () => {

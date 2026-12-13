@@ -6,7 +6,7 @@
  *   ffrt http://localhost/ch/1234
  *     -> ffrt http://localhost/ch/N
  *   ffmpeg http://203.0.113.9/play/live.php?mac=00:1A:79:00:00:01&stream=&extension=ts&play_token=abc
- *     -> ffmpeg http://<host>/play/live.php?mac=*&stream=&extension=ts&play_token=*
+ *     -> ffmpeg http://<host>/play/live.php?mac=*&stream=&extension=*&play_token=*
  *
  * An empty query value stays empty, since "the portal left it blank" is often
  * the whole story.
