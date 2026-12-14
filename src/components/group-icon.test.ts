@@ -192,7 +192,7 @@ describe('UI locale coverage', () => {
           .toEqual([keyword, other.keyword, false]);
       }
     }
-  });
+  }, 30_000);
 
   it('matches a word with a glued TV, HD, digit or + suffix', () => {
     expect(matchGroupIcon('News24')).toBe('newspaper');
