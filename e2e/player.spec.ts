@@ -127,6 +127,41 @@ test('player sidebar focuses the playing channel; search still filters', async (
   await expect(sidebar.locator('.sidebar-ch-item')).toHaveCount(2);
 });
 
+test('sidebar shares one channel ring and nudges toward groups three times per opening', async ({ page }) => {
+  await gotoGroupedPlayer(page);
+  await page.keyboard.press('ArrowLeft');
+  const sidebar = page.locator('#player-sidebar');
+  const band = sidebar.locator('.sidebar-focus-band');
+  const row = sidebar.locator('.sidebar-ch-item.focused');
+  const arrow = sidebar.locator('.sidebar-picker-arrow svg');
+  await expect(row).toHaveClass(/playing/);
+  await expect(band).toHaveCSS('opacity', '1');
+  await expect(arrow).toHaveCSS('animation-name', 'group-picker-nudge');
+  await expect(arrow).toHaveCSS('animation-iteration-count', '3');
+  const playingFill = await band.evaluate(el => getComputedStyle(el).backgroundColor);
+  await page.keyboard.press('ArrowDown');
+  await expect(row).not.toHaveClass(/playing/);
+  expect(await band.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(playingFill);
+  await expect(row).toHaveCSS('box-shadow', 'none');
+  await expect(row).toHaveCSS('transition-duration', '0s');
+  await expect(band).toHaveCSS('transition-property', 'transform, opacity');
+  await expect.poll(async () => sidebar.evaluate(el => {
+    const b = el.querySelector('.sidebar-focus-band')!.getBoundingClientRect();
+    const r = el.querySelector('.sidebar-ch-item.focused')!.getBoundingClientRect();
+    return b.top === r.top && b.left === r.left && b.width === r.width && b.height === r.height;
+  })).toBe(true);
+  await page.keyboard.press('ArrowLeft');
+  await expect(sidebar.locator('.sidebar-group-item.focused')).toHaveCount(1);
+  await expect(band).toHaveCSS('opacity', '0');
+  await expect(arrow).toHaveCSS('animation-name', 'none');
+  await page.keyboard.press('ArrowRight');
+  await expect(sidebar).toHaveClass(/channels-only/);
+  await expect(arrow).toHaveCSS('animation-name', 'none');
+  await pressRemoteBack(page);
+  await page.keyboard.press('ArrowLeft');
+  await expect(arrow).toHaveCSS('animation-name', 'group-picker-nudge');
+});
+
 test('large sidebar decodes visible logos before revealing one per frame', async ({ page }) => {
   const lines = ['#EXTM3U'];
   for (let index = 0; index < 900; index++) {
@@ -658,6 +693,37 @@ test('the player menu reopens with one ring, on its first row', async ({ page })
   await expect(page.locator('.focused')).toHaveCount(1);
 });
 
+test('the player menu band frames the focused choice across modes and snaps in essential mode', async ({ page }) => {
+  await gotoLivePlayer(page);
+  const menu = page.locator('#player-menu');
+  const band = menu.locator('.menu-focus-band');
+  async function expectAligned(): Promise<void> {
+    await expect(band).toHaveCSS('opacity', '1');
+    await expect.poll(() => menu.evaluate(el => {
+      const b = el.querySelector('.menu-focus-band')!.getBoundingClientRect();
+      const r = el.querySelector('.menu-item.focused')!.getBoundingClientRect();
+      return Math.max(Math.abs(b.left - r.left), Math.abs(b.top - r.top),
+        Math.abs(b.width - r.width), Math.abs(b.height - r.height));
+    })).toBeLessThanOrEqual(1);
+    await expect(menu.locator('.focused')).toHaveCSS('box-shadow', 'none');
+  }
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  await expectAligned();
+  await expect(band).toHaveCSS('pointer-events', 'none');
+  await expect(band).toHaveCSS('transition-property', 'transform, opacity');
+  await menu.locator('[data-menu-action="__aspect_open__"]').click();
+  await expect(menu.locator('[data-aspect-ratio="auto"]')).toHaveClass(/focused/);
+  await page.evaluate(() => { document.documentElement.dataset.animation = 'essential'; });
+  await page.keyboard.press('ArrowDown');
+  await expectAligned();
+  await expect(band).toHaveCSS('transition-duration', '0s');
+  await pressRemoteBack(page);
+  await expectAligned();
+  await pressRemoteBack(page);
+  await expect(band).toHaveCSS('opacity', '0');
+});
+
 test('the player menu ring follows the pointer and the D-pad, and returns to the row it rests on', async ({ page }) => {
   await gotoLivePlayer(page);
   await seedPointer(page);
@@ -670,8 +736,11 @@ test('the player menu ring follows the pointer and the D-pad, and returns to the
 
   await moveOnto(page, rows.nth(1));
   await expect(rows.nth(1)).toHaveClass(/focused/);
+  const band = menu.locator('.menu-focus-band');
+  const hoverFill = await band.evaluate(el => getComputedStyle(el).backgroundColor);
   await page.keyboard.press('ArrowDown');
   await expect(rows.nth(2)).toHaveClass(/focused/);
+  expect(await band.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(hoverFill);
   await expect(page.locator('.focused')).toHaveCount(1);
   // A small move that stays on the same row takes the ring back to it.
   await moveOnto(page, rows.nth(1), 2);
@@ -781,11 +850,13 @@ test('the channel panel keeps one ring while its search box has the caret', asyn
   // FocusRing marks the hover before the panel handles it.
   await expect(hovered).toHaveAttribute('data-ring-hover', '');
   await expect(sidebar.locator('.sidebar-ch-item.focused')).toHaveCount(0);
+  await expect(sidebar.locator('.sidebar-focus-band')).toHaveCSS('opacity', '0');
   await expect(page.locator('.focused')).toHaveCount(0);
   // Down leaves the box for the first channel, not the hovered row.
   await page.keyboard.press('ArrowDown');
   await expect(search).not.toBeFocused();
   await expect(sidebar.locator('.sidebar-ch-item').first()).toHaveClass(/focused/);
+  await expect(sidebar.locator('.sidebar-focus-band')).toHaveCSS('opacity', '1');
   await expect(page.locator('.focused')).toHaveCount(1);
 });
 
@@ -993,7 +1064,7 @@ test('a long player-menu list scrolls with the Magic-Remote wheel, not the chann
   const list = menu.locator('.menu-items');
   await list.evaluate((el) => {
     const row = el.querySelector('.menu-item');
-    for (let i = 0; i < 30 && row; i++) el.appendChild(row.cloneNode(true));
+    for (let i = 0; i < 30 && row; i++) el.insertBefore(row.cloneNode(true), el.lastElementChild);
   });
 
   // It's a scroll container that now overflows.

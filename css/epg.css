@@ -374,6 +374,11 @@
   width: 100%;
 }
 
+#epg-channels .epg-virtual-spacer {
+  z-index: 0;
+  --epg-channel-height: 72px;
+}
+
 .epg-no-channels {
   padding: 32px 20px;
   color: var(--text-muted);
@@ -386,14 +391,13 @@
   left: 0;
   right: 0;
   box-sizing: border-box;
-  height: 72px;
+  height: var(--epg-channel-height);
   display: flex;
   align-items: center;
   gap: 16px;
   padding: 0 18px;
   cursor: pointer;
   border-bottom: 1px solid rgb(var(--accent-rgb) / 0.08);
-  transition: background 0.12s;
 }
 
 .epg-channel-item:hover {
@@ -406,6 +410,11 @@
 }
 
 .epg-channel-item.focused {
+  background: transparent;
+}
+
+.epg-channel-focus-band {
+  height: var(--epg-channel-height);
   background: rgb(var(--accent-rgb) / 0.2);
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
@@ -549,7 +558,6 @@
   padding: 15px 20px 15px 16px;
   cursor: pointer;
   border-bottom: 1px solid rgba(42, 42, 62, 0.5);
-  transition: background 0.12s;
 }
 
 .epg-programme-item::before {

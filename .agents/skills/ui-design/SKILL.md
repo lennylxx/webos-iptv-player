@@ -267,8 +267,15 @@ performance setting, not a no-animation preference.
 
 - Gate only animations with a measured cost: smooth scrolling (opt-in
   under `full`), layout-driven transitions (width, padding, `max-height`,
-  scrollbar position), focus transitions on long lists (channel rows,
-  sidebar channel rows), the recent-searches fade (a full-screen scrim),
+  scrollbar position), focus transitions on lists (Live groups and channels,
+  Schedule channels, Settings categories, player menu choices, and player
+  sidebar channels each move one prepainted band between nearby rows while visible; on
+  re-entry, long jumps, a change in row height, or a reorder of the focused
+  row it snaps into place; after a deferred ring is shown, it can slide
+  from that row on the next frame; variable-height Schedule program rows
+  switch their inset outline and fill without a transition),
+  the sidebar's group-picker nudge (three times per opening, never in essential mode),
+  the recent-searches fade (a full-screen scrim),
   and the playing pulse — on the webOS 4 emulator even one small
   infinite loop keeps the compositor drawing every frame.
   Other status loops — live pulse, marquee — stay in every

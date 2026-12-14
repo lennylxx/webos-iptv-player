@@ -98,6 +98,7 @@ vi.mock('../services/epg-translation', () => ({
 import { ChannelList, type ChannelListOptions } from './channel-list';
 import { groupIcon } from './group-icon';
 import { Focus, Tier, type FocusScope } from '../navigation/focus-scope';
+import { FocusRing } from '../navigation/focus-ring';
 import { ringsIn } from '../navigation/focus-ring';
 import { morph } from '../utils/morph';
 import { html } from '../utils/dom';
@@ -221,6 +222,93 @@ function hover(el: HTMLElement): void {
 }
 
 describe('ChannelList.render', () => {
+  it('commits a band jump without reading layout-dependent transforms', () => {
+    list.render();
+    const band = container.querySelector<HTMLElement>('.group-focus-band')!;
+    const style = window.getComputedStyle.bind(window);
+    const transform = vi.fn();
+    const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      const computed = style(el, pseudo);
+      if (el === band) Object.defineProperty(computed, 'transform', { get: transform });
+      return computed;
+    });
+    try {
+      for (const index of [0, 2]) {
+        list.focusScope.focus(container.querySelector<HTMLElement>(`[data-group-position="${index}"]`)!.dataset.key!, 'key');
+        Focus.flush();
+      }
+      expect(spy).toHaveBeenCalledWith(band);
+      expect(transform).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('slides the group band only to an adjacent row and preserves it across renders', () => {
+    list.render();
+    const band = container.querySelector<HTMLElement>('.group-focus-band');
+    expect(band).not.toBeNull();
+    const style = vi.spyOn(window, 'getComputedStyle');
+    try {
+      for (const [index, snap] of [[0, true], [2, true], [1, false]] as const) {
+        const row = container.querySelector<HTMLElement>(`[data-group-position="${index}"]`)!;
+        style.mockClear();
+        list.focusScope.focus(row.dataset.key!, 'key');
+        expect(ringed(row)).toBe(true);
+        expect(style.mock.calls.some(([el]) => el === band)).toBe(snap);
+        expect(band!.style.transform).toBe(`translate3d(0px, ${row.style.top}, 0px)`);
+      }
+      list.render(false);
+      expect(container.querySelector('.group-focus-band')).toBe(band);
+    } finally {
+      style.mockRestore();
+    }
+  });
+
+  it('slides from a revealed ring after a frame but snaps within the reveal frame', async () => {
+    list.render();
+    const band = container.querySelector<HTMLElement>('.channel-focus-band')!;
+    const rows = channelItems();
+    const focusRow = (index: number) => {
+      list.focusScope.focus(rows[index].dataset.key!, 'key');
+      Focus.flush();
+    };
+    FocusRing.install(() => ({ root: container }));
+    const style = vi.spyOn(window, 'getComputedStyle');
+    try {
+      focusRow(0);
+      style.mockClear();
+      focusRow(1);
+      expect(style).not.toHaveBeenCalledWith(band);
+      FocusRing.defer('channels');
+      FocusRing.reveal('key');
+      await new Promise(requestAnimationFrame);
+      focusRow(2);
+      expect(style).not.toHaveBeenCalledWith(band);
+      FocusRing.defer('channels');
+      FocusRing.reveal('key');
+      focusRow(1);
+      expect(style).toHaveBeenCalledWith(band);
+    } finally {
+      style.mockRestore();
+      FocusRing.uninstall();
+    }
+  });
+
+  it('moves one shared ring to the resolved row across a render', () => {
+    list.render();
+    const band = container.querySelector<HTMLElement>('.channel-focus-band')!;
+    expect(band).not.toBeNull();
+    for (const index of [1, 2]) {
+      const row = channelItems()[index];
+      list.focusScope.focus(row.dataset.key!, 'key');
+      expect(ringed(row)).toBe(true);
+      expect(band.style.transform).toBe(`translate3d(0px, ${row.style.top}, 0px)`);
+      list.render(false);
+      expect(container.querySelector('.channel-focus-band')).toBe(band);
+    }
+  });
+
   it('omits the live-preview toolbar when the setting is off', () => {
     list = new ChannelList(container, {
       onChannelSelect: onSelect,
@@ -1022,6 +1110,44 @@ describe('ChannelList interaction', () => {
     expect(render).not.toHaveBeenCalled();
   });
 
+  it.each(['channel', 'group'] as const)('coalesces repeated %s moves past the mounted window', (kind) => {
+    const original = data.raw.slice();
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => frames.push(cb));
+    try {
+      for (let i = 0; i < 80; i++) {
+        data.raw.push({ ...original[0], id: `c${i}`, url: `http://host/${i}`, group: `Group ${i}` });
+      }
+      playlistMock.applyCustomization();
+      list.render();
+      const scroller = container.querySelector<HTMLElement>(kind === 'channel' ? '.channel-main' : '.group-list')!;
+      const position = kind === 'channel' ? 'data-list-position' : 'data-group-position';
+      const rows = scroller.querySelectorAll<HTMLElement>(`[${position}]`);
+      const last = rows[rows.length - 1];
+      hover(rows[rows.length - 2]);
+      vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 100));
+      vi.spyOn(last, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 100, 50));
+      const render = vi.spyOn(list, 'render');
+
+      expect(list.handleAction('down')).toBe(true);
+      expect(ringed(last)).toBe(true);
+      expect(list.handleAction('down')).toBe(true);
+      expect(list.handleAction('down')).toBe(true);
+      expect(list.handleAction('up')).toBe(true);
+      expect(render).not.toHaveBeenCalled();
+
+      frames.splice(0).forEach(cb => cb(0));
+      expect(render).toHaveBeenCalledTimes(1);
+      const target = scroller.querySelector(`[${position}="${Number(last.getAttribute(position)) + 1}"]`);
+      expect(ringed(target)).toBe(true);
+      expect(container.querySelectorAll('.focused')).toHaveLength(1);
+    } finally {
+      raf.mockRestore();
+      data.raw.splice(0, data.raw.length, ...original);
+      playlistMock.applyCustomization();
+    }
+  });
+
   it('selecting a recent live row starts live playback', () => {
     recentMock.items = [{
       kind: 'live',
@@ -1420,6 +1546,27 @@ describe('ChannelList focus scope off the keys', () => {
     Focus.push(scope);
     return scope;
   }
+
+  it('drops a queued keyboard render when the tab bar takes the keys', () => {
+    list.render();
+    const main = container.querySelector<HTMLElement>('.channel-main')!;
+    vi.spyOn(main, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 100));
+    vi.spyOn(channelItems()[1], 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 100, 50));
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => frames.push(cb));
+    const render = vi.spyOn(list, 'render');
+    list.handleAction('down');
+    const bar = pushTabBar();
+    try {
+      frames.splice(0).forEach(cb => cb(0));
+      Focus.flush();
+      expect(render).not.toHaveBeenCalled();
+      expect(ringsIn(container)).toHaveLength(0);
+    } finally {
+      bar.dispose();
+      raf.mockRestore();
+    }
+  });
 
   it('keeps a concealed ring concealed through a background re-render', () => {
     list.render();

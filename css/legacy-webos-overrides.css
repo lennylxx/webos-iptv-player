@@ -80,6 +80,9 @@ html.q-no-flex-gap .tab-bar-search { margin-left: auto; }
  */
 html.q-no-flex-gap .player-menu .menu-item-value { padding-left: 26px; }
 
+/* The absolute band is not a flex item and takes no row gap. */
+html.q-no-flex-gap .player-menu .menu-choices > .row-focus-layer { margin-top: 0; }
+
 /*
  * The Xtream fields grow to fill each line, so the trailing margin the
  * generated wrap fallback leaves on the last one would stop the line short

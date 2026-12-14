@@ -37,14 +37,23 @@ export function inShownView(el: Element): boolean {
 // --- Transition end ------------------------------------------------------
 // `addEventListener(…, { once: true })` is Chrome 55+; Chromium 53 ignores
 // `once` and keeps the listener, so remove it by hand.
-// Returns a function that stops waiting.
+// Both player panels slide for 250ms. A close before the first painted
+// frame can cancel the opening transition without starting a closing one.
+const PANEL_TRANSITION_TIMEOUT_MS = 350;
+
 export function onceTransitionEnd(el: HTMLElement, callback: () => void): () => void {
-  const onEnd = (): void => {
+  const cancel = (): void => {
+    clearTimeout(timer);
     el.removeEventListener('transitionend', onEnd);
+  };
+  const onEnd = (event?: Event): void => {
+    if (event && event.target !== el) return;
+    cancel();
     callback();
   };
+  const timer = setTimeout(onEnd, PANEL_TRANSITION_TIMEOUT_MS);
   el.addEventListener('transitionend', onEnd);
-  return () => el.removeEventListener('transitionend', onEnd);
+  return cancel;
 }
 
 // --- Focus without scrolling ---------------------------------------------

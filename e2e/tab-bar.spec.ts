@@ -357,6 +357,44 @@ function pressGreen(page: import('@playwright/test').Page): Promise<void> {
 }
 
 test.describe('a pointer click on a section tab', () => {
+  test('slides from the revealed first Live row only after a frame', async ({ page }) => {
+    await seedXtream(page);
+    await routeLiveManifest(page);
+    await page.goto('/');
+    await liveLoaded(page);
+    await enterTab(page, 'settings');
+    await expect(page.locator('#view-settings')).toBeVisible();
+    await enterTab(page, 'live');
+    const rows = page.locator('#view-channels .channel-main [data-channel-index]');
+    await expect(rows.first()).toHaveClass(/\bfocused-parked\b/);
+    await page.keyboard.press('ArrowDown');
+    await expect(rows.first()).toHaveClass(/\bfocused\b/);
+    const band = page.locator('.channel-focus-band');
+    await expect(band).toHaveCSS('opacity', '1');
+    await band.evaluate(el => el.addEventListener('transitionend', event => {
+      if ((event as TransitionEvent).propertyName === 'transform') el.setAttribute('data-slide-ended', '');
+    }));
+    await page.keyboard.press('ArrowDown');
+    await expect(rows.nth(1)).toHaveClass(/\bfocused\b/);
+    await expect(band).toHaveAttribute('data-slide-ended', '');
+
+    await enterTab(page, 'live');
+    await expect(rows.first()).toHaveClass(/\bfocused-parked\b/);
+    // Two inputs in one frame must not slide out of a row that was never painted.
+    const sameFrame = await band.evaluate(async el => {
+      const down = () => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 40, bubbles: true }));
+      down();
+      await Promise.resolve();
+      const first = el.getBoundingClientRect().top;
+      down();
+      await Promise.resolve();
+      const row = document.querySelector<HTMLElement>('.channel-item.focused')!;
+      return { first, target: row.getBoundingClientRect().top, band: el.getBoundingClientRect().top };
+    });
+    expect(sameFrame.target).toBeGreaterThan(sameFrame.first);
+    expect(sameFrame.band).toBe(sameFrame.target);
+  });
+
   test('shows no ring in Live until a key, which only reveals the entry point', async ({ page }) => {
     const events: string[] = [];
     page.on('console', (msg) => events.push(msg.text()));
@@ -379,9 +417,11 @@ test.describe('a pointer click on a section tab', () => {
     await expect(page.locator('#view-channels')).toHaveAttribute('data-ring-owner', 'deferred');
     await expect(page.locator('#view-channels .focused')).toHaveCount(0);
     await expect(rows.first()).toHaveClass(/\bfocused-parked\b/);
+    await expect(page.locator('.channel-focus-band')).toHaveCSS('opacity', '0');
 
     await page.keyboard.press('ArrowDown');
     await expect(rows.first()).toHaveClass(/\bfocused\b/);
+    await expect(page.locator('.channel-focus-band')).toHaveCSS('opacity', '1');
     await expect(page.locator('#view-channels .focused')).toHaveCount(1);
     await expect(page.locator('#view-channels')).toHaveAttribute('data-ring-owner', '');
     await page.keyboard.press('ArrowDown');
@@ -596,8 +636,12 @@ test.describe('the Guide channel column under the pointer', () => {
     const channels = page.locator('#view-epg .epg-channel-item');
     await expect(channels.nth(1)).toBeVisible();
     await expect(page.locator('#view-epg .focused')).toHaveCount(0);
+    const band = page.locator('#epg-channels .row-focus-band');
+    expect(await band.evaluate(el => getComputedStyle(el).opacity)).toBe('0');
 
     await channels.nth(1).click();
+    const y = await band.evaluate(el => new WebKitCSSMatrix(getComputedStyle(el).transform).m42);
+    expect(y).toBe(await channels.nth(1).evaluate(el => (el as HTMLElement).offsetTop));
     await expect(channels.nth(1)).toHaveClass(/\bfocused\b/);
     await expect(page.locator('#view-epg')).toHaveAttribute('data-ring-owner', '');
 
@@ -723,9 +767,11 @@ test.describe('switching sections from the bar with the D-pad', () => {
     await expect(page.locator('#view-settings')).toBeVisible();
     await expect(page.locator('.focused:visible')).toHaveCount(0);
     await expect(page.locator('#view-settings')).toHaveAttribute('data-ring-owner', 'deferred');
+    await expect(page.locator('.settings-nav-band')).toHaveCSS('opacity', '0');
 
     await page.keyboard.press('ArrowDown');
     await expect(page.locator('#view-settings .settings-nav-item').first()).toHaveClass(/\bfocused\b/);
+    await expect(page.locator('.settings-nav-band')).toHaveCSS('opacity', '1');
     await expect(page.locator('.focused:visible')).toHaveCount(1);
   });
 

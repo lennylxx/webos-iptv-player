@@ -137,10 +137,8 @@ html[data-animation="essential"] .detail-icon-label {
   transition-duration: 0.001ms !important;
 }
 
-/* Measured on the webOS 4 emulator: list focus transitions roughly halve
-   main-thread and raster time when disabled outright. */
-html[data-animation="essential"] .channel-item,
-html[data-animation="essential"] .player-sidebar .sidebar-ch-item {
+/* Essential mode snaps list focus. */
+html[data-animation="essential"] .row-focus-band {
   transition: none !important;
 }
 
@@ -230,7 +228,7 @@ h3 {
 }
 
 /* Buttons */
-button:not(:disabled):not(.account-avatar):not(.toggle-option):not(.source-toggle):not(.epg-reminder-entry):not(.parental-row):not(.live-category-row):not(.theme-editor-color) {
+button:not(:disabled):not(.account-avatar):not(.toggle-option):not(.source-toggle):not(.epg-reminder-entry):not(.parental-row):not(.live-category-row):not(.theme-editor-color):not([data-settings-target]) {
   transform-origin: center;
   transition:
     transform 160ms ease,

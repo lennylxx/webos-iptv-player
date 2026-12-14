@@ -27,9 +27,46 @@
 }
 
 .settings-nav-list {
+  position: relative;
+  z-index: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+}
+
+.settings-nav-list > .settings-nav-item + .settings-nav-item {
+  margin-top: 6px;
+}
+
+.settings-nav-list .settings-nav-item {
+  transition: transform 160ms ease;
+}
+
+/* Move the band immediately, but don't zoom every label during key repeat. */
+.settings-nav-list .settings-nav-item.focused,
+.settings-nav-list .settings-nav-item:hover {
+  transition-delay: 180ms;
+}
+
+html[data-animation="essential"] .settings-nav-list .settings-nav-item {
+  transition: none;
+}
+
+.settings-nav-list .settings-nav-item.focused {
+  background: transparent;
+  border-color: transparent !important;
+  box-shadow: none;
+}
+
+/* Keep the button's settled scale and themed paint underneath its text. */
+.settings-nav-band::before {
+  content: '';
+  display: block;
+  height: 100%;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--focus-ring);
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 3px var(--focus-glow);
+  transform: scale(1.03);
 }
 
 .settings-nav-item {

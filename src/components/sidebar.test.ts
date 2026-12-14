@@ -1442,6 +1442,7 @@ describe('Sidebar', () => {
         channels.push({
           ...originalChannels[0],
           id: `ch${String(i)}`,
+          url: `http://host/${i}`,
           name: `Channel ${String(i + 1)}`,
           playlistIds: ['PL1'],
         });
@@ -1457,6 +1458,30 @@ describe('Sidebar', () => {
 
       expect(items()).toHaveLength(34);
       expect(el.querySelector<HTMLElement>('.sidebar-channel-spacer')?.style.height).toBe('105600px');
+    });
+
+    it('slides the same band to a neighbor but snaps after the virtual window changes', () => {
+      sidebar.show();
+      const band = el.querySelector<HTMLElement>('.sidebar-focus-band')!;
+      const style = vi.spyOn(window, 'getComputedStyle');
+      try {
+        sidebar.handleAction('down');
+        expect(band.style.transform).toBe(`translate3d(0px, ${items()[1].style.top}, 0px)`);
+        expect(style).not.toHaveBeenCalledWith(band);
+        const list = el.querySelector<HTMLElement>('.sidebar-channel-list')!;
+        Object.defineProperty(list, 'clientHeight', { value: 460, configurable: true });
+        list.scrollTop = 5000;
+        list.dispatchEvent(new Event('scroll'));
+        vi.advanceTimersByTime(40);
+        sidebar.handleAction('down');
+        const row = ringed()[0] as HTMLElement;
+        expect(Number(row.dataset.sidebarPos)).toBeGreaterThan(30);
+        expect(el.querySelector('.sidebar-focus-band')).toBe(band);
+        expect(style).toHaveBeenCalledWith(band);
+        expect(band.style.transform).toBe(`translate3d(0px, ${row.style.top}, 0px)`);
+      } finally {
+        style.mockRestore();
+      }
     });
 
     it('keeps remote focus and selection on global channel positions', () => {

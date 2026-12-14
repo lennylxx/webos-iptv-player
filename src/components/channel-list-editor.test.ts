@@ -1873,12 +1873,13 @@ describe('ChannelList edit mode', () => {
       expect(focusedKey()).toBe('favorite:yellow');
     });
 
-    it('scrolls a row the footer covers into view', () => {
+    it('scrolls a row the footer covers into view', async () => {
       enterEdit();
       layout();
       hover(channelItems()[1]);
       list.handleAction('down');
       expect(focusedKey()).toBe('ch:2');
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
       const virtualizer = (list as unknown as { channelVirtualizer: { scrollOffset: number } })
         .channelVirtualizer;
       expect(virtualizer.scrollOffset).toBe(3 * 88 - 200);

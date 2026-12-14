@@ -387,6 +387,88 @@ async function settleVirtualScroll(page: Page): Promise<void> {
   }));
 }
 
+async function expectBandAtFocusedRow(page: Page, list: 'channel' | 'group' = 'channel'): Promise<number> {
+  const { y, top, position } = await page.evaluate(list => {
+    const band = document.querySelector<HTMLElement>(`.${list}-focus-band`)!;
+    const row = document.querySelector<HTMLElement>(`.${list}-item.focused`)!;
+    const y = band.offsetTop + new WebKitCSSMatrix(getComputedStyle(band).transform).m42;
+    return { y, top: row.offsetTop, position: Number(row.dataset.groupPosition ?? row.dataset.listPosition) };
+  }, list);
+  expect(y).toBe(top);
+  return position;
+}
+
+test('the Live band appears on the first row when entering another group', async ({ page }) => {
+  await routePlaylist(page, manyGroupsPlaylist());
+  await seedPlaylist(page);
+  await page.goto('/');
+  await focusFirstChannelRow(page);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowLeft');
+  await page.locator('[data-group="source:G1"]').click();
+  await page.keyboard.press('ArrowRight');
+  expect(await expectBandAtFocusedRow(page)).toBe(0);
+});
+
+test('the Live band appears under the pointer returning from the tab bar', async ({ page }) => {
+  await routePlaylist(page, longPlaylist(30));
+  await seedPlaylist(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await page.locator('.channel-main [data-list-position="0"]').hover();
+  for (const position of [7, 6]) {
+    await page.locator('.tab-bar-item[data-section="live"]').hover();
+    await page.locator(`.channel-main [data-list-position="${position}"]`).hover();
+    expect(await expectBandAtFocusedRow(page)).toBe(position);
+  }
+});
+
+test('the group band slides one row but snaps on pointer jumps and re-entry', async ({ page }) => {
+  await routePlaylist(page, manyGroupsPlaylist());
+  await seedPlaylist(page);
+  await page.goto('/');
+  await focusFirstChannelRow(page);
+  const selected = page.locator('.group-item.active');
+  const selectionBorder = await selected.evaluate(el => getComputedStyle(el).borderTopColor);
+  expect(selectionBorder).not.toBe('rgba(0, 0, 0, 0)');
+  await page.keyboard.press('ArrowLeft');
+  const first = await expectBandAtFocusedRow(page, 'group');
+  const band = page.locator('.group-focus-band');
+  await band.evaluate(el => el.addEventListener('transitionend', event => {
+    if ((event as TransitionEvent).propertyName === 'transform') el.setAttribute('data-slide-ended', '');
+  }));
+  await page.keyboard.press('ArrowDown');
+  await expect(band).toHaveAttribute('data-slide-ended', '');
+  const row = page.locator('.group-item.focused');
+  // An earlier transition can finish while the requested slide is still moving.
+  await expect.poll(() => band.boundingBox()).toEqual(await row.boundingBox());
+  expect(await expectBandAtFocusedRow(page, 'group')).toBe(first + 1);
+  await expect(selected).toHaveCSS('border-top-color', selectionBorder);
+  const paint = await selected.evaluate(el => ({
+    row: getComputedStyle(el).backgroundColor,
+    fill: getComputedStyle(el, '::before').backgroundColor,
+    fillZ: Number(getComputedStyle(el, '::before').zIndex),
+    glowZ: Number(getComputedStyle(document.querySelector('.group-focus-band')!.parentElement!).zIndex),
+  }));
+  expect(paint.row).toBe('rgba(0, 0, 0, 0)');
+  expect(paint.fill).not.toBe(paint.row);
+  expect(paint.fillZ).toBeLessThan(paint.glowZ);
+  await expect(row).toHaveCSS('transition-duration', '0s');
+  await expect(row).toHaveCSS('box-shadow', 'none');
+  await expect(band).toHaveCSS('transition-property', 'transform, opacity');
+  await hoverCenter(page, '.group-item.focused');
+  await page.locator(`[data-group-position="${first + 3}"]`).hover();
+  expect(await expectBandAtFocusedRow(page, 'group')).toBe(first + 3);
+  await page.locator('.tab-bar-item[data-section="live"]').hover();
+  await expect(band).toHaveCSS('opacity', '0');
+  await page.locator(`[data-group-position="${first + 2}"]`).hover();
+  expect(await expectBandAtFocusedRow(page, 'group')).toBe(first + 2);
+  await page.evaluate(() => document.documentElement.dataset.animation = 'essential');
+  await page.keyboard.press('ArrowDown');
+  expect(await expectBandAtFocusedRow(page, 'group')).toBe(first + 3);
+  await expect(band).toHaveCSS('transition-property', 'none');
+});
+
 test('Down after the focused row scrolls out of view stays in the channel list', async ({ page }) => {
   const events: string[] = [];
   page.on('console', (msg) => events.push(msg.text()));
@@ -403,6 +485,7 @@ test('Down after the focused row scrolls out of view stays in the channel list',
   await expect(main.locator('[data-list-position="0"]')).toHaveCount(0);
 
   await page.keyboard.press('ArrowDown');
+  expect(await expectBandAtFocusedRow(page)).toBeGreaterThan(1);
   const focused = page.locator('#view-channels .focused');
   await expect(focused).toHaveCount(1);
   await expect(focused).toHaveAttribute('data-list-position', /^\d+$/);
@@ -445,6 +528,32 @@ test('a stationary pointer over the channel list does not trap D-pad Down', asyn
   await expect(hovered).toHaveCount(1);
   await expect(hovered).not.toHaveAttribute('data-list-position', '25');
   expect(events.some((text) => text.includes('event=nav.hover.resumed'))).toBe(true);
+});
+
+test('one compositor ring follows the Live row and hides when the group takes focus', async ({ page }) => {
+  await routePlaylist(page, longPlaylist(30));
+  await seedPlaylist(page);
+  await page.goto('/');
+  await focusFirstChannelRow(page);
+  const band = page.locator('.channel-focus-band');
+  const row = page.locator('.channel-item.focused');
+  await expect(band).toHaveCSS('opacity', '1');
+  await band.evaluate(el => el.addEventListener('transitionend', event => {
+    if ((event as TransitionEvent).propertyName === 'transform') el.setAttribute('data-slide-ended', '');
+  }));
+  for (const mode of ['reduced', 'essential']) {
+    await page.evaluate(value => document.documentElement.dataset.animation = value, mode);
+    await page.keyboard.press('ArrowDown');
+    await expect(band).toHaveCSS('transition-property', mode === 'essential' ? 'none' : 'transform, opacity');
+    await expect(row).toHaveCSS('transition-duration', '0s');
+    await expect(row).toHaveCSS('box-shadow', 'none');
+    await expect(band).toHaveCSS('opacity', '1');
+    await expect.poll(() => band.boundingBox()).toEqual(await row.boundingBox());
+    if (mode === 'reduced') await expect(band).toHaveAttribute('data-slide-ended', '');
+  }
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('.group-item.focused')).toHaveCount(1);
+  await expect(band).toHaveCSS('opacity', '0');
 });
 
 test('rapid D-pad under full animation moves one row per key press', async ({ page }) => {
@@ -802,6 +911,7 @@ test('Down after the focused group scrolls out of view stays in the group list',
   await expect(groups.locator(`[data-group-position="${String(startPosition)}"]`)).toHaveCount(0);
 
   await page.keyboard.press('ArrowDown');
+  expect(await expectBandAtFocusedRow(page, 'group')).toBeGreaterThan(Number(startPosition));
   const focused = page.locator('#view-channels .focused');
   await expect(focused).toHaveCount(1);
   await expect(focused).toHaveAttribute('data-group-position', /^\d+$/);
@@ -873,6 +983,9 @@ test('OK in edit mode with a grabbed row scrolled away brings the grabbed row ba
   expect(rowInView(row, view)).toBe(true);
   expect(repairedIn(events, 'channel', 'grabbed')).toBe(true);
 
+  // The grabbed channel moves to a new index without focus changing channels.
+  await page.keyboard.press('ArrowDown');
+  expect(await expectBandAtFocusedRow(page)).toBe(2);
   await page.keyboard.press('Enter');
   await expect(page.locator('.grabbed')).toHaveCount(0);
 });

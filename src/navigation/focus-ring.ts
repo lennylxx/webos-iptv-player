@@ -11,6 +11,7 @@ const log = createLogger('FocusRing');
 
 const FOCUSED = 'focused';
 const PARKED = 'focused-parked';
+const justRestored = new Set<Element>();
 
 // `modal`: a prompt over everything, where even the pointer's hover stays dark.
 // `id`: the owning focus scope, marked on the root for tests and diagnostics.
@@ -89,6 +90,11 @@ export function ringClasses(el: Element): string[] {
 /** Whether `el` shows a ring, not a parked one. */
 export function ringShown(el: Element): boolean {
   return el.classList.contains(FOCUSED);
+}
+
+// A shared band can slide from a restored ring once it has had a frame to show.
+export function ringReadyToSlide(el: Element): boolean {
+  return ringShown(el) && !justRestored.has(el);
 }
 
 /** Whether the pointer rests on `el`, or on the focusable that holds it. */
@@ -228,12 +234,16 @@ export const FocusRing = {
     else if (owner.getAttribute(SCOPE_ATTR) !== id) owner.setAttribute(SCOPE_ATTR, id);
     const shown = document.getElementsByClassName(FOCUSED);
     for (const el of Array.from(shown)) {
-      if (!allowed(el, owner, modal)) swap(el, FOCUSED, PARKED);
+      if (!allowed(el, owner, modal)) {
+        swap(el, FOCUSED, PARKED);
+      }
     }
     const parked = document.getElementsByClassName(PARKED);
     for (const el of Array.from(parked)) {
-      if (el.classList.contains(FOCUSED)) el.classList.remove(PARKED);
-      else if (allowed(el, owner, modal)) swap(el, PARKED, FOCUSED);
+      if (!allowed(el, owner, modal)) continue;
+      swap(el, PARKED, FOCUSED);
+      if (!justRestored.size) requestAnimationFrame(() => justRestored.clear());
+      justRestored.add(el);
     }
   },
 };

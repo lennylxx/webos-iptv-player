@@ -8,6 +8,54 @@ import { seedXtream } from './fixtures/xtream';
 // All Settings coverage: navigation, playlist save/removal, Xtream, and uploads.
 
 test.describe('Settings navigation', () => {
+  test('the category band slides one step and snaps on jumps, re-entry and essential motion', async ({ page }) => {
+    await page.goto('/');
+    const list = page.locator('.settings-nav-list');
+    await list.locator('[data-settings-target="general"]').hover();
+    const category = list.locator('[data-settings-target="general"]');
+    await expect(category).toHaveCSS('transition-property', 'transform');
+    await expect(category).toHaveCSS('transition-duration', '0.16s');
+    await expect(category).toHaveCSS('transition-delay', '0.18s');
+    await expect.poll(() => category.evaluate(el => new WebKitCSSMatrix(getComputedStyle(el).transform).m11))
+      .toBeCloseTo(1.03, 3);
+    const positions = await list.evaluate(root => {
+      const rows = root.querySelectorAll<HTMLElement>('.settings-nav-item');
+      const band = root.querySelector<HTMLElement>('.settings-nav-band')!;
+      const y = () => new WebKitCSSMatrix(getComputedStyle(band).transform).m42;
+      const hover = (i: number) => rows[i].dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+      const down = () => document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, keyCode: 40 }));
+      // Sample in the input task: a stale start position must not pass by settling later.
+      down();
+      const start = rows[0].offsetTop;
+      const adjacent = y();
+      const moved = rows[1].classList.contains('focused');
+      rows[1].dispatchEvent(new CustomEvent('nav:unhover', { bubbles: true }));
+      hover(1);
+      const sameRowReentry = [y(), rows[1].offsetTop];
+      hover(3);
+      const jump = [y(), rows[3].offsetTop];
+      rows[3].dispatchEvent(new CustomEvent('nav:unhover', { bubbles: true }));
+      const hidden = getComputedStyle(band).opacity;
+      hover(4);
+      const reentry = [y(), rows[4].offsetTop];
+      document.documentElement.dataset.animation = 'essential';
+      down();
+      return { adjacent, start, moved, sameRowReentry, jump, hidden, reentry, essential: [y(), rows[5].offsetTop],
+        transition: getComputedStyle(band).transitionProperty,
+        rowTransition: getComputedStyle(rows[5]).transitionDuration,
+        shadow: getComputedStyle(rows[5]).boxShadow };
+    });
+    expect(positions.moved).toBe(true);
+    expect(positions.adjacent).toBe(positions.start);
+    for (const [actual, target] of [positions.sameRowReentry, positions.jump, positions.reentry, positions.essential]) {
+      expect(actual).toBe(target);
+    }
+    expect(positions.hidden).toBe('0');
+    expect(positions.transition).toBe('none');
+    expect(positions.rowTransition).toBe('0s');
+    expect(positions.shadow).toBe('none');
+  });
+
   test('the Settings tab on the channel list opens settings', async ({ page }) => {
     await routePlaylist(page);
     await seedPlaylist(page);
@@ -269,17 +317,17 @@ test.describe('Settings navigation', () => {
       document.body.appendChild(liveBadge);
       const motionFixtures = document.createElement('div');
       motionFixtures.innerHTML = `
-        <div class="channel-item"></div>
         <span class="playing-indicator"></span>
         <div class="search-history-scrim"></div>
         <div class="search-history-panel"></div>
         <div class="epg-programme-item state-live"></div>
-        <div class="player-sidebar visible channels-only">
+        <div class="player-sidebar visible channels-only group-picker-hint">
           <div class="sidebar-picker-arrow"><svg></svg></div>
-          <div class="sidebar-ch-item">
+          <div class="sidebar-ch-item focused">
             <div class="ch-name"><span class="ch-name-text scrolling"></span></div>
             <div class="ch-now"><span class="ch-now-text scrolling"></span></div>
           </div>
+          <div class="row-focus-layer"><i class="row-focus-band sidebar-focus-band"></i></div>
         </div>
       `;
       document.body.appendChild(motionFixtures);
@@ -288,9 +336,7 @@ test.describe('Settings navigation', () => {
           .transitionDuration),
         search: seconds(getComputedStyle(document.querySelector('.tab-bar-search-input')!)
           .transitionDuration),
-        channelRow: seconds(getComputedStyle(motionFixtures.querySelector('.channel-item')!)
-          .transitionDuration),
-        sidebarRow: seconds(getComputedStyle(motionFixtures.querySelector('.sidebar-ch-item')!)
+        sidebarBand: seconds(getComputedStyle(motionFixtures.querySelector('.sidebar-focus-band')!)
           .transitionDuration),
         liveBadge: getComputedStyle(liveBadge).animationName,
         playingIndicator: getComputedStyle(
@@ -322,14 +368,13 @@ test.describe('Settings navigation', () => {
     });
     expect(durations.search.every(value => value <= 0.000001)).toBe(true);
     expect(durations.button.some(value => value >= 0.1)).toBe(true);
-    expect(durations.channelRow.every(value => value <= 0.000001)).toBe(true);
-    expect(durations.sidebarRow.every(value => value <= 0.000001)).toBe(true);
+    expect(durations.sidebarBand.every(value => value <= 0.000001)).toBe(true);
     expect(durations.liveBadge).toBe('liveBadgeDotPulse');
     expect(durations.playingIndicator).toBe('none');
     expect(durations.historyScrim).toBe('none');
     expect(durations.historyPanel).toBe('none');
     expect(durations.epgLiveRail).toBe('epgRailPulse');
-    expect(durations.groupPicker).toBe('group-picker-nudge');
+    expect(durations.groupPicker).toBe('none');
     expect(durations.channelMarquee).toBe('marquee-bounce');
     expect(durations.programmeMarquee).toBe('marquee-bounce');
 
@@ -337,23 +382,19 @@ test.describe('Settings navigation', () => {
     await expect(page.locator('html')).toHaveAttribute('data-animation', 'essential');
   });
 
-  test('Reduced mode keeps list focus, the playing pulse, and the history fade', async ({ page }) => {
+  test('Reduced mode keeps the playing pulse and the history fade', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('html')).toHaveAttribute('data-animation', 'reduced');
     const motion = await page.evaluate(() => {
       const fixtures = document.createElement('div');
       fixtures.innerHTML = `
-        <div class="channel-item"></div>
         <span class="playing-indicator"></span>
         <div class="search-history-scrim"></div>
         <div class="search-history-panel"></div>
-        <div class="player-sidebar"><div class="sidebar-ch-item"></div></div>
       `;
       document.body.appendChild(fixtures);
       const style = (selector: string) => getComputedStyle(fixtures.querySelector(selector)!);
       const result = {
-        channelRow: style('.channel-item').transitionDuration,
-        sidebarRow: style('.sidebar-ch-item').transitionDuration,
         playingIndicator: style('.playing-indicator').animationName,
         historyScrim: style('.search-history-scrim').animationName,
         historyPanel: style('.search-history-panel').animationName,
@@ -361,8 +402,6 @@ test.describe('Settings navigation', () => {
       fixtures.remove();
       return result;
     });
-    expect(motion.channelRow).toBe('0.2s');
-    expect(motion.sidebarRow).toBe('0.2s');
     expect(motion.playingIndicator).toBe('pulse');
     expect(motion.historyScrim).toBe('search-history-in');
     expect(motion.historyPanel).toBe('search-history-in');

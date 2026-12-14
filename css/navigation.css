@@ -1,3 +1,58 @@
+.row-focus-layer {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.row-focus-band {
+  display: block;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+/* Paint selection fills behind the moving glow (-1), not over its edges. */
+.group-item.active:not(.focused)::before,
+.group-item.grabbed:not(.focused)::before,
+.channel-item.playing:not(.focused)::before,
+.channel-item.grabbed:not(.focused)::before,
+.channel-item.favorite-selected:not(.focused)::before,
+.sidebar-ch-item.playing::before {
+  content: '';
+  position: absolute;
+  z-index: -2;
+  top: -2px;
+  right: -2px;
+  bottom: -2px;
+  left: -2px;
+  border-radius: inherit;
+  background: var(--row-selection-fill);
+  pointer-events: none;
+}
+
+.channel-focus-band,
+.group-focus-band,
+.menu-focus-band,
+.sidebar-focus-band {
+  border: 2px solid var(--focus-ring);
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 3px var(--focus-glow), 0 0 20px var(--focus-glow);
+}
+
+/* Parking or clearing the row's ring hides the band immediately, even mid-slide. */
+.focused ~ .row-focus-layer {
+  overflow: visible;
+}
+
+.focused ~ .row-focus-layer .row-focus-band {
+  opacity: 1;
+  transition: transform var(--transition), opacity var(--transition);
+}
+
 [data-focusable] {
   transition: border-color var(--transition), box-shadow var(--transition), background var(--transition);
   outline: none;
@@ -8,12 +63,6 @@
   border-color: var(--focus-ring) !important;
   box-shadow: 0 0 0 3px var(--focus-glow), 0 0 20px var(--focus-glow);
   z-index: 10;
-}
-
-.group-item.focused,
-.channel-item.focused {
-  background: var(--bg-tertiary) !important;
-  border-color: var(--focus-ring) !important;
 }
 
 .btn.focused {

@@ -3,6 +3,7 @@ import { $, $$, html, raw, withInstantScroll, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { SpatialNav, isFocusMove } from '../navigation/spatial-nav';
 import { Focus, type FocusScope, type Via } from '../navigation/focus-scope';
+import { positionRowRing, rowFocusLayer } from '../navigation/row-focus-band';
 import {
   NUMBER_ENTRY_OSD_TIMEOUT_MS_OPTIONS,
   LIVE_RECONNECT_ATTEMPT_OPTIONS,
@@ -346,6 +347,8 @@ function settingsNavItem(category: typeof SETTINGS_CATEGORIES[number], active: b
   `;
 }
 
+const CATEGORY_FOCUS_LAYER = rowFocusLayer('settings-nav-band');
+
 function disabledDropdown(id: string, label: string): Safe {
   return html`
     <div class="dropdown epg-offset-unavailable" id="${id}" data-value="">
@@ -680,6 +683,7 @@ export class Settings {
       leaveFor: { up: 'tabbar' },
       defaultKey: () => this.defaultKey(),
       resolve: (key) => this.resolveKey(key),
+      positionRing: row => { if (row.dataset.settingsTarget) positionRowRing(row, 'adjacent'); },
       reveal: (key) => this.revealControl(key),
       // A caret left in a text field keeps the arrow keys from whatever owns
       // them. The control the pointer rests on is no longer picked as it goes:
@@ -925,6 +929,7 @@ export class Settings {
           <h2 class="settings-title">${t('common.settings')}</h2>
           <div class="settings-nav-list">
             ${SETTINGS_CATEGORIES.map((category, index) => settingsNavItem(category, index === 0))}
+            ${CATEGORY_FOCUS_LAYER}
           </div>
           <div class="settings-nav-help">
             <div class="settings-nav-help-row">

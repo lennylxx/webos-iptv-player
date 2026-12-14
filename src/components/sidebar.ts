@@ -15,7 +15,7 @@ import { RecentlyWatchedService, type RecentlyWatchedItem } from '../services/re
 import { $, html, inShownView, onceTransitionEnd, raw, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { rankChannels } from '../utils/channel-search';
-import { groupDisplayLabel } from '../utils/channel';
+import { channelKey, groupDisplayLabel } from '../utils/channel';
 import { formatPosition } from '../utils/time';
 import { getLocale, t, type SupportedLocale } from '../i18n';
 import { groupIcon } from './group-icon';
@@ -31,6 +31,7 @@ import { createLogger } from '../utils/logger';
 import { ChannelHealthService } from '../services/channel-health';
 import { Focus, type FocusScope, type Via } from '../navigation/focus-scope';
 import { InputMode } from '../navigation/input-mode';
+import { positionRowRing, rowFocusLayer } from '../navigation/row-focus-band';
 
 const log = createLogger('Sidebar');
 
@@ -56,6 +57,7 @@ const POINTER_EXIT_DWELL_MS = 500;
 // Row strides mirror the fixed row geometry in css/player.css: .sidebar-ch-item
 // is 84px plus a 4px gap, .sidebar-group-item is 64px.
 const CHANNEL_ROW_STRIDE = 88;
+const CHANNEL_FOCUS_LAYER = rowFocusLayer('sidebar-focus-band');
 const CHANNEL_ROW_GAP = 4;
 const GROUP_ROW_STRIDE = 64;
 const CHANNEL_OVERSCAN = 12;
@@ -149,6 +151,7 @@ export class Sidebar {
     // focused item's data-key and owns its ring and reveal.
     this.focusScope = Focus.register({
       id: 'player.sidebar',
+      positionRing: row => positionRowRing(row, 2 * CHANNEL_ROW_STRIDE),
       hoverOnSettle: true,
       root: () => this.el,
       restrict: 'self-first',
@@ -255,7 +258,7 @@ export class Sidebar {
     this.paint('resume');
     if (this.el) {
       this.el.classList.remove('hidden');
-      this.el.classList.add('visible');
+      this.el.classList.add('visible', 'group-picker-hint');
     }
     this.resetTimer();
     this.onVisibilityChange();
@@ -760,6 +763,7 @@ export class Sidebar {
 
   private openGroups(): void {
     this.clearGroupDwell();
+    this.el?.classList.remove('group-picker-hint');
     this.groupsExpanded = true;
     this.activePane = 'groups';
     const groups = this.getGroups();
@@ -963,7 +967,8 @@ export class Sidebar {
               : nowPlaying?.title;
             return html`
               <div class="sidebar-ch-item ${isPlaying ? 'playing' : ''}"
-                   data-key="${this.entryKey(entry)}"
+                   data-key="${this.entryKey(entry)}" data-channel-key="${catchup
+                     ? `${channelKey(ch)}:${catchup.progress.progStart}` : channelKey(ch)}"
                    data-focusable data-sidebar-index="${globalIdx}" data-sidebar-pos="${i}"
                    style="top:${this.channelVirtualizer.getItemOffset(i)}px">
                 <span class="ch-num">${globalIdx + 1}</span>
@@ -978,6 +983,7 @@ export class Sidebar {
               </div>
             `;
           })}
+          ${CHANNEL_FOCUS_LAYER}
           </div>
         </div>
       </div>

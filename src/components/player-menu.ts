@@ -12,6 +12,7 @@ import {
   type PlaybackRateState,
 } from '../services/playback-rate';
 import { Focus, type FocusScope, type Via } from '../navigation/focus-scope';
+import { positionRowRing, rowFocusLayer } from '../navigation/row-focus-band';
 import { ASPECT_RATIOS, type AspectRatio } from '../services/aspect-ratio';
 import { tierRate, type QualityOverride, type QualityTier, type VideoQuality } from '../utils/video-quality';
 import { qualityTierLabel, videoQualityLabel } from './video-quality-labels';
@@ -27,6 +28,7 @@ export interface QualityMenuState {
 }
 
 const AUTO_HIDE_MS = 5000;
+const MENU_FOCUS_LAYER = rowFocusLayer('menu-focus-band');
 // Long enough to fetch a phone and scan, short enough to spare an OLED panel.
 const PHONE_HIDE_MS = 60000;
 
@@ -79,6 +81,10 @@ function aspectLabel(mode: AspectRatio): string {
   if (mode === 'auto') return t('player.aspectAuto');
   if (mode === 'zoom') return t('player.aspectZoom');
   return mode === '16x9' ? '16:9' : '4:3';
+}
+
+function menuChoices(rows: Safe): Safe {
+  return html`<div class="menu-items menu-choices">${rows}${MENU_FOCUS_LAYER}</div>`;
 }
 
 /**
@@ -194,6 +200,7 @@ export class PlayerMenu {
         restrict: 'self-first',
         when: () => inShownView(el),
         defaultKey: () => this.keyAt(this.focusIdx),
+        positionRing: row => positionRowRing(row, 'adjacent'),
         reveal: (key) => this.revealRow(key),
       });
     }
@@ -574,7 +581,7 @@ export class PlayerMenu {
         <h2>${t('player.menu')}</h2>
         ${chName ? html`<div class="menu-subtitle">${t('player.playing', { name: chName })}</div>` : ''}
       </div>
-      <div class="menu-items">
+      ${menuChoices(html`
         ${rows.map((item) => html`
           <div class="menu-item"
                data-key="${item.action}"
@@ -636,7 +643,7 @@ export class PlayerMenu {
             <span class="menu-item-label">${t('player.phoneRemote')}</span>
           </div>
         ` : ''}
-      </div>
+      `)}
     `);
   }
 
@@ -682,7 +689,7 @@ export class PlayerMenu {
       <div class="menu-header">
         <h2>${t('player.aspectRatio')}</h2>
       </div>
-      <div class="menu-items">
+      ${menuChoices(html`
         <div class="menu-item" data-key="${BACK}"
              data-focusable data-menu-action="${BACK}">
           <span class="menu-check menu-back">‹</span>
@@ -696,7 +703,7 @@ export class PlayerMenu {
             <span class="menu-track-label">${aspectLabel(mode)}</span>
           </div>
         `)}
-      </div>
+      `)}
     `);
   }
 
@@ -712,7 +719,7 @@ export class PlayerMenu {
       <div class="menu-header">
         <h2>${t('player.videoQuality')}</h2>
       </div>
-      <div class="menu-items">
+      ${menuChoices(html`
         <div class="menu-item" data-key="${BACK}"
              data-focusable data-menu-action="${BACK}">
           <span class="menu-check menu-back">‹</span>
@@ -738,7 +745,7 @@ export class PlayerMenu {
             <span class="menu-track-label">${qualityTierLabel(tier)}</span>
           </div>
         `)}
-      </div>
+      `)}
     `);
   }
 
@@ -751,7 +758,7 @@ export class PlayerMenu {
       <div class="menu-header">
         <h2>${t('player.playbackSpeed')}</h2>
       </div>
-      <div class="menu-items">
+      ${menuChoices(html`
         <div class="menu-item" data-key="${BACK}"
              data-focusable data-menu-action="${BACK}">
           <span class="menu-check menu-back">‹</span>
@@ -765,7 +772,7 @@ export class PlayerMenu {
             <span class="menu-track-label">${rate}x</span>
           </div>
         `)}
-      </div>
+      `)}
     `);
   }
 
@@ -779,7 +786,7 @@ export class PlayerMenu {
       <div class="menu-header">
         <h2>${t('player.audioTrack')}</h2>
       </div>
-      <div class="menu-items">
+      ${menuChoices(html`
         <div class="menu-item" data-key="${BACK}"
              data-focusable data-menu-action="${BACK}">
           <span class="menu-check menu-back">‹</span>
@@ -792,7 +799,7 @@ export class PlayerMenu {
             <span class="menu-track-label">${t.label}</span>
           </div>
         `)}
-      </div>
+      `)}
     `);
   }
 
@@ -809,7 +816,7 @@ export class PlayerMenu {
       <div class="menu-header">
         <h2>${t('player.subtitles')}</h2>
       </div>
-      <div class="menu-items">
+      ${menuChoices(html`
         <div class="menu-item" data-key="${BACK}"
              data-focusable data-menu-action="${BACK}">
           <span class="menu-check menu-back">‹</span>
@@ -860,7 +867,7 @@ export class PlayerMenu {
               <span class="menu-item-value">${st.label}</span>
             </div>` : '';
         })()}
-      </div>
+      `)}
     `);
   }
 
@@ -873,8 +880,8 @@ export class PlayerMenu {
       <div class="menu-header">
         <h2>${t('player.translationLanguage')}</h2>
       </div>
-      <div class="menu-items">
-        <div class="menu-item" data-key="${BACK}"
+      ${menuChoices(html`
+        <div class="menu-item" data-key="translate-back"
              data-focusable data-menu-action="${BACK}">
           <span class="menu-check menu-back">‹</span>
           <span class="menu-item-label">${t('common.back')}</span>
@@ -886,7 +893,7 @@ export class PlayerMenu {
             <span class="menu-track-label">${language.label}</span>
           </div>
         `)}
-      </div>
+      `)}
     `);
   }
 

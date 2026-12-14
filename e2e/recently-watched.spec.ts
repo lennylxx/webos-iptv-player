@@ -114,6 +114,26 @@ test('mixes live and resumable Catch-up rows in recency order', async ({ page })
   await expect(rows.nth(0)).toContainText('Resume at 30:00');
   await expect(rows.nth(1)).toHaveClass(/recent-live/);
   await expect(rows.nth(1)).toContainText('Channel Bravo');
+  const band = page.locator('.channel-focus-band');
+  for (const row of [rows.first(), rows.last()]) {
+    await row.hover();
+    await expect(row).toHaveClass(/\bfocused\b/);
+    await expect(band).toHaveCSS('opacity', '1');
+    await expect.poll(() => band.boundingBox()).toEqual(await row.boundingBox());
+  }
+  // Sample the frame that changes focus, not the settled position after a slide.
+  await rows.first().evaluate(row => {
+    const observer = new MutationObserver(() => {
+      if (!row.classList.contains('focused')) return;
+      observer.disconnect();
+      const target = row.getBoundingClientRect();
+      const ring = document.querySelector('.channel-focus-band')!.getBoundingClientRect();
+      row.setAttribute('data-aligned-on-focus', String(target.top === ring.top && target.height === ring.height));
+    });
+    observer.observe(row, { attributes: true, attributeFilter: ['class'] });
+  });
+  await page.keyboard.press('ArrowUp');
+  await expect(rows.first()).toHaveAttribute('data-aligned-on-focus', 'true');
 });
 
 test('adds a live channel only after confirmed playback', async ({ page }) => {

@@ -54,6 +54,8 @@ export interface ScopeSpec<I extends ScopeId = ScopeId> {
   // its `enterTo` rule applies.
   onEnter?: (via: Via) => void;
   resolve?: (key: string) => HTMLElement | null;
+  // Position a shared visual before switching ring classes, while the old mark is observable.
+  positionRing?: (target: HTMLElement) => void;
   // A key still in the model but not rendered, such as a virtual list row
   // scrolled away: no fallback and no ring until a reveal renders it.
   has?: (key: string) => boolean;
@@ -217,6 +219,7 @@ class Scope implements FocusScope {
     // An owner nested in this root keeps its ring.
     const ownerRoot = Focus.owner()?.root() ?? null;
     const kept = ownerRoot && root.contains(ownerRoot) ? ownerRoot : null;
+    this.spec.positionRing?.(el);
     for (const other of ringsIn(root)) {
       if (other !== el && !kept?.contains(other)) setRing(other, false);
     }
@@ -440,6 +443,7 @@ function paint(): void {
   else root.removeAttribute(UNRESOLVED_ATTR);
 
   let stray = false;
+  if (el) spec.positionRing?.(el);
   for (const other of ringsIn(root)) {
     if (other === el) continue;
     if (other !== owner.painted && ringShown(other)) stray = true;

@@ -112,6 +112,29 @@ describe('PlayerMenu', () => {
   describe('handleAction', () => {
     beforeEach(() => menu.show());
 
+    it('moves one band between neighboring rows and snaps when a row changes height', () => {
+      const band = el.querySelector<HTMLElement>('.menu-focus-band')!;
+      expect(band).not.toBeNull();
+      const rows = items();
+      for (let i = 0; i < 3; i++) {
+        Object.defineProperty(rows[i], 'offsetTop', { value: 20 + i * 73 });
+        Object.defineProperty(rows[i], 'offsetHeight', { value: i === 2 ? 80 : 67 });
+      }
+      menu.handleAction('up');
+      const style = vi.spyOn(window, 'getComputedStyle');
+      try {
+        menu.handleAction('down');
+        expect(band.style.transform).toBe('translate3d(0px, 93px, 0px)');
+        expect(style).not.toHaveBeenCalledWith(band);
+        menu.handleAction('down');
+        expect(style).toHaveBeenCalledWith(band);
+        expect(el.querySelector('.menu-focus-band')).toBe(band);
+        expect(band.style.height).toBe('80px');
+      } finally {
+        style.mockRestore();
+      }
+    });
+
     it('down then up moves the focus highlight', () => {
       menu.handleAction('down');
       expect(items()[1].classList.contains('focused')).toBe(true);
@@ -297,6 +320,24 @@ describe('PlayerMenu', () => {
     it('adds the hidden class once the fade-out ends', () => {
       menu.show();
       menu.hide();
+      expect(el.classList.contains('hidden')).toBe(false);
+      transitionEnd();
+      expect(el.classList.contains('hidden')).toBe(true);
+    });
+
+    it('finishes a rapid close even if the panel never starts transitioning', () => {
+      const engine = ignoreListenerOptions();
+      menu.show();
+      menu.hide();
+      vi.advanceTimersByTime(500);
+      expect(el.classList.contains('hidden')).toBe(true);
+      expect(engine.attached()).toBe(0);
+    });
+
+    it('does not finish the panel slide when a focus band transition bubbles', () => {
+      menu.show();
+      menu.hide();
+      el.querySelector('.menu-focus-band')!.dispatchEvent(new Event('transitionend', { bubbles: true }));
       expect(el.classList.contains('hidden')).toBe(false);
       transitionEnd();
       expect(el.classList.contains('hidden')).toBe(true);
@@ -581,6 +622,7 @@ describe('PlayerMenu', () => {
       expect(container.querySelector('#player-menu h2')!.textContent).toBe('Translation language');
       expect(items().map(i => i.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['‹ Back', 'Deutsch', '✓ Français']);
       expect(focused()!.dataset.key).toBe('translate:fr');
+      expect(focused()!.parentElement!.lastElementChild).toBe(el.querySelector('.row-focus-layer'));
 
       // Back returns to the subtitles, on the row that opened the list.
       expect(menu.handleBack()).toBe(true);

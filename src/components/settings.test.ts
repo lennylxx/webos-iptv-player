@@ -352,6 +352,29 @@ function click(selector: string): void {
 afterEach(() => Focus.uninstall());
 
 describe('Settings.render', () => {
+  it('keeps one category band across renders and only slides to a neighbor', () => {
+    settings.render();
+    const band = container.querySelector<HTMLElement>('.settings-nav-band')!;
+    expect(band).not.toBeNull();
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('.settings-nav-item'));
+    rows.forEach((row, i) => Object.defineProperty(row, 'offsetTop', { value: i * 64 }));
+    const focus = (i: number) => rows[i].dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+    const style = vi.spyOn(window, 'getComputedStyle');
+    try {
+      focus(0);
+      style.mockClear();
+      focus(1);
+      expect(style).not.toHaveBeenCalledWith(band);
+      focus(3);
+      expect(style).toHaveBeenCalledWith(band);
+      expect(band.style.transform).toBe('translate3d(0px, 192px, 0px)');
+      settings.render();
+      expect(container.querySelector('.settings-nav-band')).toBe(band);
+    } finally {
+      style.mockRestore();
+    }
+  });
+
   it('renders the category sidebar with General first', () => {
     settings.render();
     const labels = Array.from(container.querySelectorAll('.settings-nav-item'))

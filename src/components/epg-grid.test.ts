@@ -207,6 +207,21 @@ const channelItems = () => Array.from(container.querySelectorAll('.epg-channel-i
 const dateItems = () => Array.from(container.querySelectorAll('.epg-date-item'));
 
 describe('entry channel focus', () => {
+  it('reuses the channel band at the selected virtual offset after the Guide rerenders', () => {
+    grid.render();
+    Focus.flush();
+    const band = container.querySelector<HTMLElement>('#epg-channels .row-focus-band');
+    expect(band?.style.transform).toBe('translate3d(0px, 0px, 0px)');
+    grid.handleAction('down');
+    grid.render();
+    Focus.flush();
+    const row = container.querySelector<HTMLElement>('.epg-channel-item.selected.focused')!;
+    expect(row.dataset.channelIdx).toBe('1');
+    expect(band?.style.transform).toBe(`translate3d(0px, ${row.style.top}, 0px)`);
+    expect(container.querySelector('#epg-channels .row-focus-band')).toBe(band);
+    expect(container.querySelector('#epg-programmes .row-focus-layer')).toBeNull();
+  });
+
   it('focuses the channel that was playing before the guide opened', () => {
     grid.focusChannel(1);
     grid.render();

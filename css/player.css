@@ -788,17 +788,14 @@
   stroke-linejoin: round;
 }
 
-.player-sidebar.visible.channels-only .sidebar-picker-arrow svg {
-  animation: group-picker-nudge 800ms ease-in-out infinite;
+html[data-animation="reduced"] .player-sidebar.visible.group-picker-hint .sidebar-picker-arrow svg,
+html[data-animation="full"] .player-sidebar.visible.group-picker-hint .sidebar-picker-arrow svg {
+  animation: group-picker-nudge 800ms ease-in-out 3;
 }
 
 .player-sidebar.groups-expanded .sidebar-picker-arrow {
   color: var(--accent);
   transform: rotate(180deg);
-}
-
-.player-sidebar.groups-expanded .sidebar-picker-arrow svg {
-  animation: none;
 }
 
 @keyframes group-picker-nudge {
@@ -964,6 +961,8 @@
 
 .player-sidebar .sidebar-channel-spacer {
   position: relative;
+  z-index: 0;
+  --sidebar-row-height: 84px;
   width: 100%;
 }
 
@@ -980,25 +979,26 @@
   border-radius: var(--radius);
   border: 2px solid transparent;
   cursor: pointer;
-  transition: var(--transition);
+  transition: none;
   gap: 14px;
-  height: 84px;
+  height: var(--sidebar-row-height);
   flex-shrink: 0;
 }
 
 .player-sidebar .sidebar-ch-item.playing {
-  background: rgb(var(--accent-rgb) / 0.1);
+  --row-selection-fill: rgb(var(--accent-rgb) / 0.1);
   border-color: var(--accent-dim);
 }
 
 .player-sidebar .sidebar-ch-item.focused {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: var(--text-primary);
+  border-color: transparent !important;
+  box-shadow: none;
+  background: transparent;
 }
 
-.player-sidebar .sidebar-ch-item.playing.focused {
-  background: rgb(var(--accent-rgb) / 0.2);
-  border-color: var(--focus-ring);
+.sidebar-focus-band {
+  height: var(--sidebar-row-height);
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .player-sidebar .sidebar-ch-item .ch-num {
@@ -1140,6 +1140,21 @@
   padding: 20px;
 }
 
+.menu-choices {
+  position: relative;
+  z-index: 0;
+}
+
+.menu-choices > .row-focus-layer {
+  left: 20px;
+  right: 20px;
+}
+
+#player-menu .row-focus-layer,
+#player-menu .menu-focus-band {
+  pointer-events: none;
+}
+
 .player-menu .menu-item {
   display: flex;
   align-items: center;
@@ -1150,7 +1165,7 @@
   font-size: 22px;
   color: var(--text-primary);
   cursor: pointer;
-  transition: var(--transition);
+  transition: none;
   white-space: nowrap; /* keep a row's label on one line; the value chip ellipsizes instead */
 }
 
@@ -1159,9 +1174,18 @@
   border-color: var(--text-primary);
 }
 
-.player-menu .menu-item:hover {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: var(--text-muted);
+.player-menu .menu-choices .menu-item.focused {
+  background: transparent;
+  border-color: transparent !important;
+  box-shadow: none;
+}
+
+.menu-focus-band {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.menu-item.unavailable.focused ~ .row-focus-layer .menu-focus-band {
+  opacity: 0.6;
 }
 
 .menu-dot {

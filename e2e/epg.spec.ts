@@ -556,6 +556,30 @@ test.describe('Guide pointer and keys', () => {
     }).toBe(true);
   }
 
+  test('the Schedule channel band slides one row and snaps on re-entry and in essential mode', async ({ page }) => {
+    await openGuide(page);
+    const band = page.locator('#epg-channels .row-focus-band');
+    const top = () => band.evaluate(el => new WebKitCSSMatrix(getComputedStyle(el).transform).m42);
+    const second = page.locator('#epg-channels [data-channel-pos="1"]');
+    const secondTop = await second.evaluate(el => (el as HTMLElement).offsetTop);
+    expect(await top()).toBe(0);
+    await band.evaluate(el => el.addEventListener('transitionend', event => {
+      if ((event as TransitionEvent).propertyName === 'transform') el.setAttribute('data-slide-ended', '');
+    }));
+    await page.keyboard.press('ArrowDown');
+    await expect(band).toHaveAttribute('data-slide-ended', '');
+    expect(await top()).toBe(secondTop);
+
+    await page.keyboard.press('ArrowRight');
+    expect(await band.evaluate(el => getComputedStyle(el).opacity)).toBe('0');
+    await page.locator('#epg-channels [data-channel-pos="0"]').click();
+    expect(await top()).toBe(0);
+    await page.evaluate(() => { document.documentElement.dataset.animation = 'essential'; });
+    await page.keyboard.press('ArrowDown');
+    expect(await top()).toBe(secondTop);
+    expect(await band.evaluate(el => getComputedStyle(el).transitionProperty)).toBe('none');
+  });
+
   test('a long programme description clamps to two lines', async ({ page }) => {
     const description = 'word '.repeat(120).trim();
     await openGuide(page, () => description);
@@ -572,6 +596,30 @@ test.describe('Guide pointer and keys', () => {
     expect(box.scrollHeight).toBeGreaterThan(box.clientHeight);
   });
 
+  test('the Schedule channel band snaps a page from the revealed row', async ({ page }) => {
+    const channels = Array.from({ length: 20 }, (_, i) => `#EXTINF:-1,Channel ${i}\nhttp://host/ch${i}.m3u8`);
+    await routePlaylist(page, ['#EXTM3U', ...channels].join('\n'));
+    await seedPlaylist(page);
+    await page.goto('/');
+    await liveLoaded(page);
+    await enterTab(page, 'epg');
+    const list = page.locator('#epg-channels');
+    const band = list.locator('.row-focus-band');
+    expect(await band.evaluate(el => getComputedStyle(el).opacity)).toBe('0');
+    await page.keyboard.press('ArrowDown');
+    await expect(list.locator('[data-channel-pos="0"]')).toHaveClass(/\bfocused\b/);
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    await page.keyboard.press('PageDown');
+    const jump = await list.evaluate(el => {
+      const focused = el.querySelector<HTMLElement>('.epg-channel-item.focused')!;
+      const band = el.querySelector('.row-focus-band')!;
+      return { index: focused.dataset.channelPos, top: focused.offsetTop,
+        y: new WebKitCSSMatrix(getComputedStyle(band).transform).m42 };
+    });
+    expect(jump.index).toBe('10');
+    expect(jump.y).toBe(jump.top);
+  });
+
   test('hovering a programme moves the ring off the channel, which stays selected', async ({ page }) => {
     await openGuide(page);
     const channel = page.locator('#view-epg .epg-channel-item.selected');
@@ -583,6 +631,9 @@ test.describe('Guide pointer and keys', () => {
     await expect(channel).toHaveClass(/\bselected\b/);
     await expect(channel).not.toHaveClass(/\bfocused\b/);
     await expect(page.locator('#view-epg .focused')).toHaveCount(1);
+    expect(await programme.evaluate(el => getComputedStyle(el).transitionDuration)).toBe('0s');
+    expect(await channel.evaluate(el => getComputedStyle(el).transitionDuration)).toBe('0s');
+    expect(await page.locator('#epg-channels .row-focus-band').evaluate(el => getComputedStyle(el).opacity)).toBe('0');
   });
 
   test('the Red hint goes back to now by pointer and never takes a ring', async ({ page }) => {

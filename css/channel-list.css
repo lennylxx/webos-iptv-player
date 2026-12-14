@@ -130,28 +130,32 @@
 
 .group-list-spacer {
   position: relative;
+  z-index: 0;
 }
 
 /* Fixed height: the group list is virtualized, so GROUP_ROW_STRIDE in
    channel-list.ts must stay this height plus the 8px vertical margin. */
+.group-item,
+.group-focus-band {
+  height: 60px;
+  margin: 4px 0;
+}
+
 .group-item {
   position: absolute;
   left: 0;
   right: 0;
-  height: 60px;
   display: flex;
   align-items: center;
   padding: 14px 16px;
-  margin: 4px 0;
   border-radius: var(--radius);
   border: 2px solid transparent;
   cursor: pointer;
-  transition: var(--transition);
   gap: 12px;
 }
 
 .group-item.active {
-  background: var(--bg-tertiary);
+  --row-selection-fill: var(--bg-tertiary);
   border-color: var(--accent-dim);
 }
 
@@ -196,6 +200,8 @@
 
 /* Channel main area */
 .channel-main {
+  --channel-row-height: 84px;
+  --catchup-row-height: 96px;
   flex: 1;
   overflow-y: auto;
   overflow-anchor: none;
@@ -246,17 +252,15 @@
 
 .channel-list-scroll {
   position: relative;
+  z-index: 0;
 }
 
-.channel-list-scroll.recent-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.recent-item + .recent-item {
+  margin-top: 4px;
 }
 
 .channel-list-scroll.recent-list .channel-item {
   position: relative;
-  flex-shrink: 0;
 }
 
 .channel-list-spacer {
@@ -278,18 +282,47 @@
   border-radius: var(--radius);
   border: 2px solid transparent;
   cursor: pointer;
-  transition: var(--transition);
   gap: 16px;
-  height: 84px;
+  height: var(--channel-row-height);
+}
+
+.channel-item[data-focusable],
+.group-item[data-focusable] {
+  transition: none;
+}
+
+.group-focus-band,
+.channel-focus-band {
+  background: var(--bg-tertiary);
+}
+
+.channel-focus-band {
+  height: var(--channel-row-height);
+}
+
+.group-item.hidden-entry.focused ~ .row-focus-layer .group-focus-band,
+.channel-item.hidden-entry.focused ~ .row-focus-layer .channel-focus-band {
+  opacity: 0.45;
+}
+
+.recent-catchup.focused ~ .row-focus-layer .channel-focus-band {
+  height: var(--catchup-row-height);
+}
+
+.channel-item[data-focusable].focused,
+.group-item[data-focusable].focused {
+  background: transparent;
+  border-color: transparent !important;
+  box-shadow: none;
 }
 
 .channel-item.playing {
-  background: rgb(var(--accent-rgb) / 0.08);
+  --row-selection-fill: rgb(var(--accent-rgb) / 0.08);
   border-color: var(--accent-dim);
 }
 
 .channel-item.recent-catchup {
-  height: 96px;
+  height: var(--catchup-row-height);
 }
 
 .channel-number {
@@ -425,13 +458,13 @@
 
 .channel-item.grabbed,
 .group-item.grabbed {
-  background: rgb(var(--accent-rgb) / 0.16);
+  --row-selection-fill: rgb(var(--accent-rgb) / 0.16);
   border-color: var(--accent);
   cursor: grabbing;
 }
 
 .channel-item.favorite-selected {
-  background: rgb(var(--accent-rgb) / 0.16);
+  --row-selection-fill: rgb(var(--accent-rgb) / 0.16);
   border-color: var(--accent);
 }
 

@@ -30,7 +30,6 @@ html.q-no-flex-gap .catchup-resume-buttons { margin-bottom: -24px; }
 html.q-no-flex-gap .catchup-resume-buttons > * { margin-bottom: 24px; margin-left: 12px; margin-right: 12px; }
 html.q-no-flex-gap .playlist-tabs > * + * { margin-left: 4px; }
 html.q-no-flex-gap .group-item > * + * { margin-left: 12px; }
-html.q-no-flex-gap .channel-list-scroll.recent-list > * + * { margin-top: 4px; }
 html.q-no-flex-gap .channel-item > * + * { margin-left: 16px; }
 html.q-no-flex-gap .edit-hints > * + * { margin-left: 24px; }
 html.q-no-flex-gap .edit-hint > * + * { margin-left: 8px; }
@@ -85,7 +84,6 @@ html.q-no-flex-gap .epg-tl-range > * + * { margin-left: 10px; }
 html.q-no-flex-gap .epg-tl-title > * + * { margin-left: 12px; }
 html.q-no-flex-gap .epg-tl-hint > * + * { margin-left: 16px; }
 html.q-no-flex-gap .epg-now-pill > * + * { margin-left: 8px; }
-html.q-no-flex-gap .settings-nav-list > * + * { margin-top: 6px; }
 html.q-no-flex-gap .settings-nav-item > * + * { margin-left: 14px; }
 html.q-no-flex-gap .settings-nav-help > * + * { margin-top: 8px; }
 html.q-no-flex-gap .settings-nav-help-row > * + * { margin-left: 9px; }

@@ -56,6 +56,7 @@ import { catchupNeedsId, hasCatchup } from '../utils/catchup-url';
 import { canStartOver, startOverCatchup } from '../services/start-over';
 import { liveBadge } from './live-badge';
 import { Focus, Tier, type FocusScope, type Via } from '../navigation/focus-scope';
+import { positionRowRing, rowFocusLayer } from '../navigation/row-focus-band';
 import { InputMode } from '../navigation/input-mode';
 import { recheckEdgeScroll, setEdgeScroller, type EdgeAxis, type EdgeScroller, type EdgeStep } from '../navigation/edge-scroll';
 
@@ -110,6 +111,7 @@ type VisibleChannel = { channel: Channel; globalIndex: number };
 type GroupOption = { id: ChannelGroupId; label: string; count: number };
 
 const CHANNEL_ROW_SIZE = 72;
+const CHANNEL_FOCUS_LAYER = rowFocusLayer('epg-channel-focus-band');
 const GROUP_ROW_SIZE = 44;
 // Seed sizes only: rows are content-sized (a one-line description is shorter
 // than a two-line one), so the real heights are measured after each render.
@@ -272,6 +274,7 @@ export class EpgGrid {
       root: container,
       leaveFor: { up: 'tabbar' },
       defaultKey: () => this.gridKey(),
+      positionRing: row => positionRowRing(row, CHANNEL_ROW_SIZE),
       resolve: (key) => this.resolveGridKey(key),
       has: (key) => this.hasRow(key),
       reveal: (key) => this.revealGridKey(key),
@@ -805,7 +808,7 @@ export class EpgGrid {
               return html`
                 <div class="epg-channel-item ${sel ? 'selected' : ''}"
                      data-key="ch:${String(globalIndex)}"
-                     data-channel-idx="${globalIndex}"
+                     data-channel-idx="${globalIndex}" data-channel-key="${channelKey(ch)}"
                      data-channel-pos="${itemIndex}" data-hover-target
                      style="top:${this.channelVirtualizer.getItemOffset(itemIndex)}px">
                   <span class="epg-ch-num">${globalIndex + 1}</span>
@@ -813,6 +816,7 @@ export class EpgGrid {
                 </div>
               `;
             })}
+              ${CHANNEL_FOCUS_LAYER}
               </div>
             ` : html`<div class="epg-no-channels">${
               t(this.loadingChannels ? 'app.loadingChannels' : 'channel.empty')
