@@ -57,15 +57,16 @@ describe('streamXtreamCatalogInWorker', () => {
 
   it('keeps items of unknown categories last when the categories are stale', async () => {
     serve(JSON.stringify([
-      movie(10, '1'), movie(30, '9'), movie(20, '2'), movie(10, '9'), movie(40, ''), movie(31, '8'),
+      movie(10, '9'), movie(30, '9'), movie(20, '2'), movie(10, '1'), movie(40, ''), movie(31, '8'),
     ]));
     const chunks: XtreamCatalogStreamChunk[] = [];
     await streamXtreamCatalogInWorker(
-      { ...request(['2', '1']), keepUnknownCategories: true },
+      { ...request(['2', '1', '2']), keepUnknownCategories: true },
       chunk => chunks.push(chunk),
     );
     expect(chunks.flatMap(chunk => chunk.items.map(item => 'streamId' in item && item.streamId)))
       .toEqual(['20', '10', '30', '31']);
+    expect(chunks[0].items[1].categoryId).toBe('1');
   });
 
   it('waits longer for the headers than for a stalled body', async () => {

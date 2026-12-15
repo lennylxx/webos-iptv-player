@@ -93,6 +93,7 @@ function toStr(v: unknown): string {
 }
 
 function catalogTimestamp(value: unknown): number | null {
+  if (value == null) return null;
   const text = toStr(value).trim();
   let timestamp = NaN;
   if (/^\d+(?:\.\d+)?$/.test(text)) {
@@ -106,32 +107,28 @@ function catalogTimestamp(value: unknown): number | null {
 }
 
 function catalogYear(value: unknown): number | null {
+  if (value == null) return null;
   const match = /^(\d{4})(?:$|[-/.T ])/.exec(toStr(value).trim());
   const year = match ? Number(match[1]) : 0;
   return year > 0 ? year : null;
 }
 
-function firstValid<T>(parse: (value: unknown) => T | null, ...values: unknown[]): T | null {
-  for (const value of values) {
-    const parsed = parse(value);
-    if (parsed !== null) return parsed;
+// Fill the final record directly instead of spreading temporary objects per title.
+function addCatalogMetadata(item: VodItem | SeriesItem, source: Record<string, unknown>): void {
+  const addedAt = catalogTimestamp(source.added)
+    ?? ('seriesId' in item ? catalogTimestamp(source.last_modified) : null);
+  if (addedAt !== null) item.addedAt = addedAt;
+  const year = catalogYear(source.year) ?? catalogYear(source.releaseDate)
+    ?? catalogYear(source.release_date) ?? catalogYear(source.releasedate);
+  if (year !== null) item.year = year;
+  if (source.genre != null) {
+    const genre = toStr(source.genre).trim();
+    if (genre) item.genre = genre;
   }
-  return null;
-}
-
-// List-level sort metadata only; series lists use last_modified when added is absent.
-function catalogSortMetadata(item: Record<string, unknown>, series = false): {
-  addedAt?: number;
-  year?: number;
-} {
-  const addedAt = firstValid(catalogTimestamp, item.added, series ? item.last_modified : undefined);
-  const year = firstValid(
-    catalogYear, item.year, item.releaseDate, item.release_date, item.releasedate,
-  );
-  return {
-    ...(addedAt !== null ? { addedAt } : {}),
-    ...(year !== null ? { year } : {}),
-  };
+  if (source.backdrop_path != null) {
+    const backdrop = firstBackdrop(source.backdrop_path);
+    if (backdrop) item.backdrop = backdrop;
+  }
 }
 
 function firstNonEmptyString(...values: unknown[]): string {
@@ -502,7 +499,7 @@ async function joinCatalogStream(
 }
 
 export function vodItemFrom(s: Record<string, unknown>, accountId: string): VodItem {
-  return {
+  const item: VodItem = {
     accountId,
     streamId: toStr(s.stream_id),
     name: toStr(s.name),
@@ -510,40 +507,26 @@ export function vodItemFrom(s: Record<string, unknown>, accountId: string): VodI
     rating: toStr(s.rating),
     categoryId: toStr(s.category_id),
     containerExtension: toStr(s.container_extension),
-    ...catalogSortMetadata(s),
-    ...listGenre(s),
-    ...listBackdrop(s),
   };
+  addCatalogMetadata(item, s);
+  return item;
 }
 
 export function seriesItemFrom(s: Record<string, unknown>, accountId: string): SeriesItem {
-  return {
+  const item: SeriesItem = {
     accountId,
     seriesId: toStr(s.series_id),
     name: toStr(s.name),
     poster: toStr(s.cover),
     rating: toStr(s.rating),
     categoryId: toStr(s.category_id),
-    ...catalogSortMetadata(s, true),
-    ...listGenre(s),
-    ...listBackdrop(s),
   };
-}
-
-// Some panels list each title's backdrop; kept only when present, as the
-// catalog cache holds every title.
-function listBackdrop(item: Record<string, unknown>): { backdrop?: string } {
-  const backdrop = firstBackdrop(item.backdrop_path);
-  return backdrop ? { backdrop } : {};
+  addCatalogMetadata(item, s);
+  return item;
 }
 
 function firstBackdrop(value: unknown): string {
-  return firstNonEmptyString(...(Array.isArray(value) ? value : [value])).trim();
-}
-
-function listGenre(item: Record<string, unknown>): { genre?: string } {
-  const genre = toStr(item.genre).trim();
-  return genre ? { genre } : {};
+  return Array.isArray(value) ? firstNonEmptyString(...value).trim() : toStr(value).trim();
 }
 
 // Coerce an unknown JSON value to an array of plain objects (empty if not an array).

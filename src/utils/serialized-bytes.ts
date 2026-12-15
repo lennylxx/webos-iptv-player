@@ -70,9 +70,9 @@ export function serializedBytes(value: unknown): number {
       }
     } else {
       const record = item as Record<string, unknown>;
-      const keys = Object.keys(record);
-      for (let i = 0; i < keys.length; i++) {
-        const key = keys[i];
+      // Avoid a temporary array of field names for every catalog item.
+      for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
         const valueBytes = measure(record[key], false);
         if (!valueBytes) continue;
         let nameBytes = keyBytes.get(key);
