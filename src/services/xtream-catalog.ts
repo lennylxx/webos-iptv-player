@@ -16,7 +16,8 @@ import {
   type CachedCatalogMetadata,
   type CatalogListState,
 } from './idb-cache';
-import { CATALOG_STORE, SERIES_RESOURCE, VOD_STREAMS_RESOURCE } from './idb-schema';
+import { CATALOG_STORE } from './idb-schema';
+import { wholeCatalogKey } from './catalog-chunks';
 import { heldRecord, releaseHeldRecord, type HeldRecord } from './held-records';
 import type { SearchCacheRecord } from '../workers/tasks';
 import { sameCatalogItems } from '../utils/catalog-items';
@@ -52,12 +53,17 @@ function listExpiresAt(cached: CachedCatalogMetadata): number {
   );
 }
 
+async function wholeCatalogMetadata(key: string): Promise<CachedCatalogMetadata | null> {
+  const cached = await getCachedCatalogMetadata(key);
+  return cached?.state ? cached : null;
+}
+
 export async function getSearchCatalogExpiresAt(
   accountId: string,
 ): Promise<number | null> {
   const keys = [`${accountId}|vod_all`, `${accountId}|series_all`];
   const [vod, series] = await Promise.all(keys.map(async (key) => {
-    const cached = await getCachedCatalogMetadata(key);
+    const cached = await wholeCatalogMetadata(key);
     const kept = adoptedList(key, cached);
     return kept ? kept.until : cached ? listExpiresAt(cached) : null;
   }));
@@ -66,7 +72,7 @@ export async function getSearchCatalogExpiresAt(
 }
 
 function resourceFor(key: string): string {
-  return (key.split('|')[1] || 'unknown').replace(/-v\d+$/, '');
+  return key.split('|')[1] || 'unknown';
 }
 
 function ensureActive(signal?: AbortSignal): void {
@@ -116,7 +122,7 @@ function previousList<T>(key: string, cached: CatalogSnapshot<T> | undefined): P
   return (required = false) => {
     if (!read) {
       read = getCachedCatalog<T[]>(key).then(loaded => (
-        loaded && loaded.timestamp === cached.timestamp ? loaded.data : undefined
+        loaded?.state && loaded.timestamp === cached.timestamp ? loaded.data : undefined
       ));
     }
     return required ? read.then(old => old ?? previousGone()) : read;
@@ -312,10 +318,8 @@ function refreshListInBackground<T>(
         releaseHeldRecord(result.data);
         return;
       }
-      // Legacy snapshots need one write to acquire the list-state marker. A
-      // list that became whole, or lost categories, is rewritten: search
-      // reads its completeness from the record itself.
-      if (result.unchanged && result.state && cached.state && result.state.complete === cached.state.complete) {
+      // Search reads completeness from the payload, so a change requires a rewrite.
+      if (result.unchanged && result.state && result.state.complete === cached.state?.complete) {
         releaseHeldRecord(result.data);
         const accepted = await setCachedCatalogState(
           key, cached.timestamp, result.state, StorageService.getXtreamCatalogRefreshIntervalMs(),
@@ -379,7 +383,7 @@ async function cachedList<T>(
   ensureCatalogActive(generation, signal);
   const cached = await getCachedCatalog<T[]>(key);
   ensureCatalogActive(generation, signal);
-  if (cached) {
+  if (cached && (cached.state || !wholeCatalogKey(key))) {
     if (Date.now() >= listExpiresAt(cached)) {
       // The refresh reads the list again if it needs it, so none waits in the queue.
       const version: CachedCatalogMetadata & { count: number } = {
@@ -423,7 +427,7 @@ async function syncedList<T>(
 ): Promise<SearchCacheRecord | null> {
   const generation = catalogCacheGeneration();
   ensureCatalogActive(generation, signal);
-  const cached = await getCachedCatalogMetadata(key);
+  const cached = await wholeCatalogMetadata(key);
   ensureCatalogActive(generation, signal);
   const adopted = adoptedList(key, cached);
   if (adopted) return { store: CATALOG_STORE, key, timestamp: adopted.timestamp };
@@ -768,7 +772,7 @@ export function loadVodStreams(
   signal?: AbortSignal,
 ): Promise<VodItem[]> {
   return cachedList(
-    `${account.id}|${VOD_STREAMS_RESOURCE}|${categoryId}`,
+    `${account.id}|vod_streams|${categoryId}`,
     signal,
     requestSignal => clientFor(account).getVodStreams(categoryId, requestSignal),
     true,
@@ -804,7 +808,7 @@ export function loadSeries(
   signal?: AbortSignal,
 ): Promise<SeriesItem[]> {
   return cachedList(
-    `${account.id}|${SERIES_RESOURCE}|${categoryId}`,
+    `${account.id}|series|${categoryId}`,
     signal,
     requestSignal => clientFor(account).getSeries(categoryId, requestSignal),
     true,
@@ -1127,7 +1131,7 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
     else oldPartitions.set(item.categoryId, [item]);
   }
   const categoryResource = resource === 'vod_all' ? 'vod_categories' : 'series_categories';
-  const itemResource = resource === 'vod_all' ? VOD_STREAMS_RESOURCE : SERIES_RESOURCE;
+  const itemResource = resource === 'vod_all' ? 'vod_streams' : 'series';
   const oldCategories = Array.from(oldPartitions.keys())
     .filter(id => !!id)
     .map(id => ({ id }));
@@ -1294,10 +1298,7 @@ function syncedRefetch<T extends { categoryId: string }>(
 ): RefetchList<T> {
   const key = `${account.id}|${resource}`;
   return async (signal, cached) => {
-    // Only a list with a state can renew its freshness without a rewrite,
-    // and only while it stays as complete: the worker then sends the list
-    // again, so the record that is rewritten says so.
-    const previous = cached?.state ? { key, timestamp: cached.timestamp } : undefined;
+    const previous = cached ? { key, timestamp: cached.timestamp } : undefined;
     const complete = cached?.state?.complete;
     const whole = await fetchCatalogInOneRequest<T>(
       account.id, resource, signal,

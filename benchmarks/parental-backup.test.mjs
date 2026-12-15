@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CACHE_FORMAT } from '../src/services/idb-schema.ts';
 import {
   cleanupBenchmarkFixture,
   clearParentalConfig,
@@ -10,6 +11,7 @@ import {
 
 const fixture = {
   scale: 50,
+  catalogFormat: CACHE_FORMAT.catalog,
   accountId: 'a1',
   epgUrl: 'http://host/epg',
   backupKey: 'backup',

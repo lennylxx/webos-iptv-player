@@ -242,11 +242,17 @@ export function packEpgFilter(filter: EpgFilterLists): PackedEpgFilter {
   };
 }
 
-/** The stored filter, its lists parsed on first use; older records stored them as arrays. */
-export function unpackEpgFilter(stored: unknown): EpgFilterLists | null | undefined {
-  if (stored === null || stored === undefined) return stored;
-  const value = stored as Partial<PackedEpgFilter> & Partial<EpgFilterLists>;
-  if (typeof value.lists !== 'string') return value as EpgFilterLists;
+export function isPackedEpgRecord(record: Record<string, unknown>): record is Record<string, unknown> & {
+  data: PackedEpg;
+  filter?: PackedEpgFilter | null;
+} {
+  const filter = record.filter;
+  return isPackedEpg(record.data) && (filter == null
+    || (typeof filter === 'object' && 'lists' in filter && typeof filter.lists === 'string'));
+}
+
+export function unpackEpgFilter(value: PackedEpgFilter | null | undefined): EpgFilterLists | null | undefined {
+  if (value == null) return value;
   const text = value.lists;
   let parsed: [string[], string[]] | null = null;
   const lists = (): [string[], string[]] => (parsed ??= JSON.parse(text) as [string[], string[]]);

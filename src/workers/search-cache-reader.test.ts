@@ -1,10 +1,12 @@
 import { IDBDatabase as FakeIDBDatabase, IDBFactory, IDBObjectStore as FakeIDBObjectStore } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CACHE_FORMAT,
   CATALOG_STORE,
   DB_NAME,
   DB_VERSION,
   EPG_STORE,
+  PACKED_EPG_FORMAT,
   PLAYLIST_STORE,
   SEARCH_INDEX_STORE,
 } from '../services/idb-schema';
@@ -120,7 +122,7 @@ describe('IdbSearchCacheReader', () => {
     const factory = new IDBFactory();
     const db = await openDb(factory, DB_VERSION);
     const key = 'x1|vod_all';
-    await put(db, CATALOG_STORE, { key, data: ['old'] });
+    await put(db, CATALOG_STORE, { key, format: CACHE_FORMAT.catalog, data: ['old'] });
     const reader = new IdbSearchCacheReader(factory);
     await expect(reader.writeAll([{ store: CATALOG_STORE, value: { key, data: ['new'] } }], TIMEOUT))
       .rejects.toThrow('range_unavailable');
@@ -131,8 +133,12 @@ describe('IdbSearchCacheReader', () => {
   it('reads each record in its own single-store transaction', async () => {
     const factory = new IDBFactory();
     const db = await openDb(factory, DB_VERSION);
-    await put(db, CATALOG_STORE, { key: 'a|vod_all', timestamp: 5, data: [{ name: 'Alpha' }] });
-    await put(db, EPG_STORE, { url: 'http://host/a', timestamp: 6, data: { programmes: {} } });
+    await put(db, CATALOG_STORE, {
+      key: 'a|vod_all', format: CACHE_FORMAT.catalog, timestamp: 5, data: [{ name: 'Alpha' }],
+    });
+    await put(db, EPG_STORE, {
+      url: 'http://host/a', timestamp: 6, data: { format: PACKED_EPG_FORMAT, meta: {}, channels: [], programmes: [] },
+    });
     const transaction = vi.spyOn(FakeIDBDatabase.prototype, 'transaction');
     const reader = new IdbSearchCacheReader(factory);
 

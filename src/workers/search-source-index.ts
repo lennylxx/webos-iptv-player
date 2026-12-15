@@ -1,4 +1,5 @@
 import {
+  CACHE_FORMAT,
   cacheRecordTimestamp,
   CATALOG_STORE,
   EPG_STORE,
@@ -13,7 +14,7 @@ import { SearchCacheError, type CachedRecord } from './search-cache-reader';
 import type { SearchCacheRecord, SearchIndexCandidate } from './tasks';
 
 // Bump whenever the stored layout or the folding it holds changes.
-export const SEARCH_INDEX_FORMAT = 4;
+export const SEARCH_INDEX_FORMAT = CACHE_FORMAT.search;
 
 /**
  * The folded search text of one source cache record, in record order and

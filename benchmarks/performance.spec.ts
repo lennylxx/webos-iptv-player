@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { readFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
+import { CACHE_FORMAT } from '../src/services/idb-schema';
 import {
   assertGroupBenchmarkScale,
   assertGuideTimelineBenchmark,
@@ -103,6 +104,7 @@ const QUERY_SAMPLES = Number(process.env.BENCHMARK_QUERY_SAMPLES ?? '5');
 const CPU_RATE = Number(process.env.BENCHMARK_CPU_RATE ?? '4');
 const FIXTURE = {
   scale: SCALE,
+  catalogFormat: CACHE_FORMAT.catalog,
   accountId: 'benchmark-x1',
   epgUrl: 'http://host/benchmark-epg',
   backupKey: '__tv_benchmark_backup__',

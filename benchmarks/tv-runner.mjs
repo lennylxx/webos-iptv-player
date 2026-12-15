@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
+import { CACHE_FORMAT } from '../src/services/idb-schema.ts';
 import {
   connectCdpWithAresFallback,
   resolveConfiguredDeviceIp,
@@ -373,6 +374,7 @@ async function hasBenchmarkBackup({ backupKey }) {
 async function installFixture(client, { keepBackup = false } = {}) {
   return evaluate(client, installBenchmarkFixture, {
     scale: SCALE,
+    catalogFormat: CACHE_FORMAT.catalog,
     accountId: ACCOUNT_ID,
     epgUrl: EPG_URL,
     backupKey: BACKUP_KEY,

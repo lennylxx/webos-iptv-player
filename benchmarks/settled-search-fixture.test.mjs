@@ -2,6 +2,7 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CACHE_FORMAT } from '../src/services/idb-schema.ts';
 import {
   cleanupBenchmarkFixture,
   installBenchmarkFixture,
@@ -9,7 +10,9 @@ import {
 } from './benchmark-suite.mjs';
 
 const EPG_URL = 'http://host/benchmark-epg';
-const FIXTURE = { scale: 60, accountId: 'acct1', epgUrl: EPG_URL, backupKey: '__backup__' };
+const FIXTURE = {
+  scale: 60, accountId: 'acct1', epgUrl: EPG_URL, backupKey: '__backup__', catalogFormat: CACHE_FORMAT.catalog,
+};
 const HOUR = 60 * 60_000;
 const STORES = [
   ['epg-cache', 'url'],
@@ -98,6 +101,14 @@ describe('settled Search fixture', () => {
     expect([...counts]).toEqual([FIXTURE.scale + 4]);
   });
 
+  it('uses the supplied catalog format for full and category records', async () => {
+    const catalogFormat = CACHE_FORMAT.catalog + 1;
+    await installBenchmarkFixture({ ...FIXTURE, catalogFormat });
+    const rows = await withStore('catalog-cache', 'readonly', store => store.getAll());
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every(row => row.format === catalogFormat)).toBe(true);
+  });
+
   it('leaves the cache accounting for the app to rebuild, and keeps the backup across a second install', async () => {
     await withStore('cache-meta', 'readwrite', store => store.put({ category: 'entry-index', version: 1, updatedAt: 1 }));
     await installBenchmarkFixture(FIXTURE);
@@ -110,7 +121,10 @@ describe('settled Search fixture', () => {
   });
 
   it('restores the device records and has the app rebuild its accounting from what is stored', async () => {
-    const deviceHead = { key: 'combined-v5', timestamp: 5, data: { chunkCount: 1, channelCount: 1 } };
+    const fields = { timestamp: 5, createdAt: 5, updatedAt: 5, lastAccessedAt: 5, expiresAt: null, byteSize: 100 };
+    const deviceHead = {
+      ...fields, key: 'combined-v5', cacheCategory: 'playlist', data: { chunkCount: 1, channelCount: 1 },
+    };
     const deviceChunk = { key: 'combined-v5#00000', timestamp: 5, channels: [{ name: 'ch1' }] };
     const prunedKey = 'device|vod';
     await withStore('playlist-cache', 'readwrite', (store) => {
@@ -136,7 +150,9 @@ describe('settled Search fixture', () => {
     // rebuild it), then the app prunes a device record and writes its own.
     await withStore('cache-meta', 'readwrite', store => store.put({ category: 'entry-index', version: 1, updatedAt: 2 }));
     await withStore('catalog-cache', 'readwrite', store => store.delete(prunedKey));
-    await withStore('channel-health-cache', 'readwrite', store => store.put({ key: 'h1', ok: true }));
+    await withStore('channel-health-cache', 'readwrite', store => store.put({
+      ...fields, key: 'h1', cacheCategory: 'health', data: { status: 'healthy' },
+    }));
 
     await cleanupBenchmarkFixture(FIXTURE);
     expect(await withStore('cache-meta', 'readonly', store => store.get('entry-index'))).toBeUndefined();

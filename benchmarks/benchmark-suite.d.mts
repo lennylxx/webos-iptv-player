@@ -1,5 +1,6 @@
 export interface BenchmarkFixtureOptions {
   scale: number;
+  catalogFormat: number;
   accountId: string;
   epgUrl: string;
   backupKey: string;
@@ -79,7 +80,7 @@ export function assertPointerBenchmark(
 ): void;
 
 export function cleanupBenchmarkFixture(
-  options: Omit<BenchmarkFixtureOptions, 'scale'>,
+  options: Omit<BenchmarkFixtureOptions, 'scale' | 'catalogFormat'>,
 ): Promise<{ restored: boolean }>;
 
 export function runBenchmarkSuites(

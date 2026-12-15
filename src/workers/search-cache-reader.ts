@@ -1,4 +1,7 @@
-import { CACHE_META_STORE, CATALOG_STORE, DB_NAME, DB_VERSION, PLAYLIST_STORE } from '../services/idb-schema';
+import {
+  CACHE_FORMAT, CACHE_META_STORE, CATALOG_STORE, DB_NAME, DB_VERSION, EPG_STORE, PLAYLIST_STORE, cacheEntryMetaId,
+} from '../services/idb-schema';
+import { isPackedEpgRecord } from '../services/epg-cache-codec';
 import { catalogChunkRange, joinCatalogRecord, putCatalogRecord, wholeCatalogKey } from '../services/catalog-chunks';
 import {
   joinPlaylistRecord,
@@ -74,9 +77,9 @@ export class IdbSearchCacheReader implements SearchCacheReader {
         return joinCatalogRecord(record.key, head, parts && !parts.error ? parts.result as unknown[] : []);
       }
       if (!head) return null;
-      if (record.store === CACHE_META_STORE && typeof head.chunkTimestamp === 'number') {
-        return { ...head, timestamp: head.chunkTimestamp };
-      }
+      if (record.store === EPG_STORE && !isPackedEpgRecord(head)) return null;
+      if ((record.store === CATALOG_STORE || (record.store === CACHE_META_STORE
+        && record.key.startsWith(cacheEntryMetaId(CATALOG_STORE, '')))) && head.format !== CACHE_FORMAT.catalog) return null;
       if (!chunked || !playlistChunkInfo(head.data)) return head;
       return parts && !parts.error ? joinPlaylistRecord(head, parts.result as unknown[]) : null;
     });

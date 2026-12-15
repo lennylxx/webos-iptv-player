@@ -2,6 +2,7 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CACHE_FORMAT } from '../src/services/idb-schema.ts';
 import {
   automaticCleanup, bounded, checkDebuggerSupport, navigateWithoutCache, stopAppPage, TEARDOWN_QUERY, waitForLoad,
   withAppStopped,
@@ -9,7 +10,10 @@ import {
 import { cleanupBenchmarkFixture, installBenchmarkFixture } from './benchmark-suite.mjs';
 
 const APP_URL = 'http://host/app/index.html';
-const FIXTURE = { scale: 60, accountId: 'acct1', epgUrl: 'http://host/benchmark-epg', backupKey: '__backup__' };
+const FIXTURE = {
+  scale: 60, accountId: 'acct1', epgUrl: 'http://host/benchmark-epg', backupKey: '__backup__',
+  catalogFormat: CACHE_FORMAT.catalog,
+};
 
 function openDb() {
   return new Promise((resolve, reject) => {

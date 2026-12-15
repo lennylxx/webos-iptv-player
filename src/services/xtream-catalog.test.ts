@@ -92,6 +92,13 @@ const account: PlaylistEntry = {
 // Background refreshes chain a few promises; a macrotask drains them all.
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
+function seedWholeList(key: string, data: unknown[], timestamp = Date.now()): void {
+  cacheStore.set(key, {
+    key, timestamp, data,
+    state: { complete: true, refreshAfter: timestamp + CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS },
+  });
+}
+
 beforeEach(() => {
   cacheStore.clear();
   cacheState.generation = 0;
@@ -105,16 +112,8 @@ beforeEach(() => {
 describe('xtream-catalog', () => {
   it('uses the oldest whole-catalog timestamp for Search memory expiry without reading payloads', async () => {
     const oldest = Date.now() - 2 * 60 * 60 * 1000;
-    cacheStore.set('x1|vod_all', {
-      key: 'x1|vod_all',
-      timestamp: oldest,
-      data: [],
-    });
-    cacheStore.set('x1|series_all', {
-      key: 'x1|series_all',
-      timestamp: Date.now() - 60 * 60 * 1000,
-      data: [],
-    });
+    seedWholeList('x1|vod_all', [], oldest);
+    seedWholeList('x1|series_all', [], Date.now() - 60 * 60 * 1000);
 
     expect(await getSearchCatalogExpiresAt('x1'))
       .toBe(oldest + CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS);
@@ -148,16 +147,13 @@ describe('xtream-catalog', () => {
   });
 
   it('returns fresh cache without calling the client', async () => {
-    cacheStore.set('x1|vod_streams-v3|1', { key: 'x1|vod_streams-v3|1', timestamp: Date.now(), data: [{ accountId: 'x1', streamId: '10' }] });
+    cacheStore.set('x1|vod_streams|1', { key: 'x1|vod_streams|1', timestamp: Date.now(), data: [{ accountId: 'x1', streamId: '10' }] });
     const out = await loadVodStreams(account, '1');
     expect(out).toEqual([{ accountId: 'x1', streamId: '10' }]);
     expect(clientMock.getVodStreams).not.toHaveBeenCalled();
   });
 
-  it('ignores VOD and series lists cached under the pre-sort-metadata keys', async () => {
-    const legacyTimestamp = Date.now();
-    cacheStore.set('x1|vod_streams|1', { key: 'x1|vod_streams|1', timestamp: legacyTimestamp, data: [{ accountId: 'x1', streamId: 'old' }] });
-    cacheStore.set('x1|series|1', { key: 'x1|series|1', timestamp: legacyTimestamp, data: [{ accountId: 'x1', seriesId: 'old' }] });
+  it('caches the sorting fields of both category lists', async () => {
     const movies = [{ accountId: 'x1', streamId: '10', addedAt: 1000, year: 2020 }];
     const series = [{ accountId: 'x1', seriesId: 's1', addedAt: 2000 }];
     clientMock.getVodStreams.mockResolvedValue(movies);
@@ -165,15 +161,14 @@ describe('xtream-catalog', () => {
 
     expect(await loadVodStreams(account, '1')).toEqual(movies);
     expect(await loadSeries(account, '1')).toEqual(series);
-    expect(cacheStore.get('x1|vod_streams-v3|1')?.data).toEqual(movies);
-    expect(cacheStore.get('x1|series-v3|1')?.data).toEqual(series);
-    expect(cacheStore.get('x1|vod_streams|1')?.data).toEqual([{ accountId: 'x1', streamId: 'old' }]);
+    expect(cacheStore.get('x1|vod_streams|1')?.data).toEqual(movies);
+    expect(cacheStore.get('x1|series|1')?.data).toEqual(series);
   });
 
-  it('logs versioned list keys under their plain resource name', async () => {
+  it('logs the list resource without account and category IDs', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-    cacheStore.set('x1|series-v3|1', { key: 'x1|series-v3|1', timestamp: stale, data: [{ accountId: 'x1', seriesId: 's1' }] });
+    cacheStore.set('x1|series|1', { key: 'x1|series|1', timestamp: stale, data: [{ accountId: 'x1', seriesId: 's1' }] });
     clientMock.getSeries.mockRejectedValue(new XtreamRequestError('request_failed', 'down'));
     await loadSeries(account, '1');
     await settle();
@@ -228,27 +223,27 @@ describe('xtream-catalog', () => {
     clientMock.getVodStreams.mockResolvedValue([{ accountId: 'x1', streamId: '10', name: 'Movie One' }]);
     await loadAllVodStreams(account);
     expect(listener.mock.calls).toEqual([
-      ['x1|vod_categories'], ['x1|vod_streams-v3|1'], ['x1|vod_all'],
+      ['x1|vod_categories'], ['x1|vod_streams|1'], ['x1|vod_all'],
     ]);
 
     await loadAllVodStreams(account);
     expect(listener).toHaveBeenCalledTimes(3);
 
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-    cacheStore.set('x1|series_all', { key: 'x1|series_all', timestamp: stale, data: [{ id: 'old' }] });
+    seedWholeList('x1|series_all', [{ id: 'old' }], stale);
     clientMock.getSeries.mockResolvedValue([{ accountId: 'x1', seriesId: '20', name: 'Series One' }]);
     await loadAllSeries(account);
     await settle();
     stop();
     expect(listener.mock.calls).toEqual([
-      ['x1|vod_categories'], ['x1|vod_streams-v3|1'], ['x1|vod_all'],
-      ['x1|series_categories'], ['x1|series-v3|1'], ['x1|series_all'],
+      ['x1|vod_categories'], ['x1|vod_streams|1'], ['x1|vod_all'],
+      ['x1|series_categories'], ['x1|series|1'], ['x1|series_all'],
     ]);
   });
 
   it('shares one background refresh per key and detaches it from the caller signal', async () => {
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-    cacheStore.set('x1|vod_streams-v3|1', { key: 'x1|vod_streams-v3|1', timestamp: stale, data: [{ accountId: 'x1', streamId: 'old' }] });
+    cacheStore.set('x1|vod_streams|1', { key: 'x1|vod_streams|1', timestamp: stale, data: [{ accountId: 'x1', streamId: 'old' }] });
     clientMock.getVodStreams.mockResolvedValue([{ accountId: 'x1', streamId: '10' }]);
     const controller = new AbortController();
 
@@ -261,7 +256,7 @@ describe('xtream-catalog', () => {
 
     expect(clientMock.getVodStreams).toHaveBeenCalledTimes(1);
     expect(clientMock.getVodStreams).toHaveBeenCalledWith('1', undefined);
-    expect(cacheStore.get('x1|vod_streams-v3|1')?.data).toEqual([{ accountId: 'x1', streamId: '10' }]);
+    expect(cacheStore.get('x1|vod_streams|1')?.data).toEqual([{ accountId: 'x1', streamId: '10' }]);
   });
 
   it('drops a background refresh that finishes after the catalog cache was cleared', async () => {
@@ -285,7 +280,7 @@ describe('xtream-catalog', () => {
   it('runs at most two background refreshes at a time and queues the rest', async () => {
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
     for (const id of ['1', '2', '3']) {
-      cacheStore.set(`x1|vod_streams-v3|${id}`, { key: `x1|vod_streams-v3|${id}`, timestamp: stale, data: [{ accountId: 'x1', streamId: 'old' }] });
+      cacheStore.set(`x1|vod_streams|${id}`, { key: `x1|vod_streams|${id}`, timestamp: stale, data: [{ accountId: 'x1', streamId: 'old' }] });
     }
     const releases = new Map<string, () => void>();
     clientMock.getVodStreams.mockImplementation((id: string) => new Promise(resolve => {
@@ -302,13 +297,13 @@ describe('xtream-catalog', () => {
     releases.get('2')!();
     releases.get('3')!();
     await settle();
-    expect(cacheStore.get('x1|vod_streams-v3|3')?.data).toEqual([{ accountId: 'x1', streamId: 'new3' }]);
+    expect(cacheStore.get('x1|vod_streams|3')?.data).toEqual([{ accountId: 'x1', streamId: 'new3' }]);
   });
 
   it('skips a queued background refresh once the catalog cache is cleared', async () => {
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
     for (const id of ['1', '2', '3']) {
-      cacheStore.set(`x1|vod_streams-v3|${id}`, { key: `x1|vod_streams-v3|${id}`, timestamp: stale, data: [{ accountId: 'x1', streamId: 'old' }] });
+      cacheStore.set(`x1|vod_streams|${id}`, { key: `x1|vod_streams|${id}`, timestamp: stale, data: [{ accountId: 'x1', streamId: 'old' }] });
     }
     const releases: Array<() => void> = [];
     clientMock.getVodStreams.mockImplementation(() => new Promise(resolve => {
@@ -326,15 +321,15 @@ describe('xtream-catalog', () => {
   it('clears the stale VOD category when a background refresh succeeds with an empty list', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-    cacheStore.set('x1|vod_streams-v3|1', { key: 'x1|vod_streams-v3|1', timestamp: stale, data: [{ accountId: 'x1', streamId: '10' }] });
+    cacheStore.set('x1|vod_streams|1', { key: 'x1|vod_streams|1', timestamp: stale, data: [{ accountId: 'x1', streamId: '10' }] });
     clientMock.getVodStreams.mockResolvedValue([]);
     const out = await loadVodStreams(account, '1');
     await settle();
     expect(out).toEqual([{ accountId: 'x1', streamId: '10' }]);
     expect(setCachedCatalog).toHaveBeenCalledWith(
-      'x1|vod_streams-v3|1', [], CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS,
+      'x1|vod_streams|1', [], CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS,
     );
-    expect(cacheStore.get('x1|vod_streams-v3|1')?.data).toEqual([]);
+    expect(cacheStore.get('x1|vod_streams|1')?.data).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -434,7 +429,7 @@ describe('xtream-catalog series', () => {
   });
 
   it('returns a fresh series list without calling the client', async () => {
-    cacheStore.set('x1|series-v3|1', { key: 'x1|series-v3|1', timestamp: Date.now(), data: [{ accountId: 'x1', seriesId: 's1' }] });
+    cacheStore.set('x1|series|1', { key: 'x1|series|1', timestamp: Date.now(), data: [{ accountId: 'x1', seriesId: 's1' }] });
     const out = await loadSeries(account, '1');
     expect(out).toEqual([{ accountId: 'x1', seriesId: 's1' }]);
     expect(clientMock.getSeries).not.toHaveBeenCalled();
@@ -442,7 +437,7 @@ describe('xtream-catalog series', () => {
 
   it('serves a stale series list and refreshes it in the background', async () => {
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-    cacheStore.set('x1|series-v3|1', { key: 'x1|series-v3|1', timestamp: stale, data: [{ accountId: 'x1', seriesId: 'old' }] });
+    cacheStore.set('x1|series|1', { key: 'x1|series|1', timestamp: stale, data: [{ accountId: 'x1', seriesId: 'old' }] });
     clientMock.getSeries.mockResolvedValue([{ accountId: 'x1', seriesId: 's1' }]);
     expect(await loadSeries(account, '1')).toEqual([{ accountId: 'x1', seriesId: 'old' }]);
     await settle();
@@ -453,16 +448,16 @@ describe('xtream-catalog series', () => {
   it('clears the stale series category when a background refresh succeeds with an empty list', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-    cacheStore.set('x1|series-v3|1', { key: 'x1|series-v3|1', timestamp: stale, data: [{ accountId: 'x1', seriesId: 's1' }] });
+    cacheStore.set('x1|series|1', { key: 'x1|series|1', timestamp: stale, data: [{ accountId: 'x1', seriesId: 's1' }] });
     clientMock.getSeries.mockResolvedValue([]);
     const out = await loadSeries(account, '1');
     await settle();
     warn.mockRestore();
     expect(out).toEqual([{ accountId: 'x1', seriesId: 's1' }]);
     expect(setCachedCatalog).toHaveBeenCalledWith(
-      'x1|series-v3|1', [], CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS,
+      'x1|series|1', [], CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS,
     );
-    expect(cacheStore.get('x1|series-v3|1')?.data).toEqual([]);
+    expect(cacheStore.get('x1|series|1')?.data).toEqual([]);
   });
 
   it('caches series info and skips the write on a null response', async () => {
@@ -505,7 +500,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
       items: clientMock.getVodStreams,
       idKey: 'streamId',
       categoryKey: 'vod_categories',
-      itemKey: 'vod_streams-v3',
+      itemKey: 'vod_streams',
     },
     {
       resource: 'series_all',
@@ -514,7 +509,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
       items: clientMock.getSeries,
       idKey: 'seriesId',
       categoryKey: 'series_categories',
-      itemKey: 'series-v3',
+      itemKey: 'series',
     },
   ])('$resource category partitions', ({ resource, load, categories, items, idKey, categoryKey, itemKey }) => {
     const failure = new XtreamRequestError('too_large', 'Response exceeds limit');
@@ -615,7 +610,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
 
     it('retains a failed category from the previous whole snapshot when its partition was evicted', async () => {
       const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-      cacheStore.set(key, { key, timestamp: stale, data: [first] });
+      seedWholeList(key, [first], stale);
       items.mockRejectedValueOnce(failure);
       const listener = vi.fn();
       const stop = onCatalogListRefreshed(listener);
@@ -633,7 +628,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
       setFlagsFromString('--expose-gc');
       const gc = runInNewContext('gc') as () => void;
       const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-      cacheStore.set(key, { key, timestamp: stale, data: [first] });
+      seedWholeList(key, [first], stale);
       // Each read is a copy, as IndexedDB's are.
       const read = vi.mocked(getCachedCatalog);
       const original = read.getMockImplementation()!;
@@ -669,7 +664,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       onTestFinished(() => warn.mockRestore());
       const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-      cacheStore.set(key, { key, timestamp: stale, data: [first, second, third] });
+      seedWholeList(key, [first, second, third], stale);
       const read = vi.mocked(getCachedCatalog);
       const original = read.getMockImplementation()!;
       let served = false;
@@ -702,7 +697,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
       expect(state?.refreshAfter).toBeGreaterThan(now);
       expect(state?.refreshAfter).toBeLessThan(now + CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS);
       const other = resource === 'vod_all' ? 'series_all' : 'vod_all';
-      cacheStore.set(`x1|${other}`, { key: `x1|${other}`, timestamp: now, data: [] });
+      seedWholeList(`x1|${other}`, [], now);
       expect(await getSearchCatalogExpiresAt('x1')).toBe(state?.refreshAfter);
 
       expect(await load(account)).toEqual([second, third]);
@@ -896,41 +891,11 @@ describe('xtream-catalog whole-catalog (search)', () => {
       }
     });
 
-    it('migrates an unchanged legacy snapshot once before using metadata-only retries', async () => {
-      const now = Date.now();
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-      try {
-        const old = now - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-        cacheStore.set(key, { key, timestamp: old, data: [first, second, third] });
-        cacheStore.set(`x1|${categoryKey}`, {
-          key: `x1|${categoryKey}`, timestamp: now,
-          data: ['1', '2', '3'].map(id => ({ id, name: `Cat ${id}` })),
-        });
-        cacheStore.set(partitionKey('1'), { key: partitionKey('1'), timestamp: old, data: [first] });
-        cacheStore.set(partitionKey('2'), { key: partitionKey('2'), timestamp: now, data: [second] });
-        cacheStore.set(partitionKey('3'), { key: partitionKey('3'), timestamp: now, data: [third] });
-        items.mockRejectedValue(failure);
-
-        expect(await load(account)).toEqual([first, second, third]);
-        await settle();
-        expect(vi.mocked(setCachedCatalog).mock.calls.filter(([writtenKey]) => writtenKey === key))
-          .toHaveLength(1);
-        expect(cacheStore.get(key)).toMatchObject({
-          timestamp: now, state: { complete: false },
-        });
-
-        clock.mockReturnValue(cacheStore.get(key)!.state!.refreshAfter);
-        await load(account);
-        await settle();
-        expect(vi.mocked(setCachedCatalog).mock.calls.filter(([writtenKey]) => writtenKey === key))
-          .toHaveLength(1);
-        expect(setCachedCatalogState).toHaveBeenCalledWith(
-          key, now, expect.objectContaining({ complete: false }),
-          CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS,
-        );
-      } finally {
-        clock.mockRestore();
-      }
+    it('fetches a whole list without a completeness marker instead of serving or migrating it', async () => {
+      cacheStore.set(key, { key, timestamp: Date.now(), data: [first] });
+      expect(await load(account)).toEqual([first, second, third]);
+      expect(cacheStore.get(key)?.state?.complete).toBe(true);
+      expect(setCachedCatalogState).not.toHaveBeenCalled();
     });
 
     it('requests duplicate category IDs only once', async () => {
@@ -1166,7 +1131,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
   });
 
   it('returns the fresh full VOD catalog without calling the client', async () => {
-    cacheStore.set('x1|vod_all', { key: 'x1|vod_all', timestamp: Date.now(), data: [{ accountId: 'x1', streamId: '10' }] });
+    seedWholeList('x1|vod_all', [{ accountId: 'x1', streamId: '10' }]);
     const out = await loadAllVodStreams(account);
     expect(out).toEqual([{ accountId: 'x1', streamId: '10' }]);
     expect(clientMock.getVodStreams).not.toHaveBeenCalled();
@@ -1174,7 +1139,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
 
   it('serves a stale full VOD catalog and refreshes it in the background', async () => {
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-    cacheStore.set('x1|vod_all', { key: 'x1|vod_all', timestamp: stale, data: [{ accountId: 'x1', streamId: 'old' }] });
+    seedWholeList('x1|vod_all', [{ accountId: 'x1', streamId: 'old' }], stale);
     clientMock.getVodStreams.mockResolvedValue([{ accountId: 'x1', streamId: '10' }]);
     expect(await loadAllVodStreams(account)).toEqual([{ accountId: 'x1', streamId: 'old' }]);
     await settle();
@@ -1186,7 +1151,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
     const old = [{ accountId: 'x1', streamId: '10', categoryId: '1' }];
-    cacheStore.set('x1|vod_all', { key: 'x1|vod_all', timestamp: stale, data: old });
+    seedWholeList('x1|vod_all', old, stale);
     clientMock.getVodStreams.mockResolvedValue([]);
     const out = await loadAllVodStreams(account);
     await settle();
@@ -1194,7 +1159,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
     expect(cacheStore.get('x1|vod_all')).toMatchObject({
       data: [], state: { complete: true },
     });
-    expect(cacheStore.get('x1|vod_streams-v3|1')?.data).toEqual([]);
+    expect(cacheStore.get('x1|vod_streams|1')?.data).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -1213,7 +1178,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
   });
 
   it('returns the fresh full series catalog without calling the client', async () => {
-    cacheStore.set('x1|series_all', { key: 'x1|series_all', timestamp: Date.now(), data: [{ accountId: 'x1', seriesId: 's1' }] });
+    seedWholeList('x1|series_all', [{ accountId: 'x1', seriesId: 's1' }]);
     const out = await loadAllSeries(account);
     expect(out).toEqual([{ accountId: 'x1', seriesId: 's1' }]);
     expect(clientMock.getSeries).not.toHaveBeenCalled();
@@ -1221,7 +1186,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
 
   it('serves a stale full series catalog and refreshes it in the background', async () => {
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
-    cacheStore.set('x1|series_all', { key: 'x1|series_all', timestamp: stale, data: [{ accountId: 'x1', seriesId: 'old' }] });
+    seedWholeList('x1|series_all', [{ accountId: 'x1', seriesId: 'old' }], stale);
     clientMock.getSeries.mockResolvedValue([{ accountId: 'x1', seriesId: 's1', name: 'Series One' }]);
     expect(await loadAllSeries(account)).toEqual([{ accountId: 'x1', seriesId: 'old' }]);
     await settle();
@@ -1233,7 +1198,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
     const old = [{ accountId: 'x1', seriesId: 's1', categoryId: '1' }];
-    cacheStore.set('x1|series_all', { key: 'x1|series_all', timestamp: stale, data: old });
+    seedWholeList('x1|series_all', old, stale);
     clientMock.getSeries.mockResolvedValue([]);
     const out = await loadAllSeries(account);
     await settle();
@@ -1242,7 +1207,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
     expect(cacheStore.get('x1|series_all')).toMatchObject({
       data: [], state: { complete: true },
     });
-    expect(cacheStore.get('x1|series-v3|1')?.data).toEqual([]);
+    expect(cacheStore.get('x1|series|1')?.data).toEqual([]);
   });
 });
 
@@ -1289,7 +1254,7 @@ describe('xtream-catalog one-request catalog', () => {
       timestamp: stale,
       state: { complete: true, refreshAfter: stale, freshSince: stale },
     });
-    for (const id of ['1', '2']) cacheStore.delete(`x1|vod_streams-v3|${id}`);
+    for (const id of ['1', '2']) cacheStore.delete(`x1|vod_streams|${id}`);
     await loadAllVodStreams(account);
     await vi.waitFor(() => expect(clientMock.getVodStreams).toHaveBeenCalledTimes(4));
     expect(clientMock.getAllVodStreams).toHaveBeenCalledTimes(1);
@@ -1358,6 +1323,17 @@ describe('xtream-catalog one-request catalog', () => {
 
     expect(cacheStore.get('x1|vod_all')).toMatchObject({ timestamp: stale, data: old });
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('ignores unmarked catalog metadata for Search expiry and worker sync', async () => {
+    for (const key of ['x1|vod_all', 'x1|series_all']) {
+      cacheStore.set(key, { key, timestamp: Date.now(), data: [] });
+    }
+    expect(await getSearchCatalogExpiresAt('x1')).toBeNull();
+    clientMock.syncAllVodStreams.mockResolvedValue({ data: [], count: 2, unchanged: false });
+    await syncAllVodStreams(account);
+    expect(clientMock.syncAllVodStreams).toHaveBeenCalledOnce();
+    expect(clientMock.syncAllVodStreams.mock.calls[0][2]).not.toHaveProperty('previous');
   });
 
   it('syncs a cold catalog in the worker and returns only its record', async () => {

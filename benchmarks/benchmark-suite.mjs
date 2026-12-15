@@ -10,6 +10,7 @@ import { formatUrlHost, resolveLocalAddress } from './benchmark-shared.mjs';
 // functions must stay self-contained and must not close over Node APIs.
 
 export async function installBenchmarkFixture(options) {
+    if (!Number.isSafeInteger(options.catalogFormat)) throw new Error('Missing catalog cache format');
     const openDb = () => new Promise((resolve, reject) => {
       const request = indexedDB.open('iptv');
       request.onupgradeneeded = () => {
@@ -406,21 +407,24 @@ export async function installBenchmarkFixture(options) {
       data: { ...playlistHead, chunkCount, channelCount: channels.length },
     });
     const catalog = fixtureTx.objectStore('catalog-cache');
-    const put = (suffix, data) => catalog.put(cacheRecord('catalog-cache', 'catalog', {
+    const put = (suffix, data, state) => catalog.put(cacheRecord('catalog-cache', 'catalog', {
       key: `${options.accountId}|${suffix}`,
+      format: options.catalogFormat,
       timestamp: Date.now(),
+      ...(state ? { state } : {}),
       data,
     }));
+    const complete = { complete: true, refreshAfter: Date.now() + 6 * 60 * 60 * 1000 };
     put('vod_categories', categories);
-    put('vod_streams-v3|13', movies);
-    put('vod_all', movies);
+    put('vod_streams|13', movies);
+    put('vod_all', movies, complete);
     put('series_categories', categories);
-    put('series-v3|13', series);
-    put('series_all', series);
+    put('series|13', series);
+    put('series_all', series, complete);
     put('series_info|s0', { seasons: [1], episodesBySeason: { 1: episodes } });
     for (let category = 7; category <= 12; category++) {
-      put(`vod_streams-v3|${String(category)}`, []);
-      put(`series-v3|${String(category)}`, []);
+      put(`vod_streams|${String(category)}`, []);
+      put(`series|${String(category)}`, []);
     }
     const progressStore = fixtureTx.objectStore('playback-progress');
     for (const key of Object.keys(catchupProgress)) {
