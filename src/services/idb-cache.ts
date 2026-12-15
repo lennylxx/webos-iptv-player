@@ -772,8 +772,105 @@ async function ensureMetadata(): Promise<void> {
     } catch {
       await rebuildMetadata();
     }
+    try {
+      await adoptLegacyCatalogEntries(db);
+    } catch (err) {
+      metadataPromise = null;
+      log.warn(
+        'Cache accounting rebuild failed',
+        'event=persistence.cache.accounting.rebuild.failed',
+        'operation=rebuild',
+        'category=catalog',
+        err,
+      );
+    }
   })();
   return metadataPromise;
+}
+
+const CATALOG_ENTRY_PREFIX = cacheEntryMetaId(CATALOG_STORE, '');
+
+function legacyCatalogKey(id: IDBValidKey): string | null {
+  if (typeof id !== 'string' || id.indexOf(CATALOG_ENTRY_PREFIX) !== 0) return null;
+  const match = /^(.*),-?\d+$/.exec(id.slice(CATALOG_ENTRY_PREFIX.length));
+  return match && wholeCatalogKey(match[1]) ? match[1] : null;
+}
+
+// An older app's rebuild gives each record of a split list an entry of its own,
+// keyed by the compound record key, and keeps the current index version.
+// Merge them back into the list's entry so it is neither evicted in parts nor
+// fetched again; parts of a list rewritten flat or missing its head go.
+async function adoptLegacyCatalogEntries(db: IDBDatabase): Promise<void> {
+  const ids = await requestResult(db.transaction(META_STORE, 'readonly').objectStore(META_STORE)
+    .getAllKeys(IDBKeyRange.bound(CATALOG_ENTRY_PREFIX, `${CATALOG_ENTRY_PREFIX}\uffff`)));
+  const keys = new Set<string>();
+  for (const id of ids) {
+    const key = legacyCatalogKey(id);
+    if (key !== null) keys.add(key);
+  }
+  if (!keys.size) return;
+  const tx = db.transaction([META_STORE, CATALOG_STORE], 'readwrite');
+  const metadata = tx.objectStore(META_STORE);
+  const records = tx.objectStore(CATALOG_STORE);
+  const lists = Array.from(keys, (key) => {
+    const id = entryMetaId(CATALOG_STORE, key);
+    return {
+      key,
+      id,
+      parts: metadata.getAll(IDBKeyRange.bound(`${id},`, `${id},\uffff`)),
+      entry: metadata.count(id),
+      flat: records.count(key),
+      head: records.get([key, -1]),
+    };
+  });
+  const usage = [metadata.get('catalog'), metadata.get('total')];
+  // Requests settle in order, so the others are done when the last one is.
+  usage[1].onsuccess = () => {
+    let bytes = 0;
+    let entries = 0;
+    for (const list of lists) {
+      const parts = (list.parts.result as unknown[]).filter((part): part is CacheEntryMeta =>
+        isCacheEntryMeta(part) && Array.isArray(part.key) && part.key[0] === list.key);
+      if (!parts.length) continue;
+      const size = parts.reduce((sum, part) => sum + part.byteSize, 0);
+      for (const part of parts) metadata.delete(part.category);
+      const head = list.head.result as Record<string, unknown> | undefined;
+      if (list.flat.result === 0 && list.entry.result === 0 && head
+        && typeof head.chunkCount === 'number' && typeof head.timestamp === 'number') {
+        const base = parts.find(part => (part.key as unknown[])[1] === -1) ?? parts[0];
+        const state = catalogListState(base.state) ?? catalogListState(head.state);
+        metadata.put(catalogChunkMeta({
+          ...base,
+          category: list.id,
+          key: list.key,
+          byteSize: size,
+          lastAccessedAt: Math.max(...parts.map(part => part.lastAccessedAt)),
+          timestamp: head.timestamp,
+          ...(state ? { state } : {}),
+        }, { key: list.key, chunkCount: head.chunkCount }));
+        entries += parts.length - 1;
+        continue;
+      }
+      // A list refreshed since keeps its chunks and the entry it wrote.
+      if (list.flat.result > 0 || list.entry.result === 0) {
+        records.delete(catalogChunkRange(list.key, IDBKeyRange));
+      }
+      bytes += size;
+      entries += parts.length;
+    }
+    const now = Date.now();
+    for (const request of usage) {
+      const current = request.result as CacheMeta | undefined;
+      if (!current) continue;
+      metadata.put({
+        ...current,
+        bytes: Math.max(0, finiteNumber(current.bytes, 0) - bytes),
+        entries: Math.max(0, finiteNumber(current.entries, 0) - entries),
+        updatedAt: now,
+      } satisfies CacheMeta);
+    }
+  };
+  await transactionDone(tx);
 }
 
 async function readMetadata(): Promise<{
@@ -817,9 +914,12 @@ async function readEntryMeta(
   const db = await openDb();
   if (!db) return null;
   const tx = db.transaction(META_STORE, 'readonly');
-  const raw = await requestResult(
+  return entryMetaOf(await requestResult(
     tx.objectStore(META_STORE).get(entryMetaId(store, key)),
-  );
+  ));
+}
+
+function entryMetaOf(raw: unknown): CacheEntryMeta | null {
   if (!isCacheEntryMeta(raw)) return null;
   return raw.chunkTimestamp === undefined ? raw : { ...raw, timestamp: raw.chunkTimestamp };
 }
@@ -1544,11 +1644,12 @@ async function orphanedCatalogRead(key: string, hasFlat: boolean, chunks: unknow
     const db = await openDb();
     if (!db) return null;
     const metadata = db.transaction(META_STORE, 'readonly').objectStore(META_STORE);
-    const [entries, index] = await Promise.all([
+    const [entries, legacy, index] = await Promise.all([
       requestResult(metadata.count(entryMetaId(CATALOG_STORE, key))),
+      requestResult(metadata.count(entryMetaId(CATALOG_STORE, [key, -1]))),
       requestResult<unknown>(metadata.get(ENTRY_META_INDEX_KEY)),
     ]);
-    return orphanedCatalogChunks(false, chunks, entries > 0, index);
+    return orphanedCatalogChunks(false, chunks, entries + legacy > 0, index);
   } catch (error) {
     log.warn(
       'Catalog metadata read failed',
@@ -1575,11 +1676,12 @@ function discardOrphanedCatalogChunks(key: string, timestamp: number): Promise<v
       const flat = records.count(key);
       const head = records.getAll(catalogChunkRange(key, IDBKeyRange), 1);
       const entry = metadata.count(entryMetaId(CATALOG_STORE, key));
+      const legacy = metadata.count(entryMetaId(CATALOG_STORE, [key, -1]));
       const index = metadata.get(ENTRY_META_INDEX_KEY);
       // Requests settle in order, so the others are done when the last one is.
       index.onsuccess = () => {
         if (orphanedCatalogChunks(
-          flat.result > 0, head.result, entry.result > 0, index.result,
+          flat.result > 0, head.result, entry.result + legacy.result > 0, index.result,
         ) === timestamp) {
           records.delete(catalogChunkRange(key, IDBKeyRange));
         }
@@ -1600,16 +1702,28 @@ function discardOrphanedCatalogChunks(key: string, timestamp: number): Promise<v
 async function readCatalogMetadata(key: string, checkChunks = false): Promise<CacheEntryMeta | null> {
   try {
     await ensureMetadata();
-    const meta = await readEntryMeta(CATALOG_STORE, key);
-    if (checkChunks && meta?.chunkCount !== undefined) {
-      const db = await openDb();
-      if (!db) return null;
-      const store = db.transaction(CATALOG_STORE, 'readonly').objectStore(CATALOG_STORE);
-      const count = await requestResult(store.count(catalogChunkRange(key, IDBKeyRange)));
-      if (count !== meta.chunkCount + 1) {
-        await discardBrokenCatalog(key, meta.timestamp);
-        return null;
-      }
+    if (!checkChunks) return await readEntryMeta(CATALOG_STORE, key);
+    const db = await openDb();
+    if (!db) return null;
+    // One snapshot, so a refresh cannot commit between the entry and its count.
+    const tx = db.transaction([META_STORE, CATALOG_STORE], 'readonly');
+    const [raw, count] = await Promise.all([
+      requestResult<unknown>(tx.objectStore(META_STORE).get(entryMetaId(CATALOG_STORE, key))),
+      requestResult(tx.objectStore(CATALOG_STORE).count(catalogChunkRange(key, IDBKeyRange))),
+    ]);
+    const meta = entryMetaOf(raw);
+    if (meta?.chunkCount !== undefined && count !== meta.chunkCount + 1) {
+      // The cleanup rechecks under the write queue; this read answers now.
+      void discardBrokenCatalog(key, meta.timestamp).catch((error: unknown) => {
+        log.warn(
+          'Cache eviction failed',
+          'event=persistence.cache.eviction.failed',
+          'operation=evict',
+          'category=catalog',
+          error,
+        );
+      });
+      return null;
     }
     return meta;
   } catch (error) {
