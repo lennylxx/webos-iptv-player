@@ -2,6 +2,8 @@ import { CONFIG } from '../config';
 import { withHeldValue, type HeldWriteRequest, type HeldWriteResult } from '../services/held-records';
 import { serializedBytes } from '../utils/serialized-bytes';
 import { chunkedPlaylistWrites } from '../services/playlist-chunks';
+import { catalogChunkMeta } from '../services/catalog-chunks';
+import { CACHE_META_STORE, CATALOG_STORE } from '../services/idb-schema';
 import { SearchCacheError, type CacheWrite } from './search-cache-reader';
 
 export interface HeldValueWriteRequest extends HeldWriteRequest {
@@ -99,12 +101,16 @@ export async function writeHeldValue(
   const [first, ...rest] = request.writes;
   if (!held || !first) return 'missing';
   const value = withHeldValue(first.value, request.field, held.read());
+  if (first.store === CATALOG_STORE && rest[0]?.store === CACHE_META_STORE) {
+    rest[0] = { store: CACHE_META_STORE, value: catalogChunkMeta(rest[0].value, value) };
+  }
   const writes: CacheWrite[] = request.chunkKeyPath
     ? chunkedPlaylistWrites(first.store, value, request.chunkKeyPath)
     : [{ store: first.store, value }];
   try {
     await writeAll([...writes, ...rest], request.timeoutMs);
   } catch (error) {
+    if (error instanceof SearchCacheError && error.reason === 'range_unavailable') return 'missing';
     return error instanceof SearchCacheError && error.reason === 'quota_exceeded'
       ? 'quota_exceeded'
       : 'failed';

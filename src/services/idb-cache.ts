@@ -1,4 +1,7 @@
 import { CONFIG } from '../config';
+import {
+  catalogChunkMeta, catalogChunkRange, joinCatalogRecord, putCatalogRecord, wholeCatalogKey,
+} from './catalog-chunks';
 import type { Channel, EpgSource, ParsedEpg } from '../types';
 import { createLogger } from '../utils/logger';
 import type { SearchIndexCandidate } from '../workers/tasks';
@@ -101,6 +104,8 @@ interface CacheEntryMeta {
   lastAccessedAt: number;
   /** The record's own timestamp, so the app worker can tell its version cheaply. */
   timestamp?: number;
+  chunkTimestamp?: number;
+  chunkCount?: number;
   state?: CatalogListState;
 }
 
@@ -438,7 +443,7 @@ function entryMeta(
   lastAccessedAt = record.lastAccessedAt,
 ): CacheEntryMeta {
   const state = store === CATALOG_STORE ? catalogListState(record.state) : undefined;
-  return {
+  const meta: CacheEntryMeta = {
     category: entryMetaId(store, key),
     cacheCategory: categoryForStore(store),
     store,
@@ -449,6 +454,8 @@ function entryMeta(
     timestamp: cacheRecordTimestamp(record),
     ...(state ? { state } : {}),
   };
+  return store === CATALOG_STORE && typeof record.chunkCount === 'number'
+    ? catalogChunkMeta(meta, { key, chunkCount: record.chunkCount }) : meta;
 }
 
 function isCacheEntryMeta(value: unknown): value is CacheEntryMeta {
@@ -539,9 +546,30 @@ async function readRaw(store: CacheStore, key: IDBValidKey): Promise<StoredRecor
     return null;
   }
   try {
-    const tx = db.transaction(store, 'readonly');
-    const raw = await requestResult(tx.objectStore(store).get(key)) as
-      Record<string, unknown> | undefined;
+    let raw: Record<string, unknown> | null | undefined;
+    if (store === CATALOG_STORE && wholeCatalogKey(key)) {
+      // A rebuild first restores the entries of every list it finds.
+      await ensureMetadata();
+      const records = db.transaction(CATALOG_STORE, 'readonly').objectStore(CATALOG_STORE);
+      const [record, chunks] = await Promise.all([
+        requestResult<Record<string, unknown> | undefined>(records.get(key)),
+        requestResult(records.getAll(catalogChunkRange(key, IDBKeyRange))),
+      ]);
+      raw = joinCatalogRecord(key, record, chunks);
+      const orphaned = raw ? await orphanedCatalogRead(key, record !== undefined, chunks) : null;
+      if (orphaned !== null) {
+        void discardOrphanedCatalogChunks(key, orphaned);
+        return null;
+      }
+      if (!raw && (record || chunks.length || (await readEntryMeta(store, key))?.chunkCount)) {
+        await discardBrokenCatalog(key);
+        throw new Error('Incomplete catalog cache record');
+      }
+    } else {
+      raw = await requestResult<Record<string, unknown> | undefined>(
+        db.transaction(store, 'readonly').objectStore(store).get(key),
+      );
+    }
     if (!raw) return null;
     const normalized = isNormalizedRecord(store, raw) ? raw : normalizeRecord(store, raw);
     if (!isNormalizedRecord(store, raw)) {
@@ -597,8 +625,8 @@ async function touchEntry(
     const request = metadata.get(id);
     request.onsuccess = () => {
       const current: unknown = request.result;
-      if (isCacheEntryMeta(current) && current.timestamp !== undefined) {
-        if (current.timestamp === timestamp) {
+      if (isCacheEntryMeta(current) && (current.timestamp ?? current.chunkTimestamp) !== undefined) {
+        if ((current.timestamp ?? current.chunkTimestamp) === timestamp) {
           metadata.put({ ...current, lastAccessedAt: now });
         }
       } else if (missing) {
@@ -636,8 +664,10 @@ async function rebuildMetadata(): Promise<void> {
   if (!db) return;
   const categories = emptyUsage();
   const entries: CacheEntryMeta[] = [];
-  // A playlist's chunks count toward its head entry, not as entries of their own.
+  // A list's chunks count toward its head entry, not as entries of their own.
   const chunkBytes = new Map<string, number>();
+  const flatCatalogs = new Set<string>();
+  const superseded = new Set<string>();
   // Search indexes are disposable and too large to re-measure here, so a
   // rebuild drops them instead.
   const scanned = CACHE_STORES.filter(store => store !== SEARCH_INDEX_STORE);
@@ -653,26 +683,39 @@ async function rebuildMetadata(): Promise<void> {
           resolve();
           return;
         }
-        if (storeName === PLAYLIST_STORE && isPlaylistChunkKey(cursor.primaryKey)) {
-          const key = String(cursor.primaryKey);
-          const head = key.slice(0, key.indexOf('#'));
+        const key = cursor.primaryKey;
+        // String keys sort before compound keys. An older app can replace a
+        // list without knowing that its predecessor also left chunks.
+        if (storeName === CATALOG_STORE) {
+          if (wholeCatalogKey(key) && Array.isArray(cursor.value.data)) flatCatalogs.add(key);
+          if (Array.isArray(key) && flatCatalogs.has(String(key[0]))) {
+            superseded.add(String(key[0]));
+            cursor.continue();
+            return;
+          }
+        }
+        if ((storeName === PLAYLIST_STORE && isPlaylistChunkKey(key))
+          || (storeName === CATALOG_STORE && Array.isArray(key) && key[1] !== -1)) {
+          const head = Array.isArray(key) ? String(key[0]) : String(key).split('#')[0];
+          const id = entryMetaId(storeName, head);
           const bytes = serializedBytes(cursor.value);
           categories[category].bytes += bytes;
-          chunkBytes.set(head, (chunkBytes.get(head) ?? 0) + bytes);
+          chunkBytes.set(id, (chunkBytes.get(id) ?? 0) + bytes);
           cursor.continue();
           return;
         }
         const record = normalizeRecord(storeName, cursor.value as Record<string, unknown>);
         categories[category].bytes += record.byteSize;
         categories[category].entries++;
-        entries.push(entryMeta(storeName, cursor.primaryKey, record));
+        const logicalKey = storeName === CATALOG_STORE && Array.isArray(key) ? String(key[0]) : key;
+        entries.push(entryMeta(storeName, logicalKey, record));
         cursor.continue();
       };
       req.onerror = () => reject(req.error ?? new Error('Cache scan failed'));
     })));
     await done;
     for (const entry of entries) {
-      if (entry.store === PLAYLIST_STORE) entry.byteSize += chunkBytes.get(String(entry.key)) ?? 0;
+      entry.byteSize += chunkBytes.get(entry.category) ?? 0;
     }
 
     const now = Date.now();
@@ -682,7 +725,8 @@ async function rebuildMetadata(): Promise<void> {
     }), { bytes: 0, entries: 0 });
     const keysTx = db.transaction(META_STORE, 'readonly');
     const existingKeys = await requestResult(keysTx.objectStore(META_STORE).getAllKeys());
-    const metaTx = db.transaction([META_STORE, SEARCH_INDEX_STORE], 'readwrite');
+    const metaTx = db.transaction([META_STORE, SEARCH_INDEX_STORE, CATALOG_STORE], 'readwrite');
+    superseded.forEach(key => metaTx.objectStore(CATALOG_STORE).delete(catalogChunkRange(key, IDBKeyRange)));
     metaTx.objectStore(SEARCH_INDEX_STORE).clear();
     const metaStore = metaTx.objectStore(META_STORE);
     for (const key of existingKeys) {
@@ -776,7 +820,8 @@ async function readEntryMeta(
   const raw = await requestResult(
     tx.objectStore(META_STORE).get(entryMetaId(store, key)),
   );
-  return isCacheEntryMeta(raw) ? raw : null;
+  if (!isCacheEntryMeta(raw)) return null;
+  return raw.chunkTimestamp === undefined ? raw : { ...raw, timestamp: raw.chunkTimestamp };
 }
 
 function positiveOrNull(value: unknown): number | null {
@@ -930,6 +975,8 @@ async function deleteCandidates(candidates: CacheCandidate[]): Promise<number> {
       if (candidate.store === PLAYLIST_STORE && typeof candidate.key === 'string') {
         const [lower, upper] = playlistChunkRange(candidate.key);
         tx.objectStore(candidate.store).delete(IDBKeyRange.bound(lower, upper));
+      } else if (candidate.store === CATALOG_STORE && wholeCatalogKey(candidate.key)) {
+        tx.objectStore(candidate.store).delete(catalogChunkRange(candidate.key, IDBKeyRange));
       }
       tx.objectStore(META_STORE).delete(entryMetaId(candidate.store, candidate.key));
       accessTouches.delete(entryMetaId(candidate.store, candidate.key));
@@ -1106,10 +1153,13 @@ async function commitRecord(
       }
       if (write.value) tx.objectStore(store).put(write.value);
     }
+  } else if (store === CATALOG_STORE) {
+    putCatalogRecord(tx.objectStore(store), record, IDBKeyRange);
   } else {
     tx.objectStore(store).put(record);
   }
-  tx.objectStore(META_STORE).put(entryMeta(store, key, record));
+  const entry = entryMeta(store, key, record);
+  tx.objectStore(META_STORE).put(store === CATALOG_STORE ? catalogChunkMeta(entry, record) : entry);
   for (const value of meta) tx.objectStore(META_STORE).put(value);
   await transactionDone(tx, (error) => {
     if (store === CATALOG_STORE) {
@@ -1442,10 +1492,126 @@ export async function clearCachedEpg(): Promise<void> {
   }
 }
 
-async function readCatalogMetadata(key: string): Promise<CacheEntryMeta | null> {
+// A failed read can race a successful refresh. Recheck under the mutation queue
+// before removing both the list and the metadata that advertises it to Search.
+export async function discardBrokenCatalog(key: string, failedTimestamp?: number): Promise<void> {
+  await enqueueMutation(async () => {
+    await ensureMetadata();
+    const db = await openDb();
+    if (!db) return;
+    const entry = await readEntryMeta(CATALOG_STORE, key);
+    if (failedTimestamp !== undefined && (!entry?.chunkCount || entry.timestamp !== failedTimestamp)) return;
+    const store = db.transaction(CATALOG_STORE, 'readonly').objectStore(CATALOG_STORE);
+    const [flat, parts] = await Promise.all([
+      requestResult<Record<string, unknown> | undefined>(store.get(key)),
+      requestResult(store.getAll(catalogChunkRange(key, IDBKeyRange))),
+    ]);
+    if (joinCatalogRecord(key, flat, parts)) return;
+    if (!entry) {
+      const tx = db.transaction(CATALOG_STORE, 'readwrite');
+      tx.objectStore(CATALOG_STORE).delete(key);
+      tx.objectStore(CATALOG_STORE).delete(catalogChunkRange(key, IDBKeyRange));
+      await transactionDone(tx);
+      return;
+    }
+    await deleteCandidates([{
+      store: CATALOG_STORE, key, category: 'catalog', byteSize: entry.byteSize,
+      expiresAt: entry.expiresAt, lastAccessedAt: entry.lastAccessedAt,
+    }]);
+  });
+}
+
+// An older app evicts a list by its string key and entry alone, leaving the
+// chunks a newer app wrote. Only intact accounting proves the entry is gone:
+// without its index, a rebuild is due and adopts the chunks instead.
+function orphanedCatalogChunks(
+  hasFlat: boolean,
+  chunks: unknown[],
+  hasEntry: boolean,
+  index: unknown,
+): number | null {
+  if (hasFlat || hasEntry
+    || (index as { version?: unknown } | undefined)?.version !== ENTRY_META_VERSION) return null;
+  const head = chunks[0] as Record<string, unknown> | undefined;
+  return head && Array.isArray(head.key) && head.key[1] === -1 && typeof head.timestamp === 'number'
+    ? head.timestamp : null;
+}
+
+// A failed check keeps the list readable, as a read without one would.
+async function orphanedCatalogRead(key: string, hasFlat: boolean, chunks: unknown[]): Promise<number | null> {
+  if (hasFlat) return null;
+  try {
+    const db = await openDb();
+    if (!db) return null;
+    const metadata = db.transaction(META_STORE, 'readonly').objectStore(META_STORE);
+    const [entries, index] = await Promise.all([
+      requestResult(metadata.count(entryMetaId(CATALOG_STORE, key))),
+      requestResult<unknown>(metadata.get(ENTRY_META_INDEX_KEY)),
+    ]);
+    return orphanedCatalogChunks(false, chunks, entries > 0, index);
+  } catch (error) {
+    log.warn(
+      'Catalog metadata read failed',
+      'event=xtream.cache.read.failed',
+      'operation=read',
+      'category=catalog',
+      'reason=metadata',
+      error,
+    );
+    return null;
+  }
+}
+
+// Rechecked in the deleting transaction, so a refresh that has since written
+// the list and its entry keeps them. Only keys and one head are read there.
+function discardOrphanedCatalogChunks(key: string, timestamp: number): Promise<void> {
+  return enqueueMutation(async () => {
+    try {
+      const db = await openDb();
+      if (!db) return;
+      const tx = db.transaction([CATALOG_STORE, META_STORE], 'readwrite');
+      const records = tx.objectStore(CATALOG_STORE);
+      const metadata = tx.objectStore(META_STORE);
+      const flat = records.count(key);
+      const head = records.getAll(catalogChunkRange(key, IDBKeyRange), 1);
+      const entry = metadata.count(entryMetaId(CATALOG_STORE, key));
+      const index = metadata.get(ENTRY_META_INDEX_KEY);
+      // Requests settle in order, so the others are done when the last one is.
+      index.onsuccess = () => {
+        if (orphanedCatalogChunks(
+          flat.result > 0, head.result, entry.result > 0, index.result,
+        ) === timestamp) {
+          records.delete(catalogChunkRange(key, IDBKeyRange));
+        }
+      };
+      await transactionDone(tx);
+    } catch (error) {
+      log.warn(
+        'Cache eviction failed',
+        'event=persistence.cache.eviction.failed',
+        'operation=evict',
+        'category=catalog',
+        error,
+      );
+    }
+  });
+}
+
+async function readCatalogMetadata(key: string, checkChunks = false): Promise<CacheEntryMeta | null> {
   try {
     await ensureMetadata();
-    return await readEntryMeta(CATALOG_STORE, key);
+    const meta = await readEntryMeta(CATALOG_STORE, key);
+    if (checkChunks && meta?.chunkCount !== undefined) {
+      const db = await openDb();
+      if (!db) return null;
+      const store = db.transaction(CATALOG_STORE, 'readonly').objectStore(CATALOG_STORE);
+      const count = await requestResult(store.count(catalogChunkRange(key, IDBKeyRange)));
+      if (count !== meta.chunkCount + 1) {
+        await discardBrokenCatalog(key, meta.timestamp);
+        return null;
+      }
+    }
+    return meta;
   } catch (error) {
     log.warn(
       'Catalog metadata read failed',
@@ -1478,7 +1644,7 @@ export async function getCachedCatalog<T = unknown>(
 }
 
 export async function getCachedCatalogMetadata(key: string): Promise<CachedCatalogMetadata | null> {
-  const metadata = await readCatalogMetadata(key);
+  const metadata = await readCatalogMetadata(key, true);
   if (!metadata) return null;
   if (metadata.timestamp === undefined) {
     const cached = await getCachedCatalog(key);
@@ -1552,7 +1718,7 @@ export function setCachedCatalogState(
       request.onsuccess = () => {
         const source: unknown = request.result;
         if (generation !== catalogGeneration || !isCacheEntryMeta(source)
-          || source.timestamp !== sourceTimestamp) return;
+          || (source.timestamp ?? source.chunkTimestamp) !== sourceTimestamp) return;
         metadata.put({
           ...source,
           state,

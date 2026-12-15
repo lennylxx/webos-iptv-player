@@ -1,6 +1,7 @@
 import type { Channel, PlaylistEntry, Programme, SeriesItem, VodItem } from '../../types';
 import { PlaylistService } from '../playlist-service';
 import { EpgService } from '../epg-service';
+import { discardBrokenCatalog } from '../idb-cache';
 import { ChannelCustomizationService } from '../channel-customization';
 import { StorageService } from '../storage-service';
 import { persistSearchIndexes, takeDeclinedIndexes } from '../search-index-store';
@@ -1841,6 +1842,21 @@ export class SearchSession {
     const unresolved = response.unresolved;
     if (!unresolved?.length) return true;
     for (const entry of unresolved) {
+      if (entry.reason === 'record_missing' || entry.reason === 'record_invalid') {
+        const catalog = entry.source === 'movies' ? request.catalogMovies : request.catalogSeries;
+        if (catalog && (entry.source === 'movies' || entry.source === 'series')) {
+          // Cleanup queues behind cache writes; the documents need not wait for it.
+          const { key, timestamp } = catalog.record;
+          void discardBrokenCatalog(key, timestamp).catch((error: unknown) => {
+            log.warn(
+              'Broken catalog cleanup failed',
+              'event=search.worker.cache.discard.failed',
+              `source=${entry.source}`,
+              error,
+            );
+          });
+        }
+      }
       log.info(
         'Search index cache unavailable; posting documents',
         'event=search.worker.cache.fallback',

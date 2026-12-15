@@ -116,6 +116,18 @@ describe('IdbSearchCacheReader', () => {
     vi.restoreAllMocks();
   });
 
+  it('refuses to replace a whole catalog without a range delete', async () => {
+    const factory = new IDBFactory();
+    const db = await openDb(factory, DB_VERSION);
+    const key = 'x1|vod_all';
+    await put(db, CATALOG_STORE, { key, data: ['old'] });
+    const reader = new IdbSearchCacheReader(factory);
+    await expect(reader.writeAll([{ store: CATALOG_STORE, value: { key, data: ['new'] } }], TIMEOUT))
+      .rejects.toThrow('range_unavailable');
+    expect((await reader.read({ store: CATALOG_STORE, key }, TIMEOUT))?.data).toEqual(['old']);
+    db.close();
+  });
+
   it('reads each record in its own single-store transaction', async () => {
     const factory = new IDBFactory();
     const db = await openDb(factory, DB_VERSION);

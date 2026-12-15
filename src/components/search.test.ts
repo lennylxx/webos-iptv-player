@@ -97,6 +97,7 @@ const {
   cacheMock: {
     records: new Map<string, Record<string, unknown>>(),
     refs: new WeakMap<object, unknown>(),
+    discard: vi.fn(async (_key: string, _timestamp?: number): Promise<void> => undefined),
   },
   askMock: vi.fn(),
   translateMock: vi.fn(async (items: ReadonlyArray<{ title: string; description: string }>) =>
@@ -132,6 +133,7 @@ vi.mock('../services/search-index-store', () => ({
 vi.mock('../services/idb-cache', async importOriginal => ({
   ...await importOriginal<typeof import('../services/idb-cache')>(),
   cacheRecordRef: (value: object) => cacheMock.refs.get(value) ?? null,
+  discardBrokenCatalog: cacheMock.discard,
 }));
 vi.mock('../workers/app-worker-client', async () => {
   const { SearchWorkerIndex } = await import('../workers/search-index');
@@ -4065,6 +4067,33 @@ describe('Search with worker-held catalog records', () => {
       task === 'search.index' && (payload as SearchIndexRequest).catalogMovies)).toHaveLength(1);
     expect(namePosts('Alpha Movie')).toHaveLength(1);
     expect(container.textContent).toContain('Alpha Movie');
+  });
+
+  it('posts the list without waiting for an unreadable record to be cleaned up', async () => {
+    syncRecords([]);
+    cacheMock.records.delete('catalog-cache|x1|vod_all');
+    cacheMock.discard.mockImplementationOnce(() => new Promise(() => undefined));
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { view } = await openWith({ vod: [vod('10', 'Alpha Movie')] });
+
+    await view.setQuery('alpha');
+    expect(cacheMock.discard).toHaveBeenCalledWith('x1|vod_all', vodRef.timestamp);
+    expect(namePosts('Alpha Movie')).toHaveLength(1);
+    expect(container.textContent).toContain('Alpha Movie');
+  });
+
+  it('reports a failed cleanup of an unreadable record and still posts the list', async () => {
+    syncRecords([]);
+    cacheMock.records.delete('catalog-cache|x1|vod_all');
+    cacheMock.discard.mockRejectedValueOnce(new Error('cleanup failed'));
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { view } = await openWith({ vod: [vod('10', 'Alpha Movie')] });
+
+    await view.setQuery('alpha');
+    expect(container.textContent).toContain('Alpha Movie');
+    await vi.waitFor(() => expect(diagEvents(warn, 'search.worker.cache.discard.failed'))
+      .toEqual([expect.stringContaining('source=movies')]));
   });
 
   it('syncs an unreadable record again so the worker reads it instead of the page', async () => {

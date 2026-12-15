@@ -1,4 +1,5 @@
-import { DB_NAME, DB_VERSION, PLAYLIST_STORE } from '../services/idb-schema';
+import { CACHE_META_STORE, CATALOG_STORE, DB_NAME, DB_VERSION, PLAYLIST_STORE } from '../services/idb-schema';
+import { catalogChunkRange, joinCatalogRecord, putCatalogRecord, wholeCatalogKey } from '../services/catalog-chunks';
 import {
   joinPlaylistRecord,
   playlistChunkInfo,
@@ -62,29 +63,46 @@ export class IdbSearchCacheReader implements SearchCacheReader {
       if (chunked) {
         const [lower, upper] = playlistChunkRange(record.key);
         chunks = store.getAll(this.keyRange!.bound(lower, upper));
+      } else if (record.store === CATALOG_STORE && wholeCatalogKey(record.key) && this.keyRange) {
+        chunks = store.getAll(catalogChunkRange(record.key, this.keyRange));
       }
       return head;
     }, (result) => {
-      if (!result || typeof result !== 'object') return null;
-      const head = result as CachedRecord;
-      if (!chunked || !playlistChunkInfo(head.data)) return head;
       const parts = chunks as IDBRequest | null;
+      const head = result && typeof result === 'object' ? result as CachedRecord : undefined;
+      if (record.store === CATALOG_STORE && wholeCatalogKey(record.key)) {
+        return joinCatalogRecord(record.key, head, parts && !parts.error ? parts.result as unknown[] : []);
+      }
+      if (!head) return null;
+      if (record.store === CACHE_META_STORE && typeof head.chunkTimestamp === 'number') {
+        return { ...head, timestamp: head.chunkTimestamp };
+      }
+      if (!chunked || !playlistChunkInfo(head.data)) return head;
       return parts && !parts.error ? joinPlaylistRecord(head, parts.result as unknown[]) : null;
     });
   }
 
   count(record: SearchCacheKey, timeoutMs: number): Promise<number> {
-    return this.run([record.store], 'readonly', timeoutMs, tx => tx.objectStore(record.store).count(record.key), (result) => {
+    let split: IDBRequest<number> | undefined;
+    return this.run([record.store], 'readonly', timeoutMs, (tx) => {
+      const store = tx.objectStore(record.store);
+      if (record.store === CATALOG_STORE && wholeCatalogKey(record.key)) split = store.count([record.key, -1]);
+      return store.count(record.key);
+    }, (result) => {
+      if (split?.result) return 1;
       return typeof result === 'number' ? result : 0;
     });
   }
 
   write(store: string, value: CachedRecord, timeoutMs: number): Promise<void> {
-    return this.run([store], 'readwrite', timeoutMs, tx => tx.objectStore(store).put(value), () => undefined);
+    return this.writeAll([{ store, value }], timeoutMs);
   }
 
   /** Puts every value in one transaction, so all of them land or none does. */
   writeAll(writes: CacheWrite[], timeoutMs: number): Promise<void> {
+    if (!this.keyRange && writes.some(write => write.store === CATALOG_STORE && wholeCatalogKey(write.value?.key))) {
+      return Promise.reject(new SearchCacheError('range_unavailable'));
+    }
     const stores = writes.map(write => write.store).filter((store, i, all) => all.indexOf(store) === i);
     return this.run(stores, 'readwrite', timeoutMs, (tx) => {
       let last: IDBRequest | null = null;
@@ -94,7 +112,11 @@ export class IdbSearchCacheReader implements SearchCacheReader {
           if (!this.keyRange) throw new Error('IDBKeyRange is unavailable');
           last = store.delete(this.keyRange.bound(write.deleteRange[0], write.deleteRange[1]));
         }
-        if (write.value) last = store.put(write.value);
+        if (write.value) {
+          last = write.store === CATALOG_STORE && this.keyRange
+            ? putCatalogRecord(store, write.value, this.keyRange)
+            : store.put(write.value);
+        }
       }
       return last as IDBRequest;
     }, () => undefined);
