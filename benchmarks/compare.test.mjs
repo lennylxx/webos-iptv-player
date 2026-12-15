@@ -13,6 +13,19 @@ afterEach(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
+it.each(['', 'tv-'])('keeps the independent render measurements on a full %sbaseline update', async prefix => {
+  dir = await mkdtemp(path.join(os.tmpdir(), 'render-compare-'));
+  await mkdir(path.join(dir, 'benchmarks'));
+  await mkdir(path.join(dir, 'test-output', 'benchmarks'), { recursive: true });
+  const file = path.join(dir, 'benchmarks', `${prefix}baseline.json`);
+  const render = { scenes: { live: { totalCpuMsPerKey: 21 } } };
+  const latest = { target: prefix ? 'webos-tv' : 'desktop-chromium', suites: { nodes: 50 } };
+  await writeFile(file, JSON.stringify({ render, suites: { nodes: 40 } }));
+  await writeFile(path.join(dir, 'test-output', 'benchmarks', `${prefix}latest.json`), JSON.stringify(latest));
+  await promisify(execFile)(process.execPath, [compare, '--update', ...(prefix ? ['--tv'] : [])], { cwd: dir });
+  expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...latest, render });
+});
+
 describe('compare --interactive', () => {
   it('skips a metric that neither report records', async () => {
     // Worker throttle mode records no projection in either report.

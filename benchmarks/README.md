@@ -7,6 +7,115 @@ excluded from the measured view operations.
 Playwright rebuilds the current database schema and seeds current-format
 records directly, so schema upgrades are not measured.
 
+## Render cost after the first frame
+
+The render suite is separate from the large-library benchmark. It measures
+work over a burst **including animation after the first changed frame**.
+Use Node 22.18+ and Playwright Chromium, on an idle machine:
+
+```sh
+npm run benchmark:render
+npm run benchmark:render:check
+npm run benchmark:render:update
+RENDER_ROUNDS=1 RENDER_KEYS=8 RENDER_SCENES=live,groups npm run benchmark:render
+```
+
+By default, each of `live`, `groups`, `settings`, `sidebar`,
+`guideChannels`, `guidePrograms`, `menu` and `aspect` gets five rounds of
+60 direction keys, 150 ms apart. Live crosses the virtual window; the
+shorter lists reverse direction before the end. The player uses synthetic
+silent audio, not a live decoder workload. A fixed date, local playlist
+and guide, 1920x1080 viewport, and reduced animation mode keep the UI
+comparable. No device or network service is needed.
+
+To measure two revisions, build the older one in a clean worktree with
+`npm run build`, then run this in the candidate worktree:
+
+```sh
+npm run benchmark:render -- --against ../reference/dist
+```
+
+This alternates the order of the two builds each round. Each pass uses a
+fresh browser. Focus must move on every key and the complete logical focus
+path must match across all passes. A changed bundle, lost trace or changed
+process invalidates the run. Wait for two seconds at 65% idle before a pass;
+samples with less than 60% host idle or key send **or dispatch** intervals
+outside 150 ± 20 ms are retried within a ten-minute budget per pass.
+The CPU pass records trusted keydowns in the page; the trace pass uses
+renderer EventDispatch timestamps. There is no CPU throttling.
+
+| Field | Meaning |
+|---|---|
+| `rendererCpuMsPerKey`, `gpuCpuMsPerKey` | Chromium process CPU deltas per key, measured **without** tracing. |
+| `totalCpuMsPerKey` | Sum of those two costs per round, then median. Not hardware utilization, whole-tree CPU or input latency. |
+| `drawFramesPerKey`, `rasterTasksPerKey` | Renderer draws and raster tasks per key, in a separate trace pass. |
+| `paintAreaPerKey` | Visible invalidated layer pixels per key, summed across changed pictures and frames. Overlapping layers count separately. |
+| `forcedLayoutMsPerKey` | Renderer main-thread CPU in script-nested Layout slices, excluding style recalculation. |
+| `idleDrawFramesPerSecond` | Renderer draws during one quiet second after the entrance animation, before the first key. |
+
+Each pass includes a one-second tail after the last key reaches the page.
+A small layout and raster probe runs **after** the end mark. Its cost is
+excluded; it distinguishes zero activity from an unavailable trace counter
+(`null`). Results go under `test-output/benchmarks/`:
+`render-latest.json`, per-build sample JSON and, for a comparison,
+`render-comparison.md` and the reference report. `--against` reports
+differences; `:check` instead gates against `benchmarks/baseline.json`'s
+top-level `render` section. It rejects a mismatched profile, scene set,
+focus path or missing previously measured counter. The allowance is the
+larger of `BENCHMARK_TOLERANCE` (default 15%) and a noise floor: 1 ms CPU,
+1 draw or raster task, 30,000 layer pixels, 0.25 ms synchronous layout, or
+2 idle draws/s. Only full-length, all-scene runs with at least three rounds
+can update the baseline. Use the same round count for subsequent checks.
+The ordinary `benchmark:update` and `benchmark:tv:update` preserve `render`.
+The first desktop reference used send timing only. Comparisons against it
+warn about the timing difference; new reports record `timing: "dispatch"`.
+The original Guide program column has no measured synchronous layout
+counter, so that one metric remains informational until a new full update.
+
+### TV render runs
+
+Import a completed TV comparison offline. This never installs or launches
+anything. Replace the input path with your saved report.
+
+```sh
+npm run benchmark:render:tv -- test-output/benchmarks/tv-render-raw.json
+npm run benchmark:render:tv -- test-output/benchmarks/tv-render-raw.json --check
+npm run benchmark:render:tv -- test-output/benchmarks/tv-render-raw.json --update
+```
+
+The TV baseline lives in `benchmarks/tv-baseline.json` under `render`.
+Its own build hashes identify the measured packages independently of the
+ordinary TV benchmark. Only compare the same device, list, channel and
+animation settings. The five TV scenes are Live, groups, Settings, sidebar
+and Guide. They use real inputs, CPU ticks and optional renderer frame
+counts, not the desktop layer traces. CPU ticks are interpolated at the
+burst boundaries. Only renderer CPU gates TV runs; shared GPU costs and
+frame counts are diagnostic. `--check` requires a matching device and
+workload fingerprint. The historical TV measurement in the repository
+predates fingerprinting: it can be displayed but cannot pass a gate or
+replace a verified baseline. Collect and `--update` a fresh pair first.
+TV reports use the `tv-render-` output prefix.
+
+**Device operation is separate and explicit.** The following commands
+cold-start the app, navigate its existing lists and briefly play a channel
+(which can affect history). Dry-run does not install. The second command
+performs its own dry-run and then overwrites the installed Web app six
+times, alternating both IPKs for three rounds, ending on the candidate
+on success. Use a dedicated configured test device and two different JS
+bundles. A failed run may leave the last installed version in place.
+
+```sh
+TV_DEVICE=lab npm run benchmark:tv -- --render --dry-run
+TV_DEVICE=lab npm run benchmark:tv -- --render --install-pair base.ipk candidate.ipk
+```
+
+Both use `tv-runner.mjs`. `--render` is mutually exclusive with `--cleanup`,
+`BENCHMARK_TV_SUITES` and the `_ONLY` modes. It never seeds or restores
+the ordinary synthetic benchmark database. Output goes to
+`test-output/benchmarks/tv-render-dry-run.json` or `tv-render-raw.json`;
+`tv-latest.json` is left untouched. A dry run closes the app on completion
+or failure if it started out stopped.
+
 ## Commands
 
 ```bash

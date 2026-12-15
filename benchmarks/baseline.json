@@ -15393,5 +15393,120 @@
       "searchSteady",
       "searchSteadyWarm"
     ]
+  },
+  "render": {
+    "version": 1,
+    "target": "desktop",
+    "profile": {
+      "platform": "darwin",
+      "arch": "arm64",
+      "viewport": {
+        "width": 1920,
+        "height": 1080
+      },
+      "rounds": 5,
+      "keys": 60,
+      "intervalMs": 150,
+      "idleMs": 1000,
+      "tailMs": 1000,
+      "fixture": "dc6ba8ae8c204fade21bf2187d55ec8ddb3bc99c8f45187354314812c75aab95",
+      "browser": "159.0.8154.6"
+    },
+    "paths": {
+      "live": "bf883bcafc3fcb31127f732df35b828f6661db523d8415155be10ece9af6ad15",
+      "groups": "17027d8a1aa352bc478164c681edffe31b567396ad17c2697f5222d934ef56cd",
+      "settings": "cb0466c8a418be1d23ec2f21e87a37c18ab38a0c73afabd6b58890ea80fbe62f",
+      "sidebar": "e02446fee4db48d7d95a6a3439d217e3661405720ca11c797228bc09a45b0bde",
+      "guideChannels": "dcc0a5476d81ca7ae8d385b09377aebaed66fe292c6e5e77fdb14fd8946e506c",
+      "guidePrograms": "236fd4dc17b138e493878e9be9b4818e63e1afb01c22de1ab54dfefadc487097",
+      "menu": "86bcf140965c6c11d4574dd84c12a32caf134c1d7a62f206291a4eb6543d2cc7",
+      "aspect": "6eb53a4eb72af0ce6f37e772e2ede93a0076ced205ce95bfc97f26626a915905"
+    },
+    "build": {
+      "sha256": "3b9bdb1f3b95ceeea35afd9333648a741d022685e7b8e5b057d1b40f33095653",
+      "appSha256": "65e4e8cc33998029c072f2341af897605287f9f935afeae9dafcda16a6e2aaf1"
+    },
+    "scenes": {
+      "live": {
+        "rendererCpuMsPerKey": 15.1476,
+        "gpuCpuMsPerKey": 5.6287,
+        "totalCpuMsPerKey": 20.7763,
+        "drawFramesPerKey": 3.4167,
+        "rasterTasksPerKey": 3.3333,
+        "paintAreaPerKey": 199065,
+        "forcedLayoutMsPerKey": 0.7991,
+        "idleDrawFramesPerSecond": 19.8822
+      },
+      "groups": {
+        "rendererCpuMsPerKey": 13.2197,
+        "gpuCpuMsPerKey": 10.683,
+        "totalCpuMsPerKey": 23.9027,
+        "drawFramesPerKey": 9.0833,
+        "rasterTasksPerKey": 2.1667,
+        "paintAreaPerKey": 215732,
+        "forcedLayoutMsPerKey": 0,
+        "idleDrawFramesPerSecond": 18.9429
+      },
+      "settings": {
+        "rendererCpuMsPerKey": 16.1141,
+        "gpuCpuMsPerKey": 10.6004,
+        "totalCpuMsPerKey": 26.7314,
+        "drawFramesPerKey": 9.2167,
+        "rasterTasksPerKey": 3.2667,
+        "paintAreaPerKey": 159968.3,
+        "forcedLayoutMsPerKey": 0.4425,
+        "idleDrawFramesPerSecond": 18.9378
+      },
+      "sidebar": {
+        "rendererCpuMsPerKey": 15.2464,
+        "gpuCpuMsPerKey": 26.8589,
+        "totalCpuMsPerKey": 42.1927,
+        "drawFramesPerKey": 9.0667,
+        "rasterTasksPerKey": 2.5333,
+        "paintAreaPerKey": 392536.5333,
+        "forcedLayoutMsPerKey": 0.2457,
+        "idleDrawFramesPerSecond": 2.9839
+      },
+      "guideChannels": {
+        "rendererCpuMsPerKey": 14.9093,
+        "gpuCpuMsPerKey": 12.2403,
+        "totalCpuMsPerKey": 27.1574,
+        "drawFramesPerKey": 9.85,
+        "rasterTasksPerKey": 2.3167,
+        "paintAreaPerKey": 179697.9333,
+        "forcedLayoutMsPerKey": 0.4288,
+        "idleDrawFramesPerSecond": 60.6627
+      },
+      "guidePrograms": {
+        "rendererCpuMsPerKey": 11.7318,
+        "gpuCpuMsPerKey": 12.267,
+        "totalCpuMsPerKey": 24.1093,
+        "drawFramesPerKey": 9.85,
+        "rasterTasksPerKey": 1.3333,
+        "paintAreaPerKey": 227040,
+        "forcedLayoutMsPerKey": null,
+        "idleDrawFramesPerSecond": 60.6799
+      },
+      "menu": {
+        "rendererCpuMsPerKey": 12.3818,
+        "gpuCpuMsPerKey": 27.6848,
+        "totalCpuMsPerKey": 40.0796,
+        "drawFramesPerKey": 9.0833,
+        "rasterTasksPerKey": 1.0833,
+        "paintAreaPerKey": 104702.3333,
+        "forcedLayoutMsPerKey": 0.2183,
+        "idleDrawFramesPerSecond": 3.98
+      },
+      "aspect": {
+        "rendererCpuMsPerKey": 12.7389,
+        "gpuCpuMsPerKey": 27.8398,
+        "totalCpuMsPerKey": 40.6427,
+        "drawFramesPerKey": 9.0667,
+        "rasterTasksPerKey": 1.75,
+        "paintAreaPerKey": 69491.3333,
+        "forcedLayoutMsPerKey": 0.2125,
+        "idleDrawFramesPerSecond": 2.9876
+      }
+    }
   }
 }

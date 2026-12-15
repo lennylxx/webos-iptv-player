@@ -1150,5 +1150,58 @@
     "m3uSearch",
     "groups",
     "derivedIndexes"
-  ]
+  ],
+  "render": {
+    "version": 1,
+    "target": "tv",
+    "profile": {
+      "fingerprint": null,
+      "rounds": 3,
+      "keysPerRound": {
+        "live": 60,
+        "groups": 30,
+        "settings": 15,
+        "sidebar": 30,
+        "guide": 30
+      }
+    },
+    "build": {
+      "variant": "opt",
+      "version": "1.20.0",
+      "appJsSha256": "a153c6a402a852dd8a367cfc5af3302c2a000239bcfcb7dc07c63918bab18460",
+      "ipkSha256": "6a5c3e68329c1fd694dad11b853cb933a90c20477bdc444ac277fb2995d6cfb1"
+    },
+    "scenes": {
+      "live": {
+        "rendererCpuMsPerKey": 106.33333333333333,
+        "gpuCpuMsPerKey": 6,
+        "totalCpuMsPerKey": 112.33333333333333,
+        "drawFramesPerKey": 3.65
+      },
+      "groups": {
+        "rendererCpuMsPerKey": 72.66666666666667,
+        "gpuCpuMsPerKey": 8.666666666666666,
+        "totalCpuMsPerKey": 81.33333333333334,
+        "drawFramesPerKey": 6.666666666666667
+      },
+      "settings": {
+        "rendererCpuMsPerKey": 44,
+        "gpuCpuMsPerKey": 9.333333333333334,
+        "totalCpuMsPerKey": 54,
+        "drawFramesPerKey": 7.8
+      },
+      "sidebar": {
+        "rendererCpuMsPerKey": 120,
+        "gpuCpuMsPerKey": 15,
+        "totalCpuMsPerKey": 134.66666666666666,
+        "drawFramesPerKey": 4.833333333333333
+      },
+      "guide": {
+        "rendererCpuMsPerKey": 107.66666666666667,
+        "gpuCpuMsPerKey": 10.666666666666666,
+        "totalCpuMsPerKey": 118.33333333333334,
+        "drawFramesPerKey": 7.433333333333334
+      }
+    }
+  }
 }

@@ -240,15 +240,20 @@ if (update) {
       ...report.suites.memory,
       afterLeave: { ...report.suites.memory?.afterLeave, ...latest.suites.memory.afterLeave },
     };
-  } else if (!tv) {
-    const previous = JSON.parse(await readFile(baselinePath, 'utf8').catch(() => '{}'));
-    if (previous.interactive) {
+  } else {
+    const previous = JSON.parse(await readFile(baselinePath, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return '{}';
+      throw error;
+    }));
+    if (!tv && previous.interactive) {
       report = {
         ...latest,
         interactive: previous.interactive,
         suites: { ...latest.suites, interactive: previous.suites.interactive },
       };
     }
+    // Render traces run separately, with their own build and workload metadata.
+    if (previous.render) report.render = previous.render;
   }
   await mkdir(path.dirname(baselinePath), { recursive: true });
   await writeFile(baselinePath, `${JSON.stringify(report, null, 2)}\n`);

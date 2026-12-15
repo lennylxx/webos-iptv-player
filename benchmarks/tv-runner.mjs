@@ -1094,7 +1094,23 @@ async function runTvBenchmark() {
   }
 }
 
-runTvBenchmark().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+const args = process.argv.slice(2);
+if (args[0] === '--render') {
+  // Render runs use the installed library, never the ordinary fixture/cleanup flow.
+  if (cleanupOnly || process.env.BENCHMARK_TV_SUITES !== undefined || LARGE_PLAYLIST_ONLY || AFTER_LEAVE_ONLY) {
+    throw new Error('Cannot combine --render with cleanup or other TV suites');
+  }
+  const { runTv, MeasurementError } = await import('./render-tv-suite.mjs');
+  try {
+    await runTv(args.slice(1), process.env.TV_DEVICE);
+    console.log(`TV render report: test-output/benchmarks/tv-render-${args[1] === '--dry-run' ? 'dry-run' : 'raw'}.json`);
+  } catch (error) {
+    // Transport errors may include inspected page data.
+    console.error(error instanceof MeasurementError ? error.message : 'TV render measurement failed; no new report written.');
+    process.exitCode = 1;
+  }
+} else if (args.length && !(args.length === 1 && cleanupOnly)) {
+  throw new Error('Expected no arguments, --cleanup, or --render with --dry-run or --install-pair');
+} else {
+  await runTvBenchmark();
+}
