@@ -80,6 +80,8 @@ export async function seedXtream(page: Page, opts: { catalog?: 'large' } = {}): 
           files: [{ file_id: 1, file_name: 'one.srt' }] } },
         { attributes: { language: 'l2', release: 'Release Two', download_count: 678,
           files: [{ file_id: 2, file_name: 'two.srt' }] } },
+        { attributes: { language: 'l1', release: 'Release Three', download_count: 345,
+          files: [{ file_id: 3, file_name: 'three.srt' }] } },
       ] };
       return Promise.resolve(new Response(JSON.stringify(body),
         { status: 200, headers: { 'Content-Type': 'application/json' } }));
