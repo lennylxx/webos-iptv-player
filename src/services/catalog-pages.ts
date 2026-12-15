@@ -50,6 +50,7 @@ function isSeries(value: unknown, accountId: string): value is SeriesItem {
 async function readWindow<T>(
   db: IDBDatabase, catalog: Catalog<T>, snapshot: Header | null, start: number, count: number,
   mayCache?: () => boolean,
+  prefetch = false,
 ): Promise<WindowResult<T>> {
   const { key } = catalog;
   const tx = db.transaction([CATALOG_STORE, CACHE_META_STORE], 'readonly');
@@ -58,6 +59,7 @@ async function readWindow<T>(
   const flat = store.count(key);
   const head = store.get([key, -1]);
   const meta = tx.objectStore(CACHE_META_STORE).get(cacheEntryMetaId(CATALOG_STORE, key));
+  const done = transactionDone(tx);
   const end = start + count;
   const parts: BlockRead<unknown>[] = [];
   const first = snapshot ? Math.floor(start / snapshot.chunkSize) : 0;
@@ -65,12 +67,15 @@ async function readWindow<T>(
     if (snapshot && count) {
       const last = Math.floor((end - 1) / snapshot.chunkSize);
       for (let i = first; i <= last; i++) {
-        const load = () => requestResult<unknown>(store.get([key, i]));
+        // A transaction can fail before its individual requests report an abort.
+        const load = () => Promise.all([
+          requestResult<unknown>(store.get([key, i])), done,
+        ]).then(([block]) => block);
         // Corruption cleanup always rechecks the stored blocks, not the LRU.
         parts.push(mayCache ? catalogBlocks.acquire(snapshot.version, i, load) : { result: load() });
       }
     }
-    const [, blocks] = await Promise.all([transactionDone(tx), Promise.all(parts.map(part => part.result))]);
+    const [, blocks] = await Promise.all([done, Promise.all(parts.map(part => part.result))]);
 
     const entry = meta.result as { format?: number; timestamp?: number; chunkCount?: number } | undefined;
     if (entry?.format !== CACHE_FORMAT.catalog) return { status: 'cacheMiss' };
@@ -98,7 +103,7 @@ async function readWindow<T>(
       }
     }
     if (mayCache?.()) {
-      for (let i = 0; i < blocks.length; i++) catalogBlocks.remember(version, first + i, blocks[i]);
+      for (let i = 0; i < blocks.length; i++) catalogBlocks.remember(version, first + i, blocks[i], prefetch);
     }
     return { status: 'ok', header: { version, count: length, chunkSize }, rows };
   } finally {
@@ -108,6 +113,7 @@ async function readWindow<T>(
 
 async function read<T>(
   catalog: Catalog<T>, snapshot: Header | null, start: number, count: number, cancelled: () => boolean,
+  prefetch = false,
 ) {
   if (cancelled()) return { status: 'cancelled' } as const;
   const generation = catalogCacheGeneration();
@@ -118,8 +124,10 @@ async function read<T>(
   if (cancelled()) return { status: 'cancelled' } as const;
   if (generation !== catalogCacheGeneration()) return { status: 'stale' } as const;
   const result = await readWindow(db, catalog, snapshot, start, count,
-    () => !cancelled() && generation === catalogCacheGeneration());
+    () => !cancelled() && generation === catalogCacheGeneration(), prefetch);
   if (cancelled()) return { status: 'cancelled' } as const;
+  // A speculative miss must not invalidate a foreground page or schedule eviction.
+  if (prefetch && result.status !== 'ok') return { status: 'cacheMiss' } as const;
   if (snapshot && result.status !== 'ok') catalogBlocks.evict(snapshot.version);
   if (result.status !== 'broken') return result;
   void discardBrokenCatalog(catalog.key, result.timestamp, async current => {
@@ -144,13 +152,13 @@ async function openCatalog<T>(catalog: Catalog<T>, signal?: AbortSignal): Promis
   if (generation !== catalogCacheGeneration()) return { status: 'cacheMiss' };
   if (result.status !== 'ok') return { status: result.status === 'stale' ? 'cacheMiss' : result.status };
   const { header } = result;
-  return createPagedDataSource<T>(header, CATALOG_PAGE_SIZE, async (start, count, cancelled) => {
+  return createPagedDataSource<T>(header, CATALOG_PAGE_SIZE, async (start, count, cancelled, prefetch) => {
     if (generation !== catalogCacheGeneration()) return { status: 'stale' };
-    const page = await read(catalog, header, start, count, cancelled);
+    const page = await read(catalog, header, start, count, cancelled, prefetch);
     if (generation !== catalogCacheGeneration() || page.status === 'unpaged') return { status: 'stale' };
     if (page.status !== 'ok') return { status: page.status };
     return { status: 'ok', rows: page.rows };
-  }, catalogBlocks.retain(header.version));
+  }, catalogBlocks);
 }
 
 export function openMovies(accountId: string, signal?: AbortSignal): Promise<OpenPageResult<VodItem>> {

@@ -2,12 +2,13 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SeriesItem, VodItem } from '../types';
-import { PageBlockCache, type PagedDataSource } from './paged-data-source';
+import { PageBlockCache, type PagedDataSource, type PageResult } from './paged-data-source';
 import { CATALOG_CHUNK_SIZE as size } from './catalog-chunks';
 import * as cache from './idb-cache';
 import { clearCachedCatalog, getCachedCatalog, getCachedCatalogMetadata, setCachedCatalog } from './idb-cache';
 import { CACHE_META_STORE, CATALOG_STORE, openPersistenceDb, requestResult, transactionDone } from './idb-database';
 import { CATALOG_PAGE_SIZE, openMovies, openSeries } from './catalog-pages';
+import { PageNavigator } from './page-navigator';
 import { holdRecord, type HeldWriteResult } from './held-records';
 
 const account = 'x1';
@@ -50,18 +51,71 @@ describe('page block cache', () => {
     expect(load.mock.calls.map(([index]) => index)).toEqual([0, 1, 3, 3, 2, 1]);
   });
 
-  it('retries after a shared block read fails', async () => {
+  it('evicts speculative blocks first and promotes only foreground hits', async () => {
+    const blocks = new PageBlockCache<string>(3, 100);
+    const load = vi.fn(async (index: number) => String(index));
+    async function read(index: number, prefetch = false) {
+      const part = blocks.acquire('v1', index, () => load(index));
+      blocks.remember('v1', index, await part.result, prefetch);
+      part.release?.();
+    }
+    await read(0);
+    await read(1, true);
+    await read(2);
+    await read(1, true);
+    await read(3);
+    await read(0);
+    await read(1, true);
+    await read(1);
+    await read(4);
+    await read(1);
+    expect(load.mock.calls.map(([index]) => index)).toEqual([0, 1, 2, 3, 1, 4]);
+  });
+
+  it('keeps foreground blocks if a speculative block cannot fit beside the current block', async () => {
+    const blocks = new PageBlockCache<string>(3, 12);
+    blocks.remember('v1', 0, 'one');
+    blocks.remember('v1', 1, 'two');
+    blocks.remember('v1', 2, 'oversized', true);
+    const load = vi.fn(async () => 'miss');
+    for (const index of [0, 1]) {
+      const read = blocks.acquire('v1', index, load);
+      expect(await read.result).toBe(index ? 'two' : 'one');
+      read.release?.();
+    }
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('retries failed blocks before prior readers release and keeps the new read shared', async () => {
     const blocks = new PageBlockCache<string>(3, 10);
     const failed = vi.fn(async () => { throw new Error('read failed'); });
     const a = blocks.acquire('v1', 0, failed);
     const b = blocks.acquire('v1', 0, failed);
     await expect(Promise.all([a.result, b.result])).rejects.toThrow('read failed');
-    a.release?.();
-    b.release?.();
     expect(failed).toHaveBeenCalledOnce();
     const retry = blocks.acquire('v1', 0, async () => 'new');
     expect(await retry.result).toBe('new');
+    a.release?.();
+    b.release?.();
+    const other = blocks.acquire('v1', 0, async () => 'duplicate');
+    expect(await other.result).toBe('new');
+    other.release?.();
     retry.release?.();
+  });
+
+  it('does not detach a replacement when an earlier read fails after a clear', async () => {
+    const blocks = new PageBlockCache<string>(3, 10);
+    let fail!: (error: Error) => void;
+    const old = blocks.acquire('v1', 0, () => new Promise((_, reject) => { fail = reject; }));
+    blocks.clear();
+    const fresh = blocks.acquire('v1', 0, async () => 'new');
+    fail(new Error('late failure'));
+    await expect(old.result).rejects.toThrow('late failure');
+    old.release?.();
+    const other = blocks.acquire('v1', 0, async () => 'duplicate');
+    expect(await other.result).toBe('new');
+    other.release?.();
+    fresh.release?.();
   });
 });
 
@@ -90,6 +144,142 @@ describe('catalog pages', () => {
     expect(keys()).toEqual([[key, -1], [key, 2]]);
     expect(await snapshot.readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
     expect(all).not.toHaveBeenCalled();
+  });
+
+  it('hands a cold block to a queued jump and rechecks the header before delivering it', async () => {
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const snapshot = await open();
+    const nav = new PageNavigator();
+    let next: Promise<PageResult<VodItem>> | undefined;
+    const original = IDBObjectStore.prototype.get;
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore, id: IDBValidKey | IDBKeyRange,
+    ) {
+      const request = original.call(this, id);
+      if (Array.isArray(id) && id[1] === 0 && !next) {
+        request.addEventListener('success', () => {
+          next = nav.read(snapshot, 100, 100);
+        });
+      }
+      return request;
+    });
+    expect(await nav.read(snapshot, 0, 100)).toEqual({ status: 'cancelled' });
+    expect(await next).toEqual({ status: 'ok', rows: data.slice(100, 200) });
+    const reads = (index: number) => get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === index);
+    expect(reads(-1)).toHaveLength(2);
+    expect(reads(0)).toHaveLength(1);
+    snapshot.close();
+    const reopened = await open();
+    expect((await reopened.readRange(0, 1)).status).toBe('ok');
+    expect(reads(0)).toHaveLength(2);
+    reopened.close();
+  });
+
+  it('retries a queued jump after the superseded transaction aborts before reading the block', async () => {
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const snapshot = await open();
+    const nav = new PageNavigator();
+    let next: Promise<PageResult<VodItem>> | undefined;
+    const original = IDBObjectStore.prototype.get;
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore, id: IDBValidKey | IDBKeyRange,
+    ) {
+      const request = original.call(this, id);
+      if (Array.isArray(id) && id[1] === -1 && !next) {
+        request.addEventListener('success', () => {
+          next = nav.read(snapshot, 1, 1);
+          this.transaction.abort();
+        });
+      }
+      return request;
+    });
+    expect(await nav.read(snapshot, 0, 1)).toEqual({ status: 'cancelled' });
+    await expect(next).resolves.toEqual({ status: 'ok', rows: [data[1]] });
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 0)).toHaveLength(2);
+    snapshot.close();
+  });
+
+  it('releases the queued block when a same-block jump is itself cancelled', async () => {
+    await setCachedCatalog(key, movies(size + 1));
+    const snapshot = await open();
+    const nav = new PageNavigator();
+    const original = IDBObjectStore.prototype.get;
+    const range = vi.spyOn(snapshot, 'readRange');
+    let next: Promise<PageResult<VodItem>> | undefined;
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore, id: IDBValidKey | IDBKeyRange,
+    ) {
+      const request = original.call(this, id);
+      if (Array.isArray(id) && id[1] === 0 && !next) {
+        request.addEventListener('success', () => {
+          next = nav.read(snapshot, 1, 1);
+          nav.cancel();
+        });
+      }
+      return request;
+    });
+    expect(await nav.read(snapshot, 0, 1)).toEqual({ status: 'cancelled' });
+    expect(await next).toEqual({ status: 'cancelled' });
+    await range.mock.results[0].value;
+    expect((await snapshot.readRange(2, 1)).status).toBe('ok');
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 0)).toHaveLength(2);
+    snapshot.close();
+  });
+
+  it('warms the adjacent block for navigation without issuing a second physical read', async () => {
+    const data = movies(size + 2);
+    await setCachedCatalog(key, data);
+    const snapshot = await open();
+    const nav = new PageNavigator();
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const prefetch = vi.spyOn(snapshot, 'prefetch');
+    expect(await nav.read(snapshot, size - 2, 2)).toEqual({ status: 'ok', rows: data.slice(size - 2, size) });
+    expect(prefetch).toHaveBeenCalledOnce();
+    await prefetch.mock.results[0].value;
+    expect(await nav.read(snapshot, size, 2)).toEqual({ status: 'ok', rows: data.slice(size) });
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 1)).toHaveLength(1);
+    expect(prefetch).toHaveBeenCalledOnce();
+    snapshot.close();
+  });
+
+  it('does not evict a valid foreground page when a speculative block is missing', async () => {
+    const data = movies(size + 2);
+    await setCachedCatalog(key, data);
+    const snapshot = await open();
+    const db = (await openPersistenceDb())!;
+    const tx = db.transaction(CATALOG_STORE, 'readwrite');
+    tx.objectStore(CATALOG_STORE).delete([key, 1]);
+    await transactionDone(tx);
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    await snapshot.readRange(0, 1);
+    await snapshot.prefetch(size);
+    await cache.flushCacheWrites();
+    expect(await snapshot.readRange(1, 1)).toEqual({ status: 'ok', rows: [data[1]] });
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 0)).toHaveLength(1);
+    snapshot.close();
+  });
+
+  it('does not fill the cache after navigation cancels a prefetch already in IndexedDB', async () => {
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const snapshot = await open();
+    const nav = new PageNavigator();
+    const prefetch = vi.spyOn(snapshot, 'prefetch');
+    const original = IDBObjectStore.prototype.get;
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore, id: IDBValidKey | IDBKeyRange,
+    ) {
+      const request = original.call(this, id);
+      if (Array.isArray(id) && id[1] === 1) nav.cancel();
+      return request;
+    });
+    expect((await nav.read(snapshot, size - 1, 1)).status).toBe('ok');
+    await prefetch.mock.results[0].value;
+    expect(await snapshot.readRange(size, 1)).toEqual({ status: 'ok', rows: data.slice(size) });
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 1)).toHaveLength(2);
+    snapshot.close();
   });
 
   it('shares in-flight blocks without sharing cancellation or mutable page rows', async () => {
