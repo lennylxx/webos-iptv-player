@@ -5,6 +5,7 @@ import { createSubdlProvider } from './subdl-provider';
 import { createOpenSubtitlesProvider } from './opensubtitles-provider';
 import { createAssrtProvider } from './assrt-provider';
 import { createLogger } from '../../utils/logger';
+import { preferredResults } from './languages';
 
 const log = createLogger('SubSearch');
 
@@ -26,12 +27,6 @@ function buildProviders(): SubtitleProvider[] {
   });
   const assrt = createAssrtProvider(() => StorageService.getOnlineSubtitleConfig().assrt.apiKey);
   return [os, subdl, assrt]; // order defines the tie-break precedence
-}
-
-function langMatches(resultLang: string, preferred: string): boolean {
-  if (!preferred) return false;
-  const base = (s: string) => s.toLowerCase().split('-')[0];
-  return base(resultLang) === base(preferred);
 }
 
 // The providers are searched together, so the slowest one decides when results
@@ -60,17 +55,16 @@ export class SubtitleSearchService {
 
   isAvailable(): boolean { return this.configured().length > 0; }
 
-  preferredLanguage(): string { return StorageService.getOnlineSubtitleConfig().preferredLanguage; }
-
   async search(q: SubtitleQuery): Promise<OnlineSubtitleResult[]> {
     const providers = this.configured();
     if (!providers.length) { log.info('online search skipped — no providers configured'); return []; }
     const settled = await Promise.all(providers.map((p) => withTimeout(() => p.search(q), p.id)));
     const merged = settled.reduce<OnlineSubtitleResult[]>((acc, arr) => acc.concat(arr), []);
-    const pref = this.preferredLanguage();
-    const rank = (x: OnlineSubtitleResult) => (langMatches(x.language, pref) ? 0 : 1);
+    const matches = preferredResults(merged, StorageService.getOnlineSubtitleConfig().preferredLanguage);
+    // Without a match, keep sources the viewer can translate into the preferred language.
+    const results = matches.length ? matches : merged;
     const providerOrder = (x: OnlineSubtitleResult) => this.providers.findIndex((p) => p.id === x.providerId);
-    const results = merged.sort((a, b) => rank(a) - rank(b) || b.downloads - a.downloads || providerOrder(a) - providerOrder(b));
+    results.sort((a, b) => b.downloads - a.downloads || providerOrder(a) - providerOrder(b));
     log.info('online search:', results.length, 'result(s) from', providers.length, 'provider(s)');
     return results;
   }

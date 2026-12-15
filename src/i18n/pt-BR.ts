@@ -505,6 +505,8 @@ export const PT_BR_MESSAGES = {
   'settings.onlineSubtitles': 'Legendas online',
   'settings.preferredSubtitle': 'Idioma de legenda preferido',
   'settings.any': 'Qualquer idioma',
+  'settings.moreLanguages': 'Mais idiomas…',
+  'settings.searchLanguages': 'Pesquisar idiomas',
   'settings.apiKey': 'Chave da API',
   'settings.assrtToken': 'Token da API',
   'settings.assrtDescription': 'O Assrt.net oferece principalmente legendas em chinês. O token é opcional; deixe em branco para usar o token compartilhado.',

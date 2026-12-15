@@ -16,6 +16,14 @@ const provider = createOpenSubtitlesProvider({
 beforeEach(() => { token = ''; vi.restoreAllMocks(); });
 
 describe('opensubtitles provider', () => {
+  it('maps provider-specific dialect codes without folding them into a neighboring language', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(res(200, {
+      data: ['zh-ca', 'az-zb', 'ea', 'pm', 'ma'].map(language => ({ attributes: { language, files: [{ file_id: 1 }] } })),
+    }));
+    const rows = await provider.search({ type: 'movie', title: 'Alpha' });
+    expect(rows.map(row => row.language)).toEqual(['yue', 'azb', 'es-419', 'pt-MZ', 'mni']);
+  });
+
   it('needs api key + credentials to be configured', () => {
     expect(createOpenSubtitlesProvider({
       getApiKey: () => '', getCredentials: () => ({ username: 'u', password: 'p' }),

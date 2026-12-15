@@ -18,11 +18,20 @@ afterEach(() => {
 });
 
 describe('SubtitleSearchOverlay', () => {
+  it('shows only the known languages of each result', () => {
+    const container = document.createElement('div');
+    const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn());
+    overlay.open([res({ id: 'a', language: '' }), res({ id: 'b', languages: ['l1', 'l2'] })]);
+    const rows = container.querySelectorAll('.subs-row-label');
+    expect(rows[0].textContent).toBe('SubDL · Rel');
+    expect(rows[1].textContent).toContain('l1 / l2');
+  });
+
   it('lists results and fires onPick on select', () => {
     const container = document.createElement('div');
     const onPick = vi.fn();
     const overlay = new SubtitleSearchOverlay(container, onPick, vi.fn());
-    overlay.open([res({ id: 'a', releaseName: 'A' }), res({ id: 'b', releaseName: 'B' })], '');
+    overlay.open([res({ id: 'a', releaseName: 'A' }), res({ id: 'b', releaseName: 'B' })]);
     expect(overlay.visible).toBe(true);
     expect(container.querySelectorAll('[data-result-index]').length).toBe(2);
     overlay.handleAction('down');
@@ -33,7 +42,7 @@ describe('SubtitleSearchOverlay', () => {
   it('escapes untrusted release text', () => {
     const container = document.createElement('div');
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn());
-    overlay.open([res({ releaseName: '<img src=x onerror=alert(1)>' })], '');
+    overlay.open([res({ releaseName: '<img src=x onerror=alert(1)>' })]);
     expect(container.querySelector('img')).toBeNull();
     expect(container.innerHTML).toContain('&lt;img');
   });
@@ -48,14 +57,14 @@ describe('SubtitleSearchOverlay', () => {
   it('labels an Assrt result as Assrt', () => {
     const container = document.createElement('div');
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn());
-    overlay.open([res({ providerId: 'assrt', releaseName: 'Rel' })], '');
+    overlay.open([res({ providerId: 'assrt', releaseName: 'Rel' })]);
     expect(container.textContent).toContain('Assrt');
   });
 
   it('shows a thousands-formatted download count when known', () => {
     const container = document.createElement('div');
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn());
-    overlay.open([res({ downloads: 12345 })], '');
+    overlay.open([res({ downloads: 12345 })]);
     const count = container.querySelector('.subs-count');
     expect(count?.textContent?.trim()).toBe('12,345');
   });
@@ -63,7 +72,7 @@ describe('SubtitleSearchOverlay', () => {
   it('omits the download count when it is unknown (zero)', () => {
     const container = document.createElement('div');
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn());
-    overlay.open([res({ downloads: 0 })], '');
+    overlay.open([res({ downloads: 0 })]);
     expect(container.querySelector('.subs-count')).toBeNull();
   });
 
@@ -99,7 +108,7 @@ describe('SubtitleSearchOverlay', () => {
   it('prefills the search box with the provided query', () => {
     const container = document.createElement('div');
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({})], '', 'Silent Harbor');
+    overlay.open([res({})], 'Silent Harbor');
     const input = container.querySelector<HTMLInputElement>('.subs-search-input');
     expect(input?.value).toBe('Silent Harbor');
   });
@@ -120,7 +129,7 @@ describe('SubtitleSearchOverlay', () => {
     document.body.appendChild(container);
     const onSearch = vi.fn();
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), onSearch);
-    overlay.open([res({})], '', 'Title');
+    overlay.open([res({})], 'Title');
     const input = container.querySelector<HTMLInputElement>('.subs-search-input')!;
     input.value = '  hello world  ';
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
@@ -135,7 +144,7 @@ describe('SubtitleSearchOverlay', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' }), res({ id: 'b' })], '', 'Title');
+    overlay.open([res({ id: 'a' }), res({ id: 'b' })], 'Title');
     const input = container.querySelector<HTMLInputElement>('.subs-search-input')!;
     input.focus();
     expect(document.activeElement).toBe(input);
@@ -149,7 +158,7 @@ describe('SubtitleSearchOverlay', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' }), res({ id: 'b' })], '', 'Title');
+    overlay.open([res({ id: 'a' }), res({ id: 'b' })], 'Title');
     overlay.handleAction('up');
     expect(document.activeElement).toBe(container.querySelector('.subs-search-input'));
     container.remove();
@@ -159,7 +168,7 @@ describe('SubtitleSearchOverlay', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' }), res({ id: 'b' }), res({ id: 'c' }), res({ id: 'd' })], '', 'Title');
+    overlay.open([res({ id: 'a' }), res({ id: 'b' }), res({ id: 'c' }), res({ id: 'd' })], 'Title');
     const rows = () => Array.from(container.querySelectorAll<HTMLElement>('.subs-row'));
     rows()[2].dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
     expect(rows().map((r) => r.classList.contains('focused'))).toEqual([false, false, true, false]);
@@ -171,7 +180,7 @@ describe('SubtitleSearchOverlay', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' }), res({ id: 'b' })], '', 'Title');
+    overlay.open([res({ id: 'a' }), res({ id: 'b' })], 'Title');
     overlay.handleAction('up');
     Focus.flush();
     expect(container.querySelectorAll('.focused')).toHaveLength(0);
@@ -183,7 +192,7 @@ describe('SubtitleSearchOverlay', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' }), res({ id: 'b' }), res({ id: 'c' }), res({ id: 'd' })], '', 'Title');
+    overlay.open([res({ id: 'a' }), res({ id: 'b' }), res({ id: 'c' }), res({ id: 'd' })], 'Title');
     const input = container.querySelector<HTMLInputElement>('.subs-search-input')!;
     const rows = () => Array.from(container.querySelectorAll<HTMLElement>('.subs-row'));
     overlay.handleAction('up');
@@ -201,7 +210,7 @@ describe('SubtitleSearchOverlay', () => {
     const menu = document.createElement('div');
     document.body.append(container, menu);
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' }), res({ id: 'b' })], '', 'Title');
+    overlay.open([res({ id: 'a' }), res({ id: 'b' })], 'Title');
     const input = container.querySelector<HTMLInputElement>('.subs-search-input')!;
     overlay.handleAction('up');
     Focus.flush();
@@ -221,7 +230,7 @@ describe('SubtitleSearchOverlay', () => {
     const menu = document.createElement('div');
     document.body.append(container, menu);
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' }), res({ id: 'b' })], '', 'Title');
+    overlay.open([res({ id: 'a' }), res({ id: 'b' })], 'Title');
     overlay.handleAction('up');
     Focus.flush();
     const row = container.querySelector<HTMLElement>('.subs-row')!;
@@ -248,7 +257,7 @@ describe('SubtitleSearchOverlay', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const overlay = new SubtitleSearchOverlay(container, () => overlay.showStatus('Downloading…'), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' }), res({ id: 'b' })], '', 'Title');
+    overlay.open([res({ id: 'a' }), res({ id: 'b' })], 'Title');
     overlay.handleAction('down');
     overlay.handleAction('select');
     Focus.flush();
@@ -262,11 +271,11 @@ describe('SubtitleSearchOverlay', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' })], '', 'Title');
+    overlay.open([res({ id: 'a' })], 'Title');
     const input = container.querySelector<HTMLInputElement>('.subs-search-input')!;
     overlay.handleAction('up');
     overlay.showStatus('Searching…');
-    overlay.open([res({ id: 'b' }), res({ id: 'c' })], '', 'Title');
+    overlay.open([res({ id: 'b' }), res({ id: 'c' })], 'Title');
     Focus.flush();
     expect(document.activeElement).toBe(input);
     expect(container.querySelectorAll('.focused')).toHaveLength(0);
@@ -278,7 +287,7 @@ describe('SubtitleSearchOverlay', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' }), res({ id: 'b' }), res({ id: 'c' }), res({ id: 'd' })], '', 'Title');
+    overlay.open([res({ id: 'a' }), res({ id: 'b' }), res({ id: 'c' }), res({ id: 'd' })], 'Title');
     const input = container.querySelector<HTMLInputElement>('.subs-search-input')!;
     const rows = () => Array.from(container.querySelectorAll<HTMLElement>('.subs-row'));
     const lit = () => rows().map((r) => r.classList.contains('focused'));
@@ -303,7 +312,7 @@ describe('SubtitleSearchOverlay', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), vi.fn(), vi.fn());
-    overlay.open([res({ id: 'a' })], '', 'Title');
+    overlay.open([res({ id: 'a' })], 'Title');
     const input = container.querySelector<HTMLInputElement>('.subs-search-input')!;
     input.focus();
     overlay.close();
@@ -315,7 +324,7 @@ describe('SubtitleSearchOverlay', () => {
     document.body.appendChild(container);
     const onClose = vi.fn();
     const overlay = new SubtitleSearchOverlay(container, vi.fn(), onClose, vi.fn());
-    overlay.open([res({ id: 'a' })], '', 'Title');
+    overlay.open([res({ id: 'a' })], 'Title');
     const input = container.querySelector<HTMLInputElement>('.subs-search-input')!;
     input.focus();
     overlay.handleAction('back');

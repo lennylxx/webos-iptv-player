@@ -3,6 +3,7 @@ import { formatFromName } from './types';
 import { fetchWithTimeout } from '../../utils/fetch-helper';
 import { firstSubtitleFromZip } from '../../utils/unzip';
 import { createLogger } from '../../utils/logger';
+import { subdlLanguages } from './languages';
 
 const log = createLogger('SubDL');
 const SEARCH = 'https://api.subdl.com/api/v1/subtitles';
@@ -39,7 +40,7 @@ export function createSubdlProvider(getApiKey: () => string): SubtitleProvider {
           return {
             providerId: 'subdl' as const,
             id: url,
-            language: String(s.language ?? ''),
+            ...subdlLanguages(String(s.language ?? s.lang ?? '')),
             releaseName: String(s.release_name ?? name),
             fileName: name,
             format: formatFromName(name || url),

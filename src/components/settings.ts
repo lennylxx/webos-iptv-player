@@ -70,7 +70,7 @@ import {
 } from './dropdown';
 import { qrDataUrl } from '../utils/qr';
 import { createLogger } from '../utils/logger';
-import { SUBTITLE_LANGUAGES } from '../utils/subtitle-tracks';
+import { findSubtitleLanguage, searchSubtitleLanguages, SUBTITLE_PRESETS } from '../../shared/subtitle-languages';
 import { ParentalControlService, isResumeConcealed, isWatchlistConcealed } from '../services/parental-control';
 import { parentalPinSupported } from '../services/parental-pin';
 import { VIDEO_QUALITIES, isVideoQuality } from '../utils/video-quality';
@@ -169,13 +169,15 @@ function themeSwatch(theme: { id: string; name: string }, activeId: string): Saf
     </button>`;
 }
 
-/** Preferred-subtitle-language options for the online-subtitle search ranking.
- *  '' = no preference. */
-function subtitleLanguages(): { value: string; label: string }[] {
-  return [
+/** An empty preference includes every language in online searches. */
+function subtitleLanguagePicker(value: string): Safe {
+  const selected = findSubtitleLanguage(value);
+  return dropdown('os-pref-lang', [
     { value: '', label: t('settings.any') },
-    ...SUBTITLE_LANGUAGES.map(({ code, label }) => ({ value: code, label })),
-  ];
+    ...SUBTITLE_PRESETS.map(({ code, label }) => ({ value: code, label })),
+    ...(selected && !selected.preset ? [{ value, label: selected.label }] : []),
+    { value: 'more', label: t('settings.moreLanguages') },
+  ], value);
 }
 
 function languageOptions(): { value: LocalePreference; label: string }[] {
@@ -731,7 +733,10 @@ export class Settings {
       e.stopPropagation();
       this.notedKey = null;
       this.via = 'key';
-      if (e.key === 'Enter') {
+      if (input.id === 'os-language-search') {
+        const first = $('#os-language-results [data-language-choice]', this.container);
+        this.pick((down || e.key === 'Enter') && first ? first : input, 'key');
+      } else if (e.key === 'Enter') {
         // Commit and move to the next focusable element in DOM order.
         const all = Array.from(this.container.querySelectorAll<HTMLElement>('[data-focusable]'));
         this.pick(all[all.indexOf(input) + 1] ?? input, 'key');
@@ -761,7 +766,9 @@ export class Settings {
         const key = this.keyOf(input);
         if (key) this.revealControl(key);
       }
-      if (input.id === 'ai-base-url') {
+      if (input.id === 'os-language-search') {
+        this.renderLanguageResults(input.value);
+      } else if (input.id === 'ai-base-url') {
         this.guardAiSecrets(input.value);
         this.forgetStaleDetection();
         this.followDefaultContext();
@@ -1154,7 +1161,7 @@ export class Settings {
                 <h3 class="settings-section-title">${t('settings.onlineSubtitles')}</h3>
                 <div class="settings-item">
                   <div class="settings-item-title">${t('settings.preferredSubtitle')}</div>
-                  ${dropdown('os-pref-lang', subtitleLanguages(), os.preferredLanguage)}
+                  <div id="os-language-picker">${subtitleLanguagePicker(os.preferredLanguage)}</div>
                 </div>
                 <div class="settings-row">
                   <div class="settings-field wide">
@@ -1665,7 +1672,8 @@ export class Settings {
   }
 
   private restoreOpenDropdownFocus(open: HTMLElement): void {
-    const option = open.querySelector<HTMLElement>('.dropdown-option.active')
+    const option = open.querySelector<HTMLElement>('#os-language-search')
+      ?? open.querySelector<HTMLElement>('.dropdown-option.active')
       ?? open.querySelector<HTMLElement>('.dropdown-option');
     if (option) this.nav.focus(option);
   }
@@ -1709,6 +1717,7 @@ export class Settings {
         }
         {
           const openDropdown = this.container.querySelector<HTMLElement>('.dropdown.open');
+          if (openDropdown?.classList.contains('language-search')) return this.moveFocus(action);
           if (openDropdown) this.closeDropdown(openDropdown);
           // The pane's scroll position may highlight another category than
           // the one a pointer-placed control belongs to.
@@ -2664,11 +2673,18 @@ export class Settings {
   // Opening moves focus to the active option, or the first one when the stored
   // value is no longer offered.
   private toggleDropdown(dd: HTMLElement | null): void {
+    if (dd?.classList.contains('open')) {
+      this.closeDropdown(dd);
+      return;
+    }
     toggleDropdown(this.container, this.nav, dd);
   }
 
   private closeDropdown(dd: HTMLElement): void {
     closeDropdown(this.nav, dd);
+    if (dd.classList.contains('language-search')) {
+      morph($('#os-language-picker', this.container)!, subtitleLanguagePicker(dd.dataset.value || ''));
+    }
   }
 
   dismissDropdown(): boolean {
@@ -2678,9 +2694,43 @@ export class Settings {
     return true;
   }
 
+  private openLanguageSearch(dd: HTMLElement): void {
+    const menu = dd.querySelector<HTMLElement>('.dropdown-menu')!;
+    dd.classList.add('open', 'language-search');
+    morph(menu, html`
+      <input id="os-language-search" type="text" class="settings-input" data-focusable data-key="os-language-search"
+             autocomplete="off" spellcheck="false" placeholder="${t('settings.searchLanguages')}"
+             aria-label="${t('settings.searchLanguages')}">
+      <div id="os-language-results" data-nav-container data-nav-straight data-nav-enter="first"
+           data-nav-leave-up="#os-language-search" data-nav-leave-left="" data-nav-leave-right=""></div>`);
+    this.renderLanguageResults('');
+    menu.scrollTop = 0;
+    this.nav.focus($('#os-language-search', menu)!);
+  }
+
+  private renderLanguageResults(query: string): void {
+    const results = $('#os-language-results', this.container)!;
+    const choices = searchSubtitleLanguages(query);
+    morph(results, choices.length ? html`${choices.map(({ code, label }) => html`
+      <button type="button" class="dropdown-option" data-focusable data-key="os-language:${code}"
+              data-language-choice="${code}">${label}</button>`)}`
+      : html`<div class="settings-item-hint">${t('search.empty')}</div>`);
+    results.scrollTop = 0;
+  }
+
   // Commit a dropdown option: record it on the root's data-value, update the
   // trigger label, close the menu, and return focus to the trigger.
   private selectDropdownOption(el: HTMLElement): void {
+    if (el.dataset.dropdownValue === 'more' && el.closest('#os-pref-lang')) {
+      this.openLanguageSearch(el.closest<HTMLElement>('#os-pref-lang')!);
+      return;
+    }
+    if (el.dataset.languageChoice) {
+      const picker = el.closest<HTMLElement>('#os-pref-lang')!;
+      picker.dataset.value = el.dataset.languageChoice;
+      this.closeDropdown(picker);
+      return;
+    }
     const dd = commitDropdownOption(el);
     if (!dd) return;
     // Text size previews live so the choice can be judged at its own scale;
@@ -3009,8 +3059,17 @@ export class Settings {
       update('os-user', os.opensubtitles.username);
       update('os-pass', os.opensubtitles.password);
       const language = $('#os-pref-lang', this.container) as HTMLElement | null;
-      if (language && language.dataset.value === this.renderedSubtitleLanguage) {
-        setDropdownValue(language, os.preferredLanguage);
+      if (language && language.dataset.value === this.renderedSubtitleLanguage
+          && os.preferredLanguage !== this.renderedSubtitleLanguage) {
+        if (language.classList.contains('language-search')) {
+          // Closing the search rebuilds the picker; don't discard the query or caret.
+          language.dataset.value = os.preferredLanguage;
+          $('.dropdown-current', language)!.textContent = findSubtitleLanguage(os.preferredLanguage)?.label ?? t('settings.any');
+        } else {
+          const open = language.classList.contains('open');
+          morph($('#os-language-picker', this.container)!, subtitleLanguagePicker(os.preferredLanguage));
+          if (open) this.toggleDropdown(language);
+        }
       }
       this.renderedSubtitleLanguage = os.preferredLanguage;
     }
@@ -3629,7 +3688,7 @@ export class Settings {
       && osVal('os-user') === prevOs.opensubtitles.username
       && osVal('os-pass') === prevOs.opensubtitles.password;
     StorageService.setOnlineSubtitleConfig({
-      preferredLanguage: ($('#os-pref-lang', this.container) as HTMLElement | null)?.dataset.value ?? '',
+      preferredLanguage: $('#os-pref-lang', this.container)!.dataset.value ?? '',
       subdl: { apiKey: osVal('subdl-key') },
       assrt: { apiKey: osVal('assrt-key') },
       opensubtitles: {

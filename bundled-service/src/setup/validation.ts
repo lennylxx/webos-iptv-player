@@ -1,4 +1,5 @@
 import { parseUrl } from '../compat';
+import { findSubtitleLanguage } from '../shared/subtitle-languages';
 
 export function objectValue(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -40,15 +41,9 @@ export function booleanValue(value: unknown, field: string): boolean {
   return value;
 }
 
-const SUBTITLE_LANGUAGES = [
-  '', 'en', 'zh-CN', 'zh-TW', 'es', 'fr', 'de', 'pt', 'ru', 'ja', 'ko',
-];
-
 export function subtitleLanguage(value: unknown): string {
-  if (typeof value !== 'string' || SUBTITLE_LANGUAGES.indexOf(value) < 0) {
-    throw new Error('Invalid preferred subtitle language');
-  }
-  return value;
+  if (value === '' || (typeof value === 'string' && findSubtitleLanguage(value)?.code === value)) return value;
+  throw new Error('Invalid preferred subtitle language');
 }
 
 /** Adds the http:// a typed LAN address usually leaves out, as the TV does. */

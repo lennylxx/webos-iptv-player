@@ -16,7 +16,8 @@ export interface SubtitleQuery {
 export interface OnlineSubtitleResult {
   providerId: ProviderId;
   id: string;          // provider-native handle passed back to download()
-  language: string;    // provider language code/name, as returned
+  language: string;
+  languages?: string[]; // All known languages of a multilingual file, including the primary one.
   releaseName: string;
   fileName: string;
   format: SubtitleFormat;
@@ -35,7 +36,7 @@ export interface SubtitleProvider {
 }
 
 export interface OnlineSubtitleConfig {
-  preferredLanguage: string;               // e.g. 'zh', '' = none
+  preferredLanguage: string;               // '' = no preference
   subdl: { apiKey: string };
   assrt: { apiKey: string };
   opensubtitles: { apiKey: string; username: string; password: string; token: string; tokenTs: number };

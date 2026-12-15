@@ -15,6 +15,7 @@ import type {
   VodPlayback,
 } from '../types';
 import { StorageService } from '../services/storage-service';
+import { SUBTITLE_PRESETS } from '../../shared/subtitle-languages';
 import {
   HlsSubtitles,
   isPermanentSubtitleFailure,
@@ -46,7 +47,7 @@ import {
   manifestSubtitleOptions,
   nativeSubtitleOptions,
   shiftForeignTrack,
-  SUBTITLE_LANGUAGES,
+  subtitleLanguageName,
   subtitleLabel,
 } from '../utils/subtitle-tracks';
 import { playbackPreferenceKey } from '../utils/channel';
@@ -66,7 +67,6 @@ import {
   SUBTITLE_TRANSLATION_FEATURE,
   SubtitleTranslation,
   targetCode,
-  targetLabel,
   translationTarget,
 } from '../services/subtitle-translation';
 import { subtitleSearchService } from '../services/subtitle-search/subtitle-search-service';
@@ -517,7 +517,7 @@ export class PlayerTracks {
   /** Label of the menu's translate row, or null to hide it. */
   subtitleTranslationLabel(): string | null {
     const target = this.translateOffer();
-    return target ? t('player.translateTo', { language: targetLabel(target) }) : null;
+    return target ? t('player.translateTo', { language: subtitleLanguageName(target) }) : null;
   }
 
   /** Languages the shown subtitle can be translated into, the shown one active; null when none. */
@@ -531,14 +531,14 @@ export class PlayerTracks {
       .filter((_, index) => this.sourceOf(context.kind, index) === context.source)
       .map(sidecar => sidecar.lang);
     const codes: string[] = [];
-    [translationTarget(), ...SUBTITLE_LANGUAGES.map(language => language.code), getLocale(), ...used]
+    [translationTarget(), ...SUBTITLE_PRESETS.map(language => language.code), getLocale(), ...used]
       .forEach((code) => {
         if (code && needsTranslation(sourceLang, code) && !codes.some(known => sameTarget(known, code))) codes.push(code);
       });
     if (!codes.length) return null;
     return codes.map(code => ({
       code,
-      label: SUBTITLE_LANGUAGES.find(language => language.code === code)?.label || targetLabel(code),
+      label: subtitleLanguageName(code),
       active: !!shown && sameTarget(shown, code),
     }));
   }
@@ -562,7 +562,7 @@ export class PlayerTracks {
       : sidecars.findIndex((sidecar, index) => this.assSources.get(index) === source && sidecar.lang === target);
     if (existing >= 0) return existing;
     const sidecar = sidecars[source];
-    const name = t('player.aiTranslation', { name: sidecarName(sidecar), language: targetLabel(target) });
+    const name = t('player.aiTranslation', { name: sidecarName(sidecar), language: subtitleLanguageName(target) });
     sidecars.push({ id: `${sidecar.id}|${target}`, name, lang: target, url: '' });
     if (kind === 'text') return this.vodSubs.addTranslation(source, name, target);
     this.assSources.set(sidecars.length - 1, source);
@@ -786,7 +786,7 @@ export class PlayerTracks {
         overlay.showStatus(t('subtitle.noneFound'));
         return;
       }
-      overlay.open(results, subtitleSearchService.preferredLanguage());
+      overlay.open(results);
     } catch (e) {
       log.warn('subtitle search failed:', e);
       overlay.showStatus(t('subtitle.searchFailed'));

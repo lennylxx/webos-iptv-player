@@ -517,6 +517,8 @@ export const RU_MESSAGES = {
   'settings.onlineSubtitles': 'Онлайн-субтитры',
   'settings.preferredSubtitle': 'Предпочитаемый язык субтитров',
   'settings.any': 'Любой',
+  'settings.moreLanguages': 'Другие языки…',
+  'settings.searchLanguages': 'Поиск языка',
   'settings.apiKey': 'Ключ API',
   'settings.assrtToken': 'Токен API',
   'settings.assrtDescription': 'Assrt.net предлагает в основном китайские субтитры. Токен необязателен; оставьте поле пустым, чтобы использовать общий токен.',

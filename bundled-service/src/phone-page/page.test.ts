@@ -2,6 +2,7 @@
 
 import { JSDOM, VirtualConsole, type DOMWindow } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
+import ISO6391 from 'iso-639-1';
 import { buildPhonePage, loadMessages } from '../../../scripts/build-phone-page.mjs';
 
 const PAGE_HTML = buildPhonePage();
@@ -670,6 +671,63 @@ describe('phone page setup', () => {
       { type: 'set-source-enabled', sourceId: 'u1', enabled: true },
     ]);
     dom.window.close();
+  });
+
+  it('restores a subtitle choice and sends only the selected code, never the query or menu marker', async () => {
+    const saved = ISO6391.getCode('Swedish');
+    const next = ISO6391.getCode('Dutch');
+    const posts: string[] = [];
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        window.fetch = (async (url: string, options?: { body?: string }) => {
+          if (options?.body) {
+            posts.push(options.body);
+            return response({ id: 12, type: 'online-subtitles' }, 201);
+          }
+          if (url.startsWith('/uploads')) return response([]);
+          if (url.startsWith('/setup-actions/')) return response({ id: 12, pending: false });
+          return response({ playlists: [], xtreamAccounts: [], manualEpgSources: [],
+            onlineSubtitles: { preferredLanguage: saved } });
+        }) as typeof window.fetch;
+      },
+    });
+    try {
+      await refreshSetupTab(dom);
+      const form = dom.window.document.querySelector<HTMLFormElement>('[data-action="online-subtitles"]')!;
+      const select = form.querySelector<HTMLSelectElement>('[name="preferredLanguage"]')!;
+      expect(select.selectedOptions[0].textContent).toBe(ISO6391.getNativeName(saved));
+      expect(select.querySelector('[value="pt-BR"]')?.textContent).toBe('Português (Brasil)');
+      select.value = 'more';
+      select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      const input = form.querySelector<HTMLInputElement>('#subtitle-language-search')!;
+      expect(form.querySelector('[data-language-choice="pt-BR"]')).toBeNull();
+      expect(form.querySelector('[data-language-choice="zh"]')).toBeNull();
+      expect(form.querySelector('[data-language-choice="pt-PT"]')?.textContent).toBe('Português (Portugal)');
+      const submit = () => form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      input.value = next;
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      expect(form.querySelector(`[data-language-choice="${next}"]`)).toBeNull();
+      submit();
+      expect(posts).toEqual([]);
+      input.value = 'DUT';
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      await refreshSetupTab(dom);
+      const choice = form.querySelector<HTMLButtonElement>('[data-language-choice]')!;
+      expect(choice.textContent).toBe(ISO6391.getNativeName(next));
+      choice.focus();
+      choice.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, detail: 1 }));
+      expect(select.value).toBe(next);
+      expect(form.querySelector<HTMLElement>('#subtitle-language-editor')!.hidden).toBe(true);
+      expect(dom.window.document.activeElement).not.toBe(select);
+      expect(select.selectedOptions[0].textContent).toBe(ISO6391.getNativeName(next));
+      submit();
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect(JSON.parse(posts[0]).preferredLanguage).toBe(next);
+    } finally {
+      dom.window.close();
+    }
   });
 
   it('masks saved subtitle credentials and clears one on a single delete', async () => {

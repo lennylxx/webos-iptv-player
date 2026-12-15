@@ -130,8 +130,16 @@ a factory reading its config from `StorageService`.
   in Settings overrides it. Chinese subs are often GB18030, so it decodes raw bytes via
   `decodeSubtitleBytes` (UTF-8 strict, then GB18030).
 
+`languages.ts` maps provider-specific tags to standard language, region and script codes.
+Assrt's structured flags take precedence over descriptions. A multilingual result matches
+each declared language and remembers the matched one when downloaded.
+
 The aggregator `subtitleSearchService` runs every configured provider in parallel, merges the
-results, and ranks them: **preferred language first**, then download count, then provider order.
+results, and shows only matches for the preferred language. A base code matches all variants;
+a specific variant falls back to unqualified results only if no exact match exists.
+With no preference or no match,
+it shows all results so the viewer can still pick a source to translate. Results are ordered
+by download count, then provider order.
 A provider that throws is logged and skipped, not fatal.
 
 ### Search keys
@@ -196,10 +204,19 @@ re-downloads on a cache miss.
 
 ### Settings
 
-The **"Online Subtitles"** block has a **Preferred subtitle language** custom dropdown (D-pad
-friendly, no native `<select>`) plus per-provider credential fields: SubDL API key, OpenSubtitles
+The **"Online Subtitles"** block offers **Any**, 14 presets, and **More languages…** on both the
+TV and the phone. Both search the same offline catalog, the union of the three providers'
+known languages after normalization (`shared/subtitle-languages.ts`). Unspecified Chinese is a
+fallback for either script, not a separate preference. Presets show native names.
+**More languages…** excludes the presets, sorts by English name, and matches both native and
+English names. It displays native names except for Santali and Syriac, whose scripts the TV
+fonts cannot render. **Any** shows all results.
+Provider codes and aliases are used internally for matching, not for text search.
+Only a selected row is saved.
+The TV uses a D-pad-friendly
+dropdown rather than a native `<select>`. Provider credentials include a SubDL API key, OpenSubtitles
 API key + username/password, and an optional Assrt token (blank = shared token). The preferred
-language bumps matching results to the top and is stored as a language code (e.g. `zh-CN`); the
+language filters search results and sets the default translation target; the
 OpenSubtitles password lives only in the TV's `localStorage`.
 
 ### Caveats
@@ -222,7 +239,7 @@ stays hidden while AI features are off.
 
 - Picking it adds a picker entry next to its source (a `VodSubtitles.addTranslation` entry that
   starts as a copy of the source cues) and shows it. The menu tags it **"{name} · AI · EN"** with
-  the target's code (`targetCode`: ISO 639-1 in caps, 简中/繁中 for Chinese in every UI language), the name giving
+  the target's code (`targetCode`: uppercase including region or script, 简中/繁中 for Chinese in every UI language), the name giving
   way to the tag; the OSD names it in full, **"{name} · AI translation ({language})"**, as does
   the toast when it is picked from the list (Translate itself shows no toast over the OSD).
   Untranslated lines keep the original text; translated batches replace cue text in place

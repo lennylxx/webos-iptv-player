@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
+import ISO6391 from 'iso-639-1';
 import type { Channel, ChannelCycleMode, GuideLayout, ManualEpgSource, PlaylistEntry, TzMode, XtreamLiveCategorySnapshot } from '../types';
 import type { AnimationMode } from '../services/motion-service';
 import type { VideoQuality } from '../utils/video-quality';
@@ -2183,6 +2184,46 @@ describe('Settings.save', () => {
     expect(activeMode()).toBe('active');
     click('#save-settings');
     expect(storageMock.setChannelCycleMode).toHaveBeenCalledWith('active');
+  });
+
+  it('shows native names in More languages and finds them by native or English name', () => {
+    settings.render();
+    const presets = new Set(Array.from(container.querySelectorAll<HTMLElement>('#os-pref-lang [data-dropdown-value]'),
+      item => item.dataset.dropdownValue));
+    click('#os-pref-lang [data-dropdown-value="more"]');
+    const choices = Array.from(container.querySelectorAll<HTMLElement>('[data-language-choice]'));
+    expect(choices.some(row => presets.has(row.dataset.languageChoice))).toBe(false);
+    const input = container.querySelector<HTMLInputElement>('#os-language-search')!;
+    const search = (query: string) => {
+      input.value = query;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return container.querySelector('[data-language-choice]')?.textContent;
+    };
+    for (const [native, fallback] of [['ᱥᱟᱱᱛᱟᱲᱤ', 'Santali'], ['ܣܘܪܝܝܐ', 'Syriac']]) {
+      expect(search(native)).toBe(fallback);
+    }
+    expect(search('Brazilian Portuguese')).toBeUndefined();
+    expect(container.querySelector('#os-language-results')?.textContent).toContain('No results found.');
+
+    const code = ISO6391.getCode('Dutch');
+    const name = ISO6391.getNativeName(code);
+    expect(search(name.toUpperCase())).toBe(name);
+    expect(search('Dut')).toBe(name);
+    click(`[data-language-choice="${code}"]`);
+    click('#save-settings');
+    expect(state.onlineSubtitles.preferredLanguage).toBe(code);
+    settings.render();
+    expect(container.querySelector('#os-pref-lang .dropdown-current')?.textContent).toBe(name);
+    expect(container.querySelector('#os-language-search')).toBeNull();
+  });
+
+  it('adds a non-preset language received from the phone without closing the menu', () => {
+    settings.render();
+    click('#os-pref-lang [data-dropdown-trigger]');
+    const code = ISO6391.getCode('Dutch');
+    state.onlineSubtitles.preferredLanguage = code;
+    settings.applyExternalChanges({ subtitles: true, ai: false });
+    expect(container.querySelector('#os-pref-lang.open .active')?.textContent).toBe(ISO6391.getNativeName(code));
   });
 
   it('saves online subtitle credentials', () => {

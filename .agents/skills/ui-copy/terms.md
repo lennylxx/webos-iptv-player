@@ -64,10 +64,11 @@ a new term after review, add a row here.
 | LLM token | token | Token |
 | Stored AI output (cache category) | AI results | AI 结果 |
 | Translate subtitles (menu row; endonym after a colon outside en) | Translate to {language} | 翻译为：{language} |
-| AI-translated subtitle in the player menu (untranslated suffix; ISO 639-1 code in caps; Chinese 简中 / 繁中 in every UI language; the name truncates, the suffix never) | {name} · ✦ AI · EN, {name} · ✦ AI · 简中 | {name} · ✦ AI · EN, {name} · ✦ AI · 简中 |
+| AI-translated subtitle in the player menu (uppercase target tag including region or script; Chinese 简中 / 繁中 in every UI language; the name truncates, the suffix never) | {name} · ✦ AI · PT-BR, {name} · ✦ AI · 简中 | {name} · ✦ AI · PT-BR, {name} · ✦ AI · 简中 |
 | AI-translated subtitle in the toast and OSD (target's native name) | {name} · AI translation ({language}) | {name} · AI 翻译（{language}） |
 | Open the translation language list (subtitles menu row) | Translate to another language… | 翻译为其他语言… |
 | Translation language list (sub-menu title; rows are native names) | Translation language | 翻译语言 |
+| Subtitle preferences (native names except Santali and Syriac, which lack TV glyphs; More languages sorts by English name and searches both names) | More languages… / Search languages | 更多语言… / 搜索语言 |
 | Subtitle translation progress / failure | Translating subtitles… {percent}% / Subtitle translation failed | 正在翻译字幕… {percent}% / 字幕翻译失败 |
 | Daily cap hit during a task | Daily AI limit reached. Translation paused. | 已达到每日 AI 上限，翻译已暂停。 |
 | AI auth or invalid setup stops a task | AI setup problem. Translation paused. | AI 设置有问题，翻译已暂停。 |

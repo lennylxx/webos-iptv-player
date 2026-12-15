@@ -215,18 +215,14 @@
             <span data-message="preferredSubtitle">Preferred subtitle language</span>
             <select class="config-input" name="preferredLanguage">
               <option value="" data-message="anyLanguage">Any language</option>
-              <option value="en">English</option>
-              <option value="zh-CN">简体中文</option>
-              <option value="zh-TW">繁體中文</option>
-              <option value="es">Español</option>
-              <option value="fr">Français</option>
-              <option value="de">Deutsch</option>
-              <option value="pt">Português</option>
-              <option value="ru">Русский</option>
-              <option value="ja">日本語</option>
-              <option value="ko">한국어</option>
+              <option value="more" data-message="moreLanguages">More languages…</option>
             </select>
           </label>
+          <div class="config-field" id="subtitle-language-editor" hidden>
+            <input class="config-input" id="subtitle-language-search" type="search" autocomplete="off"
+              data-placeholder-message="searchLanguages" data-label-message="searchLanguages">
+            <div id="subtitle-language-results"></div>
+          </div>
           <div class="config-provider-status" id="subtitle-state"></div>
           <label class="config-field">
             <span>SubDL.com <span data-message="apiKey">API key</span></span>

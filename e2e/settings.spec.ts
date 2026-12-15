@@ -4,6 +4,7 @@ import {
 } from './helpers';
 import type { Locator } from '@playwright/test';
 import { seedXtream } from './fixtures/xtream';
+import ISO6391 from 'iso-639-1';
 
 // All Settings coverage: navigation, playlist save/removal, Xtream, and uploads.
 
@@ -1100,6 +1101,123 @@ test.describe('Settings hover under the tab bar', () => {
 });
 
 test.describe('Settings text fields', () => {
+  test('the remote can browse, search and select more subtitle languages', async ({ page }) => {
+    await page.goto('/');
+    await page.addStyleTag({ content: '#os-language-results button { transition: none; }' });
+    await page.locator('[data-settings-target="subtitles"]').click();
+    const menu = page.locator('#os-pref-lang');
+    await menu.locator('.dropdown-trigger').click();
+    const options = menu.locator('.dropdown-option');
+    const count = await options.count();
+    for (let i = 1; i < count; i++) await page.keyboard.press('ArrowDown');
+    await expect(options.last()).toHaveClass(/focused/);
+    await page.keyboard.press('Enter');
+    const field = page.locator('#os-language-search');
+    await expect(field).toHaveClass(/focused/);
+    const layout = await menu.evaluate(root => {
+      const box = (selector: string) => root.querySelector(selector)!.getBoundingClientRect();
+      const trigger = box('.dropdown-trigger');
+      const results = box('#os-language-results');
+      const cells = Array.from(root.querySelectorAll('[data-language-choice]'), el => el.getBoundingClientRect());
+      return {
+        trigger: [trigger.left, trigger.width],
+        boxes: ['.dropdown-menu', '#os-language-search', '#os-language-results'].map(selector => {
+          const rect = box(selector);
+          return [rect.left, rect.width];
+        }),
+        columns: new Set(cells.map(cell => cell.left)).size,
+        visible: cells.filter(cell => cell.top >= results.top && cell.bottom <= results.bottom).length,
+      };
+    });
+    expect(layout.trigger[1]).toBe(320);
+    for (const box of layout.boxes) expect(box).toEqual([layout.trigger[0], 960]);
+    expect(layout.columns).toBe(3);
+    expect(layout.visible).toBe(18);
+    const cells = menu.locator('[data-language-choice]');
+    await page.keyboard.press('ArrowDown');
+    await expect(cells.first()).toHaveClass(/focused/);
+    await page.keyboard.press('ArrowLeft');
+    await expect(cells.first()).toHaveClass(/focused/);
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await expect(cells.nth(2)).toHaveClass(/focused/);
+    await page.keyboard.press('ArrowDown');
+    await expect(cells.nth(5)).toHaveClass(/focused/);
+    await page.keyboard.press('ArrowLeft');
+    await expect(cells.nth(4)).toHaveClass(/focused/);
+    await page.keyboard.press('ArrowUp');
+    await expect(cells.nth(1)).toHaveClass(/focused/);
+    expect(await page.locator('#os-language-results').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await page.keyboard.press('ArrowUp');
+    await expect(field).toHaveClass(/focused/);
+    await page.keyboard.press('Enter');
+    await expect(field).toBeFocused();
+    const code = ISO6391.getCode('Dutch');
+    await page.keyboard.type('Dutch');
+    await expect(menu.locator(`[data-language-choice="${code}"]`)).toHaveText(ISO6391.getNativeName(code));
+    await page.keyboard.press('ArrowDown');
+    await expect(menu.locator(`[data-language-choice="${code}"]`)).toHaveClass(/focused/);
+    await page.keyboard.press('Enter');
+    await expect(field).toBeHidden();
+    await expect(menu.locator('.dropdown-current')).toHaveText(ISO6391.getNativeName(code));
+    await expect(menu.locator('.dropdown-trigger')).toHaveClass(/focused/);
+  });
+
+  test('large subtitle language names fit six even rows without widening the settings pane', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('iptv_text_size', JSON.stringify('150')));
+    await page.goto('/');
+    await page.locator('[data-settings-target="subtitles"]').click();
+    const menu = page.locator('#os-pref-lang');
+    await menu.locator('.dropdown-trigger').click();
+    await menu.locator('[data-dropdown-value="more"]').click();
+    const layout = await menu.evaluate(root => {
+      const pane = root.closest('.settings-scroll')!;
+      const field = root.querySelector('#os-language-search')!.getBoundingClientRect();
+      const results = root.querySelector('#os-language-results')!;
+      const box = results.getBoundingClientRect();
+      const cells = Array.from(results.querySelectorAll('[data-language-choice]'));
+      return {
+        heights: new Set(cells.map(cell => cell.clientHeight)).size,
+        clipped: cells.filter(cell => cell.scrollWidth > cell.clientWidth || cell.scrollHeight > cell.clientHeight)
+          .map(cell => cell.textContent),
+        visible: cells.filter(cell => cell.getBoundingClientRect().bottom <= box.bottom).length,
+        aligned: field.left === box.left && field.right === box.right && box.left === root.getBoundingClientRect().left,
+        inside: box.right <= pane.getBoundingClientRect().right && pane.scrollWidth <= pane.clientWidth,
+      };
+    });
+    expect(layout).toEqual({ heights: 1, clipped: [], visible: 18, aligned: true, inside: true });
+  });
+
+  test('the wide subtitle dropdown scrolls under its search field and Back keeps the preference', async ({ page }) => {
+    await page.goto('/');
+    await page.locator('[data-settings-target="subtitles"]').click();
+    const menu = page.locator('#os-pref-lang');
+    const trigger = menu.locator('.dropdown-trigger');
+    await trigger.click();
+    await menu.locator('[data-dropdown-value="more"]').click();
+    const field = page.locator('#os-language-search');
+    const results = page.locator('#os-language-results');
+    await field.hover();
+    await expect(field).toHaveClass(/focused/);
+    const top = await field.evaluate(el => el.getBoundingClientRect().top);
+    for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowDown');
+    await expect(results.locator('[data-language-choice]').nth(21)).toHaveClass(/focused/);
+    await expect.poll(() => results.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    expect(await field.evaluate(el => el.getBoundingClientRect().top)).toBeCloseTo(top);
+    await page.keyboard.press('Escape');
+    await expect(trigger).toHaveClass(/focused/);
+    await expect(menu).toHaveAttribute('data-value', '');
+    await trigger.click();
+    await menu.locator('[data-dropdown-value="more"]').click();
+    await field.fill('Portuguese');
+    const choices = results.locator('[data-language-choice]');
+    await expect(choices).toHaveCount(3);
+    await choices.nth(2).click();
+    await expect(menu).toHaveAttribute('data-value', ISO6391.getCode('Portuguese'));
+    await expect(field).toBeHidden();
+  });
+
   test('OK on a field the pointer left only shows it', async ({ page }) => {
     await page.goto('/');
     await page.locator('[data-settings-target="subtitles"]').click();

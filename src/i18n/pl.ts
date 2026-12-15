@@ -517,6 +517,8 @@ export const PL_MESSAGES = {
   'settings.onlineSubtitles': 'Napisy online',
   'settings.preferredSubtitle': 'Preferowany język napisów',
   'settings.any': 'Dowolny',
+  'settings.moreLanguages': 'Więcej języków…',
+  'settings.searchLanguages': 'Szukaj języka',
   'settings.apiKey': 'Klucz API',
   'settings.assrtToken': 'Token API',
   'settings.assrtDescription': 'Assrt.net udostępnia głównie chińskie napisy. Token jest opcjonalny; pozostaw puste pole, aby użyć wspólnego tokenu.',

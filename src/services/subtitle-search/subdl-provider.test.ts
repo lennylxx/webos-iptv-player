@@ -14,6 +14,15 @@ function zipResponse(bytes: Uint8Array): Response {
 beforeEach(() => { vi.restoreAllMocks(); });
 
 describe('subdl provider', () => {
+  it('distinguishes region and script suffixes from bilingual pairs', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({
+      subtitles: ['BR_PT', 'ZH_BG', 'FR_CA', 'SR_CYRL', 'EN_DE', 'TUR'].map(language => ({ language, url: '/a' })),
+    }));
+    const rows = await provider.search({ type: 'movie', title: 'Alpha' });
+    expect(rows.map(row => row.language)).toEqual(['pt-BR', 'zh-TW', 'fr-CA', 'sr-Cyrl', 'en', 'tr']);
+    expect(rows[4].languages).toEqual(['en', 'de']);
+  });
+
   it('is not configured without a key', () => {
     expect(createSubdlProvider(() => '').isConfigured()).toBe(false);
     expect(provider.isConfigured()).toBe(true);
@@ -33,8 +42,8 @@ describe('subdl provider', () => {
     expect(url).toContain('tmdb_id=27205');
     expect(url).toContain('type=movie');
     expect(out).toHaveLength(2);
-    expect(out[0]).toMatchObject({ providerId: 'subdl', language: 'EN', releaseName: 'Rel A', format: 'srt', id: '/subtitle/1-2.zip' });
-    expect(out[1]).toMatchObject({ format: 'ass', hearingImpaired: true });
+    expect(out[0]).toMatchObject({ providerId: 'subdl', language: 'en', releaseName: 'Rel A', format: 'srt', id: '/subtitle/1-2.zip' });
+    expect(out[1]).toMatchObject({ language: 'zh', format: 'ass', hearingImpaired: true });
   });
 
   it('sends season/episode for episodes', async () => {

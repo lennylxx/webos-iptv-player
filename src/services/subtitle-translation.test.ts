@@ -15,6 +15,7 @@ import { LlmError } from './llm/client';
 import type { LlmTextTask } from './llm/llm-service';
 import {
   batchOrder,
+  englishName,
   formatLines,
   needsTranslation,
   parseLines,
@@ -110,6 +111,12 @@ describe('batchOrder', () => {
 });
 
 describe('needsTranslation', () => {
+  it('groups Latin American Spanish sources with the regional target, not European Spanish', () => {
+    expect(needsTranslation('es-MX', 'es-419')).toBe(false);
+    expect(sameTarget('es-419', 'es-AR')).toBe(true);
+    expect(needsTranslation('es-MX', 'es-ES')).toBe(true);
+  });
+
   it('compares base languages, Chinese scripts, and offers an unknown one', () => {
     expect(needsTranslation('ger', 'de')).toBe(false);
     expect(needsTranslation('en', 'de')).toBe(true);
@@ -121,16 +128,21 @@ describe('needsTranslation', () => {
 });
 
 describe('sameTarget', () => {
-  it('treats regional variants as one language, but not the Chinese scripts', () => {
+  it('distinguishes explicit variants but lets a base language match its region', () => {
     expect(sameTarget('pt', 'pt-BR')).toBe(true);
+    expect(sameTarget('l1-AA', 'l1-BB')).toBe(false);
+    expect(sameTarget('l1-AA', 'l1-aa')).toBe(true);
+    expect(englishName('pt-BR')).toBe('Brazilian Portuguese');
     expect(sameTarget('zh-CN', 'zh-TW')).toBe(false);
   });
 });
 
 describe('targetCode', () => {
-  it('tags a target by its base language, and Chinese by its script', () => {
+  it('keeps distinct regional and script tags while abbreviating Chinese scripts', () => {
     expect(targetCode('de')).toBe('DE');
-    expect(targetCode('pt-BR')).toBe('PT');
+    expect(targetCode('pt-BR')).toBe('PT-BR');
+    expect(targetCode('pt-PT')).toBe('PT-PT');
+    expect(targetCode('sr-Cyrl')).not.toBe(targetCode('sr-Latn'));
     expect(targetCode('zh-CN')).toBe('简中');
     expect(targetCode('zh-TW')).toBe('繁中');
     expect(targetCode('zh-Hant')).toBe('繁中');

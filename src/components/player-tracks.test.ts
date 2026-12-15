@@ -16,7 +16,6 @@ const { subtitleSearchServiceMock } = vi.hoisted(() => {
   return {
     subtitleSearchServiceMock: {
       isAvailable: () => available,
-      preferredLanguage: () => '',
       search: vi.fn(),
       download: vi.fn(async () => ({
         text: 'WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\nhi\n',
@@ -2392,7 +2391,7 @@ describe('PlayerTracks subtitle translation', () => {
     const languages = tracks.subtitleTranslationLanguages()!;
     // The default target first, then the Settings languages and the UI's, once each.
     expect(languages.map(language => language.code)).toEqual(
-      ['de', 'en', 'zh-CN', 'zh-TW', 'es', 'fr', 'pt', 'ru', 'ja', 'ko']);
+      ['de', 'en', 'zh-CN', 'zh-TW', 'es', 'fr', 'pt-BR', 'ru', 'ja', 'ko', 'it', 'pl', 'tr', 'uk']);
     expect(languages.find(language => language.code === 'fr')).toEqual({ code: 'fr', label: 'Français', active: false });
 
     tracks.translateSubtitles('fr');
@@ -2439,8 +2438,9 @@ describe('PlayerTracks subtitle translation', () => {
     setLocale('pt-BR');
     try {
       await showSource();
-      const portuguese = tracks.subtitleTranslationLanguages()!.filter(language => language.label === 'Português');
-      expect(portuguese.map(language => language.code)).toEqual(['pt-BR']);
+      const portuguese = tracks.subtitleTranslationLanguages()!.filter(language => language.code.startsWith('pt'));
+      expect(portuguese).toEqual([{ code: 'pt-BR', label: 'Português (Brasil)', active: false }]);
+      expect(tracks.subtitleTranslationLabel()).toContain('Português (Brasil)');
     } finally {
       setLocale('en');
     }

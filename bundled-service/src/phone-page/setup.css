@@ -350,6 +350,29 @@ body {
   font-size: 12px;
 }
 .config-field span span { display: inline; margin: 0; }
+#subtitle-language-results {
+  max-height: 240px;
+  overflow-y: auto;
+  color: #6c7488;
+  margin-top: 6px;
+}
+#subtitle-language-results button {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-bottom: 1px solid #edf0f6;
+  background: #ffffff;
+  color: #1a2138;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+#subtitle-language-results button:hover,
+#subtitle-language-results button:focus {
+  background: #edf0f6;
+}
 .config-input {
   width: 100%;
   height: 40px;

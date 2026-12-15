@@ -4,7 +4,7 @@ import { html, inShownView, raw } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { Focus, Tier, type FocusScope, type Via } from '../navigation/focus-scope';
 import { InputMode } from '../navigation/input-mode';
-import { languageName } from '../utils/subtitle-tracks';
+import { subtitleLanguageName } from '../utils/subtitle-tracks';
 import { DOWNLOAD_ICON } from './icons';
 import { t } from '../i18n';
 
@@ -106,7 +106,7 @@ export class SubtitleSearchOverlay {
     if (this.isVisible) this.render();
   }
 
-  open(results: OnlineSubtitleResult[], _preferredLanguage: string, query = this.query): void {
+  open(results: OnlineSubtitleResult[], query = this.query): void {
     this.clearStatusTimer();
     this.statusMessage = null;
     this.query = query;
@@ -236,7 +236,7 @@ export class SubtitleSearchOverlay {
   }
 
   private label(r: OnlineSubtitleResult): string {
-    const lang = r.language ? languageName(r.language) : '';
+    const lang = (r.languages || [r.language]).filter(Boolean).map(subtitleLanguageName).join(' / ');
     const parts = [PROVIDER_LABEL[r.providerId] ?? r.providerId, lang, r.releaseName].filter(Boolean);
     let s = parts.join(' · ');
     if (r.hearingImpaired) s += ' · HI';

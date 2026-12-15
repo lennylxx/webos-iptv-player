@@ -8,6 +8,7 @@ import * as remote from './remote';
 import { byId, clear, query } from './dom';
 import { completeServerUrl, originOf } from '../shared/server-url';
 import { ROUTES, setupActionPath } from '../shared/routes';
+import { findSubtitleLanguage, searchSubtitleLanguages, SUBTITLE_PRESETS } from '../shared/subtitle-languages';
 
 type UploadedSource = SetupState['uploadedPlaylists'][number];
 type Field = HTMLInputElement | HTMLSelectElement;
@@ -33,6 +34,64 @@ const languageMenu = byId('language-menu');
 const languageCurrent = byId('language-current');
 const subtitleForm = query<HTMLFormElement>('[data-action="online-subtitles"]');
 const subtitleState = byId('subtitle-state');
+const preferredLanguage = query<HTMLSelectElement>('[name="preferredLanguage"]', subtitleForm);
+const moreOption = query<HTMLOptionElement>('[value="more"]', preferredLanguage);
+const languageEditor = byId('subtitle-language-editor');
+const languageSearch = byId<HTMLInputElement>('subtitle-language-search');
+const languageResults = byId('subtitle-language-results');
+for (const language of SUBTITLE_PRESETS) {
+  preferredLanguage.add(new Option(language.label, language.code), moreOption);
+}
+
+function showPreferredLanguage(value: string): void {
+  const selected = findSubtitleLanguage(value);
+  const saved = preferredLanguage.querySelector<HTMLOptionElement>('[data-saved-language]');
+  if (saved && saved.value !== value) saved.remove();
+  if (selected && !selected.preset && saved?.value !== value) {
+    const option = new Option(selected.label, selected.code);
+    option.dataset.savedLanguage = '';
+    preferredLanguage.add(option, moreOption);
+  }
+  preferredLanguage.value = value;
+  languageEditor.hidden = true;
+}
+
+function renderLanguageResults(): void {
+  const choices = searchSubtitleLanguages(languageSearch.value);
+  clear(languageResults);
+  if (!choices.length) languageResults.textContent = tr('noResults');
+  for (const choice of choices) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.languageChoice = choice.code;
+    button.textContent = choice.label;
+    languageResults.appendChild(button);
+  }
+  languageResults.scrollTop = 0;
+}
+
+preferredLanguage.addEventListener('change', () => {
+  languageEditor.hidden = preferredLanguage.value !== 'more';
+  if (!languageEditor.hidden) {
+    languageSearch.value = '';
+    renderLanguageResults();
+  }
+});
+languageSearch.addEventListener('input', renderLanguageResults);
+languageSearch.addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  languageResults.querySelector('button')?.focus();
+});
+languageResults.addEventListener('click', event => {
+  const code = (event.target as HTMLElement).dataset.languageChoice;
+  if (!code) return;
+  showPreferredLanguage(code);
+  preferredLanguage.dataset.dirty = 'true';
+  // Focusing a select during a tap can reopen the phone's native picker.
+  if (event.detail === 0) preferredLanguage.focus();
+});
+
 const aiForm = query<HTMLFormElement>('[data-action="ai"]');
 const epgSourceList = byId('epg-source-list');
 const addEpgSource = byId<HTMLButtonElement>('add-epg-source');
@@ -68,6 +127,7 @@ function renderLanguageMenu(): void {
 
 export function setStaticMessages(): void {
   document.documentElement.lang = locale();
+  if (!languageEditor.hidden && !languageResults.childElementCount) renderLanguageResults();
   renderLanguageMenu();
   document.title = tr('title');
   query('meta[name="description"]').setAttribute('content', tr('subtitle'));
@@ -402,13 +462,17 @@ function credentialUpdate(form: HTMLFormElement, name: string, keepCleared = fal
 }
 
 function submitSubtitleSetup(form: HTMLFormElement): void {
+  if (preferredLanguage.value === 'more') {
+    languageSearch.focus();
+    return;
+  }
   const textUpdate = (name: string): string | undefined => {
     const input = field(form, name);
     return input.dataset.dirty ? input.value.trim() : undefined;
   };
   const payload: Extract<SetupActionPayload, { type: 'online-subtitles' }> = {
     type: 'online-subtitles',
-    preferredLanguage: field(form, 'preferredLanguage').value.trim(),
+    preferredLanguage: preferredLanguage.value,
   };
   const subdlApiKey = credentialUpdate(form, 'subdlApiKey');
   const assrtApiKey = credentialUpdate(form, 'assrtApiKey');
@@ -570,8 +634,7 @@ function relabelSetup(): void {
 }
 
 function renderSubtitleState(state: OnlineSubtitleState): void {
-  const preferred = field(subtitleForm, 'preferredLanguage');
-  if (!preferred.dataset.dirty) preferred.value = state.preferredLanguage || '';
+  if (!preferredLanguage.dataset.dirty) showPreferredLanguage(state.preferredLanguage || '');
   const setCredential = (name: string, configured: boolean | undefined): void => {
     const input = field(subtitleForm, name);
     if (!input.dataset.dirty) input.value = configured ? CREDENTIAL_MASK : '';

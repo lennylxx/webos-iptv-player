@@ -611,6 +611,60 @@ html[data-animation="essential"] .settings-nav-list .settings-nav-item {
   box-shadow: none !important;
 }
 
+#os-pref-lang {
+  min-width: calc(320px * var(--font-scale));
+}
+
+#os-pref-lang .dropdown-trigger {
+  transform: none;
+}
+
+/* Only the three-column menu sizes against the full settings row. */
+#os-language-picker {
+  position: relative;
+}
+
+#os-pref-lang.language-search {
+  position: static;
+}
+
+#os-pref-lang.language-search .dropdown-menu {
+  right: auto;
+  width: calc(960px * var(--font-scale));
+  min-width: 960px;
+  max-width: 100%;
+  overflow: visible;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+#os-language-results {
+  --language-line: calc(26px * var(--font-scale));
+  display: flex;
+  flex-wrap: wrap;
+  max-height: calc(20px + 6 * (24px + var(--language-line)));
+  overflow-y: auto;
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: var(--bg-secondary);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+}
+
+#os-language-results .dropdown-option {
+  flex: 0 0 calc(100% / 3);
+  min-width: 0;
+  line-height: var(--language-line);
+  transform: none;
+}
+
+#os-language-results .dropdown-option.focused {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
 .settings-input {
   width: 100%;
   padding: 12px 16px;

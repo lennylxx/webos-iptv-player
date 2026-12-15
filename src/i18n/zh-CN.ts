@@ -499,6 +499,8 @@ export const ZH_CN_MESSAGES = {
   'settings.onlineSubtitles': '在线字幕',
   'settings.preferredSubtitle': '首选字幕语言',
   'settings.any': '不限',
+  'settings.moreLanguages': '更多语言…',
+  'settings.searchLanguages': '搜索语言',
   'settings.apiKey': 'API 密钥',
   'settings.assrtToken': 'API 令牌',
   'settings.assrtDescription': 'Assrt.net 主要提供中文字幕，令牌可选，留空时使用共享令牌。',

@@ -2,6 +2,7 @@ import type { SubtitleProvider, SubtitleQuery, OnlineSubtitleResult, SubtitleTex
 import { formatFromName } from './types';
 import { FetchTextError, fetchWithTimeout } from '../../utils/fetch-helper';
 import { createLogger } from '../../utils/logger';
+import { openSubtitlesLanguages } from './languages';
 
 const log = createLogger('OpenSubs');
 const BASE = 'https://api.opensubtitles.com/api/v1';
@@ -61,7 +62,7 @@ export function createOpenSubtitlesProvider(cfg: OsProviderConfig): SubtitleProv
           out.push({
             providerId: 'opensubtitles',
             id: String(f.file_id),
-            language: String(a.language ?? ''),
+            ...openSubtitlesLanguages(String(a.language ?? '')),
             releaseName: String(a.release ?? fileName),
             fileName,
             format: formatFromName(fileName),

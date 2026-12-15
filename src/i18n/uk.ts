@@ -517,6 +517,8 @@ export const UK_MESSAGES = {
   'settings.onlineSubtitles': 'Онлайн-субтитри',
   'settings.preferredSubtitle': 'Бажана мова субтитрів',
   'settings.any': 'Будь-яка',
+  'settings.moreLanguages': 'Інші мови…',
+  'settings.searchLanguages': 'Пошук мови',
   'settings.apiKey': 'Ключ API',
   'settings.assrtToken': 'Токен API',
   'settings.assrtDescription': 'Assrt.net пропонує переважно китайські субтитри. Токен необов’язковий; залиште поле порожнім, щоб використовувати спільний токен.',

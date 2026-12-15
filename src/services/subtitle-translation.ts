@@ -1,7 +1,8 @@
 import ISO6391 from 'iso-639-1';
 import { getLocale } from '../i18n';
 import { createLogger } from '../utils/logger';
-import { languageKey, languageName } from '../utils/subtitle-tracks';
+import { languageKey, subtitleTag } from '../utils/subtitle-tracks';
+import { findSubtitleLanguage } from '../../shared/subtitle-languages';
 import type { VttCue } from '../utils/webvtt';
 import { LlmError } from './llm/client';
 import { LlmService } from './llm/llm-service';
@@ -27,32 +28,21 @@ const NEAR_S = 60;
 const FAILED_BATCHES_TO_STOP = 2;
 const LINE_BREAK = '<br>';
 
-const LABELS: Record<string, string> = { 'zh-CN': '简体中文', 'zh-TW': '繁體中文' };
-const ENGLISH_NAMES: Record<string, string> = {
-  'zh-CN': 'Simplified Chinese',
-  'zh-TW': 'Traditional Chinese',
-  'pt-BR': 'Brazilian Portuguese',
-};
-
 /** The language subtitles are translated into: the preferred subtitle language, else the UI's. */
 export function translationTarget(): string {
   return StorageService.getOnlineSubtitleConfig().preferredLanguage || getLocale();
 }
 
-export function targetLabel(code: string): string {
-  return LABELS[code] || languageName(code);
-}
-
-/** Short untranslated tag of a target language: EN, PT, and 简中/繁中 for Chinese scripts. */
+/** Keep region and script suffixes so two translations of one track stay distinguishable. */
 export function targetCode(code: string): string {
   const key = languageKey(code);
-  if (key !== 'zh') return (key || code).toUpperCase();
+  if (key !== 'zh') return (findSubtitleLanguage(subtitleTag(code))?.code || key || code).toUpperCase();
   const script = chineseScript(code);
   return script === 'hant' ? '繁中' : script === 'hans' ? '简中' : 'ZH';
 }
 
 export function englishName(code: string): string {
-  return ENGLISH_NAMES[code] || ISO6391.getName(languageKey(code)) || code;
+  return findSubtitleLanguage(subtitleTag(code))?.english || ISO6391.getName(languageKey(code)) || code;
 }
 
 // Simplified or Traditional for a Chinese tag, '' when it doesn't say.
@@ -65,9 +55,13 @@ function chineseScript(lang: string): string {
 
 /** Whether a subtitle in `sourceLang` is worth translating into `target`; an unknown language is. */
 export function needsTranslation(sourceLang: string, target: string): boolean {
+  sourceLang = subtitleTag(sourceLang);
+  target = subtitleTag(target);
   const source = languageKey(sourceLang);
   if (!source || source !== languageKey(target)) return true;
-  if (source !== 'zh') return false;
+  if (source !== 'zh') {
+    return sourceLang.includes('-') && target.includes('-') && sourceLang !== target;
+  }
   const from = chineseScript(sourceLang);
   const to = chineseScript(target);
   return !!from && !!to && from !== to;

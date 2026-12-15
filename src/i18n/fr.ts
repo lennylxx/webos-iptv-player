@@ -505,6 +505,8 @@ export const FR_MESSAGES = {
   'settings.onlineSubtitles': 'Sous-titres en ligne',
   'settings.preferredSubtitle': 'Langue de sous-titres préférée',
   'settings.any': 'Toutes les langues',
+  'settings.moreLanguages': 'Plus de langues…',
+  'settings.searchLanguages': 'Rechercher une langue',
   'settings.apiKey': 'Clé API',
   'settings.assrtToken': 'Jeton API',
   'settings.assrtDescription': 'Assrt.net propose principalement des sous-titres chinois. Le jeton est facultatif ; laissez vide pour utiliser le jeton partagé.',

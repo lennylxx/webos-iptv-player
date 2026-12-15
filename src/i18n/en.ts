@@ -507,6 +507,8 @@ export const EN_MESSAGES = {
   'settings.onlineSubtitles': 'Online Subtitles',
   'settings.preferredSubtitle': 'Preferred subtitle language',
   'settings.any': 'Any',
+  'settings.moreLanguages': 'More languages…',
+  'settings.searchLanguages': 'Search languages',
   'settings.apiKey': 'API key',
   'settings.assrtToken': 'API token',
   'settings.assrtDescription': 'Assrt.net primarily provides Chinese subtitles. The token is optional; leave blank to use the shared token.',

@@ -4,22 +4,23 @@ import { fetchWithTimeout } from '../../utils/fetch-helper';
 import { firstSubtitleBytesFromZip } from '../../utils/unzip';
 import { decodeSubtitleBytes } from '../../utils/subtitle-decode';
 import { createLogger } from '../../utils/logger';
+import { assrtLanguages, type AssrtLanguage } from './languages';
 
 const log = createLogger('Assrt');
 const BASE = 'https://api.assrt.net/v1';
 const SUB_EXT = /\.(srt|vtt|ass|ssa)$/i;
 
+interface AssrtRow {
+  id?: number | string;
+  lang?: AssrtLanguage;
+  native_name?: string;
+  videoname?: string;
+  down_count?: number;
+}
+
 // Public OSS token published in AssrtOSS/mpv-assrt (src/assrt.lua) for OSS
 // clients — a shared zero-config fallback, overridden by a user token.
 export const DEFAULT_ASSRT_TOKEN = 'tNjXZUnOJWcHznHDyalNMYqqP6IdDdpQ';
-
-// Assrt reports language as Chinese descriptions; map to a code for ranking.
-function assrtLang(desc: string): string {
-  if (desc.includes('简')) return 'zh-CN';
-  if (desc.includes('繁')) return 'zh-TW';
-  if (desc.includes('英')) return 'en';
-  return 'zh';
-}
 
 const strip = (u: string): string => u.split('?')[0].split('#')[0];
 
@@ -54,14 +55,13 @@ export function createAssrtProvider(getApiKey: () => string): SubtitleProvider {
       try {
         const url = `${BASE}/sub/search?token=${encodeURIComponent(token())}&cnt=15&q=${encodeURIComponent(query)}`;
         const body = await (await fetchWithTimeout(url)).json() as
-          { status?: number; sub?: { subs?: Array<Record<string, unknown>> } };
+          { status?: number; sub?: { subs?: AssrtRow[] } };
         if (body.status !== 0) return [];
         return (body.sub?.subs ?? []).map((s) => {
-          const desc = String((s.lang as { desc?: string } | undefined)?.desc ?? '');
           return {
             providerId: 'assrt' as const,
             id: String(s.id ?? ''),
-            language: assrtLang(desc),
+            ...assrtLanguages(s.lang),
             releaseName: String(s.native_name || s.videoname || ''),
             fileName: String(s.videoname ?? ''),
             format: 'srt' as const,
