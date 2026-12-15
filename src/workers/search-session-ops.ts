@@ -1,8 +1,11 @@
 import {
+  rankPackedNamesTopK,
   rankPreparedNamesTopK,
   rankPreparedTopK,
+  type PackedNameIndex,
   type PreparedNameSearchIndex,
   type PreparedSearchItem,
+  type RankedSearchResult,
 } from '../utils/channel-search';
 import { baseName, compactName, untaggedBaseName } from '../utils/compact-name';
 import { liveProtectionTest, type LiveProtection } from '../utils/live-protection';
@@ -552,9 +555,34 @@ function isItem(item: PreparedSearchItem<number> | undefined): item is PreparedS
 
 type Title = Record<string, unknown> & { name: string };
 
+// A whole catalog's names stay packed in its source index; a filtered one
+// keeps each visible item's position.
+export type CatalogNames = PreparedNameSearchIndex<number> | PackedNameIndex;
+
+export function isPackedNames(names: CatalogNames): names is PackedNameIndex {
+  return 'ends' in names;
+}
+
+export function rankCatalogNames(
+  names: CatalogNames,
+  query: string,
+  limit: number,
+  strict = false,
+  byScript = false,
+): RankedSearchResult<number> {
+  return isPackedNames(names)
+    ? rankPackedNamesTopK(names, query, limit, strict)
+    : rankPreparedNamesTopK(names, query, limit, strict, byScript);
+}
+
+function catalogNameAt(names: CatalogNames, position: number): string {
+  if (!isPackedNames(names)) return names.values[position];
+  return names.text.slice(position ? names.ends[position - 1] : 0, names.ends[position]);
+}
+
 export interface CatalogList {
   items: Title[];
-  names: PreparedNameSearchIndex<number>;
+  names: CatalogNames;
   idField: 'streamId' | 'seriesId';
 }
 
@@ -572,7 +600,7 @@ export async function catalogOp(op: SearchCatalogOp, list: CatalogList, kind: 'm
   switch (op.kind) {
     case 'rank':
       return op.queries.map(query =>
-        rankPreparedNamesTopK(names, query, op.limit, op.strict).items.map(position => items[position]));
+        rankCatalogNames(names, query, op.limit, op.strict).items.map(position => items[position]));
     case 'top':
       return [topRated(items, op.limit)];
     case 'id': {
@@ -595,7 +623,7 @@ export function categoryTitles(
   const { items, names, idField } = list;
   const ids = kind === 'movies' ? op.movies : op.series;
   const positions = op.order === 'list' ? inList(items, ids) : inCategories(items, ids, idField);
-  const index = { items: positions, values: positions.map(position => names.values[position]) };
+  const index = { items: positions, values: positions.map(position => catalogNameAt(names, position)) };
   const matched = op.keywords.length ? namedBy(index, op.keywords, op.limit).length : 0;
   return { titles: rankNamed(index, op.keywords, true, op.limit).map(position => items[position]), matched };
 }

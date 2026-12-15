@@ -73,14 +73,23 @@ export function cachedNameDocuments(
     if (item >= index.length) throw new SearchCacheError('selection_out_of_range');
     names[i] = sourceIndexValue(index, item, 0);
   }
-  for (let i = 0; i < request.samples.indices.length; i++) {
-    const expected = request.samples.documents[i];
-    if (expected.length !== 1
-        || names[request.samples.indices[i]] !== foldSearchText(expected[0])) {
+  verifyNameSamples(request.samples, item => names[item]);
+  return names;
+}
+
+/** Checks the page's names of a whole record, in order, against the index without copying them out. */
+export function checkWholeCachedNames(index: SourceIndex, request: SearchCachedNames): void {
+  checkLength(index, request.length);
+  verifyNameSamples(request.samples, item => (item >= 0 && item < index.length ? sourceIndexValue(index, item, 0) : undefined));
+}
+
+function verifyNameSamples(samples: SearchDocumentSamples, nameAt: (item: number) => string | undefined): void {
+  for (let i = 0; i < samples.indices.length; i++) {
+    const expected = samples.documents[i];
+    if (expected.length !== 1 || nameAt(samples.indices[i]) !== foldSearchText(expected[0])) {
       throw new SearchCacheError('sample_mismatch');
     }
   }
-  return names;
 }
 
 export function checkProgrammeRuns(request: SearchCachedProgrammes): void {

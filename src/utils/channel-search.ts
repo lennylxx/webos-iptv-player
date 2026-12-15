@@ -298,6 +298,11 @@ export interface PreparedNameSearchIndex<T> {
   values: string[];
 }
 
+export interface PackedNameIndex {
+  text: string;
+  ends: Uint32Array;
+}
+
 export interface RankedSearchResult<T> {
   items: T[];
 }
@@ -419,15 +424,18 @@ class BoundedHeap<T> {
     private compare: (a: T, b: T) => number,
   ) {}
 
-  add(value: T): void {
+  // Return the rejected or displaced entry so a broad search can reuse its storage.
+  add(value: T): T | undefined {
     if (this.values.length < this.limit) {
       this.values.push(value);
       this.bubbleUp(this.values.length - 1);
-      return;
+      return undefined;
     }
-    if (this.compare(value, this.values[0]) >= 0) return;
+    const worst = this.values[0];
+    if (this.compare(value, worst) >= 0) return value;
     this.values[0] = value;
     this.bubbleDown(0);
+    return worst;
   }
 
   sorted(): T[] {
@@ -506,6 +514,54 @@ export function rankPreparedTopK<T>(
   return { items: heap.sorted().map(value => value.item) };
 }
 
+function nameMatches<T>(limit: number, queryLength: number, strict: boolean) {
+  const heap = new BoundedHeap<ScoredNameItem<T>>(limit, compareNameScored);
+  let spare: ScoredNameItem<T> | undefined;
+  return {
+    add(item: T, idx: number, text: string, at: number, start: number, end: number): void {
+      const pos = at - start;
+      const len = end - start;
+      const tier = len === queryLength ? 0 : pos === 0 ? 1 : !isLetterOrNumber(text[at - 1]) ? 2 : 3;
+      if (strict && tier === 3) return;
+      if (!spare) {
+        spare = { item, tier, pos, len, idx };
+      } else {
+        spare.item = item;
+        spare.tier = tier;
+        spare.pos = pos;
+        spare.len = len;
+        spare.idx = idx;
+      }
+      spare = heap.add(spare);
+    },
+    result: (): RankedSearchResult<T> => ({ items: heap.sorted().map(value => value.item) }),
+  };
+}
+
+export function rankPackedNamesTopK(
+  index: PackedNameIndex,
+  query: string,
+  limit: number,
+  strict = false,
+): RankedSearchResult<number> {
+  const q = fold(query.trim());
+  if (!q || limit <= 0) return { items: [] };
+  const { text, ends } = index;
+  const matches = nameMatches<number>(limit, q.length, strict);
+  let i = 0;
+  let at = text.indexOf(q);
+  while (at >= 0 && i < ends.length) {
+    while (i < ends.length && ends[i] <= at) i++;
+    if (i === ends.length) break;
+    const end = ends[i];
+    // The packed text has no separators. Ignore hits spanning two titles.
+    if (at + q.length <= end) matches.add(i, i, text, at, i ? ends[i - 1] : 0, end);
+    at = text.indexOf(q, end);
+    i++;
+  }
+  return matches.result();
+}
+
 export function rankPreparedNamesTopK<T>(
   index: PreparedNameSearchIndex<T>,
   query: string,
@@ -517,27 +573,14 @@ export function rankPreparedNamesTopK<T>(
   if (!q || limit <= 0) return { items: [] };
   const classes = byScript ? nameClasses(index) : null;
   const need = classes ? classesOf(q) : 0;
-  const heap = new BoundedHeap<ScoredNameItem<T>>(limit, compareNameScored);
+  const matches = nameMatches<T>(limit, q.length, strict);
   for (let i = 0; i < index.items.length; i++) {
     if (classes && (classes[i] & need) !== need) continue;
     const value = index.values[i];
     const pos = value.indexOf(q);
-    if (pos === -1) continue;
-    const tier = value === q
-      ? 0
-      : pos === 0
-        ? 1
-        : !isLetterOrNumber(value[pos - 1]) ? 2 : 3;
-    if (strict && tier === 3) continue;
-    heap.add({
-      item: index.items[i],
-      tier,
-      pos,
-      len: value.length,
-      idx: i,
-    });
+    if (pos !== -1) matches.add(index.items[i], i, value, pos, 0, value.length);
   }
-  return { items: heap.sorted().map(value => value.item) };
+  return matches.result();
 }
 
 const scriptMemo = new WeakMap<object, { size: number; known: Partial<Record<SearchScript, boolean>> }>();
@@ -558,6 +601,10 @@ export function preparedHaveScript<T>(items: PreparedSearchItem<T>[], script: Se
 
 export function namesHaveScript<T>(index: PreparedNameSearchIndex<T>, script: SearchScript): boolean {
   return memoScript(index.values, script, () => index.values.some(value => hasScript(value, script)));
+}
+
+export function packedNamesHaveScript(index: PackedNameIndex, script: SearchScript): boolean {
+  return memoScript(index.ends, script, () => hasScript(index.text, script));
 }
 
 /**

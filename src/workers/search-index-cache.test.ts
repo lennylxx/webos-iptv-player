@@ -472,6 +472,17 @@ describe('SearchWorkerIndex with cached documents', () => {
       .toEqual([{ source: 'movies', reason: 'sample_mismatch' }]);
   });
 
+  it('rejects whole catalog names whose length or samples drifted', async () => {
+    const index = new SearchWorkerIndex(reader());
+    index.index({ owner: 'search', sessionId: 1, reset: true });
+    const names = vod.map(item => item.name);
+    expect((await index.index({ owner: 'search', sessionId: 1, cachedMovies: cachedNames(null, names.slice().reverse()) })).unresolved)
+      .toEqual([{ source: 'movies', reason: 'sample_mismatch' }]);
+    expect((await index.index({
+      owner: 'search', sessionId: 1, cachedMovies: { ...cachedNames(null, names), length: vod.length + 1 },
+    })).unresolved).toEqual([{ source: 'movies', reason: 'record_changed' }]);
+  });
+
   it('rejects a programme run whose list no longer matches', async () => {
     const { channels } = displayedChannels();
     const runs = new ProgrammeRuns();
@@ -796,6 +807,35 @@ describe('SearchWorkerIndex with catalog records', () => {
     const more = await index.query({ ...query(1, 'alpha'), delivered: { epoch: 1, movies: 1, series: 0 } });
     expect(more?.movies.indices).toEqual([0, 1]);
     expect(more?.items).toEqual({ epoch: 1, movies: [[1, items[2]]], series: [] });
+  });
+
+  it('ranks and serves a whole catalog exactly as its posted names', async () => {
+    const index = new SearchWorkerIndex(catalogReader());
+    index.index({ owner: 'search', sessionId: 1, reset: true });
+    await index.index({ owner: 'search', sessionId: 1, catalogMovies: { record: VOD_REF, concealment: null } });
+    const posted = new SearchWorkerIndex();
+    post(posted, 1, { movies: items.map(item => item.name) });
+
+    for (const request of [
+      query(1, 'alpha'),
+      query(1, 'lpha'),
+      { ...query(1, 'lpha'), strict: true },
+      { ...query(1, 'bravo alpha'), settled: true },
+      { ...query(1, 'alpha'), limit: 1 },
+    ]) {
+      expect((await index.query(request))?.movies).toEqual((await posted.query(request))?.movies);
+    }
+    const ranked = await index.catalog({
+      owner: 'search', sessionId: 1, movies: true, series: false,
+      op: { kind: 'rank', queries: ['bravo', 'alpha'], limit: 2, strict: false },
+    });
+    expect(ranked?.movies).toEqual([[items[2]], [items[0], items[2]]]);
+    const categories = await index.catalog({
+      owner: 'search', sessionId: 1, movies: true, series: false,
+      op: { kind: 'categories', movies: ['c1'], series: [], keywords: ['bravo'], limit: 5, order: 'list' },
+    });
+    expect(categories?.movies).toEqual([[items[2], items[0]]]);
+    expect(categories?.matched).toEqual({ movies: 1, series: 0 });
   });
 
   it('answers queries while a catalog record is still being read', async () => {

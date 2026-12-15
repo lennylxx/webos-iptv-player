@@ -16,6 +16,7 @@ import {
   rankByFields,
   rankPrepared,
   rankPreparedNamesTopK,
+  rankPackedNamesTopK,
   rankPreparedTopK,
   type PreparedNameSearchIndex,
   type PreparedSearchItem,
@@ -150,6 +151,12 @@ describe('rankByName', () => {
     ];
     const prepared = prepareNameSearchItems(items);
     expect(rankPreparedNamesTopK(prepared, 'alpha', 1).items).toEqual([items[0]]);
+  });
+
+  it('ignores matches across empty and adjacent titles without skipping the next title', () => {
+    const index = { text: 'aaaaa', ends: new Uint32Array([1, 1, 3, 5]) };
+    expect(rankPackedNamesTopK(index, 'aa', 2).items).toEqual([2, 3]);
+    expect(rankPackedNamesTopK(index, 'aaa', 2).items).toEqual([]);
   });
 
 });
@@ -462,6 +469,11 @@ describe('settled ranking by script', () => {
       const index = prepareNameSearchItems(
         Array.from({ length: Math.floor(random() * 60) }, (_, id) => ({ id, name: field() })),
       );
+      let offset = 0;
+      const packed = {
+        text: index.values.join(''),
+        ends: new Uint32Array(index.values.map(value => (offset += value.length))),
+      };
       for (let run = 0; run < 6; run++) {
         const query = pick(QUERIES);
         const limit = pick([1, 3, 8, 20]);
@@ -470,6 +482,8 @@ describe('settled ranking by script', () => {
         const expected = rankExpanded(queries, limit, q => reference.rankNames(index, q, limit, strict));
         const actual = rankExpanded(queries, limit, q => rankPreparedNamesTopK(index, q, limit, strict, true).items);
         expect(ids(actual), JSON.stringify({ query, limit, strict })).toEqual(ids(expected));
+        const positions = rankExpanded(queries, limit, q => rankPackedNamesTopK(packed, q, limit, strict).items);
+        expect(positions, JSON.stringify({ query, limit, strict })).toEqual(ids(expected));
       }
     }
   });

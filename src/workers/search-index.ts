@@ -5,10 +5,10 @@ import {
   transliterates,
   foldSearchText,
   namesHaveScript,
+  packedNamesHaveScript,
   preparedHaveScript,
   prepareFoldedSearchItem,
   rankExpanded,
-  rankPreparedNamesTopK,
   rankPreparedTopK,
   type PreparedNameSearchIndex,
   type PreparedSearchItem,
@@ -17,7 +17,6 @@ import { CONFIG } from '../config';
 import type { SeriesItem, VodItem } from '../types';
 import {
   cachedChannelDocuments,
-  cachedNameDocuments,
   cachedProgrammeRuns,
   checkProgrammeRuns,
   foldDocuments,
@@ -38,13 +37,17 @@ import {
   programmeTable,
   ProgrammeReader,
   vocabulary,
+  isPackedNames,
+  rankCatalogNames,
   type AiGenreMap,
   type CatalogList,
+  type CatalogNames,
   type ChannelFacts,
   type ProgrammeTable,
 } from './search-session-ops';
 import type { LiveProtection } from '../utils/live-protection';
 import {
+  cachedCatalogNames,
   failureReason,
   foldedNames,
   SharedSearchSources,
@@ -267,8 +270,8 @@ class SearchWorkerSession {
   // Every channel the page found guarded, for the channels it posted.
   private guardList: { token: string; protected: number[]; covered: number } | null = null;
   private aiGenres: { version: string; map: AiGenreMap } | null = null;
-  private movies = emptyNames();
-  private series = emptyNames();
+  private movies: CatalogNames = emptyNames();
+  private series: CatalogNames = emptyNames();
   // The record items behind each catalog name when the worker read the
   // catalog itself; null when the page posted the names.
   private movieItems: VodItem[] | null = null;
@@ -481,7 +484,7 @@ class SearchWorkerSession {
     if (cachedMovies) {
       await resolve('movies', async () => {
         const index = await load(cachedMovies.record);
-        const names = this.shared.take([index.key], cachedMovies, () => foldedNames(cachedNameDocuments(index, cachedMovies)));
+        const names = this.shared.take([index.key], cachedMovies, () => cachedCatalogNames(index, cachedMovies));
         this.clear('movies');
         this.hold('movies', names);
         this.movies = names;
@@ -490,7 +493,7 @@ class SearchWorkerSession {
     if (cachedSeries) {
       await resolve('series', async () => {
         const index = await load(cachedSeries.record);
-        const names = this.shared.take([index.key], cachedSeries, () => foldedNames(cachedNameDocuments(index, cachedSeries)));
+        const names = this.shared.take([index.key], cachedSeries, () => cachedCatalogNames(index, cachedSeries));
         this.clear('series');
         this.hold('series', names);
         this.series = names;
@@ -884,7 +887,7 @@ class SearchWorkerSession {
     const expanded = new Set<string>();
     const fields = (index: PreparedSearchItem<number>[]): SearchRankedIndices =>
       rankedFields(index, request, expanded);
-    const names = (index: PreparedNameSearchIndex<number>): SearchRankedIndices =>
+    const names = (index: CatalogNames): SearchRankedIndices =>
       rankedNames(index, request, expanded);
     const response: SearchQueryResponse = {
       channels: titles ? emptyResult() : fields(channels),
@@ -913,7 +916,7 @@ class SearchWorkerSession {
       script => preparedHaveScript(this.programmes, script),
     ];
     if (request.includeCatalog) {
-      lists.push(script => namesHaveScript(this.movies, script), script => namesHaveScript(this.series, script));
+      lists.push(script => catalogHasScript(this.movies, script), script => catalogHasScript(this.series, script));
     }
     return lists.some(hasTarget => transliterates(request.query, hasTarget));
   }
@@ -999,25 +1002,29 @@ function rankedFields(
 }
 
 function rankedNames(
-  index: PreparedNameSearchIndex<number>,
+  index: CatalogNames,
   request: SearchQueryRequest,
   expanded: Set<string>,
 ): SearchRankedIndices {
   const queries = expandedQueries(
     request.query,
     request.alternatives,
-    request.settled ? script => namesHaveScript(index, script) : null,
+    request.settled ? script => catalogHasScript(index, script) : null,
   );
   return {
     indices: rankExpanded(
       queries,
       request.limit,
-      query => rankPreparedNamesTopK(
+      query => rankCatalogNames(
         index, query, request.limit, request.strict, request.settled || query !== queries[0],
       ).items,
       expanded,
     ),
   };
+}
+
+function catalogHasScript(index: CatalogNames, script: SearchScript): boolean {
+  return isPackedNames(index) ? packedNamesHaveScript(index, script) : namesHaveScript(index, script);
 }
 
 function setValues(values: Set<string>): string[] {

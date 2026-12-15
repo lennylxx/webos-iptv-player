@@ -2,6 +2,8 @@ import type { PreparedNameSearchIndex } from '../utils/channel-search';
 import { CONFIG } from '../config';
 import { catalogConcealmentTest } from '../utils/catalog-concealment';
 import { shareCatalogFields } from './catalog-fields';
+import { cachedNameDocuments, checkWholeCachedNames } from './search-cache-documents';
+import type { CatalogNames } from './search-session-ops';
 import {
   cacheEntryMetaId,
   CACHE_META_STORE,
@@ -27,6 +29,7 @@ import {
 import type {
   CatalogMembersRequest,
   CatalogMembersResponse,
+  SearchCachedNames,
   SearchCacheRecord,
   SearchCatalogRecord,
   SearchIndexCandidate,
@@ -46,7 +49,7 @@ export interface LoadStats {
 
 /** A catalog record's names and visible items under one set of rules. */
 export interface CatalogView {
-  names: PreparedNameSearchIndex<number>;
+  names: CatalogNames;
   items: unknown[];
   // False when some categories failed to load: a title may be missing.
   complete: boolean;
@@ -641,11 +644,7 @@ function filteredView(
   rules: { idField: 'streamId' | 'seriesId'; concealment: SearchCatalogRecord['concealment'] },
   complete: boolean,
 ): CatalogView {
-  if (!rules.concealment) {
-    const names: string[] = new Array(list.length);
-    for (let i = 0; i < list.length; i++) names[i] = sourceIndexValue(index, i, 0);
-    return { names: foldedNames(names), items: list, complete };
-  }
+  if (!rules.concealment) return { names: packedNames(index), items: list, complete };
   const concealed = catalogConcealmentTest(rules.concealment);
   const names: string[] = [];
   const items: unknown[] = [];
@@ -662,6 +661,26 @@ export function foldedNames(values: string[]): PreparedNameSearchIndex<number> {
   const items: number[] = new Array(values.length);
   for (let i = 0; i < values.length; i++) items[i] = i;
   return { items, values };
+}
+
+// A catalog index holds one field per item, so its text and ends are the names as they are.
+function packedNames(index: SourceIndex): CatalogNames {
+  if (index.fields !== 1) {
+    const names: string[] = new Array(index.length);
+    for (let i = 0; i < index.length; i++) names[i] = sourceIndexValue(index, i, 0);
+    return foldedNames(names);
+  }
+  return { text: index.text, ends: index.ends };
+}
+
+/** The page's cached names: packed when they are the whole record in order. */
+export function cachedCatalogNames(
+  index: SourceIndex,
+  request: SearchCachedNames,
+): CatalogNames {
+  if (request.selection || index.fields !== 1) return foldedNames(cachedNameDocuments(index, request));
+  checkWholeCachedNames(index, request);
+  return packedNames(index);
 }
 
 export function failureReason(error: unknown): string {
