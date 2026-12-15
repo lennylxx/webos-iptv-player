@@ -50,6 +50,7 @@ const {
     getEpgEligibleChannels(): unknown[] { return this.channels; },
   },
   epgMock: {
+    loaded: true,
     guideRevision: 0,
     published: {} as Record<string, Programme[]>,
     // Publishing a guide replaces it and bumps the revision, as the service does.
@@ -220,6 +221,7 @@ beforeEach(() => {
     .flatMap((channel, index) => (channelKey(channel as Channel) === key ? [index] : []));
   epgMock.programmeCacheOrigin.mockReturnValue(null);
   cacheMock.records.clear();
+  epgMock.loaded = true;
   epgMock.programmes = {};
   epgMock.findChannelId.mockImplementation((channel: { id: string }) => channel.id);
   reminderMock.has.mockReturnValue(false);
@@ -791,8 +793,8 @@ describe('Search', () => {
       expect(container.querySelector('[data-search-partial="true"]')).not.toBeNull();
       releaseTail();
       await refreshing;
-      await vi.waitFor(() => expect(container.textContent).toContain('Alpha Two'));
-      expect(hint()).toBeNull();
+      await vi.waitFor(() => expect(hint()).toBeNull());
+      expect(container.textContent).toContain('Alpha Two');
       expect(container.querySelector('[data-search-partial="false"]')).not.toBeNull();
     } finally {
       releaseTail();
@@ -866,6 +868,105 @@ describe('Search', () => {
     playlistMock.complete = true;
     await view.refreshChannels();
     expect(container.querySelector('[data-search-partial="false"]')).not.toBeNull();
+  });
+
+  it('skips matching the playlist until a guide is published, then searches its programs', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    epgMock.loaded = false;
+    const { view } = await openWith();
+    expect(epgMock.findChannelId).not.toHaveBeenCalled();
+    await view.setQuery('report');
+    epgMock.programmes = { Alpha: [prog('Late Report', Date.now() + 3600000, Date.now() + 7200000)] };
+    epgMock.loaded = true;
+    await view.refreshPrograms();
+    await vi.waitFor(() => expect(container.textContent).toContain('Late Report'));
+  });
+
+  it('shows refreshed channels and the catalog before their programs finish indexing', async () => {
+    const hour = 3600000;
+    playlistMock.channels = [chan('Bravo')];
+    playlistMock.complete = false;
+    epgMock.programmes = { Bravo: [prog('Alpha Old', Date.now() + hour, Date.now() + 2 * hour)] };
+    const { view } = await openWith({ vod: [vod('10', 'Alpha Movie')] });
+    await view.setQuery('alpha');
+    expect(container.textContent).toContain('Alpha Old');
+
+    const hold = holdWorkerTask((task, payload) => task === 'search.index'
+      && (payload.chunk?.source === 'programmes' || !!payload.cachedProgrammes));
+    playlistMock.channels = [chan('Alpha')];
+    playlistMock.complete = true;
+    epgMock.programmes = { Alpha: [prog('Alpha New', Date.now() + hour, Date.now() + 2 * hour)] };
+    const refreshing = view.refreshChannels();
+    try {
+      await vi.waitFor(() => expect(hold.held).toBe(true));
+      await vi.waitFor(() => expect(container.querySelector('.search-channel-tile')?.textContent).toContain('Alpha'));
+      expect(container.textContent).toContain('Alpha Movie');
+      expect(container.textContent).not.toContain('Alpha Old');
+      expect(container.querySelector('[data-search-partial="true"]')).not.toBeNull();
+    } finally {
+      hold.release();
+      await refreshing;
+      hold.restore();
+    }
+    await vi.waitFor(() => expect(container.textContent).toContain('Alpha New'));
+    expect(container.querySelector('[data-search-partial="false"]')).not.toBeNull();
+  });
+
+  it('keeps the focused program through a channels-only answer during a playlist refresh', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    playlistMock.complete = false;
+    epgMock.programmes = { Alpha: [prog('Late Report', Date.now() + 3600000, Date.now() + 7200000)] };
+    const { view } = await openWith();
+    Focus.setBase(() => view.focusScope);
+    await view.setQuery('report');
+    view.focusFirstResult();
+    Focus.flush();
+    const focusedProgram = () => container.querySelector('.search-program-row.focused')?.getAttribute('data-key');
+    const key = focusedProgram();
+    expect(key).toBeTruthy();
+    const hold = holdWorkerTask((task, payload) => task === 'search.index' && payload.chunk?.source === 'programmes');
+    playlistMock.channels.push(chan('Report Channel'));
+    playlistMock.complete = true;
+    const refreshing = view.refreshChannels();
+    try {
+      await vi.waitFor(() => expect(hold.held).toBe(true));
+      Focus.flush();
+      expect(focusedProgram()).toBe(key);
+    } finally {
+      hold.release();
+      await refreshing;
+      hold.restore();
+    }
+    await vi.waitFor(() => expect(container.textContent).toContain('Report Channel'));
+    Focus.flush();
+    expect(focusedProgram()).toBe(key);
+  });
+
+  it('defers recovery for a missing worker answer until the channel refresh settles', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    playlistMock.complete = false;
+    epgMock.programmes = { Alpha: [prog('Late Report', Date.now() + 3600000, Date.now() + 7200000)] };
+    const { view } = await openWith();
+    const hold = holdWorkerTask((task, payload) => task === 'search.index' && payload.chunk?.source === 'programmes');
+    playlistMock.channels.push(chan('Bravo'));
+    playlistMock.complete = true;
+    const refreshing = view.refreshChannels();
+    const resets = () => workerMock.run.mock.calls.filter(
+      ([task, payload]) => task === 'search.index' && (payload as SearchIndexRequest).reset,
+    ).length;
+    const before = resets();
+    try {
+      await vi.waitFor(() => expect(hold.held).toBe(true));
+      workerMock.restart();
+      await view.setQuery('bravo');
+      expect(resets()).toBe(before);
+    } finally {
+      hold.release();
+      await refreshing;
+      hold.restore();
+    }
+    await vi.waitFor(() => expect(container.textContent).toContain('Bravo'));
+    expect(resets()).toBe(before + 1);
   });
 
   it('holds a query typed while a finished load\'s channels post until they all land', async () => {

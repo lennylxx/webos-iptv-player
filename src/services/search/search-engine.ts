@@ -453,7 +453,7 @@ export class SearchSession {
   private channelLoad = false;
   private pendingSources: PendingIndex | null = null;
   // The worker's channels are empty until a channels-only repost lands.
-  private channelRepost: { sessionId: number; done: Promise<void> } | null = null;
+  private channelRepost: { sessionId: number; posted: boolean; done: Promise<void> } | null = null;
   private programIndexGeneration = 0;
   private workerSession = 0;
   // Counts the index changes reported to the host.
@@ -773,7 +773,7 @@ export class SearchSession {
       return;
     }
     const sessionId = this.workerSession;
-    const repost = { sessionId, done: this.repostChannels(sessionId) };
+    const repost = { sessionId, posted: false, done: this.repostChannels(sessionId) };
     this.channelRepost = repost;
     try {
       await repost.done;
@@ -881,7 +881,11 @@ export class SearchSession {
   // The channels-only repost a query of this session waits for, if any.
   pendingRepost(): Promise<void> | null {
     const repost = this.channelRepost;
-    return repost && repost.sessionId === this.workerSession ? repost.done : null;
+    return repost && repost.sessionId === this.workerSession && !repost.posted ? repost.done : null;
+  }
+
+  get repostingChannels(): boolean {
+    return this.channelRepost?.sessionId === this.workerSession;
   }
 
   // A query waits for the index, behind the hint.
@@ -901,7 +905,8 @@ export class SearchSession {
       query,
       limit: CONFIG.SEARCH.RESULTS,
       includeCatalog: !!this.account && !this.pendingSources?.catalog && !this.lostSources?.catalog,
-      includeProgrammes: !this.pendingSources?.programmes && !this.lostSources?.programmes,
+      includeProgrammes: !this.repostingChannels
+        && !this.pendingSources?.programmes && !this.lostSources?.programmes,
     }));
     return { pending, worker: appWorkerGeneration() };
   }
@@ -1012,6 +1017,13 @@ export class SearchSession {
     this.workerChannels = channels;
     this.workerChannelsPost = own?.id ?? null;
     this.workerChannelsComplete = complete;
+    const repost = this.channelRepost;
+    if (this.active && this.options.pageFallback && EpgService.loaded
+      && repost?.sessionId === sessionId && own === this.sourcePosts.channels) {
+      // The new channels and catalog can answer before the guide maps onto this list.
+      repost.posted = true;
+      this.host.channelsRefreshed(true);
+    }
     // Program results point at channel indexes, so they follow the new list.
     let programs = await this.buildProgramIndex(true, sessionId);
     // A guide that landed meanwhile restarted the build; the repost still
@@ -1409,7 +1421,7 @@ export class SearchSession {
   // searched again: channel results may still change.
   channelsArriving(): boolean {
     return this.channelLoad
-      || this.channelRepost?.sessionId === this.workerSession
+      || this.repostingChannels
       || this.completion !== null;
   }
 
@@ -1539,7 +1551,8 @@ export class SearchSession {
     const byList = new WeakMap<readonly Programme[], PageGuideList>();
     const shouldContinue = (): boolean =>
       this.active && generation === this.programIndexGeneration;
-    const collected = await runInFrameSlices(() => {
+    // Before the first guide is published there is nothing to match, even on a large playlist.
+    const collected = !EpgService.loaded || await runInFrameSlices(() => {
       if (programmeIndex < channelPrograms.length) {
         programs.push({
           channel: channels[channelIndex - 1],

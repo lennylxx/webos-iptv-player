@@ -907,6 +907,10 @@ export class Search {
     const engine = this.engine;
     const sessionId = engine.session;
     if (!query.trim()) return;
+    // The repost's final query restores programs. Don't remove a focused row in the meantime.
+    const keepProgram = (): boolean => preserveOffsets && engine.repostingChannels
+      && Focus.owner() === this.focusScope && !!this.navKey()?.startsWith('p:');
+    if (keepProgram()) return;
     const partial = engine.partialIndex();
     // Kept results stand until the whole index is back, as the hint would.
     if (engine.pendingIndex && (!partial || this.keptForResume)) {
@@ -927,6 +931,7 @@ export class Search {
     const lists = engine.indexedLists();
     try {
       if (engine.workerLost && !partial) {
+        if (engine.repostingChannels) return;
         recoveryAttempted = true;
         retryPending = engine.recoveryRetryPending(sessionId);
         if (!retryPending) response = await engine.recoverWorkerQuery(sessionId, query, 'lost');
@@ -937,6 +942,10 @@ export class Search {
       }
     } catch (error) {
       if (generation !== this.queryGeneration || sessionId !== engine.session || !this.active) return;
+      if (engine.repostingChannels) {
+        log.warn('Search worker query failed during channel refresh; retrying after refresh', error);
+        return;
+      }
       recoveryAttempted = true;
       retryPending = engine.recoveryRetryPending(sessionId);
       if (!retryPending) {
@@ -953,6 +962,8 @@ export class Search {
     if (generation !== this.queryGeneration || sessionId !== engine.session || !this.active) {
       return;
     }
+    // The refresh reruns the latest query; only that query should rebuild a lost worker.
+    if (keepProgram() || (!response && engine.repostingChannels)) return;
     if (!response && !recoveryAttempted) {
       retryPending = engine.recoveryRetryPending(sessionId);
     }
