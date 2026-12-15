@@ -254,6 +254,56 @@ and `--after-leave` gates and updates only `memory.afterLeave` in
 comparison to those; `--update` after such a run replaces only their
 baselines and keeps the other scenarios'.
 
+### Memory growth
+
+```bash
+BENCHMARK_MEMORY_GROWTH=all BENCHMARK_INTERACTIVE_CPU_RATE=1 npm run benchmark
+```
+
+`memory-growth-suite.mjs` owns the scale matrix, memory metrics and report.
+It reuses the interactive fixture server and Search flow. The opt-in
+desktop sweep runs `searchSteady` once per point with a fresh
+browser context, unthrottled network and no CPU profiler. The command uses
+native desktop CPU speed; it is not a TV timing baseline. It waits for Live
+and the guide to settle before searching. Each row covers the entire launch,
+including import and search, not just the module whose input changed.
+
+| Size | Live | Movies | Series | Input programs |
+| --- | ---: | ---: | ---: | ---: |
+| xs | 1,000 | 5,000 | 5,000 | 10,000 |
+| s | 5,000 | 20,000 | 20,000 | 50,000 |
+| m | 20,000 | 100,000 | 100,000 | 100,000 |
+| l | 50,000 | 200,000 | 200,000 | 100,000 |
+| xl | 100,000 | 500,000 | 500,000 | 500,000 |
+| xxl | 200,000 | 1,000,000 | 1,000,000 | 1,000,000 |
+
+`combined` varies all four inputs. `live`, `movies`, `series` and `epg`
+vary only that input from `combined-xs`. Isolated catalog runs keep the
+playlist export fixed. The number of categories stays at 5,000. At 200,000
+Live entries only, `compactLive` omits `num`, `stream_type` and `stream_icon`
+from `get_live_streams` to stay under the 32 MiB request limit. The playlist
+still includes logos. The XS
+point is shared; `epg-m` also represents `epg-l`. To run a subset, set
+`BENCHMARK_MEMORY_GROWTH=combined-xs,combined-l,movies-l`. Large points
+require substantial host memory. Compare the same case and CPU configuration
+across builds. Repeat noisy points before drawing conclusions.
+
+`test-output/benchmarks/growth-latest.json` is updated after each case.
+Save it before another sweep. `failures` lists incomplete points; any such
+case fails the run. `programmesKept` and `dropped` are parser counts, not
+estimates from the input. `combinedPeakMiB` is the largest sampled sum of
+page and Worker JS heaps and CDP backing storage (ArrayBuffers and external
+strings), not the sum of their individual maxima or renderer RSS.
+`combinedRetainedMiB` measures the same counters after forced GC.
+`sampleCount` includes `missingSamples`, which are marked in the timeline
+and excluded from all peaks. One missing sample is tolerated; beyond that,
+more than 10% missing fails the point. At least one complete sample and the
+post-GC measurement are required. Growth stage peaks use the same combined
+bytes as the whole run; regular interactive stage peaks use JS heap alone.
+`storage.cache` reports the app's cache accounting in bytes at the end of
+the run; `storage.originBytes` is the browser's estimate, not a guarantee
+that the entire input persisted. Neither is TV storage usage.
+
 ### Cold-launch time to interactive
 
 The `interactive` phase launches the app with an empty profile against a
@@ -315,6 +365,17 @@ Worker heaps, and `heap.workerRetainedMiB` their sum after a forced GC at
 the end of the run (0 when the app already terminated an idle Worker).
 `heap.totalPeakMiB` is the peak of the main-thread and Worker heaps sampled
 together, and `heap.totalRetainedMiB` their retained sum.
+
+Each desktop Search run also writes `test-output/benchmarks/<network>-<flow>-<run>-heap.json`.
+`timeline` pairs each regular heap sample with the most recent Search, playlist,
+or guide milestone (`launch` initially) and the distinct Worker RPCs pending at the
+start of sampling. `atMs` and `endMs` bracket both heap reads. A differing
+`stage` and `endStage` flags a sample that crossed a milestone; it counts
+toward the starting stage. `peaks` keeps the highest combined sample per observed
+stage, not the sum of independent peaks. `marks` and `events` use the same
+page clock. Pending requests can overlap or wait in a queue; they indicate
+timing, not allocation ownership. Short stages may fall between samples.
+Seed and app-only launches and the final forced GC are excluded.
 
 Chromium throttles the page's CPU but not a Worker's
 ([crbug.com/383348380](https://crbug.com/383348380)), so the app Worker

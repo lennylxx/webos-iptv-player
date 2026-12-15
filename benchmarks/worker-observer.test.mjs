@@ -123,7 +123,7 @@ describe('worker observer', () => {
           const { id, method: name } = JSON.parse(params.message);
           inner.push(name);
           if (name === 'HeapProfiler.collectGarbage') garbage = 0;
-          const result = name === 'Runtime.getHeapUsage' ? { usedSize: 10 + garbage } : {};
+          const result = name === 'Runtime.getHeapUsage' ? { usedSize: 10 + garbage, backingStorageSize: 7 } : {};
           setTimeout(() => emit('Target.receivedMessageFromTarget', {
             sessionId: params.sessionId,
             message: JSON.stringify({ id, result }),
@@ -138,5 +138,8 @@ describe('worker observer', () => {
     expect(await observer.sampleHeap()).toBe(15);
     expect(await observer.sampleHeap({ collect: true })).toBe(10);
     expect(inner.slice(-2)).toEqual(['HeapProfiler.collectGarbage', 'Runtime.getHeapUsage']);
+    emit('Target.attachedToTarget', { sessionId: 's2', targetInfo: { type: 'worker', url: 'worker.js' } });
+    expect(await observer.sampleMemory()).toEqual({ usedSize: 20, backingStorageSize: 14 });
+    await observer.stop();
   });
 });

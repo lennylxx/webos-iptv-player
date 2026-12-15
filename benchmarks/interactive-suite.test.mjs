@@ -1,5 +1,31 @@
-import { describe, expect, it } from 'vitest';
-import { assertInteractiveFlow } from './interactive-suite.mjs';
+import { describe, expect, it, vi } from 'vitest';
+import { assertInteractiveFlow, installInteractiveProbe, readInteractiveProbeStatus } from './interactive-suite.mjs';
+
+it('does not report a rejected postMessage as pending or discard an earlier request', () => {
+  const page = {};
+  page.top = page;
+  vi.stubGlobal('window', page);
+  vi.stubGlobal('location', { pathname: '/' });
+  vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {} });
+  vi.stubGlobal('console', { ...console });
+  vi.stubGlobal('requestAnimationFrame', vi.fn());
+  vi.stubGlobal('requestIdleCallback', vi.fn());
+  vi.stubGlobal('PerformanceObserver', undefined);
+  vi.stubGlobal('Worker', class extends EventTarget {
+    postMessage(message) {
+      if (message.id === 2) throw new Error('cannot clone');
+    }
+  });
+  try {
+    installInteractiveProbe({ flow: 'searchCold' });
+    const worker = new page.Worker();
+    worker.postMessage({ kind: 'request', id: 1, task: 'search.index' });
+    expect(() => worker.postMessage({ kind: 'request', id: 2, task: 'search.query' })).toThrow('cannot clone');
+    expect(readInteractiveProbeStatus().pending).toEqual(['search.index']);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 const fixture = { m3uChannels: 10, liveEntries: 5 };
 const liveReport = afterReady => ({

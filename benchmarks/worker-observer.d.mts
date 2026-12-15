@@ -16,6 +16,7 @@ export interface CpuProfile {
 export interface WorkerObserver {
   count(): number;
   sampleHeap(options?: { collect?: boolean }): Promise<number>;
+  sampleMemory(options?: { collect?: boolean }): Promise<{ usedSize: number; backingStorageSize: number | null }>;
   stop(): Promise<Array<{ url: string; chunks: CpuProfile[]; cpuMs: number; pausedMs: number }>>;
 }
 

@@ -55,9 +55,16 @@ import {
   measureLargePlaylistRefreshMemory,
 } from './large-playlist-suite.mjs';
 import type { LargePlaylistBenchmarkOptions } from './large-playlist-suite.mjs';
-import { mergeProfiles, observeWorkers, workerBusySamples } from './worker-observer.mjs';
+import { mergeProfiles, observeWorkers, workerBusySamples, type WorkerObserver } from './worker-observer.mjs';
 import { afterLeaveScenarios, runAfterLeaveBenchmark } from './after-leave-suite.mjs';
 import type { AfterLeaveIo } from './after-leave-suite.mjs';
+import {
+  growthHeap,
+  readGrowthStorage,
+  runMemoryGrowth,
+  searchHeapTimeline,
+  type SearchHeapSample,
+} from './memory-growth-suite.mjs';
 import { releaseAppPage, withAppStopped, stopAppPage } from './app-teardown.mjs';
 import type { TeardownClient } from './app-teardown.mjs';
 import {
@@ -196,6 +203,7 @@ const INTERACTIVE_PROBE: Omit<InteractiveProbeConfig, 'flow'> = {
   settleTimeoutMs: 180_000,
 };
 const INTERACTIVE_ONLY = process.env.BENCHMARK_INTERACTIVE_ONLY === '1';
+const MEMORY_GROWTH = process.env.BENCHMARK_MEMORY_GROWTH;
 const AFTER_LEAVE_ONLY = process.env.BENCHMARK_AFTER_LEAVE_ONLY === '1';
 const AFTER_LEAVE_SCENARIOS = afterLeaveScenarios();
 // The after-leave phase, with the fixture installed again before it.
@@ -207,6 +215,15 @@ test('records 50,000-item application benchmarks', async ({
   browserName,
 }) => {
   test.skip(browserName !== 'chromium', 'The benchmark uses Chromium heap metrics');
+  if (MEMORY_GROWTH) {
+    test.setTimeout(0);
+    await runMemoryGrowth(MEMORY_GROWTH, {
+      cpuRate: INTERACTIVE_DEVICE.cpuRate,
+      measure: (server, label) => runInteractiveFlow(browser, server, 'searchSteady', 'unthrottled', label, 'growth'),
+      writeReport: writeBenchmarkReport,
+    });
+    return;
+  }
   if (LARGE_PLAYLIST_ONLY) {
     const result = await runDesktopLargePlaylistBenchmark(browser, LARGE_PLAYLIST);
     console.log(`Large playlist benchmark result: ${JSON.stringify(result)}`);
@@ -687,7 +704,7 @@ async function runDesktopInteractiveBenchmark(browser: Browser) {
           const result = await runInteractiveFlow(browser, server, flow, network, label);
           // The app-only launch below resets the request stats.
           const { byRoute, timeline } = server.stats;
-          const app = await runInteractiveFlow(browser, server, flow, network, label, true);
+          const app = await runInteractiveFlow(browser, server, flow, network, label, 'appOnly');
           userAgent = result.userAgent;
           runs.push(withCatalogRequestRates(
             summarizeInteractiveRun(result.raw, app.raw),
@@ -742,8 +759,10 @@ async function runInteractiveFlow(
   flow: InteractiveFlow,
   network: string,
   label: string,
-  appOnly = false,
+  mode: 'interactive' | 'appOnly' | 'growth' = 'interactive',
 ) {
+  const appOnly = mode === 'appOnly';
+  const measureGrowth = mode === 'growth';
   const context = await browser.newContext({
     baseURL: `http://localhost:${process.env.PREVIEW_PORT || 3000}`,
     viewport: { width: 1920, height: 1080 },
@@ -768,18 +787,31 @@ async function runInteractiveFlow(
       media.play = function () { return Promise.resolve(); };
     });
     const cdp = await context.newCDPSession(page);
-    let sampleWorkerHeap: (() => Promise<number>) | null = null;
-    const waitForProbe = async (heap?: { peak: number; workerPeak: number; totalPeak: number }) => {
+    const samples: SearchHeapSample[] = [];
+    const heap = { peak: 0, workerPeak: 0, totalPeak: 0 };
+    const waitForProbe = async (observer?: WorkerObserver) => {
       const started = Date.now();
       for (;;) {
         await new Promise(resolve => setTimeout(resolve, 250));
         const status = await page.evaluate(readInteractiveProbeStatus);
-        if (heap) {
-          const { usedSize } = await cdp.send('Runtime.getHeapUsage');
-          const workerUsed = sampleWorkerHeap ? await sampleWorkerHeap() : 0;
-          heap.peak = Math.max(heap.peak, usedSize);
-          heap.workerPeak = Math.max(heap.workerPeak, workerUsed);
-          heap.totalPeak = Math.max(heap.totalPeak, usedSize + workerUsed);
+        if (observer) {
+          const { usedSize, backingStorageSize } = await cdp.send('Runtime.getHeapUsage');
+          const worker = await observer.sampleMemory();
+          const workerUsed = worker.usedSize;
+          if (!measureGrowth || (Number.isFinite(worker.backingStorageSize) && Number.isFinite(backingStorageSize))) {
+            heap.peak = Math.max(heap.peak, usedSize);
+            heap.workerPeak = Math.max(heap.workerPeak, workerUsed);
+            heap.totalPeak = Math.max(heap.totalPeak, usedSize + workerUsed);
+          }
+          if (!appOnly && flow.startsWith('search') && status) {
+            const endMs = await page.evaluate(() => performance.now());
+            samples.push({
+              atMs: status.atMs, endMs, pending: status.pending, pageBytes: usedSize, workerBytes: workerUsed,
+              ...(measureGrowth && {
+                pageBackingBytes: backingStorageSize, workerBackingBytes: worker.backingStorageSize,
+              }),
+            });
+          }
         }
         if (status?.done) return (await page.evaluate(readInteractiveProbe))!;
         if (Date.now() - started > INTERACTIVE_RUN_TIMEOUT_MS) {
@@ -810,20 +842,19 @@ async function runInteractiveFlow(
     }
     const workers = await observeWorkers(cdp, {
       cpuRate: INTERACTIVE_WORKER_THROTTLE ? INTERACTIVE_DEVICE.cpuRate : 1,
+      profile: !measureGrowth,
     });
-    sampleWorkerHeap = () => workers.sampleHeap();
     await page.goto('/', { waitUntil: 'commit' });
-    const heap = { peak: 0, workerPeak: 0, totalPeak: 0 };
-    const raw = await waitForProbe(heap);
-    sampleWorkerHeap = null;
+    const raw = await waitForProbe(workers);
     if (appOnly) {
       await workers.stop();
       if (INTERACTIVE_PROFILE_DIR) await cdp.send('Profiler.stop');
-      return { raw, userAgent: '' };
+      return { raw, userAgent: '', growth: null, storage: null };
     }
     // Taken before the observer detaches; a worker the app already stopped
     // when idle retains nothing.
-    const workerRetained = await workers.sampleHeap({ collect: true });
+    const workerMemory = await workers.sampleMemory({ collect: true });
+    const workerRetained = workerMemory.usedSize;
     const workerProfiles = await workers.stop();
     await cdp.send('Performance.enable');
     const { metrics } = await cdp.send('Performance.getMetrics');
@@ -850,7 +881,8 @@ async function runInteractiveFlow(
     }
     await cdp.send('HeapProfiler.enable');
     await cdp.send('HeapProfiler.collectGarbage');
-    const { usedSize } = await cdp.send('Runtime.getHeapUsage');
+    const pageMemory = await cdp.send('Runtime.getHeapUsage');
+    const { usedSize } = pageMemory;
     const mib = (bytes: number) => Math.round(bytes / 1024 / 1024 * 10) / 10;
     raw.heap = {
       peakMiB: mib(Math.max(heap.peak, usedSize)),
@@ -860,7 +892,12 @@ async function runInteractiveFlow(
       totalPeakMiB: mib(heap.totalPeak),
       totalRetainedMiB: mib(usedSize + workerRetained),
     };
-    return { raw, userAgent: await page.evaluate(() => navigator.userAgent) };
+    if (samples.length) {
+      await writeBenchmarkReport(`${label}-heap.json`, searchHeapTimeline(samples, raw));
+    }
+    const growth = measureGrowth ? growthHeap(samples, pageMemory, workerMemory) : null;
+    const storage = measureGrowth ? await page.evaluate(readGrowthStorage) : null;
+    return { raw, growth, storage, userAgent: await page.evaluate(() => navigator.userAgent) };
   } finally {
     await context.close();
   }

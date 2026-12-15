@@ -227,6 +227,28 @@ async function sendThrottled(response, data, link) {
   response.end();
 }
 
+// Avoid retaining millions of string fragments alongside the assembled fixture.
+function textBlocks() {
+  const parts = [];
+  const blocks = [];
+  function flush() {
+    if (parts.length) blocks.push(Buffer.from(parts.join('')));
+    parts.length = 0;
+  }
+  return {
+    push(text) {
+      parts.push(text);
+      if (parts.length === 4096) flush();
+    },
+    finish() {
+      flush();
+      const data = Buffer.concat(blocks);
+      blocks.length = 0;
+      return data;
+    },
+  };
+}
+
 // Builds every response once; the runs then only pay for serving bytes.
 export function generateInteractiveFixture(origin, options) {
   const {
@@ -256,11 +278,11 @@ export function generateInteractiveFixture(origin, options) {
   const liveParts = [];
   for (let index = 0; index < liveEntries; index++) {
     liveParts.push(JSON.stringify({
-      num: index + 1,
+      num: options.compactLive ? undefined : index + 1,
       name: named('Channel', index, liveEntries),
-      stream_type: 'live',
+      stream_type: options.compactLive ? undefined : 'live',
       stream_id: liveId(index),
-      stream_icon: `${origin}/img/l${liveId(index)}.png`,
+      stream_icon: options.compactLive ? undefined : `${origin}/img/l${liveId(index)}.png`,
       epg_channel_id: `ch${String(index)}`,
       category_id: String(category(index)),
       // A quarter of the channels keep a week of catch-up, as panels often do.
@@ -270,9 +292,11 @@ export function generateInteractiveFixture(origin, options) {
   }
 
   const buckets = (count, build) => {
-    const parts = Array.from({ length: categories }, () => []);
-    for (let index = 0; index < count; index++) parts[category(index)].push(build(index));
-    return parts.map(items => Buffer.from(`[${items.join(',')}]`));
+    return Array.from({ length: categories }, (_, id) => {
+      const items = [];
+      for (let index = id; index < count; index += categories) items.push(build(index));
+      return Buffer.from(`[${items.join(',')}]`);
+    });
   };
   const added = String(Math.floor(now / 1000) - 86_400);
   const vodByCategory = buckets(movies, index => JSON.stringify({
@@ -298,7 +322,8 @@ export function generateInteractiveFixture(origin, options) {
 
   // get.php lists Live, movies, and series like a provider's full export.
   // The panel's url-tvg is the same feed the app derives from the account.
-  const xtreamLines = [`#EXTM3U url-tvg="${origin}/xmltv.php?username=u&password=p"\n`];
+  const xtreamLines = textBlocks();
+  xtreamLines.push(`#EXTM3U url-tvg="${origin}/xmltv.php?username=u&password=p"\n`);
   for (let index = 0; index < liveEntries; index++) {
     xtreamLines.push(
       `#EXTINF:-1 tvg-id="ch${String(index)}" tvg-name="${named('Channel', index, liveEntries)}" `
@@ -307,23 +332,26 @@ export function generateInteractiveFixture(origin, options) {
         + `${origin}/live/u/p/${liveId(index)}.ts\n`,
     );
   }
-  for (let index = 0; index < movies; index++) {
+  const exportMovies = options.exportMovies ?? movies;
+  const exportSeries = options.exportSeries ?? series;
+  for (let index = 0; index < exportMovies; index++) {
     xtreamLines.push(
-      `#EXTINF:-1 tvg-name="${named('Movie', index, movies)}" `
+      `#EXTINF:-1 tvg-name="${named('Movie', index, exportMovies)}" `
         + `tvg-logo="${origin}/img/m${movieId(index)}.png" `
-        + `group-title="${categoryName('Movies', category(index))}",${named('Movie', index, movies)}\n`
+        + `group-title="${categoryName('Movies', category(index))}",${named('Movie', index, exportMovies)}\n`
         + `${origin}/movie/u/p/${movieId(index)}.mp4\n`,
     );
   }
-  for (let index = 0; index < series; index++) {
+  for (let index = 0; index < exportSeries; index++) {
     xtreamLines.push(
-      `#EXTINF:-1 tvg-name="${named('Series', index, series)} S01 E01" `
+      `#EXTINF:-1 tvg-name="${named('Series', index, exportSeries)} S01 E01" `
         + `tvg-logo="${origin}/img/s${seriesId(index)}.png" `
-        + `group-title="${categoryName('Series', category(index))}",${named('Series', index, series)} S01 E01\n`
+        + `group-title="${categoryName('Series', category(index))}",${named('Series', index, exportSeries)} S01 E01\n`
         + `${origin}/series/u/p/${seriesId(index)}.mkv\n`,
     );
   }
 
+  const xtreamPlaylist = xtreamLines.finish();
   const m3uHeader = options.m3uHeader ? ` ${options.m3uHeader}` : '';
   const m3uLines = [`#EXTM3U url-tvg="${origin}/epg.xml"${m3uHeader}\n`];
   for (let index = 0; index < m3uChannels; index++) {
@@ -345,7 +373,8 @@ export function generateInteractiveFixture(origin, options) {
   };
   const slotTimes = Array.from({ length: epgProgrammes + 1 }, (_, slot) =>
     xmltvTime(firstSlot + slot * slotMs));
-  const epgParts = ['<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n'];
+  const epgParts = textBlocks();
+  epgParts.push('<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n');
   for (let index = 0; index < liveEntries; index++) {
     epgParts.push(
       `<channel id="ch${String(index)}"><display-name>${named('Channel', index, liveEntries)}`
@@ -354,6 +383,7 @@ export function generateInteractiveFixture(origin, options) {
   }
   for (let index = 0; index < liveEntries; index++) {
     for (let slot = 0; slot < epgProgrammes; slot++) {
+      if (options.programmeTotal !== undefined && slot * liveEntries + index >= options.programmeTotal) break;
       epgParts.push(
         `<programme start="${slotTimes[slot]}" stop="${slotTimes[slot + 1]}" channel="ch${String(index)}">`
           + `<title>Program ${String(index)}-${String(slot)}</title>`
@@ -382,9 +412,9 @@ export function generateInteractiveFixture(origin, options) {
     seriesCategories: categoryList('Series'),
     vodByCategory,
     seriesByCategory,
-    xtreamPlaylist: Buffer.from(xtreamLines.join('')),
+    xtreamPlaylist,
     m3u: Buffer.from(m3uLines.join('')),
-    epg: Buffer.from(epgParts.join('')),
+    epg: epgParts.finish(),
   };
   const sum = (buffers) => buffers.reduce((total, buffer) => total + buffer.byteLength, 0);
   result.summary = {
@@ -440,6 +470,7 @@ export function installInteractiveProbe(config) {
     longTasks: [],
     longTaskSupported: false,
     workerTasks: [],
+    pendingTasks: new Set(),
     workers: 0,
     loadedChannels: null,
     done: false,
@@ -458,6 +489,12 @@ export function installInteractiveProbe(config) {
       if (name === 'playlist.load.completed') {
         const field = args.find(value => typeof value === 'string' && value.indexOf('channels=') === 0);
         if (field) probe.loadedChannels = Number(field.slice(9));
+      }
+      if (name === 'epg.xmltv.load.completed') {
+        for (const arg of args) {
+          if (typeof arg === 'string' && arg.startsWith('programmes=')) probe.programmes = Number(arg.slice(11));
+          if (typeof arg === 'string' && arg.startsWith('dropped=')) probe.dropped = Number(arg.slice(8));
+        }
       }
       if (name === 'worker.lifecycle.created') probe.workers++;
       if (name === 'worker.lifecycle.terminated' || name === 'worker.lifecycle.failed') {
@@ -489,16 +526,21 @@ export function installInteractiveProbe(config) {
       const request = byId && byId.get(id);
       if (!request) return;
       byId.delete(id);
+      probe.pendingTasks.delete(request);
       probe.workerTasks.push([request[0], request[1], now(), ok]);
     };
     const post = NativeWorker.prototype.postMessage;
     NativeWorker.prototype.postMessage = function (message, ...rest) {
-      if (message && message.kind === 'request' && typeof message.task === 'string') {
-        let byId = open.get(this);
-        if (!byId) open.set(this, byId = new Map());
-        byId.set(message.id, [message.task, now()]);
+      if (!message || message.kind !== 'request' || typeof message.task !== 'string') {
+        return post.call(this, message, ...rest);
       }
-      return post.call(this, message, ...rest);
+      const request = [message.task, now()];
+      const result = post.call(this, message, ...rest);
+      let byId = open.get(this);
+      if (!byId) open.set(this, byId = new Map());
+      byId.set(message.id, request);
+      probe.pendingTasks.add(request);
+      return result;
     };
     const terminate = NativeWorker.prototype.terminate;
     NativeWorker.prototype.terminate = function () {
@@ -855,7 +897,12 @@ export function installIdbLatency(config) {
 // throttled page thread.
 export function readInteractiveProbeStatus() {
   const probe = window.__interactiveProbe;
-  return probe ? { done: probe.done === true, error: probe.error } : null;
+  return probe ? {
+    done: probe.done === true,
+    error: probe.error,
+    atMs: performance.now(),
+    pending: [...new Set(Array.from(probe.pendingTasks, request => request[0]))],
+  } : null;
 }
 
 export function readInteractiveProbe() {
@@ -879,6 +926,8 @@ export function readInteractiveProbe() {
     longTaskSupported: probe.longTaskSupported,
     workerTasks: probe.workerTasks,
     hits: probe.hits || null,
+    programmes: probe.programmes ?? null,
+    dropped: probe.dropped ?? null,
     idb: window.__idbLatency || null,
     channels: live && !live.classList.contains('hidden')
       ? Math.round(Number.parseFloat(
