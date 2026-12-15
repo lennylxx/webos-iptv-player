@@ -4616,6 +4616,8 @@ describe('Search AI search', () => {
     // An offset guide channel outside the service's cache is copied on every scan.
     const scan = vi.spyOn(epgMock, 'scanProgrammes')
       .mockImplementation(id => epgMock.published[id]?.map(programme => ({ ...programme })) ?? null);
+    const unshifted = vi.spyOn(epgMock, 'getUnshiftedProgrammes')
+      .mockImplementation(id => ({ programmes: epgMock.published[id].slice(), offsetMs: 0 }));
     askMock.mockResolvedValue(reply({ types: ['program'], groups: ['Group A'] }));
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
@@ -4631,6 +4633,7 @@ describe('Search AI search', () => {
         .toEqual(['Alpha Cup', 'Bravo Cup']);
       expect(scan.mock.calls.length).toBe(scans);
     } finally {
+      unshifted.mockRestore();
       scan.mockRestore();
     }
   });

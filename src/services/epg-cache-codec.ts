@@ -1,5 +1,6 @@
 import type { EpgChannel, ParsedEpg, Programme } from '../types';
 import { PACKED_EPG_FORMAT } from './idb-schema';
+import { CompactProgrammesBuilder, compactProgrammesOf } from './epg-programme-store';
 
 // A cached guide as one structured clone takes seconds to read on a TV, all
 // in one task. Packed as JSON text blocks, the read copies strings only and
@@ -58,22 +59,12 @@ export function packEpg(data: ParsedEpg): PackedEpg {
   let idCount = 0;
   block = [];
   count = 0;
-  for (const id in data.programmes) {
-    const list = data.programmes[id];
-    const flat: unknown[] = [];
-    let ids: unknown[] | null = null;
-    for (let index = 0; index < list.length; index++) {
-      const programme = list[index];
-      flat.push(
-        programme.start.getTime(),
-        programme.stop.getTime(),
-        programme.title,
-        programme.description,
-        programme.category,
-        programme.icon,
-      );
-      if (programme.catchupId) (ids ??= []).push(index, programme.catchupId);
-    }
+  const compact = compactProgrammesOf(data.programmes);
+  const channelIds = compact ? compact.ids() : Object.keys(data.programmes);
+  for (const id of channelIds) {
+    const run = compact ? compact.packRun(id) : packList(data.programmes[id]);
+    const flat = run.flat;
+    const ids = run.catchupIds;
     block.push(id, flat);
     if (ids) {
       idBlock.push(id, ids);
@@ -84,7 +75,7 @@ export function packEpg(data: ParsedEpg): PackedEpg {
         idCount = 0;
       }
     }
-    count += list.length;
+    count += flat.length / PROGRAMME_FIELDS;
     if (count >= PROGRAMMES_PER_BLOCK) {
       programmes.push(JSON.stringify(block));
       block = [];
@@ -100,6 +91,24 @@ export function packEpg(data: ParsedEpg): PackedEpg {
     programmes,
     ...(catchupIds.length ? { catchupIds } : {}),
   };
+}
+
+function packList(list: Programme[]): { flat: unknown[]; catchupIds: unknown[] | null } {
+  const flat: unknown[] = [];
+  let ids: unknown[] | null = null;
+  for (let index = 0; index < list.length; index++) {
+    const programme = list[index];
+    flat.push(
+      programme.start.getTime(),
+      programme.stop.getTime(),
+      programme.title,
+      programme.description,
+      programme.category,
+      programme.icon,
+    );
+    if (programme.catchupId) (ids ??= []).push(index, programme.catchupId);
+  }
+  return { flat, catchupIds: ids };
 }
 
 function decodeChannels(text: string, into: Record<string, EpgChannel>): void {
@@ -144,6 +153,16 @@ function decodeCatchupIds(text: string, into: Record<string, Programme[]>): void
   }
 }
 
+function decodeCompactProgrammes(text: string, into: CompactProgrammesBuilder): void {
+  const block = JSON.parse(text) as unknown[];
+  for (let i = 0; i < block.length; i += 2) into.addRun(block[i] as string, block[i + 1] as unknown[]);
+}
+
+function decodeCompactCatchupIds(text: string, into: CompactProgrammesBuilder): void {
+  const block = JSON.parse(text) as unknown[];
+  for (let i = 0; i < block.length; i += 2) into.setCatchupIds(block[i] as string, block[i + 1] as unknown[]);
+}
+
 function decodeTasks(packed: PackedEpg, data: ParsedEpg): Array<() => void> {
   return [
     ...packed.channels.map(text => () => decodeChannels(text, data.channels)),
@@ -156,13 +175,19 @@ function emptyGuide(packed: PackedEpg): ParsedEpg {
   return { channels: {}, programmes: {}, ...packed.meta };
 }
 
+/** Decodes into plain Programme objects, for a one-off walk such as a
+ *  worker's Search index build. */
 export function unpackEpg(packed: PackedEpg): ParsedEpg {
   const data = emptyGuide(packed);
   for (const task of decodeTasks(packed, data)) task();
   return data;
 }
 
-/** Decodes block by block, calling `pause` whenever a slice runs past `sliceMs`. */
+/**
+ * Decodes block by block, calling `pause` whenever a slice runs past
+ * `sliceMs`, into a compact guide: its programmes stay in columns, and a
+ * channel's list is built only when read. See `epg-programme-store`.
+ */
 export async function unpackEpgSliced(
   packed: PackedEpg,
   pause: () => Promise<void>,
@@ -170,14 +195,21 @@ export async function unpackEpgSliced(
   now: () => number = () => performance.now(),
 ): Promise<ParsedEpg> {
   const data = emptyGuide(packed);
+  const builder = new CompactProgrammesBuilder();
+  const tasks: Array<() => void> = [
+    ...packed.channels.map(text => () => decodeChannels(text, data.channels)),
+    ...packed.programmes.map(text => () => decodeCompactProgrammes(text, builder)),
+    ...(packed.catchupIds ?? []).map(text => () => decodeCompactCatchupIds(text, builder)),
+  ];
   let sliceStart = now();
-  for (const task of decodeTasks(packed, data)) {
+  for (const task of tasks) {
     if (now() - sliceStart >= sliceMs) {
       await pause();
       sliceStart = now();
     }
     task();
   }
+  data.programmes = builder.finish().record;
   return data;
 }
 

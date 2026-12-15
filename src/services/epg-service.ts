@@ -11,6 +11,7 @@ import { fetchAndParseXMLTV } from '../parsers/xmltv-loader';
 import { createLogger } from '../utils/logger';
 import { EpgTimeIndex } from '../utils/epg-time-index';
 import { yieldToEventLoop } from '../utils/yield';
+import { programmeRunsOf, type ProgrammeRuns } from './epg-programme-store';
 import { CONFIG } from '../config';
 import { getCachedEpg, setCachedEpg } from './idb-cache';
 import { releaseHeldRecord } from './held-records';
@@ -75,33 +76,37 @@ interface IndexedSource {
   offsetMs: number;
 }
 
-/** A channel's programmes as the guide serves them: the guide's own list
- *  (`base`), or a time-shifted copy of it, with its time index once asked. */
+/** Where a guide channel's programmes live, before `offsetMs` shifts them. */
+interface RawChannel {
+  runs: ProgrammeRuns;
+  id: string;
+  offsetMs: number;
+}
+
+/** A channel's programmes as the guide serves them, built from `raw`: the
+ *  guide's own list, or a time-shifted or compact guide's copy, with its time
+ *  index once asked. */
 interface ChannelLookup {
-  base: Programme[];
+  raw: RawChannel;
   programmes: Programme[];
   index: EpgTimeIndex | null;
 }
 
-/** A per-channel offset copy of a base channel's programmes. */
+/** A base channel's programmes at a per-channel offset, read in place. */
 interface DerivedEntry {
   channel: EpgChannel | undefined;
-  programmes: Programme[];
+  raw: RawChannel;
   origin: ProgrammeOrigin | null;
   // How far its programmes are shifted from the cached guide's.
   shiftMinutes: number;
 }
 
-function ownValue<T>(record: Record<string, T> | null, key: string): T | undefined {
-  return record && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+function sameRaw(a: RawChannel, b: RawChannel): boolean {
+  return a.runs === b.runs && a.id === b.id && a.offsetMs === b.offsetMs;
 }
 
-function shiftProgrammes(programmes: Programme[], deltaMs: number): Programme[] {
-  return programmes.map(programme => ({
-    ...programme,
-    start: new Date(programme.start.getTime() + deltaMs),
-    stop: new Date(programme.stop.getTime() + deltaMs),
-  }));
+function ownValue<T>(record: Record<string, T> | null, key: string): T | undefined {
+  return record && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 }
 
 /** The playlist channels a source is parsed down to. */
@@ -356,18 +361,6 @@ async function filterKeySliced(
   return key.digest();
 }
 
-const catchupIdLists = new WeakMap<Programme[], boolean>();
-
-function carriesCatchupIds(programmes: Programme[]): boolean {
-  let carries = catchupIdLists.get(programmes);
-  if (carries === undefined) {
-    carries = programmes.some(programme => !!programme.catchupId);
-    catchupIdLists.set(programmes, carries);
-  }
-  return carries;
-}
-
-
 class EpgServiceImpl {
   private indexedSources = new Map<string, IndexedSource>();
   private derivedEntries = new Map<string, DerivedEntry>();
@@ -417,8 +410,8 @@ class EpgServiceImpl {
     const raw = this.rawProgrammesOf(channelId);
     if (!raw) return null;
     const cached = this.lookups.get(channelId);
-    if (cached?.base === raw.list) return cached.programmes;
-    return raw.offsetMs ? shiftProgrammes(raw.list, raw.offsetMs) : raw.list;
+    if (cached && sameRaw(cached.raw, raw)) return cached.programmes;
+    return raw.runs.list(raw.id, raw.offsetMs);
   }
 
   /** A channel's programmes as its guide lists them, before the offset
@@ -426,7 +419,11 @@ class EpgServiceImpl {
    *  their text, or their times plus the offset, without copying them. */
   getUnshiftedProgrammes(channelId: string): { programmes: readonly Programme[]; offsetMs: number } | null {
     const raw = this.rawProgrammesOf(channelId);
-    return raw ? { programmes: raw.list, offsetMs: raw.offsetMs } : null;
+    if (!raw) return null;
+    // A compact guide builds the list; one already built at no offset serves.
+    const cached = raw.offsetMs ? null : this.lookups.get(channelId);
+    const programmes = cached && sameRaw(cached.raw, raw) ? cached.programmes : raw.runs.list(raw.id, 0);
+    return { programmes, offsetMs: raw.offsetMs };
   }
 
   private startRangeCache: { key: string; value: { min: number; max: number } | null } | null = null;
@@ -446,18 +443,19 @@ class EpgServiceImpl {
   private scanProgrammeStartRange(): { min: number; max: number } | null {
     let min = Infinity;
     let max = -Infinity;
-    const visit = (programmes: Programme[], offsetMs: number): void => {
-      if (!programmes.length) return;
-      const first = programmes[0].start.getTime() + offsetMs;
-      const last = programmes[programmes.length - 1].start.getTime() + offsetMs;
+    const visit = (runs: ProgrammeRuns, id: string, offsetMs: number): void => {
+      const bounds = runs.startBounds(id);
+      if (!bounds) return;
+      const first = bounds[0] + offsetMs;
+      const last = bounds[1] + offsetMs;
       if (first < min) min = first;
       if (last > max) max = last;
     };
     this.indexedSources.forEach(entry => {
-      const all = entry.state.data.programmes;
-      for (const id in all) visit(all[id], entry.offsetMs);
+      const runs = programmeRunsOf(entry.state.data.programmes);
+      for (const id of runs.ids()) visit(runs, id, entry.offsetMs);
     });
-    this.derivedEntries.forEach(entry => visit(entry.programmes, 0));
+    this.derivedEntries.forEach(entry => visit(entry.raw.runs, entry.raw.id, entry.raw.offsetMs));
     return min === Infinity ? null : { min, max };
   }
 
@@ -753,8 +751,8 @@ class EpgServiceImpl {
     const url = this.getSourceUrl(channel);
     if (!url || this.states.get(url)?.catchupIdsKnown !== true) return false;
     const id = this.findChannelId(channel);
-    const programmes = id ? this.rawProgrammesOf(id)?.list : null;
-    return !!programmes && carriesCatchupIds(programmes);
+    const raw = id ? this.rawProgrammesOf(id) : undefined;
+    return !!raw && raw.runs.carriesCatchupIds(raw.id);
   }
 
   getSourceUrl(channel: Channel): string | null {
@@ -832,7 +830,7 @@ class EpgServiceImpl {
   searchMatchSample(channel: Channel): [string, number] {
     const override = ChannelCustomizationService.overrideFor(channelKey(channel));
     const baseId = this.findBaseChannelId(channel, override);
-    return baseId ? [baseId, this.rawProgrammesOf(baseId)?.list.length ?? 0] : ['', 0];
+    return baseId ? [baseId, this.programmeCountOf(baseId)] : ['', 0];
   }
 
   getSourceOffsetMinutes(channel: Channel): number {
@@ -849,7 +847,7 @@ class EpgServiceImpl {
   private readonly matchLookup: GuideMatchLookup = {
     sources: () => this.sources,
     hasChannel: key => !!this.channelOf(key),
-    programmeCount: key => this.rawProgrammesOf(key)?.list.length ?? 0,
+    programmeCount: key => this.programmeCountOf(key),
     idsByName: (url, name) => (this.states.get(url)
       ? this.channelIdsByName.get(url)?.get(name) ?? []
       : undefined),
@@ -874,12 +872,11 @@ class EpgServiceImpl {
     const source = this.rawProgrammesOf(baseId);
     if (!source) return baseId;
     const id = `${baseId}::channel:${encodeURIComponent(key)}`;
-    const shifted = shiftProgrammes(source.list, source.offsetMs + deltaMinutes * 60_000);
     const guideChannel = this.channelOf(baseId);
     this.derivedRevision++;
     this.derivedEntries.set(id, {
       channel: guideChannel,
-      programmes: shifted,
+      raw: { ...source, offsetMs: source.offsetMs + deltaMinutes * 60_000 },
       origin: this.originOf(baseId),
       shiftMinutes: minutes,
     });
@@ -1139,7 +1136,7 @@ class EpgServiceImpl {
       );
     }
     if (fresh) {
-      log.info('Loaded cache:', source.url, '|', Object.keys(filtered.data.programmes).length,
+      log.info('Loaded cache:', source.url, '|', programmeRunsOf(filtered.data.programmes).ids().length,
         'channels with programmes, age', Math.round(age / 60000), 'min');
     }
     return fresh ? 'fresh' : 'stale';
@@ -1282,13 +1279,7 @@ class EpgServiceImpl {
   // when `current` is itself a partial guide.
   private fuller(next: ParsedEpg, current: SourceState): boolean {
     const now = Date.now();
-    const toAir = (data: ParsedEpg): number => {
-      let count = 0;
-      for (const id in data.programmes) {
-        for (const programme of data.programmes[id]) if (programme.stop.getTime() > now) count++;
-      }
-      return count;
-    };
+    const toAir = (data: ParsedEpg): number => programmeRunsOf(data.programmes).endingAfter(now);
     const ahead = toAir(next) - toAir(current.data);
     return current.incomplete ? ahead >= 0 : ahead > 0;
   }
@@ -1315,11 +1306,7 @@ class EpgServiceImpl {
 
   private hasProgrammes(url: string): boolean {
     const data = this.states.get(url)?.data;
-    if (!data) return false;
-    for (const id in data.programmes) {
-      if (data.programmes[id].length) return true;
-    }
-    return false;
+    return !!data && programmeRunsOf(data.programmes).hasAny();
   }
 
   // The state lands with its name index, so a lookup never sees one without
@@ -1495,12 +1482,8 @@ class EpgServiceImpl {
     if (!raw) return null;
     let lookup = this.lookups.get(key);
     if (lookup) this.lookups.delete(key);
-    if (lookup?.base !== raw.list) {
-      lookup = {
-        base: raw.list,
-        programmes: raw.offsetMs ? shiftProgrammes(raw.list, raw.offsetMs) : raw.list,
-        index: null,
-      };
+    if (!lookup || !sameRaw(lookup.raw, raw)) {
+      lookup = { raw, programmes: raw.runs.list(raw.id, raw.offsetMs), index: null };
     }
     this.lookups.set(key, lookup);
     if (this.lookups.size > CONFIG.EPG.CHANNEL_LOOKUP_CACHE_SIZE) {
@@ -1516,14 +1499,19 @@ class EpgServiceImpl {
     return entry ? { entry, id: key.slice(separator + 2) } : null;
   }
 
-  // The guide's own list, before its source's offset is applied.
-  private rawProgrammesOf(key: string): { list: Programme[]; offsetMs: number } | undefined {
+  // Where the guide keeps the channel's list, and the offset it is served at.
+  private rawProgrammesOf(key: string): RawChannel | undefined {
     const derived = this.derivedEntries.get(key);
-    if (derived) return { list: derived.programmes, offsetMs: 0 };
+    if (derived) return derived.raw;
     const at = this.locate(key);
     if (!at) return undefined;
-    const list = ownValue(at.entry.state.data.programmes, at.id);
-    return list ? { list, offsetMs: at.entry.offsetMs } : undefined;
+    const runs = programmeRunsOf(at.entry.state.data.programmes);
+    return runs.has(at.id) ? { runs, id: at.id, offsetMs: at.entry.offsetMs } : undefined;
+  }
+
+  private programmeCountOf(key: string): number {
+    const raw = this.rawProgrammesOf(key);
+    return raw ? raw.runs.count(raw.id) : 0;
   }
 
   private channelOf(key: string): EpgChannel | undefined {
@@ -1537,14 +1525,14 @@ class EpgServiceImpl {
     const derived = this.derivedEntries.get(key);
     if (derived) return derived.origin;
     const at = this.locate(key);
-    if (!at || !ownValue(at.entry.state.data.programmes, at.id)) return null;
+    if (!at || !programmeRunsOf(at.entry.state.data.programmes).has(at.id)) return null;
     return { url: at.entry.source.url, id: at.id, state: at.entry.state };
   }
 
   private sourceOffsetOf(key: string): number {
     if (this.derivedEntries.has(key)) return 0;
     const at = this.locate(key);
-    return at && ownValue(at.entry.state.data.programmes, at.id)
+    return at && programmeRunsOf(at.entry.state.data.programmes).has(at.id)
       ? at.entry.source.offsetMinutes ?? 0
       : 0;
   }
@@ -1717,14 +1705,8 @@ function filterParsedEpg(
   }
 
   const channels = data.channels;
-  const programmes: Record<string, Programme[]> = {};
-  let keptProgrammeChannels = 0;
-  for (const id in data.programmes) {
-    if (!accepted.has(id)) continue;
-    programmes[id] = data.programmes[id];
-    keptProgrammeChannels++;
-  }
-  const changed = keptProgrammeChannels !== Object.keys(data.programmes).length;
+  // A compact guide's subset shares its columns rather than copying them.
+  const { programmes, changed } = programmeRunsOf(data.programmes).subset(accepted);
   return {
     data: changed ? {
       channels,

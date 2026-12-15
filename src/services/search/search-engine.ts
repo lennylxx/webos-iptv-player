@@ -282,11 +282,6 @@ function nextFrameOrTimeout(): Promise<void> {
   return new Promise(resolve => onFrameOrTimeout(resolve, FRAME_WAIT_MS));
 }
 
-interface PageGuideList {
-  offsetMs: number;
-  programmes: Programme[];
-}
-
 // A catalog the worker holds as a record: an empty list stands in for it, so
 // identity checks still see a change, and answers carry the ranked items.
 const recordLists = new WeakSet<unknown[]>();
@@ -375,10 +370,8 @@ export class SearchSession {
   private allVod: VodItem[] = [];
   private allSeries: SeriesItem[] = [];
   private programIndex: ProgramResult[] = [];
-  // The guide lists the page's program index holds, by the unshifted list
-  // each was copied from, so AI search reuses them; weak, so a refreshed
-  // guide's old lists can go.
-  private pageGuideLists: WeakMap<readonly Programme[], PageGuideList> | null = null;
+  // AI search can reuse the current page index's lists by guide channel ID.
+  private pageGuideLists: Map<string, Programme[]> | null = null;
   private programRuns = new ProgrammeRuns();
   // Programmes the worker matched to the channels itself; the page then holds
   // no program index and builds a result only when it is shown.
@@ -1548,7 +1541,6 @@ export class SearchSession {
     let programmeIndex = 0;
     // Playlist channels sharing a guide channel share one shifted copy of it.
     const byGuideId = new Map<string, Programme[]>();
-    const byList = new WeakMap<readonly Programme[], PageGuideList>();
     const shouldContinue = (): boolean =>
       this.active && generation === this.programIndexGeneration;
     // Before the first guide is published there is nothing to match, even on a large playlist.
@@ -1568,9 +1560,7 @@ export class SearchSession {
       if (epgId) {
         let listed = byGuideId.get(epgId);
         if (!listed) {
-          const raw = EpgService.getUnshiftedProgrammes(epgId);
           byGuideId.set(epgId, listed = EpgService.scanProgrammes(epgId) ?? []);
-          if (raw) byList.set(raw.programmes, { offsetMs: raw.offsetMs, programmes: listed });
         }
         channelPrograms = listed;
       }
@@ -1588,21 +1578,13 @@ export class SearchSession {
     if (!collected) return false;
 
     this.programIndex = programs;
-    this.pageGuideLists = byList;
+    this.pageGuideLists = byGuideId;
     this.programRuns = runs;
     this.workerPrograms = null;
     this.indexedChannels = channels;
     this.indexedGuideRevision = guideRevision;
     this.indexedGuideKey = guideKey;
     return true;
-  }
-
-  // A guide channel's programmes as the page's program index holds them,
-  // while the guide still lists the same programmes for it at the same offset.
-  private pageGuideList(guideId: string): Programme[] | null {
-    const raw = this.pageGuideLists ? EpgService.getUnshiftedProgrammes(guideId) : null;
-    const held = raw ? this.pageGuideLists?.get(raw.programmes) : undefined;
-    return held && held.offsetMs === raw?.offsetMs ? held.programmes : null;
   }
 
   // The page ranks or posts programmes itself only on a fallback path.
@@ -2786,10 +2768,14 @@ export class SearchSession {
       if (worker) {
         programs = worker;
       } else if (narrowsPrograms(filter, windows)) {
+        // A compact guide decodes a fresh list on each scan; reuse the index's
+        // lists only for the same published guide, mappings and shifts.
+        const held = this.indexedGuideKey === guideView() ? this.pageGuideLists : null;
         const collector = collectPrograms({
           channels: channelList,
           guideId: channel => EpgService.findChannelId(channel),
-          programmes: id => this.pageGuideList(id) ?? EpgService.scanProgrammes(id),
+          programmes: id => (held && held === this.pageGuideLists && this.indexedGuideRevision === EpgService.guideRevision
+            ? held.get(id) : null) ?? EpgService.scanProgrammes(id),
           genre: programGenreName,
         }, filter, windows);
         if (!await runInFrameSlices(collector.step, { shouldContinue: current })) return null;

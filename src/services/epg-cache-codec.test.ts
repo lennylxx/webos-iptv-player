@@ -9,6 +9,7 @@ import {
   unpackEpgSliced,
 } from './epg-cache-codec';
 import { PACKED_EPG_FORMAT } from './idb-schema';
+import { compactProgrammesOf } from './epg-programme-store';
 
 function programme(start: number, title: string): Programme {
   return {
@@ -120,6 +121,36 @@ describe('epg cache codec', () => {
     expect(restored).toEqual(data);
     const blocks = packed.channels.length + packed.programmes.length;
     expect(pauses).toBeGreaterThanOrEqual(Math.floor(blocks / 2) - 1);
+  });
+
+  it('decodes a sliced guide into columns and builds a channel only when read', async () => {
+    const data: ParsedEpg = {
+      channels: { ch1: { name: 'Alpha', icon: '' } },
+      programmes: {
+        ch1: [programme(1_700_003_600_000, 'Show 1'), { ...programme(1_700_000_000_000, 'Show 0'), catchupId: 'p1' }],
+        ch2: [],
+      },
+    };
+    const restored = await unpackEpgSliced(packEpg(data), async () => undefined, 1000);
+    const compact = compactProgrammesOf(restored.programmes)!;
+    expect(compact).not.toBeNull();
+    // Kept in guide order, unsorted, and built anew on every read.
+    expect(restored.programmes.ch1).toEqual(data.programmes.ch1);
+    expect(restored.programmes.ch1).not.toBe(restored.programmes.ch1);
+    expect('catchupId' in restored.programmes.ch1[0]).toBe(false);
+    expect(compact.list('ch1', 60_000)[0].start.getTime()).toBe(1_700_003_660_000);
+    expect(compact.carriesCatchupIds('ch1')).toBe(true);
+    expect(compact.carriesCatchupIds('ch2')).toBe(false);
+    expect(Object.keys(restored.programmes)).toEqual(['ch1', 'ch2']);
+    expect('ch2' in restored.programmes).toBe(true);
+    expect(restored.programmes.missing).toBeUndefined();
+    expect(() => { 'use strict'; restored.programmes.ch3 = []; }).toThrow(TypeError);
+    // A compact guide packs to the very blocks its plain form does.
+    expect(packEpg(restored)).toEqual(packEpg(data));
+    const kept = compact.subset(new Set(['ch1']));
+    expect(kept.changed).toBe(true);
+    expect(packEpg({ channels: {}, programmes: kept.programmes }))
+      .toEqual(packEpg({ channels: {}, programmes: { ch1: data.programmes.ch1 } }));
   });
 
   it('parses a packed filter\'s lists only once they are read', () => {

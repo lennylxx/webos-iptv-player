@@ -62,7 +62,8 @@ import type { Channel, EpgSource, ParsedEpg, Programme } from '../types';
 import type { CachedEpgFilter } from './idb-cache';
 import { CONFIG } from '../config';
 import { channelKey } from '../utils/channel';
-import { packEpgFilter, unpackEpgFilter } from './epg-cache-codec';
+import { packEpg, packEpgFilter, unpackEpgFilter, unpackEpgSliced } from './epg-cache-codec';
+import { CompactProgrammes } from './epg-programme-store';
 
 function prog(over: Partial<Programme>): Programme {
   return {
@@ -784,6 +785,57 @@ describe('EpgService cache and refresh', () => {
       channel({ id: 'a', name: 'Alpha', playlistIds: ['a'] }),
     );
     expect(EpgService.getNowPlaying(id!)?.title).toBe('Cached');
+  });
+
+  it('serves a compact cached guide with its offsets without building every channel', async () => {
+    const plain: ParsedEpg = {
+      channels: { a: { name: 'Alpha', icon: '' }, b: { name: 'Bravo', icon: '' } },
+      programmes: {
+        a: [
+          prog({ title: 'Now', start: h(-1), stop: h(1) }),
+          prog({ title: 'Next', start: h(1), stop: h(2), catchupId: 'p2' }),
+        ],
+        b: [prog({ title: 'Other', start: h(-1), stop: h(1) })],
+      },
+      channelCatalogComplete: true,
+      tzOffsetMinutes: null,
+    };
+    const data = await unpackEpgSliced(packEpg(plain), async () => undefined, 1000);
+    const builds = vi.spyOn(CompactProgrammes.prototype, 'list');
+    vi.mocked(getCachedEpg).mockResolvedValue({
+      url: 'http://a',
+      timestamp: NOON,
+      data,
+      filter: { ids: ['a'], names: ['alpha'], catchupIds: ['a'], catchupNames: ['alpha'] },
+    });
+    const alpha = channel({ id: 'a', name: 'Alpha', url: 'http://host/a', playlistIds: ['a'], catchup: 'append', catchupSource: '?id={catchup-id}' });
+    const shifted = channel({ ...alpha, url: 'http://host/b' });
+    channelOverrideMock.mockImplementation(key =>
+      key === channelKey(shifted) ? { epgOffsetDeltaMinutes: 30 } : null);
+
+    await EpgService.restoreCached([{ ...source('http://a', ['a']), offsetMinutes: 60 }], [alpha, shifted]);
+    expect(builds).not.toHaveBeenCalled();
+    const id = EpgService.findChannelId(alpha)!;
+    expect(EpgService.getNowPlaying(id)).toMatchObject({ title: 'Now', start: h(0), stop: h(2) });
+    expect(builds).toHaveBeenCalledTimes(1);
+    builds.mockRestore();
+    expect(EpgService.getProgrammes(id)).toBe(EpgService.getProgrammes(id));
+    expect(EpgService.getProgrammeAtStart(id, h(2).getTime())?.catchupId).toBe('p2');
+    expect(EpgService.getUnshiftedProgrammes(id)).toMatchObject({
+      offsetMs: 60 * 60_000,
+      programmes: [{ title: 'Now', start: h(-1) }, { title: 'Next', start: h(1) }],
+    });
+    const derived = EpgService.findChannelId(shifted)!;
+    expect(EpgService.getProgrammeAt(derived, h(1).getTime())).toMatchObject({ title: 'Now', start: h(0.5) });
+    expect(EpgService.programmeShiftMinutes(derived)).toBe(90);
+    expect(EpgService.getProgrammeStartRange()).toEqual({ min: h(0).getTime(), max: h(2.5).getTime() });
+    expect(EpgService.catchupIdsKnown(alpha)).toBe(true);
+    // Narrowed to the filter's channel, and written back without the other.
+    expect(EpgService.getProgrammes(`${encodeURIComponent('http://a')}::b`)).toBeNull();
+    const written = vi.mocked(setCachedEpg).mock.calls[0][1];
+    expect(Object.keys(written.programmes)).toEqual(['a']);
+    const expected = packEpg({ channels: {}, programmes: { a: plain.programmes.a } });
+    expect(packEpg(written)).toMatchObject({ programmes: expected.programmes, catchupIds: expected.catchupIds });
   });
 
   it('locates restored and freshly cached programmes in the epg-cache', async () => {
