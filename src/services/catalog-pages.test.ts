@@ -1,0 +1,503 @@
+// @vitest-environment jsdom
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SeriesItem, VodItem } from '../types';
+import { PageBlockCache, type PagedDataSource } from './paged-data-source';
+import { CATALOG_CHUNK_SIZE as size } from './catalog-chunks';
+import * as cache from './idb-cache';
+import { clearCachedCatalog, getCachedCatalog, getCachedCatalogMetadata, setCachedCatalog } from './idb-cache';
+import { CACHE_META_STORE, CATALOG_STORE, openPersistenceDb, requestResult, transactionDone } from './idb-database';
+import { CATALOG_PAGE_SIZE, openMovies, openSeries } from './catalog-pages';
+import { holdRecord, type HeldWriteResult } from './held-records';
+
+const account = 'x1';
+const key = `${account}|vod_all`;
+function movies(count: number, accountId = account): VodItem[] {
+  return Array.from({ length: count }, (_, i) => ({
+    accountId, streamId: String(i + 1), name: `Title ${i}`, categoryId: 'c1',
+    rating: '7', poster: '', containerExtension: 'mp4',
+  }));
+}
+
+async function open(accountId = account) {
+  const snapshot = await openMovies(accountId);
+  if (snapshot.status !== 'ready') throw new Error(`Unexpected snapshot state: ${snapshot.status}`);
+  return snapshot;
+}
+
+async function collect<T>(source: PagedDataSource<T>): Promise<T[]> {
+  const rows: T[] = [];
+  for (let i = 0; i < source.count; i += CATALOG_PAGE_SIZE) {
+    const page = await source.readRange(i, CATALOG_PAGE_SIZE);
+    if (page.status !== 'ok') throw new Error(`Unexpected page state: ${page.status}`);
+    rows.push(...page.rows);
+  }
+  return rows;
+}
+
+describe('page block cache', () => {
+  it('enforces the byte limit and serves oversized blocks without displacing smaller ones', async () => {
+    const blocks = new PageBlockCache<string>(3, 10);
+    const load = vi.fn(async (index: number) => ['aaa', 'bbb', 'cccc', 'oversized'][index]);
+    const read = async (index: number) => {
+      const part = blocks.acquire('v1', index, () => load(index));
+      const value = await part.result;
+      blocks.remember('v1', index, value);
+      part.release?.();
+      return value;
+    };
+    for (const index of [0, 1, 3, 3, 0, 1, 2, 2, 1]) await read(index);
+    expect(load.mock.calls.map(([index]) => index)).toEqual([0, 1, 3, 3, 2, 1]);
+  });
+
+  it('retries after a shared block read fails', async () => {
+    const blocks = new PageBlockCache<string>(3, 10);
+    const failed = vi.fn(async () => { throw new Error('read failed'); });
+    const a = blocks.acquire('v1', 0, failed);
+    const b = blocks.acquire('v1', 0, failed);
+    await expect(Promise.all([a.result, b.result])).rejects.toThrow('read failed');
+    a.release?.();
+    b.release?.();
+    expect(failed).toHaveBeenCalledOnce();
+    const retry = blocks.acquire('v1', 0, async () => 'new');
+    expect(await retry.result).toBe('new');
+    retry.release?.();
+  });
+});
+
+describe('catalog pages', () => {
+  beforeEach(async () => { await clearCachedCatalog(); });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('reads only the requested blocks in physical order, including a partial last page', async () => {
+    const data = movies(2 * size + 3);
+    await setCachedCatalog(key, data);
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const all = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+    const keys = () => get.mock.calls.filter((_, i) => (get.mock.contexts[i] as IDBObjectStore).name === CATALOG_STORE)
+      .map(([id]) => id);
+    const snapshot = await open();
+    expect(snapshot.count).toBe(data.length);
+    expect(keys()).toEqual([[key, -1]]);
+    get.mockClear();
+    expect(await snapshot.readRange(size + 1, 1)).toEqual({ status: 'ok', rows: [data[size + 1]] });
+    expect(keys()).toEqual([[key, -1], [key, 1]]);
+    get.mockClear();
+    expect(await snapshot.readRange(size - 2, 5)).toEqual({ status: 'ok', rows: data.slice(size - 2, size + 3) });
+    expect(keys()).toEqual([[key, -1], [key, 0]]);
+    get.mockClear();
+    expect(await snapshot.readRange(2 * size, CATALOG_PAGE_SIZE)).toEqual({ status: 'ok', rows: data.slice(-3) });
+    expect(keys()).toEqual([[key, -1], [key, 2]]);
+    expect(await snapshot.readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
+    expect(all).not.toHaveBeenCalled();
+  });
+
+  it('shares in-flight blocks without sharing cancellation or mutable page rows', async () => {
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const snapshot = await open();
+    const abort = new AbortController();
+    const original = IDBObjectStore.prototype.get;
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore, id: IDBValidKey | IDBKeyRange,
+    ) {
+      const request = original.call(this, id);
+      if (Array.isArray(id) && id[1] === 0) abort.abort();
+      return request;
+    });
+    const first = snapshot.readRange(0, 1, abort.signal);
+    const second = snapshot.readRange(1, 1);
+    const third = snapshot.readRange(2, 1);
+    expect(await first).toEqual({ status: 'cancelled' });
+    const page = await second;
+    if (page.status !== 'ok') throw new Error(page.status);
+    page.rows[0].name = 'Edited';
+    expect(await third).toEqual({ status: 'ok', rows: [data[2]] });
+    expect(await snapshot.readRange(1, 1)).toEqual({ status: 'ok', rows: [data[1]] });
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 0)).toHaveLength(1);
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === -1).length).toBeGreaterThanOrEqual(3);
+    snapshot.close();
+    expect(await (await open()).readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 0)).toHaveLength(2);
+  });
+
+  it('does not retain a block that finishes after close', async () => {
+    await setCachedCatalog(key, movies(size + 1));
+    const snapshot = await open();
+    const original = IDBObjectStore.prototype.get;
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore, id: IDBValidKey | IDBKeyRange,
+    ) {
+      if (Array.isArray(id) && id[1] === 0) snapshot.close();
+      return original.call(this, id);
+    });
+    expect(await snapshot.readRange(0, 1)).toEqual({ status: 'cancelled' });
+    expect((await (await open()).readRange(0, 1)).status).toBe('ok');
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 0)).toHaveLength(2);
+  });
+
+  it('shares a completed first block until the whole cross-block read is validated', async () => {
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const snapshot = await open();
+    const original = IDBObjectStore.prototype.get;
+    let overlap: ReturnType<typeof snapshot.readRange> | undefined;
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore, id: IDBValidKey | IDBKeyRange,
+    ) {
+      const request = original.call(this, id);
+      if (Array.isArray(id) && id[1] === 1) {
+        request.addEventListener('success', () => { overlap = snapshot.readRange(1, 1); });
+      }
+      return request;
+    });
+    expect(await snapshot.readRange(size - 1, 2)).toEqual({ status: 'ok', rows: data.slice(size - 1) });
+    expect(await overlap).toEqual({ status: 'ok', rows: [data[1]] });
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 0)).toHaveLength(1);
+  });
+
+  it('keeps a warm block until the last snapshot closes, even before a read yields', async () => {
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const first = await open();
+    const second = await open();
+    expect(await first.readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const pending = second.readRange(1, 1);
+    first.close();
+    first.close();
+    expect(await pending).toEqual({ status: 'ok', rows: [data[1]] });
+    expect(get).not.toHaveBeenCalledWith([key, 0]);
+    second.close();
+    const reopened = await open();
+    expect(await reopened.readRange(2, 1)).toEqual({ status: 'ok', rows: [data[2]] });
+    expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 0)).toHaveLength(1);
+    reopened.close();
+  });
+
+  it('keeps a cache hit shared while another snapshot closes during validation', async () => {
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const first = await open();
+    const second = await open();
+    expect(await first.readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
+    let overlap: ReturnType<typeof second.readRange> | undefined;
+    const original = IDBObjectStore.prototype.get;
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore, id: IDBValidKey | IDBKeyRange,
+    ) {
+      const request = original.call(this, id);
+      if (Array.isArray(id) && id[1] === -1 && !overlap) {
+        request.addEventListener('success', () => {
+          first.close();
+          overlap = second.readRange(2, 1);
+        });
+      }
+      return request;
+    });
+    expect(await second.readRange(1, 1)).toEqual({ status: 'ok', rows: [data[1]] });
+    expect(await overlap).toEqual({ status: 'ok', rows: [data[2]] });
+    expect(get).not.toHaveBeenCalledWith([key, 0]);
+    second.close();
+    expect((await (await open()).readRange(0, 1)).status).toBe('ok');
+    expect(get).toHaveBeenCalledWith([key, 0]);
+  });
+
+  it.each(['abort', 'active'])('handles a failed opening transaction with signal state %s', async state => {
+    await setCachedCatalog(key, movies(size + 1));
+    const abort = new AbortController();
+    const original = IDBObjectStore.prototype.get;
+    vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore, id: IDBValidKey | IDBKeyRange,
+    ) {
+      const request = original.call(this, id);
+      if (Array.isArray(id) && id[1] === -1) {
+        request.addEventListener('success', () => {
+          if (state === 'abort') abort.abort();
+          this.transaction.abort();
+        });
+      }
+      return request;
+    });
+    const opening = openMovies(account, abort.signal);
+    if (state === 'active') await expect(opening).rejects.toThrow(/IndexedDB transaction (failed|aborted)/);
+    else await expect(opening).resolves.toEqual({ status: 'cancelled' });
+  });
+
+  it.each(['close', 'abort', 'active'])('handles a failed transaction with reader state %s', async state => {
+    await setCachedCatalog(key, movies(size + 1));
+    const snapshot = await open();
+    const abort = new AbortController();
+    const original = IDBObjectStore.prototype.get;
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore, id: IDBValidKey | IDBKeyRange,
+    ) {
+      const request = original.call(this, id);
+      if (Array.isArray(id) && id[1] === 0) {
+        request.addEventListener('success', () => {
+          if (state === 'close') snapshot.close();
+          if (state === 'abort') abort.abort();
+          this.transaction.abort();
+        });
+      }
+      return request;
+    });
+    const read = snapshot.readRange(0, 1, abort.signal);
+    if (state === 'active') await expect(read).rejects.toThrow('IndexedDB transaction aborted');
+    else await expect(read).resolves.toEqual({ status: 'cancelled' });
+    get.mockRestore();
+    const next = await open();
+    expect((await next.readRange(0, 1)).status).toBe('ok');
+  });
+
+  it('evicts the least recently used block across movie and series snapshots', async () => {
+    const data = movies(2 * size + 1);
+    await setCachedCatalog(key, data);
+    const series = data.slice(0, size + 1).map(({ streamId, ...row }) => ({ ...row, seriesId: streamId }));
+    await setCachedCatalog(`${account}|series_all`, series);
+    const titles = await open();
+    const shows = await openSeries(account);
+    if (shows.status !== 'ready') throw new Error(shows.status);
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    for (const i of [0, 1, 2, 0]) expect((await titles.readRange(i * size, 1)).status).toBe('ok');
+    expect(await shows.readRange(0, 1)).toEqual({ status: 'ok', rows: [series[0]] });
+    expect(await titles.readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
+    expect(await titles.readRange(size, 1)).toEqual({ status: 'ok', rows: [data[size]] });
+    expect(get.mock.calls.map(([id]) => id).filter(id => Array.isArray(id) && id[1] !== -1))
+      .toEqual([[key, 0], [key, 1], [key, 2], [`${account}|series_all`, 0], [key, 1]]);
+    titles.close();
+    shows.close();
+  });
+
+  it('distinguishes missing and flat lists without loading their contents', async () => {
+    await setCachedCatalog(key, movies(2));
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    expect(await openMovies('x2')).toEqual({ status: 'cacheMiss' });
+    expect(await openMovies(account)).toEqual({ status: 'unpaged' });
+    expect(get).not.toHaveBeenCalledWith(key);
+  });
+
+  it('reports a clear during open as a miss, not a user cancellation', async () => {
+    await setCachedCatalog(key, movies(size + 1));
+    const pending = openMovies(account);
+    await clearCachedCatalog();
+    expect(await pending).toEqual({ status: 'cacheMiss' });
+  });
+
+  it.each(['catalog', 'all'])('does not reopen old data while clearing %s waits for writes', async scope => {
+    await setCachedCatalog(key, movies(size + 1));
+    const previous = await open();
+    const held = ['waiting'];
+    let finish!: (result: HeldWriteResult) => void;
+    const write = vi.fn(() => new Promise<HeldWriteResult>(resolve => { finish = resolve; }));
+    holdRecord(held, { bytes: 10, write, release: () => undefined });
+    const writing = setCachedCatalog('x2|held', held);
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+    const clearing = scope === 'catalog' ? clearCachedCatalog() : cache.clearAllCachedData();
+    try {
+      expect(await previous.readRange(0, 1)).toEqual({ status: 'stale' });
+      expect(await openMovies(account)).toEqual({ status: 'cacheMiss' });
+    } finally {
+      finish('written');
+      await Promise.all([writing, clearing]);
+    }
+    await setCachedCatalog(key, movies(size + 2));
+    expect((await open()).count).toBe(size + 2);
+  });
+
+  it('distinguishes empty ranges, invalid inputs, cancellation and a closed snapshot', async () => {
+    await setCachedCatalog(key, movies(size + 1));
+    const snapshot = await open();
+    const abort = new AbortController();
+    abort.abort();
+    expect(await openMovies(account, abort.signal)).toEqual({ status: 'cancelled' });
+    expect(await snapshot.readRange(0, 1, abort.signal)).toEqual({ status: 'cancelled' });
+    for (const [start, count] of [[-1, 1], [0, -1], [0.5, 1], [0, NaN], [0, CATALOG_PAGE_SIZE + 1]]) {
+      await expect(snapshot.readRange(start, count)).rejects.toThrow(RangeError);
+    }
+    expect(await snapshot.readRange(1, 0)).toEqual({ status: 'ok', rows: [] });
+    expect(await snapshot.readRange(snapshot.count, 2)).toEqual({ status: 'ok', rows: [] });
+    const pending = snapshot.readRange(0, 1);
+    snapshot.close();
+    expect(await pending).toEqual({ status: 'cancelled' });
+    expect(await snapshot.readRange(0, 1)).toEqual({ status: 'cancelled' });
+  });
+
+  it('isolates accounts and rejects a same-size rewrite within the same millisecond', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const snapshot = await open();
+    await setCachedCatalog('x2|vod_all', movies(size + 1, 'x2'));
+    const other = await open('x2');
+    expect(await snapshot.readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
+    data[0].name = 'Replacement';
+    await setCachedCatalog(key, data);
+    expect(await snapshot.readRange(0, 1)).toEqual({ status: 'stale' });
+    expect(await (await open()).readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
+    expect(await other.readRange(0, 1)).toMatchObject({ status: 'ok', rows: [{ accountId: 'x2' }] });
+    await clearCachedCatalog();
+    expect(await other.readRange(0, 1)).toEqual({ status: 'stale' });
+  });
+
+  it('never returns a partial page or reads the whole catalog to discard a broken block', async () => {
+    await setCachedCatalog(key, movies(2 * size + 1));
+    const snapshot = await open();
+    const db = (await openPersistenceDb())!;
+    const tx = db.transaction(CATALOG_STORE, 'readwrite');
+    tx.objectStore(CATALOG_STORE).delete([key, 1]);
+    await transactionDone(tx);
+    const all = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+    expect(await snapshot.readRange(size - 1, 2)).toEqual({ status: 'cacheMiss' });
+    await cache.flushCacheWrites();
+    expect(all.mock.contexts.some(store => (store as IDBObjectStore).name === CATALOG_STORE)).toBe(false);
+    expect(await getCachedCatalogMetadata(key)).toBeNull();
+  });
+
+  it('answers a broken page before cleanup finishes and reports cleanup failures separately', async () => {
+    await setCachedCatalog(key, movies(size + 1));
+    const snapshot = await open();
+    const db = (await openPersistenceDb())!;
+    const tx = db.transaction(CATALOG_STORE, 'readwrite');
+    tx.objectStore(CATALOG_STORE).delete([key, 0]);
+    await transactionDone(tx);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = new Error('cleanup failed');
+    let rejectCleanup!: (error: Error) => void;
+    const blocked = new Promise<void>((_, reject) => { rejectCleanup = reject; });
+    const discard = vi.spyOn(cache, 'discardBrokenCatalog').mockReturnValueOnce(blocked);
+    const reply = vi.fn();
+    const pending = snapshot.readRange(0, 1).then(reply, reply);
+    try {
+      await vi.waitFor(() => expect(discard).toHaveBeenCalledOnce());
+      expect(reply).toHaveBeenCalledWith({ status: 'cacheMiss' });
+    } finally {
+      rejectCleanup(error);
+      await pending;
+    }
+    expect(warn).toHaveBeenCalledWith(
+      '[CacheStorage]', 'Cache eviction failed', 'event=persistence.cache.eviction.failed',
+      'operation=evict', 'category=catalog', error,
+    );
+  });
+
+  it.each(['format', 'writeId', 'chunkSize'])('rejects a split catalog missing %s without guessing', async field => {
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const db = (await openPersistenceDb())!;
+    const head = await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).get([key, -1]));
+    delete head[field];
+    const tx = db.transaction(CATALOG_STORE, 'readwrite');
+    tx.objectStore(CATALOG_STORE).put(head);
+    await transactionDone(tx);
+    expect(await openMovies(account)).toEqual({ status: 'cacheMiss' });
+    await cache.flushCacheWrites();
+    expect(await getCachedCatalogMetadata(key)).toBeNull();
+    expect(await getCachedCatalog(key)).toBeNull();
+  });
+
+  it('restores missing accounting before opening an intact split list', async () => {
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const db = (await openPersistenceDb())!;
+    const tx = db.transaction(CACHE_META_STORE, 'readwrite');
+    tx.objectStore(CACHE_META_STORE).clear();
+    await transactionDone(tx);
+    vi.resetModules();
+    const fresh = await import('./catalog-pages');
+    const snapshot = await fresh.openMovies(account);
+    expect(snapshot.status).toBe('ready');
+    if (snapshot.status === 'ready') {
+      expect(await snapshot.readRange(size, 1)).toEqual({ status: 'ok', rows: data.slice(size) });
+    }
+  });
+
+  it('uses the stored block size rather than the current writer size', async () => {
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const db = (await openPersistenceDb())!;
+    const head = await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).get([key, -1]));
+    const chunkSize = Math.ceil(data.length / 2);
+    const tx = db.transaction(CATALOG_STORE, 'readwrite');
+    const store = tx.objectStore(CATALOG_STORE);
+    store.put({ ...head, chunkSize });
+    for (let i = 0; i < 2; i++) {
+      store.put({
+        key: [key, i], format: head.format, timestamp: head.timestamp, writeId: head.writeId,
+        items: data.slice(i * chunkSize, (i + 1) * chunkSize),
+      });
+    }
+    await transactionDone(tx);
+    const snapshot = await open();
+    expect(await snapshot.readRange(chunkSize - 1, 2)).toEqual({
+      status: 'ok', rows: data.slice(chunkSize - 1, chunkSize + 1),
+    });
+    expect((await getCachedCatalog(key))?.data).toEqual(data);
+  });
+
+  it('rejects an incompatible row without evicting a structurally valid catalog', async () => {
+    const data = movies(size + 1, 'x2');
+    await setCachedCatalog(key, data);
+    const snapshot = await open();
+    expect(await snapshot.readRange(0, 1)).toEqual({ status: 'cacheMiss' });
+    expect(await getCachedCatalogMetadata(key)).not.toBeNull();
+  });
+
+  it('walks both catalogs page by page in exactly the stored order', async () => {
+    const data = movies(size + 3);
+    const series: SeriesItem[] = data.map(({ streamId, accountId, name, categoryId, rating, poster }) =>
+      ({ seriesId: streamId, accountId, name, categoryId, rating, poster, genre: 'g1', year: 2020 }));
+    await setCachedCatalog(key, data);
+    await setCachedCatalog(`${account}|series_all`, series);
+    const titles = await open();
+    const shows = await openSeries(account);
+    if (shows.status !== 'ready') throw new Error(shows.status);
+    expect(await collect(titles)).toEqual(data);
+    expect(await collect(shows)).toEqual(series);
+    expect(await shows.readRange(size - 1, 3)).toEqual({ status: 'ok', rows: series.slice(size - 1, size + 2) });
+    await setCachedCatalog(key, movies(1));
+    expect(await titles.readRange(0, 1)).toEqual({ status: 'stale' });
+    expect(await shows.readRange(0, 1)).toEqual({ status: 'ok', rows: series.slice(0, 1) });
+  });
+
+  it.each(['writeId', 'length', 'itemCount'])('discards a catalog with inconsistent %s', async field => {
+    const data = movies(size + 2);
+    await setCachedCatalog(key, data);
+    const db = (await openPersistenceDb())!;
+    const index = field === 'itemCount' ? -1 : 1;
+    const record = await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).get([key, index]));
+    if (field === 'itemCount') record.itemCount++;
+    else if (field === 'length') record.items.pop();
+    else record.writeId = 'another-write';
+    const tx = db.transaction(CATALOG_STORE, 'readwrite');
+    tx.objectStore(CATALOG_STORE).put(record);
+    await transactionDone(tx);
+    const snapshot = await open();
+    expect(await snapshot.readRange(size - 1, 2)).toEqual({ status: 'cacheMiss' });
+    await cache.flushCacheWrites();
+    expect(await getCachedCatalogMetadata(key)).toBeNull();
+  });
+
+  it.each([0, 1])('keeps a replacement written %i ms later before corruption cleanup', async delay => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
+    const data = movies(size + 1);
+    await setCachedCatalog(key, data);
+    const snapshot = await open();
+    const db = (await openPersistenceDb())!;
+    const tx = db.transaction(CATALOG_STORE, 'readwrite');
+    tx.objectStore(CATALOG_STORE).delete([key, 1]);
+    await transactionDone(tx);
+    const discard = cache.discardBrokenCatalog;
+    const cleanup = vi.spyOn(cache, 'discardBrokenCatalog').mockImplementationOnce(async (...args) => {
+      clock.mockReturnValue(1700000000000 + delay);
+      data[size].name = 'Replacement';
+      await setCachedCatalog(key, data);
+      await discard(...args);
+    });
+    expect(await snapshot.readRange(size, 1)).toEqual({ status: 'cacheMiss' });
+    expect(cleanup).toHaveBeenCalledOnce();
+    await cleanup.mock.results[0].value;
+    expect(await snapshot.readRange(size, 1)).toEqual({ status: 'stale' });
+    expect(await (await open()).readRange(size, 1)).toEqual({ status: 'ok', rows: [data[size]] });
+  });
+});

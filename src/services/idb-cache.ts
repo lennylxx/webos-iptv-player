@@ -1,4 +1,5 @@
 import { CONFIG } from '../config';
+import { PageBlockCache } from './paged-data-source';
 import {
   catalogChunkMeta, catalogChunkRange, joinCatalogRecord, putCatalogRecord, wholeCatalogKey,
 } from './catalog-chunks';
@@ -686,7 +687,7 @@ async function rebuildMetadata(db: IDBDatabase): Promise<void> {
   await transactionDone(metaTx);
 }
 
-async function ensureMetadata(): Promise<boolean> {
+export async function ensureMetadata(): Promise<boolean> {
   if (metadataPromise) return metadataPromise;
   metadataPromise = (async () => {
     const db = await openDb();
@@ -1369,7 +1370,8 @@ async function clearStores(db: IDBDatabase, requested: CacheStore | null): Promi
 }
 
 function clearStore(store: CacheStore): Promise<void> {
-  return enqueueMutation(async () => {
+  const enqueue = store === CATALOG_STORE ? enqueueCatalogClear : enqueueMutation;
+  return enqueue(async () => {
     const db = await openDb();
     if (!db) throw new Error('IndexedDB unavailable');
     if (!await ensureMetadata()) throw new Error('Cache metadata unavailable');
@@ -1446,24 +1448,33 @@ export async function clearCachedEpg(): Promise<void> {
 
 // A failed read can race a successful refresh. Recheck under the mutation queue
 // before removing both the list and the metadata that advertises it to Search.
-export async function discardBrokenCatalog(key: string, failedTimestamp?: number): Promise<void> {
+export async function discardBrokenCatalog(
+  key: string,
+  failedTimestamp?: number,
+  recheckRange?: (db: IDBDatabase) => Promise<boolean>,
+): Promise<void> {
   await enqueueMutation(async () => {
     if (!await ensureMetadata()) return;
     const db = await openDb();
     if (!db) return;
     const entry = await readEntryMeta(CATALOG_STORE, key);
     if (failedTimestamp !== undefined && (!entry?.chunkCount || entry.timestamp !== failedTimestamp)) return;
-    const store = db.transaction(CATALOG_STORE, 'readonly').objectStore(CATALOG_STORE);
-    const [flat, parts] = await Promise.all([
-      requestResult<Record<string, unknown> | undefined>(store.get(key)),
-      requestResult(store.getAll(catalogChunkRange(key, IDBKeyRange))),
-    ]);
-    if (joinCatalogRecord(key, flat, parts)) return;
+    if (recheckRange) {
+      // A failed page read must not materialize a whole catalog to confirm the failure.
+      if (!await recheckRange(db)) return;
+    } else {
+      const store = db.transaction(CATALOG_STORE, 'readonly').objectStore(CATALOG_STORE);
+      const [flat, parts] = await Promise.all([
+        requestResult<Record<string, unknown> | undefined>(store.get(key)),
+        requestResult(store.getAll(catalogChunkRange(key, IDBKeyRange))),
+      ]);
+      if (joinCatalogRecord(key, flat, parts)) return;
+    }
     await removeEntry(db, CATALOG_STORE, key, entry);
   });
 }
 
-function reportCatalogEvictionFailure(error: unknown): void {
+export function reportCatalogEvictionFailure(error: unknown): void {
   log.warn(
     'Cache eviction failed',
     'event=persistence.cache.eviction.failed',
@@ -1619,6 +1630,10 @@ export function setCachedCatalogState(
 }
 
 let catalogGeneration = 0;
+let pendingCatalogClears = 0;
+export const catalogBlocks = new PageBlockCache<unknown>(
+  CONFIG.XTREAM.PAGE_CACHE_MAX_BLOCKS, CONFIG.XTREAM.PAGE_CACHE_MAX_BYTES,
+);
 
 // Bumped on every clear so an in-flight background refresh can tell its
 // response predates the clear and must not repopulate the store.
@@ -1626,8 +1641,22 @@ export function catalogCacheGeneration(): number {
   return catalogGeneration;
 }
 
-export function clearCachedCatalog(): Promise<void> {
+export function isCatalogClearing(): boolean {
+  return pendingCatalogClears > 0;
+}
+
+async function enqueueCatalogClear(operation: () => Promise<void>): Promise<void> {
   catalogGeneration++;
+  pendingCatalogClears++;
+  catalogBlocks.clear();
+  try {
+    await enqueueMutation(operation);
+  } finally {
+    pendingCatalogClears--;
+  }
+}
+
+export function clearCachedCatalog(): Promise<void> {
   return clearStore(CATALOG_STORE);
 }
 
@@ -1965,9 +1994,8 @@ export async function clearAllCachedData(): Promise<void> {
   discardScheduledPlaylist('cache_clear');
   stalePlaylistsChecked = false;
   playlistGeneration++;
-  catalogGeneration++;
   clearGeneration++;
-  return enqueueMutation(async () => {
+  return enqueueCatalogClear(async () => {
     try {
       localStorage.removeItem(CONFIG.STORAGE_PREFIX + 'cached_playlist');
     } catch {

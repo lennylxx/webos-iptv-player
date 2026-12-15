@@ -226,6 +226,8 @@ export const CONFIG = {
     CATALOG_RETRY_DELAY_MS: 60 * 1000,
     CATALOG_LOAD_BUDGET_MS: 60 * 1000,
     CATALOG_LOAD_CONCURRENCY: 2,
+    PAGE_CACHE_MAX_BLOCKS: 3,
+    PAGE_CACHE_MAX_BYTES: 8 * 1024 * 1024,
     ACCOUNT_MAX_BYTES: 1024 * 1024,      // account/server metadata response budget
     // How long a playlist load, once its headers arrive, still waits for the panel
     // clock before stamping catch-up without it.
