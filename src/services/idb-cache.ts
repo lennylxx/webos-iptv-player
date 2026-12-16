@@ -62,7 +62,7 @@ import {
 const log = createLogger('CacheStorage');
 const CACHE_CATEGORIES = ['playlist', 'epg', 'catalog', 'subtitle', 'health', 'search', 'ai'] as const;
 const MAX_BUDGET_BYTES = 1024 * 1024 * 1024;
-const STANDARD_QUOTA_SHARE = 0.5;
+export const STANDARD_QUOTA_SHARE = 0.7;
 // The prefixed API reports no usage, so nothing checks the origin before a
 // write. On the webOS 4 emulator writes failed at about 60% of its quota, and
 // personal records need the rest.

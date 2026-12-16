@@ -325,8 +325,8 @@ breakdown:
 - Search index
 
 The second number is a **soft cache budget**, not reserved or currently used
-space. For example, `1.8 MiB / 75 MiB` means the managed cache currently uses
-about 1.8 MiB and may grow toward a 75 MiB target.
+space. For example, `1.8 MiB / 105 MiB` means the managed cache currently uses
+about 1.8 MiB and may grow toward a 105 MiB target.
 
 The budget follows the per-app quota webOS grants, which depends on the free
 space left on the TV, so it differs between TV models and over time. How the
@@ -334,7 +334,7 @@ app reads that quota depends on the engine:
 
 | Engine | Quota source | `share` |
 | --- | --- | --- |
-| Chromium 61+ (webOS 5 and later) | `navigator.storage.estimate()` | 0.5 |
+| Chromium 61+ (webOS 5 and later) | `navigator.storage.estimate()` | 0.7 |
 | Chromium 53 (webOS 4) | `navigator.webkitTemporaryStorage.queryUsageAndQuota()` | 0.25 |
 
 ```text
@@ -342,7 +342,7 @@ budget = min(floor(reportedQuota * share), 1 GiB)
 ```
 
 For example, on webOS 5 and later a quota of about 150 MiB gives a budget of
-75 MiB.
+105 MiB.
 
 On webOS 4 the quota is only a few MiB, and writes start failing well before
 it is reached. The API also reports no usage, so the app cannot tell how full

@@ -35,6 +35,7 @@ import {
   setCachedStreamMime,
   setCachedChannelHealth,
   setCachedSubtitle,
+  STANDARD_QUOTA_SHARE,
   type CatalogCompanion,
   type CachedEpgFilter,
 } from './idb-cache';
@@ -77,7 +78,8 @@ const channel = (id: string): Channel => ({
 
 // The webkitTemporaryStorage quota measured on the webOS 4 emulator.
 const EMULATOR_QUOTA = 8_547_530;
-const STANDARD_QUOTA = 768 * 1024 * 1024;
+const quotaForBudget = (bytes: number): number => Math.ceil(bytes / STANDARD_QUOTA_SHARE);
+const STANDARD_QUOTA = quotaForBudget(384 * 1024 * 1024);
 type QuotaQuery = (success: (usage: number, quota: number) => void, error: () => void) => void;
 
 function stubNavigator(name: 'storage' | 'webkitTemporaryStorage', value: unknown): void {
@@ -119,6 +121,33 @@ describe('idb-cache', () => {
   describe('storage quota', () => {
     const MiB = 1024 * 1024;
     const bigChannel = (bytes: number): Channel => ({ ...channel('ch1'), name: 'x'.repeat(bytes) });
+
+    it('keeps data past half the standard quota and prunes above 70%', async () => {
+      await withQuota(100_000, 0, async () => {
+        await setCachedSubtitle('s1', 'x'.repeat(40_000));
+        await setCachedCatalog('x1|vod_categories', ['x'.repeat(20_000)]);
+        expect(await getCachedSubtitle('s1')).not.toBeNull();
+        expect((await getCacheUsage()).budgetBytes).toBe(70_000);
+
+        await setCachedCatalog('x1|series_categories', ['x'.repeat(15_000)]);
+        expect(await getCachedSubtitle('s1')).toBeNull();
+        expect(await getCachedCatalog('x1|vod_categories')).not.toBeNull();
+      });
+    });
+
+    it.each([
+      { usage: 55_000, pruned: false },
+      { usage: 65_000, pruned: true },
+    ])('checks the 80% origin limit below the cache budget (used: $usage)', async ({ usage, pruned }) => {
+      const subtitle = 'x'.repeat(40_000);
+      await setCachedSubtitle('s1', subtitle);
+      await withQuota(100_000, usage, async () => {
+        await setCachedCatalog('x1|vod_categories', ['x'.repeat(20_000)]);
+
+        expect(await getCachedSubtitle('s1')).toBe(pruned ? null : subtitle);
+        expect(await getCachedCatalog('x1|vod_categories')).not.toBeNull();
+      });
+    });
 
     it('takes only the quota from webkitTemporaryStorage', async () => {
       usePrefixedQuota((success) => success(1234, EMULATOR_QUOTA));
@@ -959,7 +988,7 @@ describe('idb-cache', () => {
       const used = (await getCacheUsage()).total.bytes;
       vi.resetModules();
       const cold = await import('./idb-cache');
-      await withQuota(2 * used, 0, () => cold.setCachedSubtitle('s1', 'WEBVTT'));
+      await withQuota(quotaForBudget(used), 0, () => cold.setCachedSubtitle('s1', 'WEBVTT'));
 
       expect(await cold.getCachedEpg(url)).toMatchObject({ timestamp: 1000, refreshedAt: 3000 });
       expect(await cold.getCachedEpg(other)).toBeNull();
@@ -1257,7 +1286,7 @@ describe('idb-cache', () => {
       const used = (await getCacheUsage()).total.bytes;
       Object.defineProperty(navigator, 'storage', {
         configurable: true,
-        value: { estimate: async () => ({ usage: 0, quota: 2 * (used - 1024 * 1024) }) },
+        value: { estimate: async () => ({ usage: 0, quota: quotaForBudget(used - 1024 * 1024) }) },
       });
       clock.mockReturnValue(initial + 8 * hour);
       await setCachedCatalog('x1|vod_categories', [{ id: '1', name: 'Cat A' }]);
@@ -2395,7 +2424,7 @@ describe('idb-cache', () => {
       db.transaction(CACHE_META_STORE, 'readonly').objectStore(CACHE_META_STORE).get(metaId),
     ) as { lastAccessedAt: number };
     expect(after.lastAccessedAt).toBe(1);
-    await withQuota(2_000_000, 0, () => setCachedSubtitle('s1', 'x'.repeat(250_000)));
+    await withQuota(quotaForBudget(1_000_000), 0, () => setCachedSubtitle('s1', 'x'.repeat(250_000)));
     expect(await getCachedCatalogMetadata(other)).toBeNull();
     expect(await getCachedCatalogMetadata(key)).not.toBeNull();
   });
@@ -2566,9 +2595,8 @@ describe('idb-cache', () => {
       await setCachedSubtitle('subdl:1', 'WEBVTT\n\nkept');
       const used = (await getCacheUsage()).total.bytes;
 
-      // A budget (half the quota) that fits everything but the index, with
-      // room for the pruning margin.
-      await withQuota(2 * (used - 2 * MiB), 0, async () => {
+      // A budget that fits everything but the index, with room for the pruning margin.
+      await withQuota(quotaForBudget(used - 2 * MiB), 0, async () => {
         await setCachedCatalog('x1|vod_categories', ['a']);
       });
 
