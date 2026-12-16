@@ -461,6 +461,7 @@ export interface E2EOptions {
 export const test = base.extend<E2EOptions>({
   cpuThrottle: [1, { option: true }],
   page: async ({ page, cpuThrottle }, use, testInfo) => {
+    const workerFailures = await auditWorkers(page);
     // The simulation project strips every API Chromium 53 lacks before the app
     // loads, so unguarded use fails here instead of on a TV.
     if (testInfo.project.name === 'chromium-53-simulation') {
@@ -476,12 +477,56 @@ export const test = base.extend<E2EOptions>({
     await use(page);
     let unchecked: unknown = null;
     if (!page.isClosed()) await drainRingChecks(page).catch((error: unknown) => { unchecked = error; });
+    expect(workerFailures, 'unexpected app worker failure or main-thread fallback').toEqual([]);
     // FocusRing lets only the surface that owns the keys show a ring. A ring
     // already caught outranks the checks that never finished.
     expect(ringFailures, 'a key left the focus ring on the wrong surface').toEqual([]);
     if (unchecked) throw unchecked;
   },
 });
+
+// Keep failures on the runner side: a reload or a successful page fallback
+// must not hide a broken worker. Cache misses and canceled loads are normal.
+export async function auditWorkers(page: Page): Promise<string[]> {
+  const failures: string[] = [];
+  page.on('pageerror', error => {
+    if (error.stack?.includes('/js/app-worker.js')) failures.push(`app-worker.js: ${error.name}`);
+  });
+  page.on('console', message => {
+    const text = message.text();
+    // Search logs an unexpected index read failure at info level before
+    // posting the documents again. Missing or stale records are expected.
+    if (message.type() !== 'error' && message.type() !== 'warning' && !text.includes('reason=read_failed')) return;
+    const event = /^\[\w+\] .*?\bevent=([\w.]+)(?:\s|$)/.exec(text)?.[1];
+    if (event === 'worker.lifecycle.failed' || event === 'search.worker.fallback.used'
+      || event === 'xtream.live_catalog.worker_failed' || event === 'worker.rpc.incompatible'
+      || (event === 'search.worker.cache.fallback' && /\breason=read_failed(?:\s|$)/.test(text))) {
+      const details = text.match(/\b(?:reason|scope|owner|api|source)=[\w.-]+/g) ?? [];
+      failures.push([event, ...details].join(' '));
+    }
+  });
+  await page.addInitScript(() => {
+    // RPC failures are replies, not uncaught errors. Some callers can
+    // recover without logging them, including when a parser wraps the error.
+    const observed = new WeakSet<Worker>();
+    const post = Worker.prototype.postMessage as (this: Worker, ...args: unknown[]) => void;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]): void {
+      if (!observed.has(this) && (args[0] as { kind?: string } | null)?.kind === 'request') {
+        observed.add(this);
+        this.addEventListener('message', ({ data }: MessageEvent<{ kind?: string; error?: Error }>) => {
+          if (data?.kind !== 'failure' || !data.error) return;
+          const error = data.error;
+          const missing = /([\w.]+) is not (?:defined|a function|a constructor)/.exec(error.message);
+          if (error.name === 'ReferenceError' || missing) {
+            console.error('[WorkerAudit]', 'event=worker.rpc.incompatible', `api=${missing?.[1] ?? error.name}`);
+          }
+        });
+      }
+      post.apply(this, args);
+    } as Worker['postMessage'];
+  });
+  return failures;
+}
 
 // Every key the page sees (pressed, typed, or dispatched) and every wheel
 // step is checked once it has rendered: more than one visible focus ring, or

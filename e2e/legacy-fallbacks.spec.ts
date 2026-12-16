@@ -1,5 +1,5 @@
 import {
-  liveLoaded,
+  auditWorkers, liveLoaded,
   enterTab, test, expect, isChromium53, neuterVideo, routeLiveManifest, routePlaylist,
   seedPlaylist, type Page,
   startClock,
@@ -155,12 +155,48 @@ test('the simulation reaches the worker realm too', async ({ page }) => {
   const surface = await worker.evaluate(() => ({
     // Post-53 and deliberately not polyfilled: shows the prelude ran.
     flat: typeof (Array.prototype as unknown as { flat?: unknown }).flat,
+    byob: typeof ReadableStreamBYOBReader,
     // Post-53 and polyfilled: shows src/polyfills.ts loads inside the worker.
     flatMap: typeof (Array.prototype as unknown as { flatMap?: unknown }).flatMap,
   }));
 
   expect(surface.flat).toBe(isChromium53() ? 'undefined' : 'function');
+  expect(surface.byob).toBe(isChromium53() ? 'undefined' : 'function');
   expect(surface.flatMap).toBe('function');
+});
+
+test('the worker audit retains crashes, page fallbacks and caught API failures across navigation', async ({ context }) => {
+  // Isolate the deliberate failures from the fixture that rejects them.
+  const page = await context.newPage();
+  const failures = await auditWorkers(page);
+  await page.goto('data:text/html,<title>Audit</title>');
+  await page.evaluate(async () => {
+    console.error('[AppWorker]', 'event=worker.lifecycle.failed', 'reason=execution_error');
+    console.warn('[Search]', 'event=search.worker.fallback.used', 'scope=unified');
+    console.warn('[Xtream]', 'event=xtream.live_catalog.worker_failed');
+    console.error('[AppWorker]', 'event=worker.task.failed', 'reason=cancelled');
+    console.log('[Search]', 'event=search.worker.cache.fallback', 'source=movies', 'reason=record_missing');
+    console.log('[Search]', 'event=search.worker.cache.fallback', 'source=channels', 'reason=record_invalid');
+    console.log('[Search]', 'event=search.worker.cache.fallback', 'source=programmes', 'reason=read_failed');
+
+    const url = URL.createObjectURL(new Blob(['onmessage = e => postMessage(e.data.payload)']));
+    const worker = new Worker(url);
+    for (const message of ['Failed to fetch', 'items.flat is not a function']) {
+      const reply = new Promise<void>(resolve => { worker.onmessage = () => resolve(); });
+      worker.postMessage({ kind: 'request', payload: { kind: 'failure', error: { name: 'TypeError', message } } });
+      await reply;
+    }
+    worker.terminate();
+    URL.revokeObjectURL(url);
+  });
+  await page.goto('about:blank');
+  expect(failures).toEqual([
+    'worker.lifecycle.failed reason=execution_error',
+    'search.worker.fallback.used scope=unified',
+    'xtream.live_catalog.worker_failed',
+    'search.worker.cache.fallback source=programmes reason=read_failed',
+    'worker.rpc.incompatible api=items.flat',
+  ]);
 });
 
 // `space-between` and friends spread the children themselves, so no gap is
