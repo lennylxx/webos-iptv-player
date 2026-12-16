@@ -170,6 +170,7 @@ export class TabBar {
   }
 
   setSections(hasXtream: boolean): void {
+    if (this.hasXtream === hasXtream) return;
     this.hasXtream = hasXtream;
     this.sections = hasXtream ? FULL_SECTIONS : LITE_SECTIONS;
     if (!this.sections.some((s) => s.id === this.active)) this.active = 'live';

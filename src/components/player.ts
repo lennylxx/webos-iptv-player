@@ -843,7 +843,7 @@ export class Player {
     }
     if (!this.currentChannel) return;
     if (!this.wasPlayingBeforeHide) {
-      if (syncOnResume) this.syncCurrentIndex(true);
+      if (syncOnResume) this.syncCurrentIndex('resume');
       return;
     }
     this.wasPlayingBeforeHide = false;
@@ -3240,9 +3240,8 @@ export class Player {
     return this.currentChannel;
   }
 
-  /** Rebind live playback after the channel catalog is rebuilt or reordered;
-   *  `resumed` replays a rebind deferred while the page was hidden. */
-  syncCurrentIndex(resumed = false): void {
+  syncCurrentIndex(mode: 'refresh' | 'resume' | 'upload' = 'refresh'): void {
+    const deferRetune = mode === 'upload';
     const current = this.currentChannel;
     if (!current) return;
     const resolved = PlaylistService.resolveChannelKey(
@@ -3251,16 +3250,19 @@ export class Player {
       channel => channel.group === current.group,
       channelExactStreamIdentity(current),
     );
-    if (!resolved) {
+    const streamChanged = resolved && this.liveSessionActive && !this.catchupInfo
+      && (current.url !== resolved.channel.url
+        || channelStreamIdentity(current) !== channelStreamIdentity(resolved.channel));
+    // An upload must not switch playback to a differently guarded stand-in.
+    if (!resolved || (deferRetune && streamChanged && !sameParentalScope(current, resolved.channel)
+        && !ParentalControlService.decision(liveParentalRequest(resolved.channel)).allowed)) {
       this.currentIndex = -1;
       this.onTvPlaybackChanged(-1, this.catchupInfo ? this.catchupInfo.start * 1000 : null);
       this.onPlaybackStateChanged();
       return;
     }
-    if (this.liveSessionActive && !this.catchupInfo
-        && (current.url !== resolved.channel.url
-          || channelStreamIdentity(current)
-            !== channelStreamIdentity(resolved.channel))) {
+    // For uploads, adopt the refreshed address for the next recovery only.
+    if (!deferRetune && streamChanged) {
       const { channel, channelIndex } = resolved;
       if (this.wasPlayingBeforeHide) {
         // Suspended: resume() plays and re-authorizes the rebound channel.
@@ -3290,7 +3292,7 @@ export class Player {
         }
         this.playResolved(latest.channel, latest.channelIndex);
       };
-      if (resumed) {
+      if (mode === 'resume') {
         // Backgrounding relocked parental controls, as resume() honors.
         if (!this.authorizeLive(channel, play, preview, !preview)) {
           log.info('Rebound channel waits for the parental PIN', 'event=parental.playback.relocked',

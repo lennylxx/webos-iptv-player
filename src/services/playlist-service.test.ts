@@ -227,6 +227,45 @@ describe('PlaylistService.refresh', () => {
     expect(channels.map(c => c.name)).toEqual(['Alpha', 'Bravo', 'Charlie']);
   });
 
+  it('keeps only failed sources alongside a new upload, including shared streams and guide links', async () => {
+    await PlaylistService.refresh();
+    storageMock.getPlaylists.mockReturnValue([
+      { id: 'a', name: 'P1', url: 'http://host1/p1.m3u' },
+      { id: 'c', name: 'P3', url: 'http://host/uploads/c.m3u', source: 'upload' },
+    ]);
+    fetchTextMock.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce('#EXTM3U\n#EXTINF:-1,Bravo\nhttp://stream/u2\n#EXTINF:-1,Delta\nhttp://stream/u4');
+    cacheMock.scheduleCachedPlaylist.mockClear();
+    await PlaylistService.load(undefined, { retainFailedSources: true });
+    expect(PlaylistService.channels.map(ch => [ch.name, ch.playlistIds])).toEqual([
+      ['Alpha', ['a']], ['Bravo', ['a', 'c']], ['Delta', ['c']],
+    ]);
+    expect(PlaylistService.epgSources).toEqual([
+      { url: 'http://host1:8080/epg.xml', playlistIds: ['a'], kind: 'm3u' },
+    ]);
+    expect(PlaylistService.hasFailedSource(['a'])).toBe(true);
+    expect(cacheMock.scheduleCachedPlaylist).not.toHaveBeenCalled();
+    expect(PlaylistService.getNextRefreshDelayMs(60_000)).toBeGreaterThan(0);
+  });
+
+  const invalidResponses = [
+    '<html><body>Unavailable</body></html>', 'Access denied', '', ' \n\t', '#EXTM3U\n#EXTINF:-1,Charlie\n',
+  ];
+  it.each(invalidResponses)('retains %j failures but accepts an empty M3U', async body => {
+    await PlaylistService.refresh();
+    cacheMock.scheduleCachedPlaylist.mockClear();
+    fetchTextMock.mockResolvedValueOnce(body).mockResolvedValueOnce('#EXTM3U\n');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await PlaylistService.load(undefined, { retainFailedSources: true });
+    const messages = errors.mock.calls.map(args => args.join(' '));
+    errors.mockRestore();
+    expect(messages).toContainEqual(expect.stringMatching(/event=playlist\.source\.load\.failed .*reason=parse_error/));
+    expect(PlaylistService.channels.map(ch => ch.name)).toEqual(['Alpha', 'Bravo']);
+    expect(PlaylistService.hasFailedSource(['a'])).toBe(true);
+    expect(PlaylistService.hasFailedSource(['b'])).toBe(false);
+    expect(cacheMock.scheduleCachedPlaylist).not.toHaveBeenCalled();
+  });
+
   it('records the connection limit an M3U header declares', async () => {
     resetConnectionLimits();
     fetchTextMock.mockImplementation((url: string) => Promise.resolve(url.includes('p1')
@@ -1948,7 +1987,42 @@ describe('PlaylistService.load', () => {
       expect(fetchTextMock).not.toHaveBeenCalled();
     });
 
-    it('stops reading once a newer load replaced it', async () => {
+    it('discards a background cache read when all playlists are removed', async () => {
+      cacheInChunks(chunks());
+      const pending = PlaylistService.load();
+      await Promise.resolve();
+      PlaylistService.reset();
+      await pending;
+      expect(PlaylistService.channels).toEqual([]);
+      expect(PlaylistService.complete).toBe(true);
+    });
+
+    it('discards a pending download when all playlists are removed', async () => {
+      cacheMock.openCachedPlaylist.mockResolvedValue(null);
+      let release!: () => void;
+      fetchTextMock.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(P2); }));
+      const pending = PlaylistService.load();
+      await vi.waitFor(() => expect(fetchTextMock).toHaveBeenCalled());
+      PlaylistService.reset();
+      release();
+      await pending;
+      expect(PlaylistService.channels).toEqual([]);
+      expect(PlaylistService.complete).toBe(true);
+      expect(cacheMock.scheduleCachedPlaylist).not.toHaveBeenCalled();
+    });
+
+    it('does not commit a background cache read after another upload replaces it', async () => {
+      cacheInChunks(chunks());
+      const first = PlaylistService.load();
+      await Promise.resolve();
+      cacheMock.openCachedPlaylist.mockResolvedValue(null);
+      fetchTextMock.mockResolvedValue(P2);
+      await PlaylistService.load();
+      await first;
+      expect(PlaylistService.channels.map(c => c.name)).toEqual(['Bravo Dup', 'Charlie']);
+    });
+
+    it.each([true, false])('stops reading when a newer load replaces it (progressive: %s)', async progressive => {
       cacheInChunks(chunks());
       let callsAfterReplaced = 0;
       let newer: Promise<Channel[]> | null = null;
@@ -1959,13 +2033,14 @@ describe('PlaylistService.load', () => {
           cacheMock.openCachedPlaylist.mockResolvedValue(null);
           cacheMock.getCachedPlaylist.mockResolvedValue(null);
           fetchTextMock.mockResolvedValue(P2);
-          newer = PlaylistService.load(undefined, { onChannels: () => {} });
+          newer = PlaylistService.load(undefined, progressive ? { onChannels: () => {} } : {});
         },
       });
       await first;
       await newer;
 
       expect(callsAfterReplaced).toBe(0);
+      expect(PlaylistService.complete).toBe(true);
       // Only the newer load went to the network.
       expect(fetchTextMock).toHaveBeenCalledTimes(1);
       expect(PlaylistService.channels.map(c => c.name)).toEqual(['Bravo Dup', 'Charlie']);

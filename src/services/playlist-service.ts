@@ -106,10 +106,8 @@ export interface LiveCategoryNotice {
   count: number;
 }
 
-interface PlaylistRefreshOptions {
+interface PlaylistRefreshOptions extends PlaylistLoadOptions {
   preserveOnFailure?: boolean;
-  /** Shows channels as they arrive; called after each batch joins `channels`. */
-  onChannels?: () => void;
   /** The cached sources merged in place of fetching them. */
   base?: CachedSources;
   /** A newer load took over: stop downloading this one. */
@@ -146,8 +144,17 @@ function epgSourcesOf(sources: EpgSource[], ids: Set<string>): EpgSource[] {
 }
 
 export interface PlaylistLoadOptions {
+  /** Background upload sync keeps a failed source's last usable channels. */
+  retainFailedSources?: boolean;
   /** Shows channels as they arrive; called after each batch joins `channels`. */
   onChannels?: () => void;
+}
+
+function isErrorDocument(playlist: ParsedPlaylist): boolean {
+  // A header-only M3U also reports no-channels, but is a valid empty list.
+  return !playlist.channels.length && (playlist.format === 'unknown'
+    || playlist.issues.some(issue => issue.code === 'orphan-extinf'
+      || (issue.level === 'error' && issue.code !== 'no-channels')));
 }
 
 function usableDirectSource(value: string): string {
@@ -346,6 +353,10 @@ class PlaylistServiceImpl {
    * list view.
    */
   reset(): void {
+    this.loadAbort?.abort();
+    this.loadAbort = null;
+    this.loadCount++;
+    this.latestLoadSettled = true;
     // No playlist is a whole list too: its reminders' channels are gone.
     this.loadedOnce = true;
     this.listPartial = false;
@@ -383,6 +394,7 @@ class PlaylistServiceImpl {
     this.latestLoadSettled = false;
     // The load this one replaces stops downloading.
     this.loadAbort?.abort();
+    this.progressive = null;
     const abort = new AbortController();
     this.loadAbort = abort;
     try {
@@ -411,8 +423,9 @@ class PlaylistServiceImpl {
     // Boot from an expired cache too; App schedules the overdue refresh in the
     // background instead of blocking startup on a full download.
     const load = this.loadCount;
-    const refreshOptions = { onChannels: options.onChannels, signal };
+    const refreshOptions = { ...options, signal };
     const cached = await openCachedPlaylist(null);
+    if (signal.aborted) return this.channels;
     // Saved while another Xtream account was selected: only the one selected
     // now is fetched.
     const missing = cached?.sourceIds
@@ -434,7 +447,7 @@ class PlaylistServiceImpl {
       return this.refresh(onProgress, refreshOptions);
     }
     if (cached) {
-      const fromCache = await this.loadCached(cached, enabledIds, onProgress, options);
+      const fromCache = await this.loadCached(cached, enabledIds, onProgress, options, signal);
       if (fromCache) return fromCache;
       // A newer load took over, perhaps after clearing the cache under this one.
       if (load !== this.loadCount) return this.channels;
@@ -467,6 +480,7 @@ class PlaylistServiceImpl {
     enabledIds: Set<string>,
     onProgress: ((progress: PlaylistLoadProgress) => void) | undefined,
     options: PlaylistLoadOptions,
+    signal: AbortSignal,
   ): Promise<Channel[] | null> {
     // The source signature already rules out a disabled source; the ids
     // guard a hash collision and older records without them.
@@ -485,6 +499,7 @@ class PlaylistServiceImpl {
     let all: Channel[] | null;
     try {
       all = await cached.readChannels((chunk) => {
+        if (signal.aborted) return false;
         const part = enabledOnly(chunk);
         if (part !== chunk) filtered = true;
         parts.push(part);
@@ -509,7 +524,7 @@ class PlaylistServiceImpl {
       throw err;
     }
     // reset(), another cache hit, or a newer load took over while this one read.
-    if (progressive && this.progressive !== progressive) return this.channels;
+    if (signal.aborted || (progressive && this.progressive !== progressive)) return this.channels;
     if (!all) {
       if (progressive) this.progressive = null;
       return null;
@@ -588,6 +603,20 @@ class PlaylistServiceImpl {
         for (const ch of allChannels) byUrl.set(channelExactStreamIdentity(ch), ch);
       }
       return byUrl;
+    };
+    const mergeChannel = (ch: Channel, id: string): boolean => {
+      const identity = channelExactStreamIdentity(ch);
+      const index = streamIndex();
+      const existing = index.get(identity);
+      if (existing) {
+        // One row in All, but still visible in each source's own tab.
+        if (!existing.playlistIds.includes(id)) existing.playlistIds.push(id);
+        return false;
+      }
+      ch.playlistIds = [id];
+      index.set(identity, ch);
+      allChannels.push(ch);
+      return true;
     };
     const epgSources: EpgSource[] = base
       ? base.epgSources.map(source => ({ ...source, playlistIds: source.playlistIds.slice() }))
@@ -712,6 +741,7 @@ class PlaylistServiceImpl {
       // Channels the worker keeps to write the cache; any change here drops them.
       let workerChannels: Channel[] | null = null;
       let streamed = false;
+      let failureReason = 'request_failed';
       try {
         let parsed: ParsedPlaylist | null = null;
         let workerDuplicates: number | null = null;
@@ -838,6 +868,10 @@ class PlaylistServiceImpl {
           log.warn('Playlist diagnostics:',
             parsed.issues.slice(0, 5).map(issue => `${issue.code}@${issue.line}`).join(', '));
         }
+        if ((pl.source === 'upload' || options.retainFailedSources) && isErrorDocument(parsed)) {
+          failureReason = 'parse_error';
+          throw new Error('Invalid playlist response');
+        }
         noteConnectionLimit(plKey, parsed.maxConnections);
         log.info('Parsed', parsed.channels.length, 'channels,', parsed.groups.length, 'groups',
           parsed.epgUrl ? `| epg: ${parsed.epgUrl}` : '');
@@ -856,21 +890,8 @@ class PlaylistServiceImpl {
           releaseHeldRecord(allChannels);
           releaseHeldRecord(parsed.channels);
           for (const ch of parsed.channels) {
-            const identity = channelExactStreamIdentity(ch);
-            const index = streamIndex();
-            const existing = index.get(identity);
-            if (existing) {
-              // Same stream in an earlier playlist: keep the one channel object
-              // (so "All" stays de-duplicated), but record this playlist too so
-              // its own tab still appears and shows the channel.
-              if (!existing.playlistIds.includes(plKey)) existing.playlistIds.push(plKey);
-              dupes++;
-            } else {
-              ch.playlistIds = [plKey];
-              index.set(identity, ch);
-              allChannels.push(ch);
-              added++;
-            }
+            if (mergeChannel(ch, plKey)) added++;
+            else dupes++;
           }
         }
         loadedSources++;
@@ -915,12 +936,22 @@ class PlaylistServiceImpl {
         }
         failedPlaylists++;
         failedSourceIds.add(plKey);
+        if (options.retainFailedSources) {
+          // Copy only this source's share: a sibling may have been removed.
+          releaseHeldRecord(allChannels);
+          for (const ch of this.allChannels) {
+            if (ch.playlistIds.includes(plKey)) mergeChannel({ ...ch }, plKey);
+          }
+          for (const epg of this.epgSources) {
+            if (epg.playlistIds.includes(plKey)) addEpgSource(epg.url, plKey, epg.kind);
+          }
+        }
         log.error(
           'Playlist source load failed',
           'event=playlist.source.load.failed',
           `load=${String(load)}`,
           `source=${source}`,
-          'reason=request_failed',
+          `reason=${failureReason}`,
           `elapsedMs=${String(Date.now() - sourceStarted)}`,
           err,
         );
@@ -985,7 +1016,9 @@ class PlaylistServiceImpl {
         playlists.map(pl => pl.id),
       );
     } else {
-      this.refreshTimestamp = null;
+      // An upload already retained the failed sources. A zero-delay regular
+      // refresh would immediately undo its playback and focus protections.
+      this.refreshTimestamp = options.retainFailedSources ? Date.now() : null;
       releaseHeldRecord(allChannels);
       log.warn('Skipping cache write because one or more playlists failed');
     }
@@ -1519,6 +1552,13 @@ class PlaylistServiceImpl {
 
   indexOf(channel: Channel): number {
     return this.indexMap.get(channel) ?? -1;
+  }
+
+  indexAfterReload(previous: Channel): number {
+    return this.resolveChannelKey(
+      channelKey(previous), channelStreamIdentity(previous),
+      ch => ch.group === previous.group, channelExactStreamIdentity(previous),
+    )?.channelIndex ?? -1;
   }
 
   /** The indexes of every channel carrying this per-stream key. */

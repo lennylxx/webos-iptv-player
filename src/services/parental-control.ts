@@ -245,6 +245,8 @@ function validThrottle(value: ParentalPinThrottle | null): ParentalPinThrottle {
     : emptyThrottle();
 }
 
+type LockListener = (concealmentChanged: boolean, uploadChanged: boolean) => void;
+
 class ParentalControlServiceImpl {
   private config = emptyConfig();
   private challengeHandler: ChallengeHandler | null = null;
@@ -254,7 +256,7 @@ class ParentalControlServiceImpl {
   private throttle: ParentalPinThrottle = emptyThrottle();
   private revealAll = false;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
-  private listeners = new Set<(concealmentChanged: boolean) => void>();
+  private listeners = new Set<LockListener>();
   private concealKey = '';
   private badgeKey = '';
   private ruleTables: [object, object] | null = null;
@@ -335,9 +337,8 @@ class ParentalControlServiceImpl {
     log.info('Parental state', 'event=parental.state', `trigger=${trigger}`, ...this.diagnostics());
   }
 
-  // Fires when lock badges or concealment may have changed. The flag is true
-  // only when what is hidden changed, so callers can skip rebuilding lists.
-  subscribe(listener: (concealmentChanged: boolean) => void): () => void {
+  // An upload can relock a source before its new channels arrive.
+  subscribe(listener: LockListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -504,10 +505,12 @@ class ParentalControlServiceImpl {
     if (!this.enabled) return;
     const changes: string[] = [];
     const revoked = new Set<string>();
+    let uploadChanged = false;
     for (const entry of next) {
       const before = previous.find(item => item.id === entry.id);
       const change = before ? sourceContentChange(before, entry) : null;
       if (!change) continue;
+      if (change === 'revision') uploadChanged = true;
       changes.push(`${part(entry.id)}:${change}`);
       for (const kind of ['live', 'vod', 'series'] as const) revoked.add(sourceKey(kind, entry.id));
     }
@@ -519,7 +522,8 @@ class ParentalControlServiceImpl {
       return;
     }
     this.config = { ...this.config, approvedSources };
-    this.persist('sources-relocked', `changes=${changes.join(',')}`);
+    this.saveConfig('sources-relocked', `changes=${changes.join(',')}`);
+    this.notify(uploadChanged);
   }
 
   // Drops dismissals and AI verdicts of removed sources; a target key's second
@@ -1077,7 +1081,7 @@ class ParentalControlServiceImpl {
     this.expiryTimer = null;
   }
 
-  private notify(): void {
+  private notify(uploadChanged = false): void {
     const rules = `${JSON.stringify(this.config.groupRules)}|${
       JSON.stringify(this.config.itemRules)}|${this.config.approvedSources.join(',')}`;
     const key = this.concealing ? `${this.config.concealMode}|${rules}` : '';
@@ -1091,10 +1095,15 @@ class ParentalControlServiceImpl {
       `unlocked=${String(this.enabled && this.isUnlocked())}`, `listeners=${this.listeners.size}`);
     this.concealKey = key;
     this.badgeKey = badges;
-    this.listeners.forEach(listener => listener(concealmentChanged));
+    this.listeners.forEach(listener => listener(concealmentChanged, uploadChanged));
   }
 
   private persist(op: string, ...extra: string[]): void {
+    this.saveConfig(op, ...extra);
+    this.notify();
+  }
+
+  private saveConfig(op: string, ...extra: string[]): void {
     StorageService.setParentalControl(this.config);
     log.info('Parental config changed', 'event=parental.config.changed', `op=${op}`, ...extra,
       `enabled=${String(this.enabled)}`, `conceal=${this.config.concealMode}`,
@@ -1102,7 +1111,6 @@ class ParentalControlServiceImpl {
       `groupRules=${Object.keys(this.config.groupRules).length}`,
       `itemRules=${Object.keys(this.config.itemRules).length}`,
       `approved=${this.config.approvedSources.length}`);
-    this.notify();
   }
 }
 

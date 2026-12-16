@@ -557,6 +557,9 @@ describe('TabBar account switcher', () => {
     onSwitch.mockClear();
     press('right'); // Search -> account
     expect(avatar()?.classList.contains('focused')).toBe(true);
+    bar.setSections(true);
+    bar.setAccounts(A, 'a1');
+    expect(avatar()?.classList.contains('focused')).toBe(true);
     expect(onSwitch).not.toHaveBeenCalled();
   });
 
@@ -788,6 +791,8 @@ describe('TabBar parental lock', () => {
     bar.focus();
     onSwitch.mockClear();
     press('right');
+    expect(lock()?.classList.contains('focused')).toBe(true);
+    bar.setSections(true);
     expect(lock()?.classList.contains('focused')).toBe(true);
     expect(onSwitch).not.toHaveBeenCalled();
     press('select');

@@ -7,11 +7,13 @@ import type {
   ChannelGroupId,
   ChannelScope,
   GuideLayout,
+  PlaylistTab,
   Programme,
 } from '../types';
 import { html, inShownView, raw, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { channelKey, groupDisplayLabel } from '../utils/channel';
+import { playlistTabAfterReload } from '../utils/playlist';
 import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
 import { StorageService } from '../services/storage-service';
@@ -141,6 +143,7 @@ export class EpgGrid {
   private selectedChannelIdx = 0;
   private selectedPlaylist = '';
   private playlistFocusIdx = 0;
+  private renderedTabs: readonly PlaylistTab[] = [];
   private selectedGroup: ChannelGroupId = 'builtin:all';
   private groupOpen = false;
   // Counts programs activated, so a start over waiting for its archive gives way to a later one.
@@ -345,6 +348,14 @@ export class EpgGrid {
     this.focusProg = 0;
     this.timelineReady = false;
     this.clearRing();
+  }
+
+  restoreChannelAfterReload(previous: readonly Channel[]): void {
+    if (this.visibleChannelRoot !== previous) return;
+    // Settle a pending D-pad move on the selected channel, not the old pane.
+    this.releasePane();
+    const selected = previous[this.selectedChannelIdx];
+    if (selected) this.selectedChannelIdx = PlaylistService.indexAfterReload(selected);
   }
 
   focusChannel(channelIndex: number): void {
@@ -556,7 +567,9 @@ export class EpgGrid {
     this.channelSearchResultSource = source;
     this.channelSearchResultQuery = query;
     this.channelSearchPending = false;
-    this.render();
+    // The empty pending list lost its scroll range. Reveal the retained row
+    // only if the user is still browsing channels when results arrive.
+    this.render(this.focusCol === 'channels');
   }
 
   private getGroupOptions(): GroupOption[] {
@@ -670,19 +683,26 @@ export class EpgGrid {
       this.selectedPlaylist = '';
     }
     const showTabs = tabs.length > 1;
+    if (this.focusCol === 'playlists' && tabs !== this.renderedTabs) {
+      this.playlistFocusIdx = playlistTabAfterReload(this.renderedTabs, tabs, this.playlistFocusIdx, this.selectedPlaylist);
+    }
+    this.renderedTabs = tabs;
     const tabIds = ['', ...tabs.map(tab => tab.id)];
     this.playlistFocusIdx = Math.max(0, Math.min(this.playlistFocusIdx, tabIds.length - 1));
+    const browsedGroup = this.groupOpen ? this.groupOptions[this.groupFocusIdx]?.id : undefined;
     const groups = this.getGroupOptions();
     if (this.selectedGroup && !groups.some(group => group.id === this.selectedGroup)) {
       this.selectedGroup = 'builtin:all';
     }
+    if (browsedGroup) {
+      const index = groups.findIndex(group => group.id === browsedGroup);
+      this.groupFocusIdx = index >= 0 ? index : groups.findIndex(group => group.id === this.selectedGroup);
+    }
     this.groupFocusIdx = Math.max(0, Math.min(this.groupFocusIdx, groups.length - 1));
     this.layout = StorageService.getGuideLayout();
     const visibleChannels = this.getVisibleChannels();
-    // The timeline keeps its channel through a pending search, so the results
-    // land on it again when it still matches.
-    const holdSelection = this.timelineLayout && this.channelSearchPending;
-    if (!holdSelection && !visibleChannels.some(item => item.globalIndex === this.selectedChannelIdx)) {
+    // A pending search has no rows yet, not necessarily no matching channel.
+    if (!this.channelSearchPending && !visibleChannels.some(item => item.globalIndex === this.selectedChannelIdx)) {
       this.releasePane();
       this.selectedChannelIdx = visibleChannels[0]?.globalIndex ?? -1;
       this.focusProg = 0;

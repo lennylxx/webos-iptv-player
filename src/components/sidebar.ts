@@ -6,6 +6,7 @@ import type {
   ChannelGroupId,
   ChannelHealthStatus,
   ChannelScope,
+  PlaylistTab,
 } from '../types';
 import { UNCATEGORIZED_GROUP } from '../types';
 import { CONFIG } from '../config';
@@ -16,6 +17,7 @@ import { $, html, inShownView, onceTransitionEnd, raw, type Safe } from '../util
 import { morph } from '../utils/morph';
 import { rankChannels } from '../utils/channel-search';
 import { channelKey, groupDisplayLabel } from '../utils/channel';
+import { playlistTabAfterReload } from '../utils/playlist';
 import { formatPosition } from '../utils/time';
 import { getLocale, t, type SupportedLocale } from '../i18n';
 import { groupIcon } from './group-icon';
@@ -81,6 +83,7 @@ export class Sidebar {
   private groupsExpanded = false;
   private channelFocusIdx = -1; // -1 here means the search box is focused
   private sourceFocusIdx = 0;
+  private renderedTabs: readonly PlaylistTab[] = [];
   private groupFocusIdx = 0;
   private group: ChannelGroupId = 'builtin:all';
   private playlist = ''; // '' = All
@@ -180,13 +183,29 @@ export class Sidebar {
       + POINTER_MARGIN;
   }
 
-  refresh(): void {
+  refresh(preserveFocus = false): void {
     if (!this.isVisible) return;
+    const previous = preserveFocus ? this.getChannelEntry(this.channelFocusIdx) ?? undefined : undefined;
+    const browsedGroup = preserveFocus && this.activePane === 'groups'
+      ? this.groupSource?.[this.groupFocusIdx]?.id : undefined;
     this.channelSearchRoot = null;
     this.channelSource = null;
     this.groupSource = null;
-    this.focusCurrentChannel(false);
-    this.render();
+    // A removed filter must fall back before focus or search caches its rows.
+    const groups = this.validateFilters();
+    if (browsedGroup) {
+      const index = groups.findIndex(item => item.id === browsedGroup);
+      this.groupFocusIdx = index >= 0 ? index : groups.findIndex(item => item.id === this.group);
+    }
+    if (preserveFocus && this.searchQuery.trim() && this.group !== 'builtin:recently-watched') {
+      this.channelSearchPending = true;
+      void this.updateChannelSearch(++this.channelSearchGeneration, previous);
+    } else if (previous) {
+      this.restoreChannelFocus(previous);
+    } else if (!preserveFocus || this.channelFocusIdx >= 0) {
+      this.focusCurrentChannel(false);
+    }
+    this.render(true, preserveFocus ? 'restore' : undefined);
     this.resetTimer();
   }
 
@@ -462,7 +481,7 @@ export class Sidebar {
     return this.channelSource;
   }
 
-  private async updateChannelSearch(generation: number): Promise<void> {
+  private async updateChannelSearch(generation: number, previous?: SidebarEntry): Promise<void> {
     const query = this.searchQuery.trim();
     if (!query || !this.isVisible) return;
     const source = this.searchScopedChannels();
@@ -490,7 +509,8 @@ export class Sidebar {
     this.channelSearchResultQuery = query;
     this.channelSearchPending = false;
     this.channelSource = null;
-    this.render();
+    if (previous && this.channelFocusIdx >= 0) this.restoreChannelFocus(previous);
+    this.render(true, previous ? 'restore' : undefined);
   }
 
   private searchScopedChannels(): Channel[] {
@@ -534,10 +554,15 @@ export class Sidebar {
     return ch ? { ch, globalIdx: PlaylistService.indexOf(ch) } : null;
   }
 
-  private findChannelPosition(globalIdx: number): number {
+  private findChannelPosition(globalIdx: number, recent?: RecentlyWatchedItem): number {
     const source = this.getChannelSource();
     if (source.kind === 'recent') {
-      return source.items.findIndex(item => item.channelIndex === globalIdx);
+      return source.items.findIndex(item => {
+        if (item.channelIndex !== globalIdx) return false;
+        if (!recent) return true;
+        return recent.kind === 'live' ? item.kind === 'live'
+          : item.kind === 'catchup' && item.progress.progStart === recent.progress.progStart;
+      });
     }
     const channel = PlaylistService.getByIndex(globalIdx);
     return channel ? source.channels.indexOf(channel) : -1;
@@ -692,6 +717,22 @@ export class Sidebar {
     }
   }
 
+  private validateFilters(): SidebarGroup[] {
+    const tabs = PlaylistService.playlistTabs;
+    if (this.playlist && !tabs.some(tab => tab.id === this.playlist)) {
+      this.playlist = '';
+      this.channelSource = null;
+    }
+    if (this.activePane === 'sources' && !this.hasSourceTabs()) this.activePane = 'channels';
+    const groups = this.getGroups();
+    if (!groups.some(item => item.id === this.group)) {
+      this.group = 'builtin:all';
+      this.groupFocusIdx = 0;
+      this.channelSource = null;
+    }
+    return groups;
+  }
+
   private getGroups(): SidebarGroup[] {
     if (this.groupSource
         && this.groupSourceChannels === PlaylistService.channels
@@ -741,6 +782,16 @@ export class Sidebar {
     return this.groupSource;
   }
 
+  private restoreChannelFocus(previous: SidebarEntry): void {
+    const index = PlaylistService.indexAfterReload(previous.ch);
+    const position = index < 0 ? -1 : this.findChannelPosition(index, previous.recent);
+    if (position < 0) {
+      this.focusCurrentChannel(false);
+      return;
+    }
+    this.channelFocusIdx = position;
+  }
+
   private focusCurrentChannel(fallbackToAll: boolean): void {
     const currentIdx = this.getCurrentIndex();
     let position = this.findChannelPosition(currentIdx);
@@ -770,7 +821,7 @@ export class Sidebar {
     const selected = groups.findIndex(group => group.id === this.group);
     this.groupFocusIdx = selected >= 0 ? selected : 0;
     this.syncPanelState();
-    this.render(true, true);
+    this.render(true, 'open-groups');
   }
 
   // A pointer collapse only follows the state: it neither scrolls nor
@@ -846,9 +897,7 @@ export class Sidebar {
     this.pointerExitTimer = null;
   }
 
-  // Only opening the groups pane reveals its focus; key moves reveal through
-  // the focus scope, and background renders keep the user's scroll offset.
-  private render(measureMarquees = true, revealGroup = false): void {
+  private render(measureMarquees = true, reveal?: 'open-groups' | 'restore'): void {
     const el = this.el;
     if (!el) return;
 
@@ -857,19 +906,17 @@ export class Sidebar {
       : Array.from(el.querySelectorAll<HTMLElement>('.ch-name-text.scrolling, .ch-now-text.scrolling'))
         .map(span => ({ span, dist: span.style.getPropertyValue('--scroll-dist') }));
     const tabs = PlaylistService.playlistTabs;
-    if (this.playlist && !tabs.some(t => t.id === this.playlist)) this.playlist = '';
+    const groups = this.validateFilters();
     const showTabs = tabs.length > 1;
     if (this.activePane === 'sources') {
+      if (tabs !== this.renderedTabs) {
+        this.sourceFocusIdx = playlistTabAfterReload(this.renderedTabs, tabs, this.sourceFocusIdx, this.playlist);
+      }
       const sourceCount = tabs.length + 1;
       this.sourceFocusIdx = Math.max(0, Math.min(sourceCount - 1, this.sourceFocusIdx));
     }
-    const groups = this.getGroups();
+    this.renderedTabs = tabs;
     const groupLang = this.groupLanguage;
-    if (!groups.some(item => item.id === this.group)) {
-      this.group = 'builtin:all';
-      this.groupFocusIdx = 0;
-      this.channelSource = null;
-    }
     const entryCount = this.getChannelCount();
     const previousList = el.querySelector<HTMLElement>('.sidebar-channel-list');
     const previousGroupList = el.querySelector<HTMLElement>('.sidebar-group-list');
@@ -877,7 +924,13 @@ export class Sidebar {
     if (previousGroupList) this.groupVirtualizer.setScrollOffset(previousGroupList.scrollTop);
     const viewportHeight = previousList?.clientHeight || FALLBACK_LIST_HEIGHT;
     const groupViewportHeight = previousGroupList?.clientHeight || FALLBACK_LIST_HEIGHT;
-    if (revealGroup) this.groupVirtualizer.centerOn(this.groupFocusIdx, groupViewportHeight);
+    // The old DOM would clamp offsets beyond its scroll range. Position the
+    // new windows here and apply their offsets only after morph grows them.
+    if (reveal === 'open-groups') this.groupVirtualizer.centerOn(this.groupFocusIdx, groupViewportHeight);
+    if (reveal === 'restore') {
+      if (this.activePane === 'groups') this.groupVirtualizer.ensureVisible(this.groupFocusIdx, groupViewportHeight);
+      if (!this.channelSearchPending) this.channelVirtualizer.ensureVisible(this.channelFocusIdx, viewportHeight);
+    }
     const groupRange = this.groupVirtualizer.getRange(groups.length, groupViewportHeight);
     const range = this.channelVirtualizer.getRange(entryCount, viewportHeight);
     const visibleEntries: SidebarEntry[] = [];

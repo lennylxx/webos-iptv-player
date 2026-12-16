@@ -168,6 +168,45 @@ test('protects a live group and unlocks deferred playback with the PIN', async (
   await expect(page.locator('#view-player')).toBeVisible();
 });
 
+test('upload changes update parental sources without losing the browsed group and channel', async ({ page }) => {
+  await fakePhoneSetup(page);
+  await openManagerWithNewPin(page);
+  await expect(page.locator('[data-parental-group="0"]')).toHaveClass(/\bfocused\b/);
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('[data-parental-item]')).toContainText('Channel Two');
+  await page.keyboard.press('ArrowRight');
+  const item = page.locator('[data-parental-item].focused');
+  await expect(item).toContainText('Channel Two');
+
+  const list = 'http://127.0.0.1:9999/uploads';
+  const url = `${list}/ch3.m3u`;
+  await page.route(url, route => route.fulfill({ body: '#EXTM3U\n#EXTINF:-1 group-title="Other",Charlie\nhttp://host/c' }));
+  const sync = async (revision: number | null) => {
+    await page.route(list, route => route.fulfill({ json: revision === null ? []
+      : [{ id: 'ch3', name: 'Playlist 3', count: 1, createdAt: revision, url }] }));
+    const loaded = page.waitForEvent('console', m => m.text().includes('[App] loadData:'));
+    await page.evaluate(() => (window as unknown as { __phonePush__: (event: unknown) => void })
+      .__phonePush__({ event: 'uploads-changed' }));
+    await loaded;
+  };
+  await sync(1);
+  await expect(item).toContainText('Channel Two');
+  await expect(page.locator('[data-parental-group].active')).toContainText('Movies');
+  const source = page.locator('[data-parental-source]').filter({ hasText: 'Playlist 3' });
+  await expect(source).toBeVisible();
+  await source.click();
+  await expect(page.locator('[data-parental-item]')).toContainText('Charlie');
+  // A failed replacement retains the old channels, not approval for the new file.
+  await page.route(url, route => route.fulfill({ status: 503 }), { times: 1 });
+  await sync(2);
+  await expect(source.locator('strong')).toHaveText('Locked');
+  await expect(page.locator('[data-parental-item]')).toContainText('Charlie');
+  await sync(null);
+  await expect(page.locator('[data-parental-source]')).toHaveCount(0);
+  await expect(page.locator('[data-parental-group].active')).toContainText('News');
+  await expect(page.locator('[data-parental-item]')).toContainText('Channel One');
+});
+
 test('a phone change that reloads the channels cancels a pending unlock', async ({ page }) => {
   const phone = await fakePhoneSetup(page);
   await openManagerWithNewPin(page);

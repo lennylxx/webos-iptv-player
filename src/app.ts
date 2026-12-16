@@ -105,6 +105,7 @@ class App {
   private companion: CompanionClient | null = null;
   private lastSearchQuery = '';
   private enterChannelsAfterUploadSync = false;
+  private uploadRetryGeneration = 0;
   private deviceSetupSync = Promise.resolve();
   private readonly bundledService = new BundledServiceLifecycle({
     onBackground: () => { void this.flushUserData('background'); },
@@ -112,11 +113,7 @@ class App {
     onReady: () => this.syncAfterServiceStart(),
     onSetupChanged: () => { void this.queueDeviceSetupSync(); },
     onCompanionRequest: () => { void this.companion?.processRequests(); },
-    onUploadsChanged: () => {
-      void this.settings.refreshUploads()
-        .then(() => this.loadChannelsAfterFirstUpload())
-        .catch(err => log.error('Upload event refresh failed:', err));
-    },
+    onUploadsChanged: () => { void this.syncUploads(true); },
   });
   private readonly playlistRefresher = new PlaylistRefresher({
     loadGeneration: () => this.loadGeneration,
@@ -146,8 +143,10 @@ class App {
     ParentalControlService.reload();
     // The phone shows the recent and favorite channels as soon as they change.
     StorageService.setChannelListsChangedHandler(() => this.companion?.notify());
-    StorageService.setPlaylistsReplacedHandler((previous, next) =>
-      ParentalControlService.reviewChangedSources(previous, next));
+    StorageService.setPlaylistsReplacedHandler((previous, next) => {
+      this.livePreview?.onSourcesChanged(previous, next);
+      ParentalControlService.reviewChangedSources(previous, next);
+    });
     ParentalControlService.setChallengeHandler(request =>
       this.parentalPinPrompt.showChallenge(request));
     StorageService.setWriteFailureHandler(() => showToast(t('app.saveFailed')));
@@ -248,6 +247,7 @@ class App {
       () => this.openParentalControls(),
       (name, proceed) => this.authorizeLiveEditing(name, proceed),
       (id, proceed, turnOff) => this.authorizeSourceRemoval(id, proceed, turnOff),
+      () => this.syncUploads(),
     );
     this.parentalControls = new ParentalControls(
       this.views['parental-controls'],
@@ -276,8 +276,8 @@ class App {
     const countAction = (): void => { this.userActions++; };
     document.addEventListener('mousedown', countAction, true);
     document.addEventListener('nav:wheel', countAction, true);
-    ParentalControlService.subscribe(concealmentChanged =>
-      this.onParentalLocksChanged(concealmentChanged));
+    ParentalControlService.subscribe((concealmentChanged, uploadChanged) =>
+      this.onParentalLocksChanged(concealmentChanged, uploadChanged));
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         this.parentalPinPrompt.dismiss();
@@ -501,14 +501,12 @@ class App {
   }
 
   // Applies phone setup queued before events were subscribed, refreshes the
-  // setup info and uploads the service serves, and loads a first upload's
-  // channels.
+  // setup info and uploads the service serves.
   private async syncAfterServiceStart(): Promise<void> {
     await this.queueDeviceSetupSync();
     void SetupClient.publishState();
     await this.settings.refreshSetupInfo();
-    await this.settings.refreshUploads();
-    await this.loadChannelsAfterFirstUpload();
+    await this.syncUploads();
   }
 
   private queueDeviceSetupSync(): Promise<void> {
@@ -525,11 +523,29 @@ class App {
     return this.deviceSetupSync;
   }
 
-  private async loadChannelsAfterFirstUpload(): Promise<void> {
-    if (this.enterChannelsAfterUploadSync &&
-        StorageService.getPlaylists().length > 0) {
+  private hasFailedUpload(): boolean {
+    return PlaylistService.hasFailedSource(
+      StorageService.getLoadedPlaylists().filter(p => p.source === 'upload').map(p => p.id),
+    );
+  }
+
+  private async syncUploads(fromPush = false): Promise<void> {
+    try {
+      await this.settings.refreshUploads();
+      if (this.loadedSourceIds() === this.loadSources) {
+        if (this.loadingData) {
+          // Coalesce duplicate pushes until this load knows which sources failed.
+          if (fromPush) this.uploadRetryGeneration = this.loadGeneration;
+          return;
+        }
+        if (!this.hasFailedUpload()) return;
+      }
+      const first = this.enterChannelsAfterUploadSync && !this.loadSources;
       this.enterChannelsAfterUploadSync = false;
-      await this.loadData();
+      this.companion?.listsChanged();
+      await this.loadData(false, first, first ? 'live' : 'upload');
+    } catch (err) {
+      log.error('Upload sync failed:', err);
     }
   }
 
@@ -593,8 +609,9 @@ class App {
     return true;
   }
 
-  // An account switch reloads in place: the user stays in their section.
-  private async loadData(forceEpgRefresh = false, autoPlay = true, showLive = true): Promise<void> {
+  private async loadData(
+    forceEpgRefresh = false, autoPlay = true, mode: 'live' | 'account' | 'upload' = 'live',
+  ): Promise<void> {
     const done = log.time('loadData');
     const generation = ++this.loadGeneration;
     const superseded = (): boolean => generation !== this.loadGeneration;
@@ -622,14 +639,14 @@ class App {
     }
 
     this.applyDisplayTz();
-    this.epgGrid.resetDay(); // re-pick today; a tz change invalidates the remembered day index
+    if (mode !== 'upload') this.epgGrid.resetDay();
 
     const actionsAtStart = this.userActions;
     this.search.beginChannelLoad();
     try {
       const playlists = StorageService.getPlaylists();
       log.info('Configured playlists:', playlists.length);
-      if (!playlists.length) {
+      if (!playlists.length && mode !== 'upload') {
         log.info('No playlists configured — opening settings');
         // Clear in-memory state so the channel list does not show stale
         // channels if the user navigates back from settings (e.g. with BACK).
@@ -668,14 +685,14 @@ class App {
       dockTabs();
       this.channelList.setLoading(true);
       this.epgGrid.setLoading(true);
-      if (showLive) this.showView('channels');
+      if (mode === 'live') this.showView('channels');
       this.channelList.render();
       this.tabBar.setLoadProgress(loadFraction);
       let arrivalTimer: number | null = null;
       const renderArrivals = (): void => {
         arrivalTimer = null;
         if (this.isCurrentView('channels')) this.channelList.render();
-        else if (this.isCurrentView('epg')) this.epgGrid.render();
+        else if (this.isCurrentView('epg')) this.epgGrid.render(mode === 'upload');
       };
       // The first channels replace the loading message without waiting,
       // and take focus unless the user has already moved it.
@@ -684,7 +701,7 @@ class App {
         if (shownChannels) return false;
         shownChannels = true;
         renderArrivals();
-        if (this.isCurrentView('channels') && this.userActions === actionsAtStart
+        if (mode !== 'upload' && this.isCurrentView('channels') && this.userActions === actionsAtStart
           && !this.tabBar.focused) {
           this.channelList.highlightEntryPoint();
         }
@@ -733,6 +750,8 @@ class App {
           arrivalTimer = window.setTimeout(renderArrivals, CONFIG.PLAYLIST_ARRIVAL_RENDER_MS);
         }
       };
+      // Keep the browsable list intact until the replacement is ready.
+      const previousChannels = mode === 'upload' ? PlaylistService.channels : null;
       try {
         await PlaylistService.load(progress => {
           if (superseded()) return;
@@ -741,13 +760,14 @@ class App {
           lastProgressAt = now;
           loadFraction = playlistLoadFraction(progress, CONFIG.PLAYLIST_PROGRESS_SCALE_BYTES);
           this.tabBar.setLoadProgress(loadFraction);
-        }, { onChannels });
+        }, previousChannels ? { retainFailedSources: true } : { onChannels });
       } finally {
         if (arrivalTimer !== null) clearTimeout(arrivalTimer);
       }
       if (superseded()) return;
       this.tabBar.setLoadProgress(1);
-      this.player.syncCurrentIndex();
+      if (previousChannels) this.restoreUploadSelection(previousChannels);
+      this.player.syncCurrentIndex(mode === 'upload' ? 'upload' : 'refresh');
       await ChannelHealthService.initialize();
       if (superseded()) return;
       log.info('Channels loaded:', PlaylistService.channels.length,
@@ -763,7 +783,7 @@ class App {
       this.channelList.setLoading(false);
       this.epgGrid.setLoading(false);
       if (!showFirstChannels()) renderArrivals();
-      this.sidebar.refresh();
+      this.sidebar.refresh(mode === 'upload');
 
       showToast(tp('app.channelsLoaded', PlaylistService.channels.length));
       // Let the load confirmation finish before a new-category notice replaces it.
@@ -774,7 +794,7 @@ class App {
       // Reminders opened during the load list their channels once they arrive.
       if (this.isCurrentView('reminders')) this.reminderManager.refresh();
       else if (this.isCurrentView('settings')) this.settings.refreshReminderCount();
-      else if (this.isCurrentView('parental-controls')) this.parentalControls.refreshChannels();
+      else if (this.isCurrentView('parental-controls')) this.parentalControls.refreshChannels(mode === 'upload');
 
       // Someone who started browsing during the load keeps their place.
       if (autoPlay && !autoPlayDecided && StorageService.getAutoPlay()
@@ -798,7 +818,7 @@ class App {
       if (superseded()) return;
       log.error('loadData failed:', err);
       // Someone already browsing what arrived keeps their place.
-      if (this.userActions === actionsAtStart && this.isCurrentView('channels')) {
+      if (mode !== 'upload' && this.userActions === actionsAtStart && this.isCurrentView('channels')) {
         this.settings.render();
         this.showView('settings');
       }
@@ -814,6 +834,12 @@ class App {
         void this.search.refreshChannels();
       }
       done();
+    }
+    if (!superseded() && this.uploadRetryGeneration === generation
+        && sources === this.loadedSourceIds() && this.hasFailedUpload()) {
+      this.uploadRetryGeneration = 0;
+      this.companion?.listsChanged();
+      await this.loadData(false, false, 'upload');
     }
   }
 
@@ -1248,7 +1274,9 @@ class App {
   }
 
   private loadedSourceIds(): string {
-    return StorageService.getLoadedPlaylists().map(source => source.id).join('\n');
+    return StorageService.getLoadedPlaylists().map(source =>
+      source.source === 'upload' ? JSON.stringify([source.id, source.revision]) : source.id,
+    ).join('\n');
   }
 
   private activeXtreamAccount(): PlaylistEntry | null {
@@ -1280,7 +1308,7 @@ class App {
     if (account.id === previous) return Promise.resolve();
     this.companion?.accountChanged();
     this.stopPreviewOfUnloadedChannel();
-    return this.loadData(false, false, false);
+    return this.loadData(false, false, 'account');
   }
 
   // A preview of a channel only the last account carried ends with it,
@@ -1330,18 +1358,26 @@ class App {
     }
   }
 
+  private restoreUploadSelection(previous: readonly Channel[]): void {
+    this.epgGrid.restoreChannelAfterReload(previous);
+    if (this.isCurrentView('channels')) this.channelList.renderAfterReload(previous);
+  }
+
   // Rebuild every surface that drops concealed content. Lists re-derive from the
   // filtered channels and catalogs; stored favorites/history are never touched.
-  private onParentalLocksChanged(concealmentChanged: boolean): void {
+  private onParentalLocksChanged(concealmentChanged: boolean, uploadChanged: boolean): void {
+    // Relocking can remove earlier rows before the upload itself starts loading.
+    const previous = concealmentChanged && uploadChanged ? PlaylistService.channels : null;
     if (concealmentChanged) {
       PlaylistService.applyCustomization();
-      this.player.syncCurrentIndex();
+      if (previous) this.restoreUploadSelection(previous);
+      this.player.syncCurrentIndex(uploadChanged ? 'upload' : 'refresh');
       this.search.invalidateCatalog();
     }
     ProgramGenres.scopeChanged();
     const current = this.viewStack[this.viewStack.length - 1];
-    if (current === 'channels') this.channelList.render();
-    else if (current === 'epg') this.epgGrid.render();
+    if (current === 'channels' && !previous) this.channelList.render();
+    else if (current === 'epg') this.epgGrid.render(uploadChanged);
     else if (current === 'settings' && concealmentChanged) this.settings.refreshCollectionCounts();
     // The search box can be open over another view, or a result's detail over
     // Search, with Search still live behind it.
@@ -1354,7 +1390,7 @@ class App {
       if (concealmentChanged) this.reopenAccountSection(account);
       else (current === 'movies' ? this.movies : this.series).refreshLocks();
     }
-    this.sidebar.refresh();
+    this.sidebar.refresh(uploadChanged);
     ReminderService.refreshParentalCopy();
     this.tabBar?.setParentalSession(ParentalControlService.sessionActive);
     // The Lock button came or went, shifting the search box under the panel.

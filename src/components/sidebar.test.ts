@@ -46,6 +46,7 @@ vi.mock('../services/playlist-service', () => ({
     playlistTabs: [{ id: 'PL1', name: 'PL1' }, { id: 'PL2', name: 'PL2' }],
     getByIndex: (i: number) => channels[i],
     indexOf: (channel: Channel) => channels.indexOf(channel),
+    indexAfterReload: (channel: Channel) => channels.indexOf(channel),
     getGroupsForPlaylist: (playlist?: string) => {
       const source = playlist ? channels.filter(ch => ch.playlistIds.includes(playlist)) : channels;
       return Array.from(new Set(source.map(ch => ch.group)));
@@ -1014,7 +1015,7 @@ describe('Sidebar', () => {
       expect(row.querySelector('.channel-health-dot')).toBeNull();
     });
 
-    it('marks only the exact recent playback as playing', () => {
+    it('distinguishes the playing and focused recent programs across an upload', () => {
       getCurrentCatchupStart.mockReturnValue(2000);
       recentMock.items = [
         {
@@ -1060,6 +1061,16 @@ describe('Sidebar', () => {
 
       expect(items().map(item => item.classList.contains('playing')))
         .toEqual([false, true, false]);
+      sidebar.handleAction('down');
+      expect(items()[1].classList.contains('focused')).toBe(true);
+      recentMock.items = [recentMock.items[2], recentMock.items[0], recentMock.items[1]];
+      sidebar.refresh(true);
+      expect(items()[2].classList.contains('focused')).toBe(true);
+      sidebar.handleAction('up');
+      sidebar.handleAction('up');
+      recentMock.items = [recentMock.items[1], recentMock.items[2], recentMock.items[0]];
+      sidebar.refresh(true);
+      expect(items()[2].classList.contains('focused')).toBe(true);
     });
   });
 

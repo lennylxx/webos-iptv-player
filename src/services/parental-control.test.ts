@@ -144,12 +144,17 @@ describe('ParentalControlService', () => {
     ParentalControlService.reviewChangedSources(before, edit('a1', { xtream: { username: 'u', password: 'new' } }));
     expect(ParentalControlService.sourceApproved('live', 'p1')).toBe(true);
 
+    const listener = vi.fn();
+    const unsubscribe = ParentalControlService.subscribe(listener);
     ParentalControlService.reviewChangedSources(before, edit('p1', { url: 'http://host/other' }));
+    expect(listener).toHaveBeenLastCalledWith(false, false);
     expect(ParentalControlService.sourceApproved('live', 'p1')).toBe(false);
     ParentalControlService.reviewChangedSources(before, edit('a2', { url: 'http://host/y' }));
     expect(ParentalControlService.sourceApproved('vod', 'a2')).toBe(false);
     expect(ParentalControlService.sourceApproved('series', 'a2')).toBe(false);
     ParentalControlService.reviewChangedSources(before, edit('u1', { revision: 2, url: 'http://host:9/uploads/u1.m3u' }));
+    expect(listener).toHaveBeenLastCalledWith(false, true);
+    unsubscribe();
     expect(ParentalControlService.sourceApproved('live', 'u1')).toBe(false);
     expect(ParentalControlService.decision(request([
       { kind: 'live-group', playlistId: 'p1', groupKey: 'Kids' },
@@ -678,12 +683,12 @@ describe('ParentalControlService', () => {
     const listener = vi.fn();
     const unsubscribe = ParentalControlService.subscribe(listener);
     ParentalControlService.setItemRule(request().target, 'protect');
-    expect(listener).toHaveBeenLastCalledWith(false);
+    expect(listener).toHaveBeenLastCalledWith(false, false);
 
     ParentalControlService.setConcealMode('hide-locked');
-    expect(listener).toHaveBeenLastCalledWith(true);
+    expect(listener).toHaveBeenLastCalledWith(true, false);
     ParentalControlService.setItemRule(request().target, 'allow');
-    expect(listener).toHaveBeenLastCalledWith(true);
+    expect(listener).toHaveBeenLastCalledWith(true, false);
     expect(listener).toHaveBeenCalledTimes(3);
 
     ParentalControlService.setUnlockDuration('until-backgrounded');

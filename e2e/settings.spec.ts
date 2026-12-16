@@ -2031,7 +2031,7 @@ test.describe('Settings Xtream live categories', () => {
 });
 
 test.describe('Settings upload', () => {
-  test('Settings shows an uploaded playlist after a serviceEvents upload notification', async ({ page }) => {
+  test('Settings and Live update after a serviceEvents upload notification', async ({ page }) => {
     // End-to-end coverage for the push-driven upload refresh flow:
     //   service POST /uploads succeeds → service broadcasts Luna `serviceEvents`
     //   → app's subscription onSuccess fires → settings.refreshUploads() →
@@ -2123,11 +2123,13 @@ test.describe('Settings upload', () => {
       win.PalmServiceBridge = FakePalmServiceBridge;
     });
 
+    await routePlaylist(page);
     await seedPlaylist(page);
     await page.goto('/');
 
     // Boots into channels from the seeded URL playlist.
     await liveLoaded(page);
+    await expect(page.locator('.channel-main .channel-item')).toHaveCount(2);
 
     // Open settings via the tab bar; the upload list starts empty.
     await enterTab(page, 'settings');
@@ -2140,7 +2142,14 @@ test.describe('Settings upload', () => {
       id: 'channel-one', name: 'Channel One', count: 2, createdAt: Date.now(),
       url: 'http://127.0.0.1:9999/uploads/channel-one.m3u',
     }];
-    await page.evaluate(() => (window as unknown as { __triggerUploadPush__: () => void }).__triggerUploadPush__());
+    let uploadedChannels = '#EXTINF:-1,Alpha\nhttp://host/a\n#EXTINF:-1,Bravo\nhttp://host/b';
+    await page.route(uploads[0].url, route => route.fulfill({
+      contentType: 'application/x-mpegurl',
+      body: `#EXTM3U\n${uploadedChannels}`,
+    }));
+    const push = () => page.evaluate(() =>
+      (window as unknown as { __triggerUploadPush__: () => void }).__triggerUploadPush__());
+    await push();
 
     // Settings re-morphs #upload-entries from the new /uploads response. No
     // navigation, no manual refresh. Label appends the channel count from the
@@ -2157,11 +2166,40 @@ test.describe('Settings upload', () => {
       ]),
     );
 
-    // A second push that drops the upload also flows through (covers the
+    await expect(page.locator('#view-settings')).toBeVisible();
+    await enterTab(page, 'live');
+    const channels = page.locator('.channel-main .channel-item');
+    await expect(channels).toHaveCount(4);
+    await expect(channels).toContainText(['Alpha', 'Bravo']);
+
+    // Replacing the same file keeps its ID, URL and channel count.
+    await liveLoaded(page);
+    await page.keyboard.press('ArrowDown');
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
+    const focused = page.locator('.channel-main .channel-item.focused');
+    await expect(focused).toContainText('Bravo');
+    uploadedChannels = '#EXTINF:-1,Bravo\nhttp://host/b\n#EXTINF:-1,Charlie\nhttp://host/c';
+    uploads[0].createdAt++;
+    await push();
+    await expect(channels).toContainText(['Bravo', 'Charlie']);
+    await liveLoaded(page);
+    await expect(focused).toContainText('Bravo');
+
+    // The new first row shares Bravo's URL but requires different headers.
+    uploadedChannels = '#EXTINF:-1,Delta\n#EXTVLCOPT:http-user-agent=Agent 1\nhttp://host/b\n'
+      + '#EXTINF:-1,Bravo\nhttp://host/b';
+    uploads[0].createdAt++;
+    await push();
+    await expect(channels).toContainText(['Delta', 'Bravo']);
+    await liveLoaded(page);
+    await expect(focused).toContainText('Bravo');
+    await enterTab(page, 'settings');
+
+    // A push that drops the upload also flows through (covers the
     // "delete in the setup page's M3U section" case → DELETE /uploads/:id fires
     // onChange too).
     uploads = [];
-    await page.evaluate(() => (window as unknown as { __triggerUploadPush__: () => void }).__triggerUploadPush__());
+    await push();
     await expect(page.locator('#upload-entries .settings-row')).toHaveCount(0);
     await expect(page.locator('#upload-entries .empty-hint')).toBeVisible();
   });

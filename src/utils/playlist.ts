@@ -1,4 +1,14 @@
-import type { PlaylistEntry } from '../types';
+import type { PlaylistEntry, PlaylistTab } from '../types';
+
+// Position zero is All; a removed tab falls back to the selected source.
+export function playlistTabAfterReload(
+  previous: readonly PlaylistTab[], current: readonly PlaylistTab[], index: number, selected: string,
+): number {
+  if (index === 0) return 0;
+  const id = previous[index - 1]?.id;
+  const next = current.findIndex(tab => tab.id === id);
+  return (next >= 0 ? next : current.findIndex(tab => tab.id === selected)) + 1;
+}
 
 /**
  * Stable, unique id for a configured playlist, assigned once at creation and

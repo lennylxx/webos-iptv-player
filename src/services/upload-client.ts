@@ -14,6 +14,10 @@ const TIMEOUT = 4000;
 export { uploadIdFromUrl };
 
 class UploadClientImpl {
+  private requestId = 0;
+  private appliedId = 0;
+  private latestSync = Promise.resolve();
+
   /** Returns the stored uploads, or null if the service is unreachable. */
   async list(): Promise<UploadListItem[] | null> {
     const b = serviceBase();
@@ -51,6 +55,8 @@ class UploadClientImpl {
         log.warn('remove: HTTP', res.status, 'for id', id);
         return false;
       }
+      // A list requested before this deletion cannot restore the removed file.
+      this.appliedId = this.requestId;
       return true;
     } catch (e) {
       log.warn('remove failed:', e);
@@ -64,13 +70,25 @@ class UploadClientImpl {
    * reconcile-delete when the service is unreachable. User-entered playlists
    * (source !== 'upload') are never touched.
    */
-  async reconcile(): Promise<void> {
-    const uploads = await this.list();
-    if (uploads === null) {
-      log.info('LAN service unreachable — skipping upload reconcile');
-      return;
-    }
+  reconcile(): Promise<void> {
+    // A Settings render and a service push can overlap. Both callers need
+    // the newest snapshot before updating their views.
+    const id = ++this.requestId;
+    const sync: Promise<void> = this.list().then(async uploads => {
+      if (this.latestSync !== sync) await this.latestSync;
+      if (id <= this.appliedId) return;
+      if (uploads === null) {
+        log.info('LAN service unreachable — skipping upload reconcile');
+        return;
+      }
+      this.applyUploads(uploads);
+      this.appliedId = id;
+    });
+    this.latestSync = sync;
+    return sync;
+  }
 
+  private applyUploads(uploads: UploadListItem[]): void {
     const existing = StorageService.getPlaylists();
     const manual = existing.filter((p) => p.source !== 'upload');
     const prevUpload = existing.filter((p) => p.source === 'upload');

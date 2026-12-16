@@ -341,7 +341,16 @@ export class ChannelList {
     this.awaitedGroup = null;
   }
 
-  render(ensureFocus = true): void {
+  renderAfterReload(previous: readonly Channel[]): void {
+    // Read the row at commit time: the user can keep browsing during the load.
+    const row = this.nav.focused;
+    const old = row && this.container.contains(row) && row.dataset.key?.startsWith('ch:')
+      ? previous[Number(row.dataset.channelIndex)] : undefined;
+    const index = old ? PlaylistService.indexAfterReload(old) : -1;
+    this.render(true, index >= 0 ? `ch:${index}` : undefined);
+  }
+
+  render(ensureFocus = true, reloadKey?: string): void {
     if (this.scrollFrame !== null) cancelAnimationFrame(this.scrollFrame);
     this.scrollFrame = null;
     const pending = this.pendingRow;
@@ -380,7 +389,7 @@ export class ChannelList {
     const attached = this.nav.focused && this.container.contains(this.nav.focused)
       ? this.nav.focused : null;
     const prevFocusedKey = attached?.getAttribute('data-key') ?? null;
-    const wantedKey = this.editor.takeRefocusKey(pending?.key ?? prevFocusedKey);
+    const wantedKey = this.editor.takeRefocusKey(pending?.key ?? reloadKey ?? prevFocusedKey);
     const previousMain = this.container.querySelector<HTMLElement>('.channel-main');
     const previousGroupList = this.container.querySelector<HTMLElement>('.group-list');
     const wasShowingRecent = previousMain

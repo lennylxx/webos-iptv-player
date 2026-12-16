@@ -3281,6 +3281,16 @@ describe('Settings uploads section', () => {
       .toContain('<img src=x onerror=');
   });
 
+  it('keeps the uploaded playlist when the service does not confirm deletion', async () => {
+    uploadMock.remove.mockResolvedValueOnce(false);
+    settings.render();
+    click('.remove-upload');
+    await vi.waitFor(() => expect(toastMock.showToast).toHaveBeenCalled());
+    expect(storageMock.setPlaylists).not.toHaveBeenCalled();
+    expect(toastMock.showToast).toHaveBeenCalledWith('The setup service is currently unavailable.');
+    expect(toastMock.showToast).not.toHaveBeenCalledWith('Uploaded playlist removed');
+  });
+
   it('removeUpload calls the service, drops the entry from storage, and toasts', async () => {
     settings.render();
     container.querySelector<HTMLElement>('.remove-upload')!
@@ -3447,7 +3457,7 @@ describe('Settings uploads auto-refresh', () => {
     expect(rows[0].querySelector('label')!.textContent).toBe('Pushed');
   });
 
-  it('keeps upload toggles and pending state when the upload list refreshes', async () => {
+  it.each(['before', 'during'])('keeps upload toggles changed %s a refresh', async when => {
     state.playlists = [{
       id: 'upload-source',
       name: 'Pushed',
@@ -3460,8 +3470,10 @@ describe('Settings uploads auto-refresh', () => {
     const toggle = container.querySelector<HTMLElement>('#upload-entries .source-toggle')!;
     expect(toggle.dataset.enabled).toBe('false');
 
-    toggle.click();
-    await settings.refreshUploads();
+    if (when === 'before') toggle.click();
+    const refresh = settings.refreshUploads();
+    if (when === 'during') toggle.click();
+    await refresh;
 
     expect(container.querySelector<HTMLElement>('#upload-entries .source-toggle')
       ?.dataset.enabled).toBe('true');

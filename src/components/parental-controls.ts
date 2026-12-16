@@ -451,7 +451,8 @@ export class ParentalControls {
     account: PlaylistEntry,
     groups: Array<LiveGroupTarget | CatalogCategoryTarget> = this.liveGroupTargets(account.id),
   ): void {
-    if (!groups.length || !isSourceEnabled(account) || !PlaylistService.complete) return;
+    if (!groups.length || !isSourceEnabled(account) || !PlaylistService.complete
+        || PlaylistService.hasFailedSource([account.id])) return;
     ParentalControlService.adoptSource('live', account.id, groups);
   }
 
@@ -503,8 +504,27 @@ export class ParentalControls {
 
   // A load that finished while this view was open brings the groups it
   // lacked, and adopts the sources it completed.
-  refreshChannels(): void {
+  refreshChannels(uploadsChanged = false): void {
     if (this.accountLoading) return;
+    if (uploadsChanged) {
+      const previous = this.sources[this.sourceIndex]?.key;
+      const group = this.groups[this.groupIndex]?.key;
+      const focus = this.focusScope.focusKey;
+      this.adoptSources();
+      this.sourceIndex = this.sourceIndexFor(this.kind);
+      const source = this.sources[this.sourceIndex];
+      if (source?.key !== previous) this.cancelAi();
+      if (!source) {
+        this.requestController?.abort();
+        this.groups = [];
+        this.resetItems();
+        this.render();
+        this.restoreSelection(focus);
+      } else if (source.kind === 'live') {
+        void this.selectSource(this.sourceIndex, false, { group, focus });
+      }
+      return;
+    }
     for (const source of this.sources) {
       if (source.kind === 'live') this.adoptLiveSource(source.account);
     }
@@ -512,7 +532,20 @@ export class ParentalControls {
     void this.selectSource(this.sourceIndex);
   }
 
-  private async selectSource(index: number, focusGroups = false): Promise<void> {
+  private restoreSelection(focus: string | null): void {
+    if (focus) this.revealRow(focus);
+    const key = focus && this.findKey(focus) ? focus : this.defaultKey();
+    if (key !== focus && this.focusArea === 'item') {
+      this.focusArea = 'group';
+      this.render();
+    }
+    this.focusScope.track(key);
+    this.syncNav();
+  }
+
+  private async selectSource(
+    index: number, focusGroups = false, restore?: { group?: string; focus: string | null },
+  ): Promise<void> {
     const source = this.sources[index];
     if (!source) return;
     this.requestController?.abort();
@@ -574,10 +607,12 @@ export class ParentalControls {
           `approved=${String(ParentalControlService.sourceApproved(source.kind, source.account.id))}`);
         this.groupsLoading = false;
         if (this.groups.length) {
-          this.groupIndex = 0;
-          void this.loadItems(0);
+          this.groupIndex = restore ? Math.max(0, this.groups.findIndex(g => g.key === restore.group)) : 0;
+          if (restore) this.groupVirtualizer.ensureVisible(this.groupIndex, this.listViewport('group'));
+          void this.loadItems(this.groupIndex);
         }
         this.render();
+        if (restore) this.restoreSelection(restore.focus);
         if (focusGroups) this.focusColumn('group');
       }
     }

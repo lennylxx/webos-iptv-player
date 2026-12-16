@@ -244,6 +244,33 @@ describe('Player live preview', () => {
     vi.mocked(StorageService.getLastChannel).mockReturnValue(null);
   });
 
+  it('defers a signed URL change on upload until the stream reconnects', () => {
+    const original = { ...channels[0], url: `${channels[0].url}?token=old` };
+    playlist.channels = [original];
+    player.play(0);
+    emit('playing');
+    const replacement = { ...original, url: `${channels[0].url}?token=new` };
+    playlist.channels = [channels[1], replacement];
+    pipeline.load.mockClear();
+
+    player.syncCurrentIndex('upload');
+    expect(player.getCurrentIndex()).toBe(1);
+    expect(pipeline.load).not.toHaveBeenCalled();
+    emit('error');
+    vi.advanceTimersByTime(5000);
+    expect(pipeline.load).toHaveBeenCalledWith(replacement.url, replacement.extras,
+      expect.objectContaining({ reload: true }));
+  });
+
+  it('keeps the playing index when an upload adds a second source for the same stream', () => {
+    player.play(0);
+    playlist.channels = [channels[1], { ...channels[0], playlistIds: [...channels[0].playlistIds, 'p3'] }];
+    pipeline.load.mockClear();
+    player.syncCurrentIndex('upload');
+    expect(player.getCurrentIndex()).toBe(1);
+    expect(pipeline.load).not.toHaveBeenCalled();
+  });
+
   it('retunes a replacement channel when its signed URL was refreshed', () => {
     const oldChannel = { ...channels[0], url: `${channels[0].url}?token=old` };
     playlist.channels = [oldChannel];

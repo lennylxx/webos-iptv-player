@@ -665,6 +665,7 @@ export class Settings {
     private authorizeSourceRemoval:
       (id: string, proceed: () => void, turnOff?: boolean) => void =
       (_id, proceed) => proceed(),
+    private readonly syncUploads: () => Promise<void> = () => this.refreshUploads(),
   ) {
     this.container = container;
     this.onSave = onSave;
@@ -1473,10 +1474,8 @@ export class Settings {
 
     this.enter();
     void this.refreshSetupInfo();
-    // Sync uploads from the local service on every Settings open. Subsequent
-    // updates arrive via the Luna `serviceEvents` push channel (subscribed in
-    // BundledServiceLifecycle, handled by app.ts) and call refreshUploads().
-    void this.refreshUploads();
+    // The snapshot on open may succeed even when the upload push failed.
+    void this.syncUploads();
     void this.loadCacheUsage();
   }
 
@@ -3775,13 +3774,16 @@ export class Settings {
 
   private async removeUpload(url: string): Promise<void> {
     const id = uploadIdFromUrl(url);
-    if (id) await UploadClient.remove(id);
+    if (!id || !await UploadClient.remove(id)) {
+      showToast(t('settings.setupUnavailable'));
+      return;
+    }
 
     const remaining = StorageService.getPlaylists().filter(pl => pl.url !== url);
     StorageService.setPlaylists(remaining);
     showToast(t('settings.uploadRemoved'));
 
-    await this.refreshUploads();
+    await this.syncUploads();
   }
 
   /**
@@ -3798,16 +3800,16 @@ export class Settings {
    * there's no visible side effect.
    */
   async refreshUploads(): Promise<void> {
-    const pending = new Map<string, boolean>();
-    $$('#upload-entries [data-source-entry]', this.container).forEach((row) => {
-      const key = row.dataset.id || row.getAttribute('data-key');
-      const toggle = row.querySelector<HTMLElement>('.source-toggle');
-      if (key && toggle) pending.set(key, toggle.dataset.enabled !== 'false');
-    });
     await UploadClient.reconcile();
     const target = $('#upload-entries', this.container);
     if (!target) return;
 
+    const pending = new Map<string, boolean>();
+    $$('[data-source-entry]', target).forEach((row) => {
+      const key = row.dataset.id || row.getAttribute('data-key');
+      const toggle = row.querySelector<HTMLElement>('.source-toggle');
+      if (key && toggle) pending.set(key, toggle.dataset.enabled !== 'false');
+    });
     const uploads = StorageService.getPlaylists().filter(pl => pl.source === 'upload');
     morph(target, uploads.length
       ? html`${uploads.map((pl) =>

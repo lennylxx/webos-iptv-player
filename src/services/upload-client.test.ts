@@ -40,6 +40,59 @@ afterEach(() => {
 });
 
 describe('UploadClient over an unreliable service', () => {
+  it('rejects snapshots from before a confirmed deletion but accepts a later re-upload', async () => {
+    const item = { id: 'u1', name: 'Upload', url: uploaded.url, count: 2, createdAt: 1 };
+    let release!: () => void;
+    vi.spyOn(UploadClient, 'list')
+      .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([item]); }))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce([{ ...item, createdAt: 2 }]);
+    vi.stubGlobal('fetch', faultFetch(() => ({ status: 204 })));
+    const older = UploadClient.reconcile();
+    expect(await UploadClient.remove(item.id)).toBe(true);
+    storage.getPlaylists.mockReturnValue([]);
+    await UploadClient.reconcile();
+    release();
+    await older;
+    expect(storage.setPlaylists).not.toHaveBeenCalled();
+    await UploadClient.reconcile();
+    expect(storage.setPlaylists).toHaveBeenCalledWith([expect.objectContaining({ revision: 2 })]);
+  });
+
+  it.each([true, false])('keeps a successful upload when a newer request fails (failure first: %s)', async failureFirst => {
+    const item = { id: 'u1', name: 'Upload', url: uploaded.url, count: 2, createdAt: 2 };
+    let succeed!: () => void;
+    let fail!: () => void;
+    vi.spyOn(UploadClient, 'list')
+      .mockImplementationOnce(() => new Promise(resolve => { succeed = () => resolve([item]); }))
+      .mockImplementationOnce(() => new Promise(resolve => { fail = () => resolve(null); }));
+    const older = UploadClient.reconcile();
+    const newer = UploadClient.reconcile();
+    if (failureFirst) {
+      fail();
+      succeed();
+    } else {
+      succeed();
+      fail();
+    }
+    await Promise.all([older, newer]);
+    expect(storage.setPlaylists).toHaveBeenCalledWith([{ ...uploaded, revision: 2 }]);
+  });
+
+  it('does not let a delayed upload list overwrite a newer revision', async () => {
+    const item = { id: 'u1', name: 'Upload', url: uploaded.url, count: 2, createdAt: 2 };
+    let release!: () => void;
+    vi.spyOn(UploadClient, 'list')
+      .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([item]); }))
+      .mockResolvedValueOnce([{ ...item, createdAt: 3 }]);
+    const older = UploadClient.reconcile();
+    await UploadClient.reconcile();
+    release();
+    await older;
+    expect(storage.setPlaylists).toHaveBeenCalledTimes(1);
+    expect(storage.setPlaylists).toHaveBeenCalledWith([{ ...uploaded, revision: 3 }]);
+  });
+
   it.each<[string, Fault]>([
     ['is not running', { networkError: true }],
     ['never answers', { hang: true }],
