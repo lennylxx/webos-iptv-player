@@ -270,7 +270,7 @@ test('Green leaves timeline translation on while the toolbar has the keys', asyn
   await expect(detail.locator('.epg-tl-title-text')).toHaveText('Programm 12');
 });
 
-test('Green translates the program in the player info', async ({ page }) => {
+test('Green translates both programs in the player info', async ({ page }) => {
   await neuterVideo(page);
   const sent = await setup(page);
   await page.goto('/');
@@ -284,7 +284,9 @@ test('Green translates the program in the player info', async ({ page }) => {
   await expect(page.locator('.osd-programme-title-text')).toHaveText('Programm 12');
   await expect(page.locator('.osd-description')).toHaveText('AI translation · Folge 12.');
   await expect(page.locator('.osd-description .program-translation-label .ai-icon svg')).toHaveCount(1);
-  expect(sent).toEqual(['[T1] Program 12\n[D1] Episode 12.']);
+  await expect(page.locator('.osd-next-title')).toContainText('Programm 13');
+  await expect(page.locator('.osd-next-title .ai-icon')).toHaveCount(1);
+  expect(sent).toEqual(['[T1] Program 12\n[D1] Episode 12.\n[T2] Program 13\n[D2] Episode 13.']);
 
   // Translation stays on for the session: the info shows it again.
   await key(page, YELLOW);
@@ -297,21 +299,25 @@ test('a translation kept from an earlier session sends nothing, alone or in a li
   await neuterVideo(page);
   const sent = await setup(page);
   await openSchedule(page);
+  // Keep both programs the player will show in the first batch.
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('#epg-programmes .epg-programme-item.focused')).toContainText('Program 13');
   await key(page, GREEN);
-  await expect(page.locator('#epg-programmes .epg-programme-item.focused .epg-prog-title')).toContainText('Programm 12');
+  await expect(page.locator('#epg-programmes .epg-programme-item.focused .epg-prog-title')).toContainText('Programm 13');
   await expect.poll(async () => (await shownScheduleRows(page)).every(one => /Programm/.test(one.title))).toBe(true);
   expect(sent).toHaveLength(1);
   const programsOf = (rows: Array<{ title: string }>) => rows.map(one => Number(/(\d+)/.exec(one.title)![1]));
-  const firstShown = programsOf(await shownScheduleRows(page));
-  expect(sentPrograms(sent[0])).toEqual(firstShown);
+  const firstSent = sentPrograms(sent[0]);
+  expect(firstSent).toEqual(expect.arrayContaining([12, 13]));
 
-  // The next launch starts with translation off; the player's info asks for one program the list sent.
+  // The next launch starts with translation off; the player's info reuses the list's translations.
   await page.goto('/');
   await liveLoaded(page);
   await page.keyboard.press('Enter');
   await expect(page.locator('.osd-programme-title-text')).toHaveText('Program 12');
   await key(page, GREEN);
   await expect(page.locator('.osd-programme-title-text')).toHaveText('Programm 12');
+  await expect(page.locator('.osd-next-title')).toContainText('Programm 13');
   await runAiTimers(page, 2 * TRANSLATION_DWELL_MS);
   expect(sent).toHaveLength(1);
 
@@ -321,6 +327,6 @@ test('a translation kept from an earlier session sends nothing, alone or in a li
   await key(page, GREEN);
   await expect.poll(async () => (await shownScheduleRows(page)).every(one => /Programm/.test(one.title))).toBe(true);
   await runAiTimers(page, 2 * TRANSLATION_DWELL_MS);
-  const unseen = programsOf(await shownScheduleRows(page)).filter(n => !firstShown.includes(n));
+  const unseen = programsOf(await shownScheduleRows(page)).filter(n => !firstSent.includes(n));
   expect(sent.slice(1).map(sentPrograms)).toEqual(unseen.length ? [unseen] : []);
 });

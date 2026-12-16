@@ -382,7 +382,8 @@ function labelIcon(view: ProgramView): Safe | '' {
 }
 
 /** A title shown alone, led by the AI mark when it is a translation. */
-export function programTitle(view: ProgramView): Safe {
+export function programTitle(view: ProgramView, originalTitle?: string): Safe {
+  if (view.ai && originalTitle !== undefined && normalized(view.title) === normalized(originalTitle)) return html`${originalTitle}`;
   return view.ai ? html`<span class="ai-icon is-title-mark">${raw(AI_ICON)}</span>${view.title}` : html`${view.title}`;
 }
 

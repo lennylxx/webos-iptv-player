@@ -614,9 +614,12 @@ describe('PlayerOsd program translation', () => {
   const description = () => container.querySelector('.osd-description')?.textContent;
   const hint = () => container.querySelector('[data-osd-translate]')?.textContent?.trim();
 
-  it('translates the shown program on Green and shows the original on Green again', async () => {
+  it('translates both visible programs on Green and restores both originals on Green again', async () => {
+    translateProgram.mockResolvedValueOnce({ title: 'Programm 1', description: 'Beschreibung 1' })
+      .mockResolvedValueOnce({ title: 'Programm 2', description: '' });
     state = snapshot({ nowPlaying: PROGRAMME, upcoming: { ...PROGRAMME, title: 'Programme 2' } });
     osd.show();
+    const nextTime = container.querySelector('.osd-next-time')?.textContent;
     expect(hint()).toBe('Translate program info with AI');
     osd.toggleTranslation();
     expect(hint()).toBe('Show original');
@@ -624,13 +627,73 @@ describe('PlayerOsd program translation', () => {
     expect(translateProgram).toHaveBeenCalledWith({ title: 'Programme 1', description: 'Description 1' }, 'en', expect.anything());
     expect(title()).toBe('Programm 1');
     expect(description()).toBe('AI translation · Beschreibung 1');
-    expect(translateProgram).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('.osd-next-title')?.firstChild?.textContent?.trim()).toBe('Programme 2');
+    expect(container.querySelector('.osd-next-title')?.textContent).toContain('Programm 2');
+    expect(container.querySelector('.osd-next-time')?.textContent).toBe(nextTime);
 
     osd.toggleTranslation();
     expect(title()).toBe('Programme 1');
     expect(description()).toBe('Description 1');
+    expect(container.querySelector('.osd-next-title')?.textContent).toContain('Programme 2');
     expect(hint()).toBe('Translate program info with AI');
+  });
+
+  it('offers Green for the next title when the current program has no text', async () => {
+    state = snapshot({ nowPlaying: { ...PROGRAMME, title: '', description: '' }, upcoming: PROGRAMME });
+    osd.show();
+    expect(hint()).toBe('Translate program info with AI');
+    osd.toggleTranslation();
+    await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
+    expect(translateProgram).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('.osd-next-title')?.textContent).toContain('Programm 1');
+    expect(container.querySelector('.osd-next-title .ai-icon')).not.toBeNull();
+    expect(container.querySelector('.osd-next .program-translation-label')).toBeNull();
+  });
+
+  it('shows progress and failure beside Next when it is the only translation target', async () => {
+    state = snapshot({ nowPlaying: { ...PROGRAMME, title: '', description: '' }, upcoming: PROGRAMME });
+    translateProgram.mockRejectedValueOnce(new Error('network'));
+    const status = () => container.querySelector('.osd-next .program-translation-label')?.textContent;
+    osd.show();
+    osd.toggleTranslation();
+    vi.advanceTimersByTime(TRANSLATION_DWELL_MS);
+    expect(status()).toBe('Translating…');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status()).toBe('Translation failed');
+    expect(container.querySelector('.osd-next-title')?.textContent).toContain('Programme 1');
+    osd.toggleTranslation();
+    expect(status()).toBeUndefined();
+  });
+
+  it('does not mark the next title when only its description was translated', async () => {
+    state = snapshot({ nowPlaying: PROGRAMME, upcoming: { ...PROGRAMME, title: 'Programme 2' } });
+    translateProgram.mockResolvedValueOnce({ title: 'Programm 1', description: 'Beschreibung 1' })
+      .mockResolvedValueOnce({ title: 'Programme 2', description: 'Beschreibung 2' });
+    osd.show();
+    osd.toggleTranslation();
+    await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
+    expect(container.querySelector('.osd-next-title')?.textContent).toContain('Programme 2');
+    expect(container.querySelector('.osd-next-title .ai-icon')).toBeNull();
+
+    state = snapshot({ nowPlaying: state.upcoming });
+    osd.render();
+    expect(description()).toBe('AI translation · Beschreibung 2');
+  });
+
+  it('translates the next program only when catch-up shows it', async () => {
+    state = snapshot({
+      catchup: { start: 1_000_000, end: 1_000_120, title: 'Programme 2', description: '', icon: '' },
+      upcoming: PROGRAMME,
+    });
+    osd.show();
+    osd.toggleTranslation();
+    await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
+    expect(translateProgram).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('.osd-next-title')).toBeNull();
+
+    state = { ...state, catchupClock: true };
+    osd.render();
+    await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
+    expect(container.querySelector('.osd-next-title')?.textContent).toContain('Programm 1');
   });
 
   it('takes a click on its hint', () => {
@@ -662,6 +725,34 @@ describe('PlayerOsd program translation', () => {
       expect(hint()).toBeUndefined();
       osd.toggleTranslation();
       expect(ProgramTranslation.active).toBe(false);
+    } finally {
+      protects.mockRestore();
+    }
+  });
+
+  it('neither shows cached translations nor sends new programs after tuning to a guarded channel', async () => {
+    state = snapshot({ nowPlaying: PROGRAMME, upcoming: { ...PROGRAMME, title: 'Programme 2' } });
+    osd.show();
+    osd.toggleTranslation();
+    await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
+    expect(title()).toBe('Programm 1');
+    expect(container.querySelector('.osd-next-title .ai-icon')).not.toBeNull();
+    translateProgram.mockClear();
+
+    const protects = vi.spyOn(ParentalControlService, 'protects').mockReturnValue(true);
+    try {
+      state = { ...state, channel: { ...CHANNEL, id: 'ch2' } };
+      osd.render();
+      expect(title()).toBe('Programme 1');
+      expect(description()).toBe('Description 1');
+      expect(container.querySelector('.osd-next-title')?.textContent).toContain('Programme 2');
+      expect(container.querySelector('.ai-icon')).toBeNull();
+
+      state = { ...state, nowPlaying: { ...PROGRAMME, title: 'Programme 3' }, upcoming: { ...PROGRAMME, title: 'Programme 4' } };
+      osd.render();
+      await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
+      expect(ProgramTranslation.active).toBe(true);
+      expect(translateProgram).not.toHaveBeenCalled();
     } finally {
       protects.mockRestore();
     }

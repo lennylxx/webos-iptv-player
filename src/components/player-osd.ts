@@ -14,10 +14,11 @@ import {
   liveSource,
   ProgramTranslation,
   programDescription,
+  programTitle,
   programTitleLabel,
   programView,
-  translateHint,
   type ProgramView,
+  translateHint,
 } from './program-translation';
 
 const THUMB_WIDTH = CONFIG.PLAYER.SEEK_PREVIEW_WIDTH;
@@ -137,10 +138,10 @@ export interface PlayerOsdOptions {
 }
 
 // The program the live info shows, as renderOsd picks it: a movie file's seek bar shows none.
-function programShown(state: PlayerOsdSnapshot): ProgramText | null {
-  if (state.catchup) return state.catchup;
-  if (state.movieFile && state.playback) return null;
-  return state.nowPlaying;
+function programsShown(state: PlayerOsdSnapshot): { current: ProgramText | null; next: Programme | null } {
+  if (state.catchup) return { current: state.catchup, next: state.catchupClock ? state.upcoming : null };
+  if ((state.movieFile && state.playback) || (!state.nowPlaying && !state.dvr)) return { current: null, next: null };
+  return { current: state.nowPlaying, next: state.upcoming };
 }
 
 function audioTrackText(name: string): string {
@@ -347,6 +348,13 @@ export class PlayerOsd {
     }
     if (!state.channel) return;
 
+    const { current, next } = programsShown(state);
+    const source = liveSource(state.channel);
+    if (this.visible) {
+      ProgramTranslation.show(this, [{ source, text: current }, { source, text: next }]);
+      this.wantsTranslation = true;
+    }
+    const hint = this.translateHint(state);
     let programmeHtml: string | Safe = '';
     if (state.catchup) {
       // Catch-up playback: show the selected programme's info. The bar tracks the
@@ -359,7 +367,7 @@ export class PlayerOsd {
         ? playback.duration
         : catchup.end - catchup.start;
       const pos = playback ? Math.min(playback.position, dur) : 0;
-      const view = this.translated(state.channel, catchup);
+      const view = programView(source, catchup);
       programmeHtml = html`
         <div class="osd-programme">
           <div class="osd-now-label">${t('common.catchup')}</div>
@@ -368,7 +376,7 @@ export class PlayerOsd {
             <div class="osd-programme-info">
               <div class="osd-programme-title">
                 <span class="osd-programme-title-text">${view.title}</span>${programTitleLabel(view)}
-                ${this.translateHint(state.channel, catchup)}
+                ${hint}
               </div>
               <div class="osd-programme-time">
                 <span>${formatTime(start)} - ${formatTime(end)}</span>
@@ -382,7 +390,6 @@ export class PlayerOsd {
             state.catchupOnAir ? airedFraction(catchup) : null, onAirClock(state), end)}
           ${programDescription('osd-description', view)}
         </div>
-        ${state.catchupClock ? this.nextRow(state.upcoming) : ''}
       `;
     } else if (state.movieFile && state.playback) {
       const { position, duration, paused } = state.playback;
@@ -395,15 +402,14 @@ export class PlayerOsd {
       // Live playback. Show EPG programme info, and a DVR timeshift bar when the
       // stream exposes a usable seekable window.
       const nowPlaying = state.nowPlaying;
-      const view = nowPlaying ? this.translated(state.channel, nowPlaying) : null;
-      const next = this.nextRow(state.upcoming);
+      const view = nowPlaying ? programView(source, nowPlaying) : null;
       const detail = nowPlaying && view ? html`
         <div class="osd-programme-detail">
           ${this.programmeIcon(nowPlaying.icon)}
           <div class="osd-programme-info">
             <div class="osd-programme-title">
               <span class="osd-programme-title-text">${view.title}</span>${programTitleLabel(view)}
-              ${this.translateHint(state.channel, nowPlaying)}
+              ${hint}
             </div>
             <div class="osd-programme-time">
               <span>${formatTime(nowPlaying.start)} - ${formatTime(nowPlaying.stop)}</span>
@@ -441,16 +447,16 @@ export class PlayerOsd {
           ${progressRow}
           ${view ? programDescription('osd-description', view) : ''}
         </div>
-        ${next}
       `;
     }
 
     morph(osd, html`
       ${this.channelHeader(state.channel, state.channelNumber, html`
         ${this.renderStreamInfo(state.streamInfo)}
-        ${programShown(state) ? '' : this.offHint()}
+        ${current ? '' : hint}
       `)}
       ${programmeHtml}
+      ${next ? this.nextRow(next, programView(source, next), !ProgramTranslation.translatable(source, current)) : ''}
     `);
   }
 
@@ -690,7 +696,7 @@ export class PlayerOsd {
       <div class="osd-channel">
         <div class="osd-channel-name">${state.vodTitle ?? ''}</div>
         ${this.renderStreamInfo(state.streamInfo)}
-        ${this.offHint()}
+        ${this.translateHint(state)}
       </div>
       ${state.vodDetail ? html`<div class="osd-vod-detail">${state.vodDetail}</div>` : ''}
       <div class="osd-progress-row">
@@ -813,14 +819,14 @@ export class PlayerOsd {
 
   // What follows the program shown; a catch-up of the program on air keeps it
   // as live does, so starting over doesn't change the OSD's height.
-  private nextRow(upcoming: Programme | null): Safe | string {
-    if (!upcoming) return '';
+  private nextRow(upcoming: Programme, view: ProgramView, onlyTarget: boolean): Safe {
     return html`
       <div class="osd-next">
         <span class="osd-next-label">${t('player.next')}</span>
-        <span class="osd-next-title">${upcoming.title}
+        <span class="osd-next-title">${programTitle(view, upcoming.title)}
           <span class="osd-next-time">${formatTime(upcoming.start)}</span>
         </span>
+        ${onlyTarget && !view.ai && view.label ? html`<span class="program-translation-label is-title">${view.label}</span>` : ''}
       </div>
     `;
   }
@@ -891,40 +897,23 @@ export class PlayerOsd {
     else if (this.hitsControl('[data-osd-translate]', x, y)) this.toggleTranslation();
   }
 
-  // The program the info shows; null when it shows none.
-  private shownProgram(): { channel: Channel | null; text: ProgramText | null } {
-    const state = this.callbacks.getSnapshot();
-    if (state.vodTitle !== null) return { channel: null, text: null };
-    return { channel: state.channel, text: programShown(state) };
+  private canToggleTranslation(state: PlayerOsdSnapshot): boolean {
+    if (this.callbacks.colorKeysTaken?.()) return false;
+    if (ProgramTranslation.active) return true;
+    if (state.vodTitle !== null) return false;
+    const { current, next } = programsShown(state);
+    const source = liveSource(state.channel);
+    return ProgramTranslation.translatable(source, current) || ProgramTranslation.translatable(source, next);
   }
 
-  /** Green while the info shows: translates its program, or shows the original again. */
   toggleTranslation(): void {
-    if (!this.visible || this.message || this.callbacks.colorKeysTaken?.()) return;
-    const { channel, text } = this.shownProgram();
-    if (!ProgramTranslation.active && !ProgramTranslation.translatable(liveSource(channel), text)) return;
+    if (!this.visible || this.message || !this.canToggleTranslation(this.callbacks.getSnapshot())) return;
     ProgramTranslation.toggle();
     this.resetTimer();
   }
 
-  private translated(channel: Channel | null, text: ProgramText): ProgramView {
-    // The info on screen is what the viewer reads, so its program is the one to translate.
-    if (this.visible) {
-      ProgramTranslation.want(this, liveSource(channel), text);
-      this.wantsTranslation = true;
-    }
-    return programView(liveSource(channel), text);
-  }
-
-  // Info without a program still shows how Green turns translation off.
-  private offHint(): Safe | '' {
-    if (!ProgramTranslation.active || this.callbacks.colorKeysTaken?.()) return '';
-    return html`<span class="osd-translate">${translateHint('osd-translate', { 'data-osd-translate': '' })}</span>`;
-  }
-
-  private translateHint(channel: Channel | null, text: ProgramText): Safe | '' {
-    if (this.callbacks.colorKeysTaken?.()) return '';
-    if (!ProgramTranslation.active && !ProgramTranslation.translatable(liveSource(channel), text)) return '';
+  private translateHint(state: PlayerOsdSnapshot): Safe | '' {
+    if (!this.canToggleTranslation(state)) return '';
     return html`<span class="osd-translate">${translateHint('osd-translate', { 'data-osd-translate': '' })}</span>`;
   }
 

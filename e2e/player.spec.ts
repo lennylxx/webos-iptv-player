@@ -1619,7 +1619,7 @@ test('the info OSD puts its translate hint at the end of the title row, which tr
   await page.route('http://ai.test/v1/chat/completions', route => route.request().method() === 'OPTIONS'
     ? route.fallback()
     : route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*' }, contentType: 'application/json',
-      body: JSON.stringify({ choices: [{ message: { content: '[T1] Programm 1\n[D1] Folge 1.' } }] }) }));
+      body: JSON.stringify({ choices: [{ message: { content: '[T1] Programm 1\n[D1] Folge 1.\n[T2] Programm 2' } }] }) }));
   await pinClock(page, new Date('2024-03-09T12:10:00Z'));
   await page.addInitScript(() => {
     localStorage.setItem('iptv_playlists', JSON.stringify([{ id: 'p1', name: 'P', url: 'http://host/playlist.m3u' }]));
@@ -1652,10 +1652,9 @@ test('the info OSD puts its translate hint at the end of the title row, which tr
   const expected = { hintAtEnd: true, hintOnRow: true, titleBeforeHint: true, titleTruncated: true, rowFits: true };
   expect(await layout()).toEqual(expected);
 
-  // Only the program airing now is translated: the Next line keeps its title.
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 404, bubbles: true })));
   await expect(row.locator('.osd-programme-title-text')).toHaveText('Programm 1');
   await expect(hint).toHaveText('Original anzeigen');
-  await expect(page.locator('#player-osd .osd-next-title')).toContainText('Program 2');
+  await expect(page.locator('#player-osd .osd-next-title')).toContainText('Programm 2');
   expect({ ...await layout(), titleTruncated: true }).toEqual(expected);
 });
