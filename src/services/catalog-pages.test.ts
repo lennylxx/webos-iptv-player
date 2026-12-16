@@ -10,6 +10,8 @@ import { CACHE_META_STORE, CATALOG_STORE, openPersistenceDb, requestResult, tran
 import { CATALOG_PAGE_SIZE, openMovies, openSeries } from './catalog-pages';
 import { PageNavigator } from './page-navigator';
 import { holdRecord, type HeldWriteResult } from './held-records';
+import { serializedBytes } from '../utils/serialized-bytes';
+import { IdbSearchCacheReader } from '../workers/search-cache-reader';
 
 const account = 'x1';
 const key = `${account}|vod_all`;
@@ -122,6 +124,56 @@ describe('page block cache', () => {
 describe('catalog pages', () => {
   beforeEach(async () => { await clearCachedCatalog(); });
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it('stores compact movie blocks without losing optional fields or delimiter characters', async () => {
+    const data = movies(size + 3);
+    data[0].name = 'Alpha|Bravo';
+    data[1].genre = 'g1|g2';
+    data[2].backdrop = 'http://host/a';
+    data[2].year = 2020;
+    data[3].addedAt = 123;
+    data[size - 1].rating = '';
+    const timestamp = await setCachedCatalog(key, data);
+    const db = (await openPersistenceDb())!;
+    const block = await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).get([key, 0]));
+    expect(serializedBytes(block)).toBeLessThan(serializedBytes(data) / 2);
+    const bytes = (await cache.getCacheUsage()).categories.catalog.bytes;
+    expect(bytes).toBeLessThan(serializedBytes(data) / 2);
+    const reader = new IdbSearchCacheReader(indexedDB);
+    expect((await reader.read({ store: CATALOG_STORE, key }, 5000))?.data).toStrictEqual(data);
+    const loaded = await getCachedCatalog<VodItem[]>(key);
+    expect(loaded?.data).toStrictEqual(data);
+    expect(cache.cacheRecordRef(loaded!.data)).toEqual({ store: CATALOG_STORE, key, timestamp });
+  });
+
+  it('charges exactly the same bytes after rebuilding a highly repetitive catalog', async () => {
+    const data = movies(size + 1);
+    for (const item of data) item.name = 'Alpha';
+    await setCachedCatalog(key, data);
+    const bytes = (await cache.getCacheUsage()).categories.catalog.bytes;
+    const db = (await openPersistenceDb())!;
+    const tx = db.transaction(CACHE_META_STORE, 'readwrite');
+    tx.objectStore(CACHE_META_STORE).clear();
+    await transactionDone(tx);
+    vi.resetModules();
+    const cold = await import('./idb-cache');
+    expect((await cold.getCacheUsage()).categories.catalog.bytes).toBe(bytes);
+  });
+
+  it.each(['short', 'long'])('rejects a %s text column in both the worker and a paged read', async length => {
+    await setCachedCatalog(key, movies(size + 1));
+    const db = (await openPersistenceDb())!;
+    const block = await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).get([key, 0]));
+    block.columns.name = length === 'short' ? 'short|column' : `${block.columns.name}|extra`;
+    const tx = db.transaction(CATALOG_STORE, 'readwrite');
+    tx.objectStore(CATALOG_STORE).put(block);
+    await transactionDone(tx);
+    const reader = new IdbSearchCacheReader(indexedDB);
+    expect(await reader.read({ store: CATALOG_STORE, key }, 5000)).toBeNull();
+    expect(await (await open()).readRange(0, 1)).toEqual({ status: 'cacheMiss' });
+    await cache.flushCacheWrites();
+    expect(await getCachedCatalogMetadata(key)).toBeNull();
+  });
 
   it('reads only the requested blocks in physical order, including a partial last page', async () => {
     const data = movies(2 * size + 3);
@@ -639,6 +691,10 @@ describe('catalog pages', () => {
       ({ seriesId: streamId, accountId, name, categoryId, rating, poster, genre: 'g1', year: 2020 }));
     await setCachedCatalog(key, data);
     await setCachedCatalog(`${account}|series_all`, series);
+    const db = (await openPersistenceDb())!;
+    const store = db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE);
+    const blocks = await Promise.all([key, `${account}|series_all`].map(k => requestResult(store.get([k, 0]))));
+    for (const block of blocks) expect(block.columns.name).toBe(data.slice(0, size).map(item => item.name).join('|'));
     const titles = await open();
     const shows = await openSeries(account);
     if (shows.status !== 'ready') throw new Error(shows.status);
@@ -657,7 +713,7 @@ describe('catalog pages', () => {
     const index = field === 'itemCount' ? -1 : 1;
     const record = await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).get([key, index]));
     if (field === 'itemCount') record.itemCount++;
-    else if (field === 'length') record.items.pop();
+    else if (field === 'length') record.count--;
     else record.writeId = 'another-write';
     const tx = db.transaction(CATALOG_STORE, 'readwrite');
     tx.objectStore(CATALOG_STORE).put(record);

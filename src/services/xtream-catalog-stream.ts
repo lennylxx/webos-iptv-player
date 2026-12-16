@@ -1,7 +1,7 @@
 import { JsonArrayStream, JsonArrayStreamError } from '../parsers/json-array-stream';
 import { holdValue } from '../workers/held-values';
 import { sameCatalogItems } from '../utils/catalog-items';
-import { serializedBytes } from '../utils/serialized-bytes';
+import { catalogListBytes } from './catalog-chunks';
 import { FetchSession } from '../utils/fetch-session';
 import type { SeriesItem, VodItem } from '../types';
 import {
@@ -165,7 +165,7 @@ export async function streamXtreamCatalogInWorker(
       items: merged.length,
       inputBytes,
       elapsedMs: Date.now() - started,
-      held: { token: holdValue(merged), bytes: serializedBytes(merged) },
+      held: { token: holdValue(merged), bytes: catalogListBytes(merged, request.kind === 'vod') },
     };
   } catch (error) {
     if (session.stopReason) return fail(session.stopReason);

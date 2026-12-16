@@ -1,7 +1,8 @@
 import { CONFIG } from '../config';
 import { PageBlockCache } from './paged-data-source';
 import {
-  catalogChunkMeta, catalogChunkRange, joinCatalogRecord, putCatalogRecord, wholeCatalogKey,
+  catalogChunkMeta, catalogChunkRange, catalogListBytes, joinCatalogRecord, putCatalogRecord,
+  storedCatalogChunkBytes, wholeCatalogKey,
 } from './catalog-chunks';
 import type { Channel, EpgSource, ParsedEpg } from '../types';
 import { createLogger } from '../utils/logger';
@@ -504,6 +505,14 @@ async function heldBytes(record: HeldRecord): Promise<number | null> {
   return record.measure ? record.measure() : null;
 }
 
+function recordBytes(store: CacheStore, record: StoredRecord): number {
+  if (store === CATALOG_STORE && wholeCatalogKey(record.key) && Array.isArray(record.data)) {
+    return serializedBytes({ ...record, data: null }) - JSON_NULL_BYTES
+      + catalogListBytes(record.data, record.key.endsWith('|vod_all'));
+  }
+  return serializedBytes(record);
+}
+
 function recordForWrite(
   store: CacheStore,
   raw: CacheWrite,
@@ -520,7 +529,7 @@ function recordForWrite(
   // The worker already measured a held value; walking it here would stall.
   normalized.byteSize = held
     ? serializedBytes(withHeldValue(normalized, held.field, null)) - JSON_NULL_BYTES + held.bytes
-    : serializedBytes(normalized);
+    : recordBytes(store, normalized);
   return normalized;
 }
 
@@ -640,13 +649,14 @@ async function rebuildMetadata(db: IDBDatabase): Promise<void> {
         || (storeName === CATALOG_STORE && Array.isArray(key) && key[1] !== -1)) {
         const head = Array.isArray(key) ? String(key[0]) : String(key).split('#')[0];
         const id = entryMetaId(storeName, head);
-        const bytes = serializedBytes(cursor.value);
+        const bytes = storeName === CATALOG_STORE ? storedCatalogChunkBytes(cursor.value) : serializedBytes(cursor.value);
         chunkBytes.set(id, (chunkBytes.get(id) ?? 0) + bytes);
       } else if (isStoredRecord(storeName, cursor.value)
         && (storeName !== EPG_STORE || isPackedEpgRecord(cursor.value))) {
         const logicalKey = storeName === CATALOG_STORE && Array.isArray(key) ? String(key[0]) : key;
         const entry = entryMeta(storeName, logicalKey, cursor.value);
-        entry.byteSize = serializedBytes({ ...cursor.value, byteSize: 0 });
+        entry.byteSize = storeName === CATALOG_STORE && Array.isArray(key)
+          ? storedCatalogChunkBytes(cursor.value) : serializedBytes({ ...cursor.value, byteSize: 0 });
         categories[category].bytes += entry.byteSize;
         categories[category].entries++;
         entries.push(entry);
@@ -1252,7 +1262,7 @@ async function commitWithFallback(
   target.held = null;
   const measured = record.byteSize;
   record.byteSize = 0;
-  record.byteSize = serializedBytes(record);
+  record.byteSize = recordBytes(store, record);
   await ensureCapacity(record.byteSize - measured);
   await commitRecord(store, record, await readEntryMeta(store, key), null, companion);
 }

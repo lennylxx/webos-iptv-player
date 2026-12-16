@@ -745,6 +745,28 @@ test('emptying the box over a second Search-opened detail shows the Movies brows
   await expect(page.locator('#view-movies .catalog-browse')).toBeVisible();
 });
 
+test('search reopens a compact movie catalog across a block boundary without downloading it again', async ({ page }) => {
+  await seedSearch(page);
+  const movies = Array.from({ length: 4002 }, (_, i) => ({
+    stream_id: i + 1, category_id: '1', container_extension: 'mp4',
+    name: i === 3999 ? 'Alpha | Needle' : i === 4000 ? 'Bravo Needle' : `Title ${i}`,
+  }));
+  let downloads = 0;
+  await page.route(/get_vod_streams/, route => {
+    downloads++;
+    return route.fulfill({ json: movies });
+  });
+  for (let visit = 0; visit < 2; visit++) {
+    await page.goto('/');
+    await liveLoaded(page);
+    await enterSearch(page);
+    await page.locator('.tab-bar-search-input').fill('needle');
+    await expect(page.locator('#view-search [data-stream-id="4000"]')).toContainText('Alpha | Needle');
+    await expect(page.locator('#view-search [data-stream-id="4001"]')).toContainText('Bravo Needle');
+  }
+  expect(downloads).toBe(1);
+});
+
 test('a query typed while the catalog indexes shows partial results, then all', async ({ page }) => {
   await seedSearch(page);
   let releaseCatalog!: () => void;

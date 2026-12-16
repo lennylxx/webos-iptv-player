@@ -171,9 +171,10 @@ describe('streamXtreamCatalogInWorker', () => {
 
   it('sends a large catalog in batches', async () => {
     serve(JSON.stringify(Array.from({ length: 4001 }, (_, i) => movie(i, '1'))));
-    const { chunks, ids } = await run(['1']);
+    const { chunks, ids, response } = await run(['1']);
     expect(chunks.map(chunk => chunk.items.length)).toEqual([4000, 1]);
     expect(ids[4000]).toBe('4000');
+    expect(response.held?.bytes).toBeLessThan(serializedBytes(chunks[0].items) / 2);
   });
 
   it('times out a body that stalls, even when abort cannot reach the fetch', async () => {

@@ -1,4 +1,6 @@
 import { CACHE_FORMAT } from './idb-schema';
+import { JSON_NULL_BYTES, serializedBytes } from '../utils/serialized-bytes';
+import { catalogBlockBytes, packCatalogBlock, unpackCatalogColumns } from './catalog-columns';
 
 export const CATALOG_CHUNK_SIZE = 4000;
 
@@ -21,6 +23,38 @@ export function catalogChunkMeta<T extends object>(meta: T, record: RecordValue)
   return { ...meta, chunkCount: count };
 }
 
+// Measure one block at a time; don't retain a second copy of the whole list
+// while its source waits for a slot in the write queue.
+export function catalogListBytes(data: unknown[], movie: boolean): number {
+  if (data.length <= CATALOG_CHUNK_SIZE) return serializedBytes(data);
+  let bytes = 0;
+  for (let i = 0; i < data.length; i += CATALOG_CHUNK_SIZE) {
+    bytes += catalogBlockBytes(data.slice(i, i + CATALOG_CHUNK_SIZE), movie);
+  }
+  return bytes;
+}
+
+function sourceRecord(key: string, head: RecordValue, data: unknown[] | null): RecordValue {
+  const record: RecordValue = { ...head, key, data };
+  delete record.writeId;
+  delete record.chunkSize;
+  delete record.chunkCount;
+  delete record.itemCount;
+  return record;
+}
+
+// Rebuild the same logical charge as a write, excluding the physical chunk keys and write IDs.
+export function storedCatalogChunkBytes(record: RecordValue): number {
+  if (Array.isArray(record.key) && record.key[1] === -1) {
+    const head = sourceRecord(String(record.key[0]), record, null);
+    head.byteSize = 0;
+    return serializedBytes(head) - JSON_NULL_BYTES;
+  }
+  return serializedBytes('columns' in record
+    ? { columns: record.columns, count: record.count }
+    : { items: record.items });
+}
+
 // The caller owns the transaction and must abort it if queuing a write throws.
 export function putCatalogRecord(
   store: IDBObjectStore,
@@ -38,7 +72,7 @@ export function putCatalogRecord(
   for (let i = 0; i < data.length; i += CATALOG_CHUNK_SIZE) {
     store.put({
       key: [key, chunkCount++], format: CACHE_FORMAT.catalog, timestamp, writeId,
-      items: data.slice(i, i + CATALOG_CHUNK_SIZE),
+      ...packCatalogBlock(data.slice(i, i + CATALOG_CHUNK_SIZE), key.endsWith('|vod_all')),
     });
   }
   return store.put({
@@ -66,11 +100,19 @@ export function catalogHeader(key: string, value: unknown): CatalogHeader | null
 
 export function catalogItems(key: string, head: CatalogHeader, index: number, value: unknown): unknown[] | null {
   const chunk = value as RecordValue | undefined;
-  return chunk && chunk.format === CACHE_FORMAT.catalog && chunk.writeId === head.writeId
-    && Array.isArray(chunk.key) && chunk.key[0] === key && chunk.key[1] === index
-    && chunk.timestamp === head.timestamp && Array.isArray(chunk.items)
-    && chunk.items.length === Math.min(head.chunkSize, head.itemCount - index * head.chunkSize)
-    ? chunk.items : null;
+  if (!chunk || chunk.format !== CACHE_FORMAT.catalog || chunk.writeId !== head.writeId
+    || !Array.isArray(chunk.key) || chunk.key[0] !== key || chunk.key[1] !== index
+    || chunk.timestamp !== head.timestamp) return null;
+  const count = Math.min(head.chunkSize, head.itemCount - index * head.chunkSize);
+  if ('columns' in chunk) {
+    if ('items' in chunk || chunk.count !== count || count > CATALOG_CHUNK_SIZE) return null;
+    const items = unpackCatalogColumns(chunk.columns, count, key.endsWith('|vod_all'));
+    if (!items) return null;
+    // Page windows reuse this clone through the block LRU. Decode only once.
+    delete chunk.columns;
+    chunk.items = items;
+  }
+  return Array.isArray(chunk.items) && chunk.items.length === count ? chunk.items : null;
 }
 
 export function joinCatalogRecord(key: string, flat: RecordValue | undefined, chunks: unknown[]): RecordValue | null {
@@ -88,10 +130,5 @@ export function joinCatalogRecord(key: string, flat: RecordValue | undefined, ch
   for (const part of parts) {
     for (const item of part) data[offset++] = item;
   }
-  const record: RecordValue = { ...head, key, data };
-  delete record.writeId;
-  delete record.chunkSize;
-  delete record.chunkCount;
-  delete record.itemCount;
-  return record;
+  return sourceRecord(key, head, data);
 }

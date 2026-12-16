@@ -191,6 +191,12 @@ data, episode metadata, and sidecar-subtitle descriptors. Media probes contain
 the parsed container information used by the OSD, such as codec, resolution,
 frame rate, HDR, and audio-channel metadata.
 
+In catalog format 2, whole movie and series lists over 4,000 titles use
+blocks of 4,000. Each block stores constant fields once and joins strings
+by column. A column containing the separator uses an array instead. Missing
+optional fields stay absent on read. Unrecognized rows keep their block
+as objects.
+
 Cache payloads are normalized to a shared envelope:
 
 ```ts
