@@ -32,6 +32,33 @@ export function progressTimeouts(timeout: number, signal?: AbortSignal | null): 
   };
 }
 
+type BodyReader = Pick<ReadableStreamDefaultReader<Uint8Array>, 'read' | 'cancel'> & {
+  releaseReusableReader?: () => void;
+};
+
+function bodyReader(body: ReadableStream<Uint8Array>, reuseBytes?: number): BodyReader {
+  if (!reuseBytes || typeof ReadableStreamBYOBReader !== 'function') return body.getReader();
+  let reader: ReadableStreamBYOBReader;
+  try {
+    reader = body.getReader({ mode: 'byob' });
+  } catch (error) {
+    // Some engines have BYOB readers but do not expose fetch bodies as byte streams.
+    if (!(error instanceof TypeError) || body.locked) throw error;
+    return body.getReader();
+  }
+  let buffer = new ArrayBuffer(reuseBytes);
+  return {
+    async read() {
+      const next = await reader.read(new Uint8Array(buffer));
+      // read() transferred our buffer. A short read still returns its full backing store.
+      if (!next.done) buffer = next.value.buffer;
+      return next;
+    },
+    cancel: () => reader.cancel(),
+    releaseReusableReader: () => reader.releaseLock(),
+  };
+}
+
 /**
  * One download's abort, timers, and body reader. Chromium 53's polyfilled
  * AbortController only fails a fetch still waiting for its headers, so
@@ -40,7 +67,7 @@ export function progressTimeouts(timeout: number, signal?: AbortSignal | null): 
 export class FetchSession {
   private readonly controller = new AbortController();
   private response: Response | null = null;
-  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  private reader: BodyReader | null = null;
   private complete = false;
   private reason: FetchStopReason | null = null;
   private totalTimer: ReturnType<typeof setTimeout> | null = null;
@@ -77,9 +104,10 @@ export class FetchSession {
     return this.response;
   }
 
-  async read(): Promise<ReadableStreamReadResult<Uint8Array>> {
+  /** Opt in on the first read only if each view is consumed before the next read. */
+  async read(reuseBytes?: number): Promise<ReadableStreamReadResult<Uint8Array>> {
     const response = this.opened();
-    if (!this.reader) this.reader = response.body!.getReader();
+    if (!this.reader) this.reader = bodyReader(response.body!, reuseBytes);
     let next: ReadableStreamReadResult<Uint8Array>;
     try {
       next = await this.reader.read();
@@ -91,6 +119,13 @@ export class FetchSession {
     if (next.done) this.finish();
     else this.touch();
     return next;
+  }
+
+  /** Between reads, switch back to independent chunks for a retaining consumer. */
+  stopReusingBuffer(): void {
+    if (!this.reader?.releaseReusableReader) return;
+    this.reader.releaseReusableReader();
+    this.reader = null;
   }
 
   async readAll(): Promise<Uint8Array> {

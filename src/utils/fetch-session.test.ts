@@ -38,6 +38,31 @@ afterEach(() => {
 });
 
 describe('FetchSession', () => {
+  it.each([false, true])('keeps the default reader for non-byte streams (BYOB API: %s)', async supported => {
+    if (!supported) vi.stubGlobal('ReadableStreamBYOBReader', undefined);
+    const { response } = streamResponse(['abc'], 200, true);
+    const reader = vi.spyOn(response.body!, 'getReader');
+    vi.stubGlobal('fetch', vi.fn(async () => response));
+    const session = new FetchSession('http://host/a', { timeout: 1000 });
+    await session.open();
+    expect((await session.read(4)).value).toEqual(new TextEncoder().encode('abc'));
+    expect((await session.read(4)).done).toBe(true);
+    expect(reader.mock.calls).toEqual(supported ? [[{ mode: 'byob' }], []] : [[]]);
+    session.close();
+  });
+
+  it('propagates a byte stream failure without starting a second reader', async () => {
+    const failure = new TypeError('Broken stream');
+    const body = new ReadableStream({ type: 'bytes', pull(controller) { controller.error(failure); } });
+    const reader = vi.spyOn(body, 'getReader');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body)));
+    const session = new FetchSession('http://host/a', { timeout: 1000 });
+    await session.open();
+    await expect(session.read(8)).rejects.toBe(failure);
+    expect(reader.mock.calls).toEqual([[{ mode: 'byob' }]]);
+    session.close();
+  });
+
   it('times out a body that stalls after its headers where abort cannot reach it', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('AbortController', LegacyAbortController);

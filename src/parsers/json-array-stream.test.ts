@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { JsonArrayStream, JsonArrayStreamError } from './json-array-stream';
 
 function parseInPieces(text: string, size: number): unknown[] {
@@ -21,6 +21,25 @@ describe('JsonArrayStream', () => {
 
   it('accepts an empty array', () => {
     expect(parseInPieces(' [ ] ', 1)).toEqual([]);
+  });
+
+  it('decodes complete objects together but never splits a quoted or nested delimiter', () => {
+    const rows = Array.from({ length: 800 }, (_, id) => ({ id, name: 'x},y', values: [{ id }, { id }] }));
+    const source = JSON.stringify([...rows, { id: 800 }]);
+    const parse = vi.spyOn(JSON, 'parse');
+    let calls: number;
+    let result: unknown[];
+    try {
+      result = parseInPieces(source, source.length);
+      calls = parse.mock.calls.length;
+    } finally {
+      parse.mockRestore();
+    }
+    expect(result).toEqual([...rows, { id: 800 }]);
+    expect(calls).toBeLessThan(10);
+    const quoted = [...rows, { name: 'a},{b' }];
+    expect(parseInPieces(JSON.stringify(quoted), 65536)).toEqual(quoted);
+    expect(() => parseInPieces(source.slice(0, -1) + ',]', 65536)).toThrow(JsonArrayStreamError);
   });
 
   it.each([

@@ -48,6 +48,7 @@ export interface XtreamCatalogStreamResponse {
 }
 
 const BATCH_SIZE = 4000;
+const READ_BYTES = 64 * 1024;
 const activeStreams = new Map<string, FetchSession>();
 
 export function cancelXtreamCatalogStream(token: string): void {
@@ -135,7 +136,7 @@ export async function streamXtreamCatalogInWorker(
       parser.write(decoder.decode(bytes));
     } else {
       while (true) {
-        const next = await session.read();
+        const next = await session.read(READ_BYTES);
         if (next.done) break;
         if (!next.value?.length) continue;
         inputBytes += next.value.length;

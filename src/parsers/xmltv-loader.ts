@@ -393,7 +393,7 @@ async function parsePass(
       let complete = false;
       while (prefix.length < 2) {
         stage = 'read';
-        const next = await session.read();
+        const next = await session.read(64 * 1024);
         if (next.done) {
           complete = true;
           break;
@@ -401,6 +401,8 @@ async function parsePass(
         if (next.value?.length) prefix = appendBytes(prefix, next.value);
       }
       encoding = isGzip(prefix) ? 'gzip' : 'plain';
+      // Gunzip can retain a partial header across reads.
+      if (encoding === 'gzip') session.stopReusingBuffer();
       const decoder = new TextDecoder();
       const gunzip = encoding === 'gzip'
         ? new Gunzip(chunk => writeDecoded(parser, decoder, chunk))

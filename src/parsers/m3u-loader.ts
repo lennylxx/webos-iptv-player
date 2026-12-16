@@ -362,7 +362,7 @@ export async function fetchAndParseM3UInWorker(
       const decoder = new PlaylistStreamDecoder(text => parser.write(text));
       while (true) {
         stage = 'read';
-        const next = await session.read();
+        const next = await session.read(64 * 1024);
         if (next.done) break;
         if (!next.value?.length) continue;
         inputBytes += next.value.length;

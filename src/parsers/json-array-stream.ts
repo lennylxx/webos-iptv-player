@@ -18,9 +18,20 @@ function isSpace(code: number): boolean {
   return code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09 || code === 0xfeff;
 }
 
-// Splits a top-level JSON array into its elements as text arrives, so a
-// response far larger than the parsed items it keeps never sits in memory
-// whole. Each element is handed to JSON.parse on its own.
+// Only a successful native parse proves this is a top-level delimiter.
+// A split inside a string or nested object falls back to the scanner.
+function objectBatch(text: string, start: number): { values: unknown[]; next: number } | null {
+  const end = text.lastIndexOf('},{');
+  if (end <= start) return null;
+  try {
+    return { values: JSON.parse('[' + text.slice(start, end + 1) + ']'), next: end + 2 };
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return null;
+  }
+}
+
+// Split the array as text arrives, retaining only an unfinished element.
 export class JsonArrayStream {
   private buffer = '';
   private pos = 0;
@@ -53,10 +64,22 @@ export class JsonArrayStream {
   private scan(): void {
     const text = this.buffer;
     const length = text.length;
+    let triedBatch = false;
     let i = this.pos;
     while (i < length) {
       const code = text.charCodeAt(i);
       if (this.state === 'value') {
+        if (!triedBatch && this.elementStart < 0 && code === OPEN_BRACE
+          && length - i >= 512 && length - i <= 65536) {
+          triedBatch = true;
+          const batch = objectBatch(text, i);
+          if (batch) {
+            for (const value of batch.values) this.onElement(value);
+            this.expectValue = true;
+            i = batch.next;
+            continue;
+          }
+        }
         if (this.elementStart < 0 && !isSpace(code) && code !== COMMA && code !== CLOSE_BRACKET) {
           this.elementStart = i;
         }

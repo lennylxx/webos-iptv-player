@@ -112,6 +112,28 @@ describe('fetchAndParseXMLTV', () => {
     expect(guide.programmes.ch1[0].catchupId).toBe('p1');
   });
 
+  it.each([false, true])('streams short byte reads across XMLTV headers (gzip: %s)', async compressed => {
+    const xml = `<tv><programme channel="ch1" start="${start}" stop="${stop}"><title>Alpha</title></programme></tv>`;
+    const bytes = compressed ? gzipSync(strToU8(xml)) : strToU8(xml);
+    let offset = 0;
+    const body = new ReadableStream({
+      type: 'bytes',
+      pull(controller) {
+        controller.enqueue(bytes.slice(offset, offset + 1));
+        offset++;
+        if (offset === bytes.length) controller.close();
+      },
+    });
+    const reader = vi.spyOn(body, 'getReader');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body)));
+    const { result, guide } = await load({
+      url: 'http://host/a', timeout: 1000, options: { nowMs: Date.UTC(2026, 7, 14, 19, 30) },
+    });
+    expect(guide.programmes.ch1[0].title).toBe('Alpha');
+    expect(result.metrics.chunks).toBeGreaterThan(1);
+    expect(reader.mock.calls).toEqual(compressed ? [[{ mode: 'byob' }], []] : [[{ mode: 'byob' }]]);
+  });
+
   it('incrementally decompresses a gzip response', async () => {
     const xml = `<tv><channel id="ch1"><display-name>Alpha</display-name></channel>`
       + `<programme channel="ch1" start="${start}" stop="${stop}">`

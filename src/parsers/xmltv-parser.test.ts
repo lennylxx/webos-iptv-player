@@ -18,6 +18,22 @@ function xmltvDate(d: Date): string {
 }
 
 describe('parseXMLTV', () => {
+  it('reuses identical time slots without sharing Dates or mixing offsets', () => {
+    const nowMs = Date.UTC(2024, 5, 1, 12);
+    const utc = vi.spyOn(Date, 'UTC');
+    try {
+      const entries = ['+0000', '+0000', '+0100'].map((offset, i) =>
+        `<programme channel="ch${i}" start="20240601110000 ${offset}" stop="20240601130000 ${offset}">`
+        + '<title>Alpha</title></programme>');
+      const { programmes } = parseXMLTVWithStats(`<tv>${entries.join('')}</tv>`, { nowMs }).data;
+      expect(programmes.ch0[0].start).not.toBe(programmes.ch1[0].start);
+      expect(programmes.ch0[0].start.getTime() - programmes.ch2[0].start.getTime()).toBe(3600000);
+      expect(utc.mock.calls.filter(args => args[0] === 2024)).toHaveLength(4);
+    } finally {
+      utc.mockRestore();
+    }
+  });
+
   it('takes an empty guide that closes itself as complete', () => {
     expect(parseXMLTVWithStats('<?xml version="1.0"?><tv generator-info-name="g"/>').stats.incomplete).toBe(false);
   });

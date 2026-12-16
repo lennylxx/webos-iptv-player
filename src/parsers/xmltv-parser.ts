@@ -147,6 +147,7 @@ export class XMLTVStreamParser {
   // One copy of each kept channel id: a sliced id would pin the XML buffer
   // it came from for as long as any of its programmes is kept.
   private readonly channelIdCopies = new Map<string, string>();
+  private readonly slots = new Map<string, ParsedTimestamp>();
   /** Ids the filter accepts: the configured ids plus name-matched channels. */
   private readonly acceptedIds: Set<string> | null;
   private readonly minTime: number;
@@ -394,6 +395,16 @@ export class XMLTVStreamParser {
     this.stats.channelsKept++;
   }
 
+  private timestamp(value: string | undefined): ParsedTimestamp | null {
+    if (!value) return null;
+    const known = this.slots.get(value);
+    if (known) return known;
+    const parsed = parseTimestamp(value);
+    // Channels share time slots. Bound the table and never pin the input block.
+    if (parsed && value.length <= 32 && this.slots.size < 512) this.slots.set(copyString(value), parsed);
+    return parsed;
+  }
+
   private handleProgramme(element: ElementRange): void {
     this.stats.programmesSeen++;
     const attributes = readProgrammeAttributes(
@@ -417,8 +428,8 @@ export class XMLTVStreamParser {
     }
     this.stats.programmesMatched++;
 
-    const start = parseTimestamp(attributes.start);
-    const stop = parseTimestamp(attributes.stop);
+    const start = this.timestamp(attributes.start);
+    const stop = this.timestamp(attributes.stop);
     if (!start || !stop) {
       this.stats.skippedDate++;
       return;
