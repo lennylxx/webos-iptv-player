@@ -112,15 +112,33 @@ export function searchHeapTimeline(samples, { marks, events }) {
   return { peaks: Object.values(peaks).map(entry => entry.point), timeline, marks, events };
 }
 
-export async function runMemoryGrowth(selection, { cpuRate, measure, writeReport }) {
+export function selectedGrowthCases(selection) {
   const cases = memoryGrowthCases();
+  // Count series as shows, not episodes. Keep the original scale sweep comparable.
+  if (selection !== 'all') {
+    for (const [size, liveEntries, movies, series, programmeTotal] of [
+      ['s', 5000, 20000, 5000, 50000],
+      ['m', 20000, 50000, 10000, 100000],
+      ['l', 50000, 100000, 20000, 100000],
+    ]) {
+      cases.push({
+        label: `account-${size}`, liveEntries, movies, series, programmeTotal,
+        exportMovies: movies, exportSeries: series, compactLive: false,
+        categories: 5000, m3uChannels: 1, epgProgrammes: Math.ceil(programmeTotal / liveEntries),
+      });
+    }
+  }
   const labels = selection === 'all' ? cases.map(point => point.label) : selection.split(',');
   for (const label of labels) {
     if (!cases.some(point => point.label === label)) throw new Error(`Unknown growth case: ${label}`);
   }
+  return cases.filter(item => labels.includes(item.label));
+}
+
+export async function runMemoryGrowth(selection, { cpuRate, measure, writeReport }) {
   const results = [];
   const failures = [];
-  for (const point of cases.filter(item => labels.includes(item.label))) {
+  for (const point of selectedGrowthCases(selection)) {
     const server = await startInteractiveBenchmarkServer(point);
     const label = `growth-${point.label}`;
     try {

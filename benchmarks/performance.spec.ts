@@ -59,10 +59,12 @@ import type { LargePlaylistBenchmarkOptions } from './large-playlist-suite.mjs';
 import { mergeProfiles, observeWorkers, workerBusySamples, type WorkerObserver } from './worker-observer.mjs';
 import { afterLeaveScenarios, runAfterLeaveBenchmark } from './after-leave-suite.mjs';
 import type { AfterLeaveIo } from './after-leave-suite.mjs';
+import { installWriteProbe, trackWrites } from './cache-writes.mjs';
 import {
   growthHeap,
   readGrowthStorage,
   runMemoryGrowth,
+  selectedGrowthCases,
   searchHeapTimeline,
   type SearchHeapSample,
 } from './memory-growth-suite.mjs';
@@ -206,6 +208,7 @@ const INTERACTIVE_PROBE: Omit<InteractiveProbeConfig, 'flow'> = {
 };
 const INTERACTIVE_ONLY = process.env.BENCHMARK_INTERACTIVE_ONLY === '1';
 const MEMORY_GROWTH = process.env.BENCHMARK_MEMORY_GROWTH;
+const CACHE_WRITES = process.env.BENCHMARK_CACHE_WRITES;
 const AFTER_LEAVE_ONLY = process.env.BENCHMARK_AFTER_LEAVE_ONLY === '1';
 const AFTER_LEAVE_SCENARIOS = afterLeaveScenarios();
 // The after-leave phase, with the fixture installed again before it.
@@ -217,6 +220,12 @@ test('records 50,000-item application benchmarks', async ({
   browserName,
 }) => {
   test.skip(browserName !== 'chromium', 'The benchmark uses Chromium heap metrics');
+  if (CACHE_WRITES) {
+    if (MEMORY_GROWTH) throw new Error('Run cache writes separately from memory growth');
+    test.setTimeout(0);
+    await runCacheWrites(browser, CACHE_WRITES);
+    return;
+  }
   if (MEMORY_GROWTH) {
     test.setTimeout(0);
     await runMemoryGrowth(MEMORY_GROWTH, {
@@ -752,6 +761,101 @@ async function runDesktopInteractiveBenchmark(browser: Browser) {
   }
 }
 
+async function interactiveContext(browser: Browser) {
+  return browser.newContext({
+    baseURL: `http://localhost:${process.env.PREVIEW_PORT || 3000}`,
+    viewport: { width: 1920, height: 1080 },
+  });
+}
+
+async function seedInteractive(page: Page, server: InteractiveServer, flow: InteractiveFlow) {
+  const context = page.context();
+  await context.route('**/benchmark-seed.html', route => route.fulfill({
+    contentType: 'text/html',
+    body: '<!doctype html><title>Benchmark seed</title>',
+  }));
+  await context.route('http://127.0.0.1:8890/**', route => route.abort());
+  await page.goto('/benchmark-seed.html');
+  await page.evaluate((playlists) => {
+    localStorage.clear();
+    localStorage.setItem('iptv_playlists', JSON.stringify(playlists));
+  }, interactivePlaylists(server.origin, flow));
+}
+
+async function prepareInteractivePage(page: Page, flow: InteractiveFlow, appOnly = false) {
+  await page.addInitScript(installInteractiveProbe, { ...INTERACTIVE_PROBE, flow, appOnly });
+  await page.addInitScript(() => {
+    const media = HTMLMediaElement.prototype;
+    media.load = function () { /* no-op */ };
+    media.play = function () { return Promise.resolve(); };
+  });
+}
+
+async function runCacheWrites(browser: Browser, selection: string) {
+  const results = [];
+  for (const point of selectedGrowthCases(selection)) {
+    const server = await startInteractiveBenchmarkServer(point);
+    const context = await interactiveContext(browser);
+    try {
+      for (const [phase, hours] of [
+        ['cold', 0], ['warm', 0], ['unchanged', 7], ['renewed', 7], ['changed', 14],
+      ] as const) {
+        const page = await context.newPage();
+        if (phase === 'cold') await seedInteractive(page, server, 'searchSteady');
+        if (phase === 'changed') server.changeGuideTitle();
+        server.setNetwork(INTERACTIVE_NETWORKS.unthrottled);
+        const writes = trackWrites(phase);
+        let workers = 0;
+        const errors: string[] = [];
+        page.on('pageerror', error => errors.push(error.message));
+        page.on('worker', worker => {
+          if (worker.url().endsWith('/js/app-worker.js')) workers++;
+        });
+        page.on('console', message => writes.record(message.text()));
+        await page.addInitScript(installWriteProbe);
+        await page.addInitScript(offset => {
+          const now = Date.now;
+          Date.now = () => now() + offset;
+        }, hours * 3600000);
+        await prepareInteractivePage(page, 'searchSteady');
+        await page.goto('/', { waitUntil: 'commit' });
+        const started = performance.now();
+        let idleSince = 0;
+        for (;;) {
+          const status = await page.evaluate(readInteractiveProbeStatus);
+          if (errors.length || status?.error) throw new Error(errors[0] ?? status?.error);
+          const now = performance.now();
+          if (now - started > INTERACTIVE_RUN_TIMEOUT_MS) throw new Error(`Write probe timed out: ${point.label}/${phase}`);
+          if (!status?.done || status.pending.length) idleSince = 0;
+          else if (!idleSince) idleSince = now;
+          else if (now - idleSince >= INTERACTIVE_PROBE.quietMs && writes.quiet(INTERACTIVE_PROBE.quietMs)) break;
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        const raw = (await page.evaluate(readInteractiveProbe))!;
+        const run = summarizeInteractiveRun(raw);
+        assertInteractiveFlow('searchSteady', aggregateInteractiveRuns([run]), server.fixture);
+        const requests = server.stats.byRoute;
+        const refresh = phase === 'unchanged' || phase === 'changed';
+        if (raw.channels !== point.liveEntries || run.search.partialCatalogs || !raw.marks.allResults
+          || (refresh && (!requests['/xmltv.php'] || !requests['/get.php']))) {
+          throw new Error(`Incomplete write sample: ${point.label}/${phase}`);
+        }
+        const storage = await page.evaluate(readGrowthStorage);
+        const totals = writes.report(workers);
+        results.push({ label: point.label, phase, ...totals, requests, storage });
+        console.log(`Writes ${point.label}/${phase}: ${totals.cacheTx} cache transactions, `
+          + `${totals.userTx} user transactions, ${totals.writeRequests} cache requests, `
+          + `${totals.logicalWriteBytes} logical bytes`);
+        await page.close();
+        await writeBenchmarkReport('cache-writes-latest.json', { results });
+      }
+    } finally {
+      await context.close();
+      await server.close();
+    }
+  }
+}
+
 // Each run starts from a fresh context with no playlist, catalog, EPG, or
 // Search index cache. A Warm flow then launches once at full CPU speed over an
 // unthrottled link to fill those caches, and measures the second launch.
@@ -765,34 +869,18 @@ async function runInteractiveFlow(
 ) {
   const appOnly = mode === 'appOnly';
   const measureGrowth = mode === 'growth';
-  const context = await browser.newContext({
-    baseURL: `http://localhost:${process.env.PREVIEW_PORT || 3000}`,
-    viewport: { width: 1920, height: 1080 },
-  });
+  const context = await interactiveContext(browser);
   try {
-    await context.route('**/benchmark-seed.html', route => route.fulfill({
-      contentType: 'text/html',
-      body: '<!doctype html><title>Benchmark seed</title>',
-    }));
-    await context.route('http://127.0.0.1:8890/**', route => route.abort());
     const page = await context.newPage();
-    await page.goto('/benchmark-seed.html');
-    await page.evaluate((playlists) => {
-      localStorage.clear();
-      localStorage.setItem('iptv_playlists', JSON.stringify(playlists));
-    }, interactivePlaylists(server.origin, flow));
+    await seedInteractive(page, server, flow);
     await page.addInitScript(installIdbLatency, INTERACTIVE_DEVICE);
-    await page.addInitScript(installInteractiveProbe, { ...INTERACTIVE_PROBE, flow, appOnly });
-    await page.addInitScript(() => {
-      const media = HTMLMediaElement.prototype;
-      media.load = function () { /* no-op */ };
-      media.play = function () { return Promise.resolve(); };
-    });
+    await prepareInteractivePage(page, flow, appOnly);
     const cdp = await context.newCDPSession(page);
     const samples: SearchHeapSample[] = [];
     const heap = { peak: 0, workerPeak: 0, totalPeak: 0 };
     const waitForProbe = async (observer?: WorkerObserver) => {
       const started = Date.now();
+      let idleSince: number | undefined;
       for (;;) {
         await new Promise(resolve => setTimeout(resolve, 250));
         const status = await page.evaluate(readInteractiveProbeStatus);
@@ -815,7 +903,13 @@ async function runInteractiveFlow(
             });
           }
         }
-        if (status?.done) return (await page.evaluate(readInteractiveProbe))!;
+        if (status?.done) {
+          // Keep sampling delayed writes without moving the UI timing marks.
+          if (!measureGrowth || status.error) return (await page.evaluate(readInteractiveProbe))!;
+          if (status.pending.includes('search.persist')) idleSince = undefined;
+          else if (idleSince === undefined) idleSince = status.atMs;
+          else if (status.atMs - idleSince >= INTERACTIVE_PROBE.quietMs) return (await page.evaluate(readInteractiveProbe))!;
+        }
         if (Date.now() - started > INTERACTIVE_RUN_TIMEOUT_MS) {
           const raw = await page.evaluate(readInteractiveProbe);
           throw new Error(`Interactive ${flow} run timed out: ${JSON.stringify(raw?.marks)}`);

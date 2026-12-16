@@ -288,6 +288,16 @@ point is shared; `epg-m` also represents `epg-l`. To run a subset, set
 require substantial host memory. Compare the same case and CPU configuration
 across builds. Repeat noisy points before drawing conclusions.
 
+For a separate latency comparison, select
+`BENCHMARK_MEMORY_GROWTH=account-s,account-m,account-l`. These synthetic
+profiles count shows, not individual episodes. They keep the corresponding
+S/M/L Live and guide sizes but use 20,000/50,000/100,000 movies and
+5,000/10,000/20,000 shows. They are not part of `all`. Compare the same
+profile on both builds, not an account profile against a combined one.
+
+Growth sampling continues after the last query until there has been a
+quiet interval without an in-flight search index write. This includes
+deferred persistence in the memory peak, not in the UI timing marks.
 `test-output/benchmarks/growth-latest.json` is updated after each case.
 Save it before another sweep. `failures` lists incomplete points; any such
 case fails the run. `programmesKept` and `dropped` are parser counts, not
@@ -303,6 +313,34 @@ bytes as the whole run; regular interactive stage peaks use JS heap alone.
 `storage.cache` reports the app's cache accounting in bytes at the end of
 the run; `storage.originBytes` is the browser's estimate, not a guarantee
 that the entire input persisted. Neither is TV storage usage.
+
+### IndexedDB writes
+
+```sh
+BENCHMARK_CACHE_WRITES=combined-xs,account-l npm run benchmark
+```
+
+Use the memory growth labels, but run separately from the timing sweep.
+Each case uses a fresh browser context and opens Search on five launches
+with the same storage and synthetic provider: `cold`, `warm`, `unchanged`
+(advance the page's refresh clock seven hours), `renewed` (reopen at the
+same offset), and `changed` (advance another seven hours and change one
+program title). The feed timestamps stay fixed. This measures writes at
+desktop speed, without simulated CPU or IndexedDB delays.
+
+`test-output/benchmarks/cache-writes-latest.json` records each phase.
+`cacheTx` and `userTx` count committed transactions with writes in the
+page and app workers. `writeRequests` counts cache requests, including
+range deletes, clears and cursor writes; `userRequests` is separate.
+`metadataPuts`, `bodyPuts` and `indexPuts` include adds and cursor updates.
+`logicalWriteBytes` sums the app's body and index charges, counting a
+chunked record once at its head and excluding metadata. It is neither
+physical flash traffic nor the final cache size (`storage.cache.total`).
+Aborted transactions and requests are separate. `transactions` breaks
+the counts down by realm and store. Missing worker probes and incomplete
+samples fail the run rather than reporting zero writes. The `changed`
+phase requires a committed write to `epg-cache`; a download, metadata
+update, deletion, or aborted write alone does not qualify.
 
 ### Cold-launch time to interactive
 

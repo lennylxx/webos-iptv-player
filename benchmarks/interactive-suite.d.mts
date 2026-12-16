@@ -67,6 +67,7 @@ export interface InteractiveServer {
     timeline: Record<string, Record<string, number>>;
   };
   fixture: InteractiveFixtureSummary;
+  changeGuideTitle(): void;
   setNetwork(network: InteractiveNetwork): void;
   close(): Promise<void>;
 }

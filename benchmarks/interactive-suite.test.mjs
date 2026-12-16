@@ -1,5 +1,57 @@
 import { describe, expect, it, vi } from 'vitest';
-import { assertInteractiveFlow, installInteractiveProbe, readInteractiveProbeStatus } from './interactive-suite.mjs';
+import {
+  assertInteractiveFlow, installIdbLatency, installInteractiveProbe, readInteractiveProbeStatus,
+  startInteractiveBenchmarkServer,
+} from './interactive-suite.mjs';
+
+it('changes just one title for the changed-guide refresh, keeping every time slot', async () => {
+  const server = await startInteractiveBenchmarkServer({
+    liveEntries: 2, movies: 2, series: 2, categories: 1, m3uChannels: 1, epgProgrammes: 2,
+  });
+  try {
+    const guide = async () => (await fetch(`${server.origin}/xmltv.php`)).text();
+    const original = await guide();
+    expect(await guide()).toBe(original);
+    server.changeGuideTitle();
+    const changed = await guide();
+    expect(changed).not.toBe(original);
+    expect(changed.replace('Updated 0-0', 'Program 0-0')).toBe(original);
+  } finally {
+    await server.close();
+  }
+});
+
+it('delays the read transaction without moving a chained request outside its active callback', () => {
+  class Request extends EventTarget {
+    set onsuccess(listener) { super.addEventListener('success', listener); }
+  }
+  class Transaction extends EventTarget {
+    mode = 'readonly';
+    set oncomplete(listener) { super.addEventListener('complete', listener); }
+  }
+  vi.stubGlobal('window', {});
+  vi.stubGlobal('IDBRequest', Request);
+  vi.stubGlobal('IDBTransaction', Transaction);
+  vi.stubGlobal('IDBObjectStore', class {});
+  vi.useFakeTimers();
+  try {
+    installIdbLatency({ idbReadMs: 5 });
+    const tx = new Transaction();
+    const entry = new Request();
+    entry.transaction = tx;
+    const events = [];
+    entry.onsuccess = () => events.push('read header');
+    tx.oncomplete = () => events.push('done');
+    entry.dispatchEvent(new Event('success'));
+    tx.dispatchEvent(new Event('complete'));
+    expect(events).toEqual(['read header']);
+    vi.advanceTimersByTime(5);
+    expect(events).toEqual(['read header', 'done']);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
 
 it('does not report a rejected postMessage as pending or discard an earlier request', () => {
   const page = {};

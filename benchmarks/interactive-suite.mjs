@@ -126,6 +126,12 @@ export async function startInteractiveBenchmarkServer(options) {
     origin,
     stats,
     fixture: generated.summary,
+    changeGuideTitle() {
+      // Change one title in place without regenerating time-dependent slots.
+      const offset = generated.epg.indexOf('<title>Program 0-0</title>');
+      if (offset < 0) throw new Error('Missing benchmark guide title');
+      generated.epg.write('<title>Updated 0-0</title>', offset);
+    },
     // Every response shares one link, as a household connection would.
     setNetwork(network) {
       link.bytesPerSecond = network.bytesPerSecond;
@@ -817,6 +823,7 @@ export function installIdbLatency(config) {
   if (typeof IDBRequest === 'undefined') return;
   const counts = { reads: 0, commits: 0 };
   window.__idbLatency = counts;
+  const readTransactions = new WeakSet();
   // Only a transaction that wrote something reaches the disk on commit.
   const dirty = new WeakSet();
   const store = IDBObjectStore.prototype;
@@ -843,8 +850,15 @@ export function installIdbLatency(config) {
       if (typeof IDBCursor !== 'undefined' && target.result instanceof IDBCursor) return 0;
       if (target.transaction && target.transaction.mode !== 'readonly') return 0;
       counts.reads++;
+      // A success callback can enqueue more requests only in this task.
+      // When the caller waits for the transaction, delay completion instead.
+      if (target.transaction?.oncomplete) {
+        readTransactions.add(target.transaction);
+        return 0;
+      }
       return config.idbReadMs;
     }
+    if (type === 'complete' && readTransactions.has(target)) return config.idbReadMs;
     if (type === 'complete' && target instanceof IDBTransaction && dirty.has(target)) {
       dirty.delete(target);
       counts.commits++;

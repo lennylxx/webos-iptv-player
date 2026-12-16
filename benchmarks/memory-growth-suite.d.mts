@@ -1,6 +1,7 @@
 import type { InteractiveFixtureOptions, InteractiveProbeRaw, InteractiveServer } from './interactive-suite.mjs';
 
 export function memoryGrowthCases(): Array<InteractiveFixtureOptions & { label: string; programmeTotal: number }>;
+export function selectedGrowthCases(selection: string): ReturnType<typeof memoryGrowthCases>;
 
 export interface SearchHeapSample {
   atMs: number;
