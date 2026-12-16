@@ -1,6 +1,11 @@
-export interface BenchmarkFixtureOptions {
-  scale: number;
+export const FIXTURE_FORMATS: {
+  playlistKey: string;
+  epgFormat: string;
   catalogFormat: number;
+};
+
+export type BenchmarkFixtureOptions = typeof FIXTURE_FORMATS & {
+  scale: number;
   accountId: string;
   epgUrl: string;
   backupKey: string;
@@ -9,7 +14,7 @@ export interface BenchmarkFixtureOptions {
   profilePlaylist?: { id: string; url: string };
   /** `channel-state` records to back up, which cleanup restores or removes. */
   channelStateKeys?: string[];
-}
+};
 
 export interface BenchmarkRunOptions {
   keySamples: number;
@@ -81,7 +86,7 @@ export function assertPointerBenchmark(
 ): void;
 
 export function cleanupBenchmarkFixture(
-  options: Omit<BenchmarkFixtureOptions, 'scale' | 'catalogFormat'>,
+  options: Pick<BenchmarkFixtureOptions, 'accountId' | 'epgUrl' | 'backupKey' | 'playlistKey'>,
 ): Promise<{ restored: boolean }>;
 
 export function runBenchmarkSuites(
@@ -239,10 +244,10 @@ export function measureXMLTVCatalogBenchmark(
 export function runViewReopenCycle(): Promise<{ nodes: number }>;
 
 export function installUniqueGroupFixture(
-  scale: number,
+  options: { scale: number; playlistKey: string },
 ): Promise<{ channels: number; groups: number }>;
 
-export function installM3USearchFixture(): Promise<{ playlists: number }>;
+export function installM3USearchFixture(options: { playlistKey: string }): Promise<{ playlists: number }>;
 
 export function runM3USearchBenchmark(
   options: { querySamples: number },
@@ -267,6 +272,8 @@ export interface MixedScriptSearchFixture {
 
 export function installMixedScriptSearchFixture(options: {
   epgUrl: string;
+  playlistKey: string;
+  epgFormat: string;
   now?: number;
 }): Promise<MixedScriptSearchFixture>;
 
@@ -294,7 +301,7 @@ export function runGroupBenchmark(
 ): Promise<Record<string, any>>;
 
 export function installGuideTimelineFixture(
-  options: { epgUrl: string },
+  options: { epgUrl: string; playlistKey: string },
 ): Promise<{ original: unknown; channels: number; programmes: number }>;
 
 export function restoreGuideTimelineFixture(original: unknown): Promise<void>;

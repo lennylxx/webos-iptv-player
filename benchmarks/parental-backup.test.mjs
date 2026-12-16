@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CACHE_FORMAT } from '../src/services/idb-schema.ts';
 import {
+  FIXTURE_FORMATS,
   cleanupBenchmarkFixture,
   clearParentalConfig,
   installBenchmarkFixture,
@@ -11,7 +11,7 @@ import {
 
 const fixture = {
   scale: 50,
-  catalogFormat: CACHE_FORMAT.catalog,
+  ...FIXTURE_FORMATS,
   accountId: 'a1',
   epgUrl: 'http://host/epg',
   backupKey: 'backup',
@@ -96,30 +96,33 @@ describe('TV benchmark parental backup', () => {
     // More chunks on the device than the fixture writes: none may linger.
     const device = [{ name: 'ch1', url: 'http://host/a' }];
     const deviceTail = [{ name: 'ch2', url: 'http://host/b' }];
-    await playlist(store => store.put({ key: 'combined-v5#000000', timestamp: 1, channels: device }));
-    await playlist(store => store.put({ key: 'combined-v5#000001', timestamp: 1, channels: deviceTail }));
+    const { playlistKey } = fixture;
+    const firstKey = `${playlistKey}#000000`;
+    const tailKey = `${playlistKey}#000001`;
+    await playlist(store => store.put({ key: firstKey, timestamp: 1, channels: device }));
+    await playlist(store => store.put({ key: tailKey, timestamp: 1, channels: deviceTail }));
     await playlist(store => store.put({
-      key: 'combined-v5',
+      key: playlistKey,
       timestamp: 1,
       data: { chunkCount: 2, channelCount: 2 },
     }));
 
     await installBenchmarkFixture(fixture);
-    const head = await playlist(store => store.get('combined-v5'));
+    const head = await playlist(store => store.get(playlistKey));
     expect(head.data).toMatchObject({ chunkCount: 1, channelCount: fixture.scale });
     expect(head.data.channels).toBeUndefined();
-    const chunk = await playlist(store => store.get('combined-v5#000000'));
+    const chunk = await playlist(store => store.get(firstKey));
     expect(chunk.timestamp).toBe(head.timestamp);
     expect(chunk.channels).toHaveLength(fixture.scale);
     expect(chunk.channels[0].url).toBe('http://host/a');
-    expect(await playlist(store => store.get('combined-v5#000001'))).toBeUndefined();
+    expect(await playlist(store => store.get(tailKey))).toBeUndefined();
 
     await cleanupBenchmarkFixture(fixture);
-    expect((await playlist(store => store.get('combined-v5'))).data.channelCount).toBe(2);
-    expect(await playlist(store => store.get('combined-v5#000000')))
-      .toEqual({ key: 'combined-v5#000000', timestamp: 1, channels: device });
-    expect(await playlist(store => store.get('combined-v5#000001')))
-      .toEqual({ key: 'combined-v5#000001', timestamp: 1, channels: deviceTail });
+    expect((await playlist(store => store.get(playlistKey))).data.channelCount).toBe(2);
+    expect(await playlist(store => store.get(firstKey)))
+      .toEqual({ key: firstKey, timestamp: 1, channels: device });
+    expect(await playlist(store => store.get(tailKey)))
+      .toEqual({ key: tailKey, timestamp: 1, channels: deviceTail });
   });
 
   afterEach(() => vi.restoreAllMocks());

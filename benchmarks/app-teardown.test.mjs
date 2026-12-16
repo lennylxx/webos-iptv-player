@@ -2,17 +2,16 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { CACHE_FORMAT } from '../src/services/idb-schema.ts';
 import {
   automaticCleanup, bounded, checkDebuggerSupport, navigateWithoutCache, stopAppPage, TEARDOWN_QUERY, waitForLoad,
   withAppStopped,
 } from './app-teardown.mjs';
-import { cleanupBenchmarkFixture, installBenchmarkFixture } from './benchmark-suite.mjs';
+import { cleanupBenchmarkFixture, FIXTURE_FORMATS, installBenchmarkFixture } from './benchmark-suite.mjs';
 
 const APP_URL = 'http://host/app/index.html';
 const FIXTURE = {
   scale: 60, accountId: 'acct1', epgUrl: 'http://host/benchmark-epg', backupKey: '__backup__',
-  catalogFormat: CACHE_FORMAT.catalog,
+  ...FIXTURE_FORMATS,
 };
 
 function openDb() {
@@ -89,7 +88,7 @@ describe('stopAppPage', () => {
     // Due after the page stops, and so after the restore if it kept running.
     page.appTimers.push(setTimeout(async () => {
       const db = await openDb();
-      db.transaction('playlist-cache', 'readwrite').objectStore('playlist-cache').put({ key: 'combined-v5', stale: true });
+      db.transaction('playlist-cache', 'readwrite').objectStore('playlist-cache').put({ key: FIXTURE.playlistKey, stale: true });
     }, 400));
     await stopAppPage(page.client, page.evaluate, { log: () => {} });
     await cleanupBenchmarkFixture(FIXTURE);
@@ -118,7 +117,7 @@ describe('withAppStopped', () => {
     const page = fakePage();
     page.appTimers.push(setTimeout(async () => {
       const db = await openDb();
-      db.transaction('playlist-cache', 'readwrite').objectStore('playlist-cache').put({ key: 'combined-v5', stale: true });
+      db.transaction('playlist-cache', 'readwrite').objectStore('playlist-cache').put({ key: FIXTURE.playlistKey, stale: true });
     }, 400));
     await withAppStopped(page.client, page.evaluate, () => installBenchmarkFixture(FIXTURE), {
       action: 'fixture install',
@@ -127,7 +126,7 @@ describe('withAppStopped', () => {
     await new Promise(resolve => setTimeout(resolve, 500));
     const db = await openDb();
     const head = await new Promise((resolve) => {
-      const request = db.transaction('playlist-cache').objectStore('playlist-cache').get('combined-v5');
+      const request = db.transaction('playlist-cache').objectStore('playlist-cache').get(FIXTURE.playlistKey);
       request.onsuccess = () => resolve(request.result);
     });
     db.close();
@@ -355,8 +354,8 @@ describe('failures without an Error', () => {
   });
 
   it('reports a restore transaction that fails on a request with that request\'s error', async () => {
-    const head = { key: 'combined-v5', timestamp: 5, tag: 'dup', data: { chunkCount: 1, channelCount: 1 } };
-    const chunk = { key: 'combined-v5#00000', timestamp: 5, tag: 'dup', channels: [{ name: 'ch1' }] };
+    const head = { key: FIXTURE.playlistKey, timestamp: 5, tag: 'dup', data: { chunkCount: 1, channelCount: 1 } };
+    const chunk = { key: `${FIXTURE.playlistKey}#00000`, timestamp: 5, tag: 'dup', channels: [{ name: 'ch1' }] };
     const db = await openDb();
     await new Promise((resolve) => {
       const tx = db.transaction('playlist-cache', 'readwrite');

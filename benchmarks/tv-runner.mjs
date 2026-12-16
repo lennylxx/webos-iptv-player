@@ -8,13 +8,13 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { CACHE_FORMAT } from '../src/services/idb-schema.ts';
 import { xtreamEpgUrl } from '../src/utils/xtream-url.ts';
 import {
   connectCdpWithAresFallback,
   resolveConfiguredDeviceIp,
 } from '../scripts/cdp-client.mjs';
 import {
+  FIXTURE_FORMATS,
   installBenchmarkFixture,
   installColdLoadFixture,
   buildM3UFixture,
@@ -375,7 +375,7 @@ async function hasBenchmarkBackup({ backupKey }) {
 async function installFixture(client, { keepBackup = false, profilePlaylist } = {}) {
   return evaluate(client, installBenchmarkFixture, {
     scale: SCALE,
-    catalogFormat: CACHE_FORMAT.catalog,
+    ...FIXTURE_FORMATS,
     accountId: profilePlaylist ? profilePlaylist.id : ACCOUNT_ID,
     epgUrl: profilePlaylist ? xtreamEpgUrl({ baseUrl: profilePlaylist.url, ...profilePlaylist.xtream }) : EPG_URL,
     backupKey: BACKUP_KEY,
@@ -397,6 +397,7 @@ async function cleanupFixture(client) {
     client,
     (fn) => evaluate(client, fn),
     () => evaluate(client, cleanupBenchmarkFixture, {
+      playlistKey: FIXTURE_FORMATS.playlistKey,
       accountId: ACCOUNT_ID,
       epgUrl: EPG_URL,
       backupKey: BACKUP_KEY,
@@ -919,7 +920,7 @@ async function runTvBenchmark(profileRun) {
     }
     // Groups also runs on the M3U account this installs, even without m3uSearch.
     if (runs('m3uSearch') || runs('groups')) {
-      await evaluate(client, installM3USearchFixture);
+      await evaluate(client, installM3USearchFixture, FIXTURE_FORMATS);
       await reloadApp(client);
     }
     if (runs('m3uSearch')) {
@@ -931,7 +932,7 @@ async function runTvBenchmark(profileRun) {
       assertM3USearchBenchmark(suites.search.m3u, { tvQuirks: true });
     }
     if (runs('groups')) {
-      await evaluate(client, installUniqueGroupFixture, SCALE);
+      await evaluate(client, installUniqueGroupFixture, { ...FIXTURE_FORMATS, scale: SCALE });
       const groupStartupStarted = Date.now();
       await reloadApp(client);
       const groups = await evaluate(client, runGroupBenchmark, { keySamples: KEY_SAMPLES });
@@ -991,7 +992,9 @@ async function runTvBenchmark(profileRun) {
       let appUrl = null;
       const settledFixture = await withAppStopped(client, (fn) => evaluate(client, fn), async () => {
         await installFixture(client, { keepBackup: true });
-        const fixture = await evaluate(client, installMixedScriptSearchFixture, { epgUrl: EPG_URL }, INSTALL_TIMEOUT_MS);
+        const fixture = await evaluate(client, installMixedScriptSearchFixture, {
+          ...FIXTURE_FORMATS, epgUrl: EPG_URL,
+        }, INSTALL_TIMEOUT_MS);
         await rebuildCacheAccounting(client);
         return fixture;
       }, {
@@ -1019,7 +1022,7 @@ async function runTvBenchmark(profileRun) {
         };
         suites.search.xtream ??= {};
         suites.search.xtream.settled = await runSettledSearch('Xtream', true);
-        await evaluate(client, installM3USearchFixture, undefined, INSTALL_TIMEOUT_MS);
+        await evaluate(client, installM3USearchFixture, FIXTURE_FORMATS, INSTALL_TIMEOUT_MS);
         suites.search.m3u ??= {};
         suites.search.m3u.settled = await runSettledSearch('M3U', false);
       } catch (error) {
@@ -1088,7 +1091,7 @@ async function runTvBenchmark(profileRun) {
       retry: 'npm run benchmark:tv:cleanup',
       cleanup: () => cleanupFixture(client),
       describe: async () => {
-        const restored = await evaluate(client, async function readRestoredChannels() {
+        const restored = await evaluate(client, async function readRestoredChannels(playlistKey) {
           const db = await new Promise((resolve, reject) => {
             const request = indexedDB.open('iptv');
             request.onsuccess = () => resolve(request.result);
@@ -1096,13 +1099,13 @@ async function runTvBenchmark(profileRun) {
           });
           const tx = db.transaction('playlist-cache', 'readonly');
           const cached = await new Promise((resolve, reject) => {
-            const request = tx.objectStore('playlist-cache').get('combined-v5');
+            const request = tx.objectStore('playlist-cache').get(playlistKey);
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
           });
           db.close();
           return cached?.data?.channels?.length ?? cached?.data?.channelCount ?? 0;
-        }, undefined, LOOKUP_TIMEOUT_MS);
+        }, FIXTURE_FORMATS.playlistKey, LOOKUP_TIMEOUT_MS);
         return `the TV playlist cache holds ${String(restored)} channels`;
       },
     });

@@ -3,14 +3,24 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { CACHE_FORMAT, PACKED_EPG_FORMAT, PLAYLIST_CACHE_KEY } from '../src/services/idb-schema.ts';
 import { formatUrlHost, resolveLocalAddress } from './benchmark-shared.mjs';
+
+export const FIXTURE_FORMATS = {
+  playlistKey: PLAYLIST_CACHE_KEY,
+  epgFormat: PACKED_EPG_FORMAT,
+  catalogFormat: CACHE_FORMAT.catalog,
+};
 
 // Shared fixture, measurement, and assertion functions used by both runners.
 // Browser functions run inside the app page via `fn.toString()`, so those
 // functions must stay self-contained and must not close over Node APIs.
 
 export async function installBenchmarkFixture(options) {
+    const { playlistKey, epgFormat } = options;
+    if (!playlistKey || !epgFormat) throw new Error('Missing playlist or guide cache format');
     if (!Number.isSafeInteger(options.catalogFormat)) throw new Error('Missing catalog cache format');
+    const playlistRange = () => IDBKeyRange.bound(`${playlistKey}#`, `${playlistKey}#\uffff`);
     const openDb = () => new Promise((resolve, reject) => {
       const request = indexedDB.open('iptv');
       request.onupgradeneeded = () => {
@@ -96,8 +106,8 @@ export async function installBenchmarkFixture(options) {
         const playlistTx = db.transaction('playlist-cache', 'readonly');
         const playlistStore = playlistTx.objectStore('playlist-cache');
         [playlistCache, playlistChunks] = await Promise.all([
-          requestValue(playlistStore.get('combined-v5')),
-          requestValue(playlistStore.getAll(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'))),
+          requestValue(playlistStore.get(playlistKey)),
+          requestValue(playlistStore.getAll(playlistRange())),
         ]);
         playlistCache = playlistCache || null;
       }
@@ -202,8 +212,8 @@ export async function installBenchmarkFixture(options) {
           'recently-watched', 'playback-progress', 'channel-state', 'reminders',
         ], 'readwrite');
         const playlist = tx.objectStore('playlist-cache');
-        playlist.delete('combined-v5');
-        playlist.delete(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'));
+        playlist.delete(playlistKey);
+        playlist.delete(playlistRange());
         const prefix = options.accountId + '|';
         const catalog = tx.objectStore('catalog-cache');
         catalog.delete(IDBKeyRange.bound(prefix, prefix + '\uffff'));
@@ -376,7 +386,7 @@ export async function installBenchmarkFixture(options) {
       'recently-watched',
     ];
     const fixtureTx = db.transaction(fixtureStores, 'readwrite');
-    // The app's packed guide format (`epg-packed-v2`), as it writes the cache
+    // The app's packed guide format, as it writes the cache
     // itself; a plain object guide would time a legacy read instead.
     const packBlocks = (entries, perBlock, weight) => {
       const blocks = [];
@@ -412,7 +422,7 @@ export async function installBenchmarkFixture(options) {
       url: options.epgUrl,
       timestamp: Date.now(),
       data: {
-        format: 'epg-packed-v2',
+        format: epgFormat,
         meta: { tzOffsetMinutes: null },
         channels: packBlocks(
           Object.keys(epgChannels).map((id) => [id, epgChannels[id].name, epgChannels[id].icon, null]),
@@ -429,7 +439,7 @@ export async function installBenchmarkFixture(options) {
     // The app's chunked playlist format: a head that counts the channels and
     // chunk records of them (src/services/playlist-chunks.ts).
     const playlistRecord = cacheRecord('playlist-cache', 'playlist', {
-      key: 'combined-v5',
+      key: playlistKey,
       timestamp: Date.now(),
       data: {
         sourceSignature: (sourceHash >>> 0).toString(16),
@@ -439,12 +449,12 @@ export async function installBenchmarkFixture(options) {
       },
     });
     const playlistStore = fixtureTx.objectStore('playlist-cache');
-    playlistStore.delete(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'));
+    playlistStore.delete(playlistRange());
     let chunkCount = 0;
     for (let start = 0; start < channels.length; chunkCount++) {
       const end = start + (chunkCount ? 8000 : 2000);
       playlistStore.put({
-        key: `combined-v5#${String(1000000 + chunkCount).slice(1)}`,
+        key: `${playlistKey}#${String(1000000 + chunkCount).slice(1)}`,
         timestamp: playlistRecord.timestamp,
         channels: channels.slice(start, end),
       });
@@ -513,7 +523,8 @@ export async function rebuildBenchmarkDatabase() {
     request.onblocked = () => reject(new Error('Benchmark database rebuild was blocked'));
   });
   await new Promise((resolve, reject) => {
-    const request = indexedDB.open('iptv', 4);
+    // Seed only the fixture stores. The app upgrades the fresh database on first open.
+    const request = indexedDB.open('iptv');
     request.onupgradeneeded = () => {
       const db = request.result;
       const cacheStores = [
@@ -750,6 +761,8 @@ export function assertPointerBenchmark(report, scale) {
 // only then does the backup go, so a failure leaves the backup for a retry.
 // The app rebuilds its cache accounting on its next start.
 export async function cleanupBenchmarkFixture(options) {
+    const { playlistKey } = options;
+    if (!playlistKey) throw new Error('Missing playlist cache key');
     const openDb = () => new Promise((resolve, reject) => {
       const request = indexedDB.open('iptv');
       request.onerror = () => reject(request.error);
@@ -807,9 +820,9 @@ export async function cleanupBenchmarkFixture(options) {
         catalog.delete(IDBKeyRange.bound([prefix], [prefix + '\uffff']));
         if (data && has('playlist-cache')) {
           const playlist = cleanupTx.objectStore('playlist-cache');
-          playlist.delete(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'));
+          playlist.delete(IDBKeyRange.bound(`${playlistKey}#`, `${playlistKey}#\uffff`));
           if (data.playlistCache) playlist.put(data.playlistCache);
-          else playlist.delete('combined-v5');
+          else playlist.delete(playlistKey);
           if (Array.isArray(data.playlistChunks)) {
             for (const chunk of data.playlistChunks) playlist.put(chunk);
           }
@@ -1526,7 +1539,7 @@ export async function runViewReopenCycle() {
     return { nodes: document.getElementsByTagName('*').length };
 }
 
-export async function installUniqueGroupFixture(scale) {
+export async function installUniqueGroupFixture({ scale, playlistKey }) {
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open('iptv');
     request.onerror = () => reject(request.error);
@@ -1535,8 +1548,8 @@ export async function installUniqueGroupFixture(scale) {
   const tx = db.transaction('playlist-cache', 'readwrite');
   const store = tx.objectStore('playlist-cache');
   // The head counts the channels; chunk records carry them.
-  const [cached, chunks] = await Promise.all(['combined-v5',
-    IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff')].map((key, index) =>
+  const [cached, chunks] = await Promise.all([playlistKey,
+    IDBKeyRange.bound(`${playlistKey}#`, `${playlistKey}#\uffff`)].map((key, index) =>
     new Promise((resolve, reject) => {
       const request = index ? store.getAll(key) : store.get(key);
       request.onerror = () => reject(request.error);
@@ -1566,7 +1579,7 @@ export async function installUniqueGroupFixture(scale) {
   };
 }
 
-export async function installM3USearchFixture() {
+export async function installM3USearchFixture({ playlistKey }) {
   const playlists = JSON.parse(localStorage.getItem('iptv_playlists') || '[]');
   if (!Array.isArray(playlists) || playlists.length !== 1) {
     throw new Error('M3U Search benchmark requires one fixture playlist');
@@ -1595,8 +1608,8 @@ export async function installM3USearchFixture() {
   const tx = db.transaction('playlist-cache', 'readwrite');
   const store = tx.objectStore('playlist-cache');
   // The head counts the channels; chunk records carry them.
-  const [cached, chunks] = await Promise.all(['combined-v5',
-    IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff')].map((key, index) =>
+  const [cached, chunks] = await Promise.all([playlistKey,
+    IDBKeyRange.bound(`${playlistKey}#`, `${playlistKey}#\uffff`)].map((key, index) =>
     new Promise((resolve, reject) => {
       const request = index ? store.getAll(key) : store.get(key);
       request.onerror = () => reject(request.error);
@@ -1955,6 +1968,7 @@ export function assertM3USearchBenchmark(report, options = {}) {
 // guide's timestamp moves on too. Reports the guide's programme count.
 // `options.now` stands in for the clock. `options.now` stands in for the clock.
 export async function installMixedScriptSearchFixture(options) {
+  const { playlistKey, epgFormat } = options;
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open('iptv');
     request.onerror = () => reject(request.error);
@@ -1969,15 +1983,15 @@ export async function installMixedScriptSearchFixture(options) {
     request.onsuccess = () => resolve(request.result);
   });
   const [cached, chunks, guide] = await Promise.all([
-    read(store, 'combined-v5'),
-    read(store, IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'), true),
+    read(store, playlistKey),
+    read(store, IDBKeyRange.bound(`${playlistKey}#`, `${playlistKey}#\uffff`), true),
     read(guideStore, options.epgUrl),
   ]);
   const channels = cached && cached.data && cached.data.chunkCount === chunks.length
     && chunks.every(chunk => chunk.timestamp === cached.timestamp)
     ? [].concat(...chunks.map(chunk => chunk.channels))
     : [];
-  const blocks = guide && guide.data && guide.data.format === 'epg-packed-v2' ? guide.data.programmes : null;
+  const blocks = guide && guide.data && guide.data.format === epgFormat ? guide.data.programmes : null;
   if (!channels.length || channels.length !== cached.data.channelCount || !blocks) {
     db.close();
     throw new Error('Cannot install mixed-script names without the channel and guide fixture');
@@ -2424,6 +2438,7 @@ export async function runGroupBenchmark(options) {
 // after, so the window pages through filled rows. It returns the original
 // record for restoreGuideTimelineFixture.
 export async function installGuideTimelineFixture(options) {
+  const { playlistKey } = options;
   const halfHour = 30 * 60_000;
   const present = Math.floor(Date.now() / halfHour) * halfHour;
   const pagingRows = 32;
@@ -2439,8 +2454,8 @@ export async function installGuideTimelineFixture(options) {
   const readTx = db.transaction(['playlist-cache', 'epg-cache'], 'readonly');
   const playlistStore = readTx.objectStore('playlist-cache');
   const [cached, chunks, original] = await Promise.all([
-    requestValue(playlistStore.get('combined-v5')),
-    requestValue(playlistStore.getAll(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'))),
+    requestValue(playlistStore.get(playlistKey)),
+    requestValue(playlistStore.getAll(IDBKeyRange.bound(`${playlistKey}#`, `${playlistKey}#\uffff`))),
     requestValue(readTx.objectStore('epg-cache').get(options.epgUrl)),
   ]);
   const channels = cached && cached.data && cached.data.chunkCount === chunks.length

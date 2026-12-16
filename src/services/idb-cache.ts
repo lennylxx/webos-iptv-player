@@ -54,6 +54,7 @@ import {
 import {
   chunkedPlaylistWrites,
   isPlaylistChunkKey,
+  playlistChannelsBytes,
   playlistChunkChannels,
   playlistChunkInfo,
   playlistChunkKey,
@@ -506,6 +507,13 @@ async function heldBytes(record: HeldRecord): Promise<number | null> {
 }
 
 function recordBytes(store: CacheStore, record: StoredRecord): number {
+  if (store === PLAYLIST_STORE) {
+    const payload = record.data as CachedPlaylistPayload;
+    if (Array.isArray(payload.channels)) {
+      return serializedBytes(withHeldValue(record, 'data.channels', null)) - JSON_NULL_BYTES
+        + playlistChannelsBytes(payload.channels);
+    }
+  }
   if (store === CATALOG_STORE && wholeCatalogKey(record.key) && Array.isArray(record.data)) {
     return serializedBytes({ ...record, data: null }) - JSON_NULL_BYTES
       + catalogListBytes(record.data, record.key.endsWith('|vod_all'));
@@ -627,6 +635,21 @@ function emptyUsage(): Record<CacheCategory, CacheUsageEntry> {
   };
 }
 
+function restoreRenewal(entry: CacheEntryMeta, old: CacheEntryMeta | null): void {
+  if (!old || old.store !== entry.store || old.key !== entry.key || old.timestamp !== entry.timestamp
+    || !Number.isFinite(old.lastAccessedAt) || (old.expiresAt !== null && !Number.isFinite(old.expiresAt))) return;
+  if (entry.store === CATALOG_STORE) {
+    const state = catalogListState(old.state);
+    if (!state) return;
+    entry.state = state;
+  } else {
+    if (!Number.isFinite(old.refreshedAt)) return;
+    entry.refreshedAt = old.refreshedAt;
+  }
+  entry.expiresAt = old.expiresAt;
+  entry.lastAccessedAt = Math.max(entry.lastAccessedAt, old.lastAccessedAt);
+}
+
 async function rebuildMetadata(db: IDBDatabase): Promise<void> {
   const categories = emptyUsage();
   const entries: CacheEntryMeta[] = [];
@@ -636,27 +659,36 @@ async function rebuildMetadata(db: IDBDatabase): Promise<void> {
   // rebuild drops them instead.
   const scanned = CACHE_STORES.filter(store => store !== SEARCH_INDEX_STORE);
   await Promise.all(scanned.map(async storeName => {
-    const tx = db.transaction(storeName, storeName === CATALOG_STORE ? 'readwrite' : 'readonly');
+    const tx = db.transaction(storeName, SEARCH_SOURCE_STORES.includes(storeName) ? 'readwrite' : 'readonly');
     const category = categoryForStore(storeName);
     const req = tx.objectStore(storeName).openCursor();
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) return;
       const key = cursor.primaryKey;
-      if (storeName === CATALOG_STORE && cursor.value.format !== CACHE_FORMAT.catalog) {
+      // Without a format table, check each source rather than clearing valid restored data.
+      if ((storeName === CATALOG_STORE && cursor.value.format !== CACHE_FORMAT.catalog)
+        || (storeName === EPG_STORE && !isPackedEpgRecord(cursor.value))
+        || (storeName === PLAYLIST_STORE && key !== PLAYLIST_CACHE_KEY
+          && !(typeof key === 'string' && key.startsWith(`${PLAYLIST_CACHE_KEY}#`)))) {
         cursor.delete();
       } else if ((storeName === PLAYLIST_STORE && isPlaylistChunkKey(key))
         || (storeName === CATALOG_STORE && Array.isArray(key) && key[1] !== -1)) {
         const head = Array.isArray(key) ? String(key[0]) : String(key).split('#')[0];
         const id = entryMetaId(storeName, head);
-        const bytes = storeName === CATALOG_STORE ? storedCatalogChunkBytes(cursor.value) : serializedBytes(cursor.value);
+        const bytes = storeName === CATALOG_STORE
+          ? storedCatalogChunkBytes(cursor.value) : serializedBytes(cursor.value.channels);
         chunkBytes.set(id, (chunkBytes.get(id) ?? 0) + bytes);
-      } else if (isStoredRecord(storeName, cursor.value)
-        && (storeName !== EPG_STORE || isPackedEpgRecord(cursor.value))) {
+      } else if (isStoredRecord(storeName, cursor.value)) {
         const logicalKey = storeName === CATALOG_STORE && Array.isArray(key) ? String(key[0]) : key;
         const entry = entryMeta(storeName, logicalKey, cursor.value);
         entry.byteSize = storeName === CATALOG_STORE && Array.isArray(key)
           ? storedCatalogChunkBytes(cursor.value) : serializedBytes({ ...cursor.value, byteSize: 0 });
+        if (storeName === PLAYLIST_STORE && playlistChunkInfo(cursor.value.data)) {
+          const { chunkCount, channelCount, ...data } = cursor.value.data as CachedPlaylistPayload;
+          entry.byteSize = serializedBytes({ ...cursor.value, data: { ...data, channels: null }, byteSize: 0 })
+            - JSON_NULL_BYTES;
+        }
         categories[category].bytes += entry.byteSize;
         categories[category].entries++;
         entries.push(entry);
@@ -687,12 +719,24 @@ async function rebuildMetadata(db: IDBDatabase): Promise<void> {
   const metaTx = db.transaction([META_STORE, SEARCH_INDEX_STORE], 'readwrite');
   metaTx.objectStore(SEARCH_INDEX_STORE).clear();
   const metaStore = metaTx.objectStore(META_STORE);
-  metaStore.delete(IDBKeyRange.bound(ENTRY_META_PREFIX, `${ENTRY_META_PREFIX}\uffff`));
+  // Unchanged sources renew only the entry, not the body.
+  const prior = new Map<string, IDBRequest<unknown>>();
+  for (const entry of entries) {
+    if (SEARCH_SOURCE_STORES.includes(entry.store)) {
+      prior.set(entry.category, metaStore.get(entry.category));
+    }
+  }
+  const cleared = metaStore.delete(IDBKeyRange.bound(ENTRY_META_PREFIX, `${ENTRY_META_PREFIX}\uffff`));
+  cleared.onsuccess = () => {
+    for (const entry of entries) {
+      restoreRenewal(entry, entryMetaOf(prior.get(entry.category)?.result));
+      metaStore.put(entry);
+    }
+  };
   for (const category of CACHE_CATEGORIES) {
     metaStore.put({ category, ...categories[category], updatedAt: now } satisfies CacheMeta);
   }
   metaStore.put({ category: 'total', ...total, updatedAt: now } satisfies CacheMeta);
-  for (const entry of entries) metaStore.put(entry);
   metaStore.put({
     category: ENTRY_META_INDEX_KEY,
     version: ENTRY_META_VERSION,
@@ -1391,8 +1435,8 @@ const VERSIONED_STORES = [PLAYLIST_STORE, EPG_STORE, CATALOG_STORE, SEARCH_INDEX
 type CacheFormats = Record<keyof typeof CACHE_FORMAT, number>;
 
 function outdatedStores(formats: CacheFormats | undefined): CacheStore[] {
-  // Before the format table, only catalogs lacked their own version.
-  if (!formats) return [CATALOG_STORE];
+  // All four layouts have changed since the last release without a format table.
+  if (!formats) return [...VERSIONED_STORES];
   return VERSIONED_STORES.filter(store => {
     const category = categoryForStore(store) as keyof CacheFormats;
     return formats[category] !== CACHE_FORMAT[category];

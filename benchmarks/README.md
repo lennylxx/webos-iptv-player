@@ -729,7 +729,8 @@ node benchmarks/compare.mjs --tv --cache-writes
 The runner uses the ordinary TV fixture backup and restore. It injects
 a cold account into the installed player, keeps its cache through all
 five write phases, and resets it before the next profile. Cleanup restores
-the original backup. After an interruption use `npm run benchmark:tv:cleanup`.
+the original backup. After an interruption run `npm run benchmark:tv:cleanup`
+with the same runner and app build before switching versions.
 
 Each successful sweep saves a timestamped report and refreshes only
 `test-output/benchmarks/tv-growth-latest.json` or
@@ -769,6 +770,12 @@ even when the TV has room for fewer indexes than a desktop.
 
 ### Ordinary TV suites
 
+The ordinary suites preload channel objects and absolute program times
+to keep the fixture predictable. They do not measure how much space the
+player saves by packing these records. Use the memory growth and cache
+write profiles above for that comparison: they import synthetic feeds
+through the player's normal network and storage paths.
+
 Run the ordinary TV benchmark only on a disposable or development installation of
 the app. Its writes can make the app's cache budget evict the device's
 other caches (catalogs, guide, subtitles); cleanup restores only what the
@@ -778,9 +785,9 @@ come back only as the app downloads them again.
 The TV runner needs webOS 22 or later (Chromium 87): the functions it
 injects use syntax from Chromium 80. `npm run benchmark:tv:cleanup` injects
 only plain code, so it needs just a debugger that runs scripts before a
-page's own and awaits promises in evaluation, which webOS 5 and later have;
-it can restore a backup an older runner left on such a TV. Both check what
-they need first and stop with a clear message, before touching any data.
+page's own and awaits promises in evaluation, which webOS 5 and later have.
+Both check what they need first and stop with a clear message before
+touching any data.
 A restore that fails leaves the app stopped and the backup in place, and
 the message says to rerun `npm run benchmark:tv:cleanup`; the app loads
 again only after a restore succeeds.
@@ -922,7 +929,8 @@ Last Channel, or future storage keys from being pruned or overwritten. A
 only benchmark EPG/catalog records, reloads the app, and reports the restored
 channel count. The same backup also holds the TV's own Parental Controls
 record, PIN included, which is removed for the run, so the parental suite sets
-a throwaway PIN. If a run is interrupted, use:
+a throwaway PIN. If a run is interrupted, keep the same runner and app
+build until cleanup finishes. Restoring across versions is not supported:
 
 ```bash
 npm run benchmark:tv:cleanup

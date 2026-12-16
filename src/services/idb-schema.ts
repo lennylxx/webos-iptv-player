@@ -4,10 +4,10 @@ export const DB_VERSION = 8;
 
 // Change only the affected cache format. DB_VERSION is for IndexedDB schema changes.
 export const CACHE_FORMAT = {
-  playlist: 5,
+  playlist: 6,
   catalog: 2,
-  epg: 2,
-  search: 4,
+  epg: 3,
+  search: 5,
 } as const;
 
 export const EPG_STORE = 'epg-cache';
@@ -15,10 +15,9 @@ export const CATALOG_STORE = 'catalog-cache';
 export const PLAYLIST_STORE = 'playlist-cache';
 export const SEARCH_INDEX_STORE = 'search-index-cache';
 export const CACHE_META_STORE = 'cache-meta';
-// Bump when parsed channels change shape or meaning, so old caches are never
-// served: v5 re-reads M3U catch-up attributes. A write evicts older keys.
+// v6 packs common channels after the first block. A write evicts older keys.
 export const PLAYLIST_CACHE_KEY = `combined-v${CACHE_FORMAT.playlist}`;
-// Bumping it invalidates cached guides; v2 adds program catch-up ids.
+// v3 can store program times relative to a block's base second.
 export const PACKED_EPG_FORMAT = `epg-packed-v${CACHE_FORMAT.epg}` as const;
 
 function finiteNumber(value: unknown, fallback: number): number {

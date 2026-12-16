@@ -2,6 +2,7 @@ import {
   holdVideoReady,
   trackWorkerTasks,
   workerTasks,
+  seedPlaylist,
   liveLoaded,
   test,
   expect,
@@ -213,6 +214,33 @@ test('M3U-only results show channels as a rail, one Down above the programs', as
   await page.keyboard.press('ArrowDown');
   await expect(focused).toHaveCount(1);
   await expect(focused).toHaveClass(/\bsearch-program-row\b/);
+});
+
+test('the worker reopens the last channel of a packed playlist with its stored index', async ({ page }) => {
+  const lines = ['#EXTM3U'];
+  for (let i = 0; i < 4000; i++) {
+    lines.push(`#EXTINF:-1,${i === 3999 ? 'Needle' : `Title ${i}`}`, `http://host/${i}.m3u8`);
+  }
+  let downloads = 0;
+  await page.route('**/playlist.m3u', route => {
+    downloads++;
+    return route.fulfill({ contentType: 'application/x-mpegurl', body: lines.join('\n') });
+  });
+  await seedPlaylist(page, 'http://host/playlist.m3u');
+  await trackWorkerTasks(page);
+  const written = page.waitForEvent('console', msg => msg.text().includes('event=playlist.cache.write.completed'));
+  await page.goto('/');
+  await written;
+  expect((await workerTasks(page)).posted).toEqual(expect.arrayContaining(['cache.measure-held', 'cache.write-held']));
+
+  const ready = page.waitForEvent('console', msg => msg.text().includes('event=search.index.ready'));
+  await page.reload();
+  await liveLoaded(page);
+  await enterSearch(page);
+  await page.locator('.tab-bar-search-input').fill('needle');
+  await expect(page.locator('#view-search [data-channel-index="3999"]')).toContainText('Needle');
+  expect((await ready).text()).toContain('persisted=1 built=0');
+  expect(downloads).toBe(1);
 });
 
 test('a query matching over 100 channels shows 100, and Right stops at the last', async ({ page }) => {

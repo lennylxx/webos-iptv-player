@@ -3,6 +3,7 @@ import {
   buildSourceIndex,
   parseSourceIndex,
   SOURCE_TEXT_BATCH,
+  sourceIndexCandidate,
   sourceIndexRecord,
   sourceIndexValue,
   taggedBaseName,
@@ -101,9 +102,33 @@ describe('the joined search text', () => {
       key: playlistRef.key, timestamp: playlistRef.timestamp, data: { channels },
     });
     expectLayout(playlistRef, index, channels.flatMap(c => [
-      foldSearchText(c.name), foldSearchText(c.group), c.id, '', 'l1',
+      foldSearchText(c.name), foldSearchText(c.group), c.id, '', '',
     ]));
     expect(sourceIndexValue(index, count - 1, 0)).toBe(foldSearchText(`Ch ${String(count - 1)}`));
+    const saved = parseSourceIndex(playlistRef, sourceIndexRecord(index))!;
+    expect(sourceIndexValue(saved, count - 1, 4)).toBe('l1');
+  });
+
+  it('keeps individual playlist IDs if a later channel has more than one source', () => {
+    const channels = [channel('Alpha', 'g1'), channel('Bravo', 'g2', { playlistIds: ['l1', 'l2'] })];
+    const index = buildSourceIndex(playlistRef, { timestamp: 10, data: { channels } });
+    const saved = parseSourceIndex(playlistRef, sourceIndexRecord(index))!;
+    expect(sourceIndexValue(saved, 0, 4)).toBe('l1');
+    expect(sourceIndexValue(saved, 1, 4)).toBe('l1\u0001l2');
+  });
+
+  it.each([[255, 1], [256, 2], [65536, 4]])('stores field lengths without truncating %i characters', (length, width) => {
+    const data = Array.from({ length: SOURCE_TEXT_BATCH }, (_, i) => ({ name: i === 2 ? 'x'.repeat(length) : 'a' }));
+    const index = buildSourceIndex(catalogRef, { timestamp: catalogRef.timestamp, data });
+    const raw = sourceIndexRecord(index);
+    expect((raw.ends as Uint32Array).byteLength).toBe(width * data.length);
+    expect(sourceIndexCandidate(index).bytes).toBe(256 + index.text.length * 2 + width * data.length);
+    const restored = parseSourceIndex(catalogRef, raw)!;
+    expect(restored.ends).toEqual(index.ends);
+    if (width < 4) {
+      (raw.ends as Uint8Array | Uint16Array)[1] = 0;
+      expect(parseSourceIndex(catalogRef, raw)).toBeNull();
+    }
   });
 });
 
@@ -158,6 +183,19 @@ describe('a packed guide\'s search index', () => {
     expect(unpacked).toBe(false);
     expect(actual).toMatchObject({ length: run.length });
     expect(actual).toEqual(expected);
+  });
+
+  it('shares the guide ID table only when every run lines up in order', () => {
+    const guide = packed([['c1', flat('Alpha', '', 1000), 'c2', flat('Bravo', '', 2000)]]);
+    const index = buildSourceIndex(epgRef, { timestamp: 20, data: guide });
+    const same = parseSourceIndex(epgRef, sourceIndexRecord(index))!;
+    expect(same.runIds).toBe(same.channelIds);
+    const reversed = packed([['c2', flat('Bravo', '', 2000), 'c1', flat('Alpha', '', 1000)]]);
+    const other = buildSourceIndex(epgRef, { timestamp: 20, data: reversed });
+    const saved = parseSourceIndex(epgRef, sourceIndexRecord(other))!;
+    expect(saved.runIds).toEqual(['c2', 'c1']);
+    expect(saved.channelIds).toEqual(['c1', 'c2']);
+    expect(sourceIndexCandidate(index).bytes).toBeLessThan(sourceIndexCandidate(other).bytes);
   });
 
   it.each([

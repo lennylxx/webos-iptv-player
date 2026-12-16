@@ -87,6 +87,15 @@ describe('epg cache codec', () => {
 
   it('does not take an older packed format for this one', () => {
     expect(isPackedEpg({ format: 'epg-packed-1', meta: {}, channels: [], programmes: [] })).toBe(false);
+    expect(isPackedEpg({ format: 'epg-packed-v2', meta: {}, channels: [], programmes: [] })).toBe(false);
+  });
+
+  it('rejects missing time offsets rather than shifting a program to the block base', () => {
+    const data = packEpg(guide(1, 3));
+    const block = JSON.parse(data.programmes[0]);
+    block[1][0] = null;
+    data.programmes[0] = JSON.stringify(block);
+    expect(() => unpackEpg(data)).toThrow(/time offset/);
   });
 
   it('splits a large guide into blocks and tells packed data from a parsed guide', () => {
@@ -97,6 +106,23 @@ describe('epg cache codec', () => {
     expect(isPackedEpg(packed)).toBe(true);
     expect(isPackedEpg(data)).toBe(false);
     expect(unpackEpg(packed)).toEqual(data);
+  });
+
+  it('stores nearby times compactly and restores overlaps, gaps and empty runs', async () => {
+    const data = guide(100, 5);
+    data.programmes.ch1[2].start = new Date(1_699_990_000_000);
+    data.programmes.ch2[3].stop = new Date(1_700_100_000_000);
+    data.programmes.ch3[1].catchupId = 'p1';
+    data.programmes.ch4 = [];
+    const packed = packEpg(data);
+    expect(packed.programmes[0].length).toBeLessThan(29_000);
+    expect(unpackEpg(packed)).toEqual(data);
+    const sliced = await unpackEpgSliced(packed, async () => undefined, 1000);
+    expect(sliced.programmes.ch1).toEqual(data.programmes.ch1);
+    expect(packEpg(sliced)).toEqual(packed);
+    data.programmes.ch2[3].stop = new Date(1_700_100_000_001);
+    expect(unpackEpg(packEpg(data))).toEqual(data);
+    expect(await packedEpgMatches(data, packed, async () => undefined, 1000)).toBe(false);
   });
 
   it('keeps each block small enough to decode in a short task', () => {

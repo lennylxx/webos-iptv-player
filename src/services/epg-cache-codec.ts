@@ -22,7 +22,7 @@ export interface PackedEpg {
   meta: EpgMeta;
   // [id, name, icon, aliases | null, ...]
   channels: string[];
-  // [id, [start, stop, title, description, category, icon, ...], ...]
+  // [id, [start, stop, title, description, category, icon, ...], ..., optional base seconds]
   programmes: string[];
   // [id, [programIndex, catchupId, ...], ...] for the channels with any;
   // absent when no program has one.
@@ -57,6 +57,50 @@ function packedRuns(data: ParsedEpg): PackedRuns {
   return compact
     ? { ids: compact.ids(), run: id => compact.packRun(id) }
     : { ids: Object.keys(data.programmes), run: id => packList(data.programmes[id]) };
+}
+
+// A final number cannot be a channel run. Only use relative seconds when
+// every timestamp in the block is exactly representable in that unit.
+function compactTimes(block: unknown[]): void {
+  let base: number | undefined;
+  for (let i = 1; i < block.length; i += 2) {
+    const run = block[i] as unknown[];
+    for (let j = 0; j < run.length; j += PROGRAMME_FIELDS) {
+      const start = run[j] as number;
+      const stop = run[j + 1] as number;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(stop) || start % 1000 || stop % 1000) return;
+      if (base === undefined) base = start / 1000;
+    }
+  }
+  if (base === undefined) return;
+  for (let i = 1; i < block.length; i += 2) {
+    const run = block[i] as unknown[];
+    for (let j = 0; j < run.length; j += PROGRAMME_FIELDS) {
+      run[j] = (run[j] as number) / 1000 - base;
+      run[j + 1] = (run[j + 1] as number) / 1000 - base;
+    }
+  }
+  block.push(base);
+}
+
+export function readProgrammeBlock(text: string): unknown[] {
+  const block = JSON.parse(text) as unknown[];
+  if (block.length % 2 === 0) return block;
+  const base = block.pop();
+  if (typeof base !== 'number' || !Number.isSafeInteger(base)) throw new TypeError('Invalid guide time base');
+  for (let i = 1; i < block.length; i += 2) {
+    const run = block[i] as unknown[];
+    if (!Array.isArray(run) || run.length % PROGRAMME_FIELDS) throw new TypeError('Invalid guide run');
+    for (let j = 0; j < run.length; j += PROGRAMME_FIELDS) {
+      for (let k = j; k <= j + 1; k++) {
+        const offset = run[k];
+        if (typeof offset !== 'number' || !Number.isSafeInteger(offset)
+          || Math.abs(base + offset) > 8_640_000_000_000) throw new TypeError('Invalid guide time offset');
+        run[k] = (base + offset) * 1000;
+      }
+    }
+  }
+  return block;
 }
 
 // Produces a guide's packed blocks in order, handing each to `emit`, so a
@@ -129,6 +173,7 @@ class EpgBlockPacker {
   }
 
   private flush(part: 'channels' | 'programmes'): boolean {
+    if (part === 'programmes' && this.count > 1) compactTimes(this.block);
     const text = JSON.stringify(this.block);
     this.block = [];
     this.count = 0;
@@ -259,7 +304,7 @@ function decodeChannels(text: string, into: Record<string, EpgChannel>): void {
 }
 
 function decodeProgrammes(text: string, into: Record<string, Programme[]>): void {
-  const block = JSON.parse(text) as unknown[];
+  const block = readProgrammeBlock(text);
   for (let i = 0; i < block.length; i += 2) {
     const flat = block[i + 1] as unknown[];
     const list: Programme[] = [];
@@ -291,7 +336,7 @@ function decodeCatchupIds(text: string, into: Record<string, Programme[]>): void
 }
 
 function decodeCompactProgrammes(text: string, into: CompactProgrammesBuilder): void {
-  const block = JSON.parse(text) as unknown[];
+  const block = readProgrammeBlock(text);
   for (let i = 0; i < block.length; i += 2) into.addRun(block[i] as string, block[i + 1] as unknown[]);
 }
 

@@ -1,4 +1,4 @@
-import { waitForPlaylistLoaded, waitForStartupSettled } from './benchmark-suite.mjs';
+import { FIXTURE_FORMATS, waitForPlaylistLoaded, waitForStartupSettled } from './benchmark-suite.mjs';
 
 // Memory a view keeps after the user leaves it for Live. Each scenario
 // settles on Live, samples the page and Worker heaps after a forced GC, does
@@ -245,6 +245,7 @@ export async function staleSearchCatalogRecords(options) {
 // puts back; the fixture install or cleanup after the phase replaces the
 // guide, which is too large to hand back over a TV's debugger connection.
 export async function installAfterLeaveGuideFixture(options) {
+  const { playlistKey } = options;
   const halfHour = 30 * 60_000;
   const present = Math.floor(Date.now() / halfHour) * halfHour;
   const db = await new Promise((resolve, reject) => {
@@ -259,8 +260,8 @@ export async function installAfterLeaveGuideFixture(options) {
   const readTx = db.transaction(['playlist-cache', 'epg-cache'], 'readonly');
   const playlistStore = readTx.objectStore('playlist-cache');
   const [cached, chunks, original] = await Promise.all([
-    requestValue(playlistStore.get('combined-v5')),
-    requestValue(playlistStore.getAll(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'))),
+    requestValue(playlistStore.get(playlistKey)),
+    requestValue(playlistStore.getAll(IDBKeyRange.bound(`${playlistKey}#`, `${playlistKey}#\uffff`))),
     requestValue(readTx.objectStore('epg-cache').get(options.epgUrl)),
   ]);
   const channels = cached && cached.data && cached.data.chunkCount === chunks.length
@@ -622,6 +623,7 @@ export async function runAfterLeaveBenchmark(options, io) {
     }
     if (scenarios.indexOf('guide') >= 0) {
       const saved = await io.evaluate(installAfterLeaveGuideFixture, {
+        playlistKey: FIXTURE_FORMATS.playlistKey,
         epgUrl: options.epgUrl,
         ...guide,
       }, STEP_TIMEOUT_MS);

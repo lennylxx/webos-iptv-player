@@ -162,13 +162,13 @@ eviction algorithm.
 
 | Object store | Key path | Indexes | Contents |
 | --- | --- | --- | --- |
-| `playlist-cache` | `key` | `expiresAt`, `lastAccessedAt` | Key `combined-v5`: playlist-source signature, derived EPG sources, timestamp, and chunk and channel counts. The parsed `Channel[]` (playback URLs/headers/catch-up metadata included) sits in chunk records `<key>#000000`, … with the same timestamp, a small first chunk and larger ones after, so a launch shows the first channels while the rest are read; eviction and clearing remove the chunks with the head, which alone holds the entry's accounting. Entries under any older key, with their chunks, are removed once per launch. |
-| `epg-cache` | `url` | `expiresAt`, `lastAccessedAt` | Parsed XMLTV channels, aliases/icons, program start/stop/title/description/category/icon, feed offset, optional channel filter (including the channels whose catch-up needs program ids), and timestamp. The guide is stored packed with the format marker `epg-packed-v2`, plus a sparse `catchupIds` block holding XMLTV `catchup-id`s only for channels whose catch-up URL needs them; a record in any other format is a miss and is removed when read |
+| `playlist-cache` | `key` | `expiresAt`, `lastAccessedAt` | Key `combined-v6`: playlist-source signature, derived EPG sources, timestamp, and chunk and channel counts. A small first chunk holds ready-to-render channels. Later chunks can share a source ID and flatten common channel fields. Channels with extra attributes, headers or multiple sources stay intact. Eviction removes the chunks with the head, which alone holds the entry's accounting. |
+| `epg-cache` | `url` | `expiresAt`, `lastAccessedAt` | Parsed XMLTV channels, aliases/icons, programs, feed offset, channel filter and timestamp. `epg-packed-v3` stores whole-second times relative to a block's base second. Blocks with fractional seconds keep absolute milliseconds. Catch-up IDs remain sparse. |
 | `catalog-cache` | `key` | `expiresAt`, `lastAccessedAt` | Xtream categories, VOD/series lists and details, and media-container probes |
 | `stream-mime-cache` | `key` | `expiresAt`, `lastAccessedAt` | Normalized provider route mapped to detected MIME and probe time; accounted and evicted in the `catalog` category |
 | `subtitle-cache` | `key` | `expiresAt`, `lastAccessedAt` | Provider/result key and downloaded SRT, WebVTT, ASS, or SSA text |
 | `channel-health-cache` | `key` | `expiresAt`, `lastAccessedAt` | Per-channel healthy, suspect, or unavailable status from the latest stream check |
-| `search-index-cache` | `key` | `expiresAt`, `lastAccessedAt` | Folded Search text of one playlist, guide, or catalog cache record, keyed by source store, source key, source timestamp, and index format; one string plus `Uint32Array` offsets. A playlist index also holds each channel's tvg id, name, playlist ids, and channel key, and a guide index its channel names and aliases, so the worker matches channels to the guide without the page. Clearing a source store removes its indexes |
+| `search-index-cache` | `key` | `expiresAt`, `lastAccessedAt` | Folded Search text keyed by source store, key, timestamp and index format. Format 5 can store field lengths in one or two bytes instead of four-byte offsets. The worker restores absolute offsets once on read. Single-source playlists share their source ID; identical guide channel and program-run ID lists share one array. Clearing a source store removes its indexes. |
 | `cache-meta` | `category` | None | `{bytes, entries, updatedAt}` for `playlist`, `epg`, `catalog`, `subtitle`, `health`, `search`, and `total` |
 
 Known `catalog-cache` key families are:
@@ -227,7 +227,7 @@ one guide, movies, and series. Category-only requests, missing indexes,
 quota recovery, and user data are independent. A matching catalog and its
 categories renew together without rewriting their contents.
 
-The combined playlist uses the key `combined-v5` and an
+The combined playlist uses the key `combined-v6` and an
 FNV-1a signature of the configured playlist JSON. A source edit therefore
 invalidates a structurally valid but now unrelated parsed playlist. Changing
 the key when the parsed `Channel` shape changes discards older caches; they

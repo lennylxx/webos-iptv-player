@@ -48,7 +48,7 @@ export interface AfterLeaveGuideSettings {
   layout: string | null;
 }
 export function installAfterLeaveGuideFixture(
-  options: AfterLeaveGuide & { epgUrl: string },
+  options: AfterLeaveGuide & { epgUrl: string; playlistKey: string },
 ): Promise<AfterLeaveGuideSettings>;
 export function restoreAfterLeaveGuideFixture(saved: AfterLeaveGuideSettings): void;
 export function afterLeaveStep(options: {

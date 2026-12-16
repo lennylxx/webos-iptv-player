@@ -4,6 +4,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CACHE_FORMAT } from '../src/services/idb-schema.ts';
 import {
+  FIXTURE_FORMATS,
   cleanupBenchmarkFixture,
   installBenchmarkFixture,
   installMixedScriptSearchFixture,
@@ -11,7 +12,7 @@ import {
 
 const EPG_URL = 'http://host/benchmark-epg';
 const FIXTURE = {
-  scale: 60, accountId: 'acct1', epgUrl: EPG_URL, backupKey: '__backup__', catalogFormat: CACHE_FORMAT.catalog,
+  scale: 60, accountId: 'acct1', epgUrl: EPG_URL, backupKey: '__backup__', ...FIXTURE_FORMATS,
 };
 const HOUR = 60 * 60_000;
 const STORES = [
@@ -104,7 +105,7 @@ describe('TV profiles in the installed player', () => {
 
   it('starts each profile cold in the player database and restores the first backup after an interruption', async () => {
     localStorage.setItem('iptv_playlists', 'original');
-    const original = { key: 'combined-v5', data: ['ch1'] };
+    const original = { key: FIXTURE.playlistKey, data: ['ch1'] };
     await withStore('playlist-cache', 'readwrite', store => store.put(original));
     await withStore('parental-control', 'readwrite', store => store.put({ key: 'config', value: 1 }));
     await withStore('channel-state', 'readwrite', store => store.put({ key: snapshot, value: 1 }));
@@ -124,7 +125,7 @@ describe('TV profiles in the installed player', () => {
       expect(await withStore('channel-state', 'readonly', store => store.get(snapshot))).toBeUndefined();
       expect(await withStore('catalog-cache', 'readonly', store => store.getAllKeys())).toEqual([['p2|vod_all', 0]]);
       expect(await withStore('epg-cache', 'readonly', store => store.getAllKeys())).toEqual([EPG_URL]);
-      await withStore('playlist-cache', 'readwrite', store => store.put({ key: 'combined-v5#00000' }));
+      await withStore('playlist-cache', 'readwrite', store => store.put({ key: `${FIXTURE.playlistKey}#00000` }));
       await withStore('epg-cache', 'readwrite', store => store.put({ url: point.epgUrl }));
       await withStore('channel-state', 'readwrite', store => store.put({ key: snapshot, value: 2 }));
       await withStore('catalog-cache', 'readwrite', store => {
@@ -156,7 +157,7 @@ describe('settled Search fixture', () => {
       (await openDb()).close();
       await installBenchmarkFixture(FIXTURE);
       const now = midnight + offset;
-      const fixture = await installMixedScriptSearchFixture({ epgUrl: EPG_URL, now });
+      const fixture = await installMixedScriptSearchFixture({ ...FIXTURE, now });
       counts.add(fixture.programmes);
       const guide = await withStore('epg-cache', 'readonly', store => store.get(EPG_URL));
       const list = ch1Programmes(guide);
@@ -172,12 +173,22 @@ describe('settled Search fixture', () => {
     expect([...counts]).toEqual([FIXTURE.scale + 4]);
   });
 
-  it('uses the supplied catalog format for full and category records', async () => {
+  it('uses the supplied formats for fixture installation, settled Search and cleanup', async () => {
     const catalogFormat = CACHE_FORMAT.catalog + 1;
-    await installBenchmarkFixture({ ...FIXTURE, catalogFormat });
+    const playlistKey = 'fixture-key';
+    const epgFormat = 'fixture-guide';
+    const options = { ...FIXTURE, catalogFormat, playlistKey, epgFormat };
+    await installBenchmarkFixture(options);
+    expect(await withStore('playlist-cache', 'readonly', store => store.getAllKeys()))
+      .toEqual([playlistKey, `${playlistKey}#000000`]);
+    expect(await withStore('epg-cache', 'readonly', store => store.get(EPG_URL)))
+      .toMatchObject({ data: { format: epgFormat } });
     const rows = await withStore('catalog-cache', 'readonly', store => store.getAll());
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every(row => row.format === catalogFormat)).toBe(true);
+    expect((await installMixedScriptSearchFixture(options)).channels).toBe(FIXTURE.scale);
+    await cleanupBenchmarkFixture(options);
+    expect(await withStore('playlist-cache', 'readonly', store => store.count())).toBe(0);
   });
 
   it('leaves the cache accounting for the app to rebuild, and keeps the backup across a second install', async () => {
@@ -194,9 +205,9 @@ describe('settled Search fixture', () => {
   it('restores the device records and has the app rebuild its accounting from what is stored', async () => {
     const fields = { timestamp: 5, createdAt: 5, updatedAt: 5, lastAccessedAt: 5, expiresAt: null, byteSize: 100 };
     const deviceHead = {
-      ...fields, key: 'combined-v5', cacheCategory: 'playlist', data: { chunkCount: 1, channelCount: 1 },
+      ...fields, key: FIXTURE.playlistKey, cacheCategory: 'playlist', data: { chunkCount: 1, channelCount: 1 },
     };
-    const deviceChunk = { key: 'combined-v5#00000', timestamp: 5, channels: [{ name: 'ch1' }] };
+    const deviceChunk = { key: `${FIXTURE.playlistKey}#00000`, timestamp: 5, channels: [{ name: 'ch1' }] };
     const prunedKey = 'device|vod';
     await withStore('playlist-cache', 'readwrite', (store) => {
       store.put(deviceHead);
@@ -245,25 +256,26 @@ describe('settled Search fixture', () => {
   });
 
   it('leaves the device playlist, guide, and indexes alone without a backup', async () => {
-    const head = { key: 'combined-v5', timestamp: 5, data: { chunkCount: 1, channelCount: 1 } };
-    const chunk = { key: 'combined-v5#00000', timestamp: 5, channels: [{ name: 'ch1' }] };
+    const head = { key: FIXTURE.playlistKey, timestamp: 5, data: { chunkCount: 1, channelCount: 1 } };
+    const chunk = { key: `${FIXTURE.playlistKey}#00000`, timestamp: 5, channels: [{ name: 'ch1' }] };
+    const indexKey = `playlist-cache|${FIXTURE.playlistKey}|5|v${CACHE_FORMAT.search}`;
     await withStore('playlist-cache', 'readwrite', (store) => {
       store.put(head);
       store.put(chunk);
     });
     await withStore('epg-cache', 'readwrite', store => store.put({ url: EPG_URL, timestamp: 5, data: {} }));
-    await withStore('search-index-cache', 'readwrite', store => store.put(indexRecord('playlist-cache|combined-v5|5|v1', 'device index')));
+    await withStore('search-index-cache', 'readwrite', store => store.put(indexRecord(indexKey, 'device index')));
 
     await cleanupBenchmarkFixture(FIXTURE);
     expect(await withStore('playlist-cache', 'readonly', store => store.getAll())).toEqual([head, chunk]);
     expect(await withStore('epg-cache', 'readonly', store => store.get(EPG_URL))).toBeDefined();
     expect(await withStore('search-index-cache', 'readonly', store => store.getAllKeys()))
-      .toEqual(['playlist-cache|combined-v5|5|v1']);
+      .toEqual([indexKey]);
   });
 
   it('commits nothing and keeps the backup when the restore fails partway', async () => {
-    const deviceHead = { key: 'combined-v5', timestamp: 5, data: { chunkCount: 1, channelCount: 1 } };
-    const deviceChunk = { key: 'combined-v5#00000', timestamp: 5, channels: [{ name: 'ch1' }] };
+    const deviceHead = { key: FIXTURE.playlistKey, timestamp: 5, data: { chunkCount: 1, channelCount: 1 } };
+    const deviceChunk = { key: `${FIXTURE.playlistKey}#00000`, timestamp: 5, channels: [{ name: 'ch1' }] };
     await withStore('playlist-cache', 'readwrite', (store) => {
       store.put(deviceHead);
       store.put(deviceChunk);

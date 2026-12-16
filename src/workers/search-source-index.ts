@@ -6,7 +6,7 @@ import {
   PLAYLIST_STORE,
 } from '../services/idb-schema';
 import { foldSearchText } from '../utils/channel-search';
-import { isPackedEpg, unpackEpg, type PackedEpg } from '../services/epg-cache-codec';
+import { isPackedEpg, readProgrammeBlock, unpackEpg, type PackedEpg } from '../services/epg-cache-codec';
 import { normalizeGuideName } from '../services/epg-channel-match';
 import { baseName, leadingTagLength } from '../utils/compact-name';
 import { writeTitleKeyHashes } from '../utils/title-key';
@@ -48,6 +48,8 @@ export interface SourceIndex {
   /** Playlist only: each channel's source group as written, as a place in `groupNames`. */
   groups?: Uint32Array;
   groupNames?: string[];
+  /** Single source shared by every channel, instead of repeated playlistIds text. */
+  commonPlaylistId?: string;
   /**
    * Playlist only: the channels whose name has a front tag, ascending, and
    * each one's base name, taken from the name as written: the folded name
@@ -333,7 +335,7 @@ function packedGuideColumns(packed: PackedEpg, out: ColumnText): GuideColumns | 
   const runCounts: number[] = [];
   const columns = new ProgrammeColumns(programmes.length * PACKED_PROGRAMMES_PER_BLOCK, out);
   for (const block of programmes) {
-    const values = JSON.parse(block) as unknown[];
+    const values = readProgrammeBlock(block);
     for (let i = 0; i < values.length; i += 2) {
       const id = String(values[i]);
       const flat = values[i + 1] as ArrayLike<unknown>;
@@ -401,6 +403,7 @@ export function buildSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
   let groups: ValueTable | undefined;
   let tagged: number[] | undefined;
   let taggedBases: string[] | undefined;
+  let commonPlaylistId: string | undefined;
   if (ref.store === EPG_STORE) {
     const built = epgColumns(stored);
     guide = built.columns;
@@ -414,6 +417,12 @@ export function buildSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
       groups = new ValueTable(channels.length);
       tagged = [];
       taggedBases = [];
+      const first = channels.length ? fieldsOf(channels[0]).playlistIds : null;
+      if (Array.isArray(first) && first.length === 1 && typeof first[0] === 'string'
+        && channels.every(item => {
+          const ids = fieldsOf(item).playlistIds;
+          return Array.isArray(ids) && ids.length === 1 && ids[0] === first[0];
+        })) commonPlaylistId = first[0];
       for (let at = 0; at < channels.length; at++) {
         const item = channels[at];
         const channel = fieldsOf(item);
@@ -426,12 +435,12 @@ export function buildSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
         }
         const folded = foldSearchText(name);
         const lower = normalizeGuideName(name);
-        const playlistIds = Array.isArray(channel.playlistIds) ? channel.playlistIds.map(text) : [];
         out.push(folded);
         out.push(foldSearchText(group));
         out.push(typeof channel.id === 'string' ? channel.id : '');
         out.push(lower === folded ? '' : lower);
-        out.push(playlistIds.join(NAME_SEPARATOR));
+        out.push(commonPlaylistId === undefined && Array.isArray(channel.playlistIds)
+          ? channel.playlistIds.map(text).join(NAME_SEPARATOR) : '');
       }
       length = channels.length;
     } else {
@@ -455,7 +464,8 @@ export function buildSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
     ends,
   };
   if (guide) {
-    index.runIds = guide.runIds;
+    index.runIds = guide.runIds.length === guide.channelIds.length
+      && guide.runIds.every((id, i) => id === guide.channelIds[i]) ? guide.channelIds : guide.runIds;
     index.runCounts = guide.runCounts;
     index.channelIds = guide.channelIds;
     index.channelNames = guide.channelNames;
@@ -466,12 +476,52 @@ export function buildSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
     index.titleKeys = guide.titleKeys;
   }
   if (groups && tagged && taggedBases) {
+    if (commonPlaylistId !== undefined) index.commonPlaylistId = commonPlaylistId;
     index.groups = groups.places();
     index.groupNames = groups.names;
     index.tagged = new Uint32Array(tagged);
     index.taggedBases = taggedBases;
   }
   return index;
+}
+
+// Store short field lengths in one or two bytes. Queries still use absolute
+// offsets for constant-time slices after a cache hit.
+function storedWidth(ends: Uint32Array): number {
+  if (ends.length < SOURCE_TEXT_BATCH) return 4;
+  let width = 1;
+  let last = 0;
+  for (const end of ends) {
+    if (end - last > 0xffff) return 4;
+    if (end - last > 0xff) width = 2;
+    last = end;
+  }
+  return width;
+}
+
+function storeOffsets(ends: Uint32Array): Uint8Array | Uint16Array | Uint32Array {
+  const width = storedWidth(ends);
+  if (width === 4) return ends;
+  const lengths = width === 1 ? new Uint8Array(ends.length) : new Uint16Array(ends.length);
+  let last = 0;
+  for (let i = 0; i < ends.length; i++) {
+    lengths[i] = ends[i] - last;
+    last = ends[i];
+  }
+  return lengths;
+}
+
+function readOffsets(raw: unknown, count: number, size: number): Uint32Array | null {
+  if (!(raw instanceof Uint32Array || raw instanceof Uint16Array || raw instanceof Uint8Array)
+    || raw.length !== count) return null;
+  if (raw instanceof Uint32Array) return (count ? raw[count - 1] : 0) === size ? raw : null;
+  const ends = new Uint32Array(count);
+  let end = 0;
+  for (let i = 0; i < count; i++) {
+    end += raw[i];
+    ends[i] = end;
+  }
+  return end === size ? ends : null;
 }
 
 // A stored index for another record version, format, or of a broken shape
@@ -487,12 +537,11 @@ export function parseSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
       || index.sourceTimestamp !== ref.timestamp
       || index.fields !== fields
       || typeof index.text !== 'string'
-      || typeof index.length !== 'number'
-      || !(index.ends instanceof Uint32Array)
-      || index.ends.length !== index.length * fields
-      || (index.ends.length ? index.ends[index.ends.length - 1] : 0) !== index.text.length) {
+      || !Number.isSafeInteger(index.length) || index.length < 0) {
     return null;
   }
+  const ends = readOffsets(raw.ends, index.length * fields, index.text.length);
+  if (!ends) return null;
   if (ref.store === EPG_STORE) {
     const { runIds, runCounts, channelIds, channelNames, starts, stops, categories, categoryNames, titleKeys } = index;
     if (!Array.isArray(runIds) || !(runCounts instanceof Uint32Array)
@@ -512,7 +561,8 @@ export function parseSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
   }
   if (ref.store === PLAYLIST_STORE) {
     const { groups, groupNames, tagged, taggedBases } = index;
-    if (!(groups instanceof Uint32Array) || groups.length !== index.length || !Array.isArray(groupNames)
+    if ((index.commonPlaylistId !== undefined && typeof index.commonPlaylistId !== 'string')
+        || !(groups instanceof Uint32Array) || groups.length !== index.length || !Array.isArray(groupNames)
         || !(tagged instanceof Uint32Array) || !Array.isArray(taggedBases) || tagged.length !== taggedBases.length) {
       return null;
     }
@@ -527,7 +577,7 @@ export function parseSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
     length: index.length,
     fields,
     text: index.text,
-    ends: index.ends,
+    ends,
     ...(ref.store === EPG_STORE ? {
       runIds: index.runIds,
       runCounts: index.runCounts,
@@ -540,6 +590,7 @@ export function parseSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
       titleKeys: index.titleKeys,
     } : {}),
     ...(ref.store === PLAYLIST_STORE ? {
+      commonPlaylistId: index.commonPlaylistId,
       groups: index.groups,
       groupNames: index.groupNames,
       tagged: index.tagged,
@@ -549,6 +600,7 @@ export function parseSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
 }
 
 export function sourceIndexValue(index: SourceIndex, item: number, field: number): string {
+  if (field === PLAYLIST_FIELD.playlistIds && index.commonPlaylistId !== undefined) return index.commonPlaylistId;
   const position = item * index.fields + field;
   return index.text.slice(position ? index.ends[position - 1] : 0, index.ends[position]);
 }
@@ -563,7 +615,7 @@ export function sourceIndexRecord(index: SourceIndex): CachedRecord {
     length: index.length,
     fields: index.fields,
     text: index.text,
-    ends: index.ends,
+    ends: storeOffsets(index.ends),
   };
   if (index.runIds && index.runCounts) {
     record.runIds = index.runIds;
@@ -577,6 +629,7 @@ export function sourceIndexRecord(index: SourceIndex): CachedRecord {
     record.titleKeys = index.titleKeys;
   }
   if (index.groups) {
+    if (index.commonPlaylistId !== undefined) record.commonPlaylistId = index.commonPlaylistId;
     record.groups = index.groups;
     record.groupNames = index.groupNames;
     record.tagged = index.tagged;
@@ -586,12 +639,15 @@ export function sourceIndexRecord(index: SourceIndex): CachedRecord {
 }
 
 export function sourceIndexCandidate(index: SourceIndex): SearchIndexCandidate {
-  let bytes = 256 + index.text.length * 2 + index.ends.byteLength;
+  let bytes = 256 + index.text.length * 2 + index.ends.length * storedWidth(index.ends);
+  if (index.commonPlaylistId !== undefined) bytes += index.commonPlaylistId.length * 2;
   if (index.runIds && index.runCounts) {
     for (const id of index.runIds) bytes += id.length * 2 + 8;
     bytes += index.runCounts.byteLength;
   }
-  for (const value of index.channelIds ?? []) bytes += value.length * 2 + 8;
+  if (index.channelIds !== index.runIds) {
+    for (const value of index.channelIds ?? []) bytes += value.length * 2 + 8;
+  }
   for (const value of index.channelNames ?? []) bytes += value.length * 2 + 8;
   for (const value of (index.categoryNames ?? []).concat(index.groupNames ?? [], index.taggedBases ?? [])) {
     bytes += value.length * 2 + 8;

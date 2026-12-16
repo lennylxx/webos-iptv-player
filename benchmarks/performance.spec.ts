@@ -3,8 +3,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { readFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
-import { CACHE_FORMAT } from '../src/services/idb-schema';
 import {
+  FIXTURE_FORMATS,
   assertGroupBenchmarkScale,
   assertGuideTimelineBenchmark,
   assertColdLoadBenchmark,
@@ -106,7 +106,7 @@ const QUERY_SAMPLES = Number(process.env.BENCHMARK_QUERY_SAMPLES ?? '5');
 const CPU_RATE = Number(process.env.BENCHMARK_CPU_RATE ?? '4');
 const FIXTURE = {
   scale: SCALE,
-  catalogFormat: CACHE_FORMAT.catalog,
+  ...FIXTURE_FORMATS,
   accountId: 'benchmark-x1',
   epgUrl: 'http://host/benchmark-epg',
   backupKey: '__tv_benchmark_backup__',
@@ -352,11 +352,7 @@ test('records 50,000-item application benchmarks', async ({
   const reinstallFixture = async <T>(extra?: () => Promise<T>) => {
     const stopped = await stopApp();
     try {
-      await page.evaluate(cleanupBenchmarkFixture, {
-        accountId: FIXTURE.accountId,
-        epgUrl: FIXTURE.epgUrl,
-        backupKey: FIXTURE.backupKey,
-      });
+      await page.evaluate(cleanupBenchmarkFixture, FIXTURE);
       await page.evaluate(rebuildBenchmarkDatabase);
       await page.evaluate(installBenchmarkFixture, FIXTURE);
       const result = extra ? await extra() : undefined;
@@ -451,9 +447,7 @@ test('records 50,000-item application benchmarks', async ({
     suites.parental = parental;
     // The Timeline swaps in its own guide, so it runs on a reload of its own
     // after the suites that use the main guide and restores that guide after.
-    const timelineGuide = await page.evaluate(installGuideTimelineFixture, {
-      epgUrl: FIXTURE.epgUrl,
-    });
+    const timelineGuide = await page.evaluate(installGuideTimelineFixture, FIXTURE);
     await page.reload();
     await page.evaluate(waitForPlaylistLoaded, PLAYLIST_LOADED);
     // A name-matched channel's programme in Live means the guide is restored.
@@ -467,7 +461,7 @@ test('records 50,000-item application benchmarks', async ({
       programmesInGuide: timelineGuide.programmes,
     };
     await page.evaluate(restoreGuideTimelineFixture, timelineGuide.original);
-    await page.evaluate(installM3USearchFixture);
+    await page.evaluate(installM3USearchFixture, FIXTURE);
     await page.reload();
     await page.evaluate(waitForPlaylistLoaded, PLAYLIST_LOADED);
     suites.search.m3u = await page.evaluate(
@@ -475,7 +469,7 @@ test('records 50,000-item application benchmarks', async ({
       { querySamples: QUERY_SAMPLES },
     );
     assertM3USearchBenchmark(suites.search.m3u);
-    await page.evaluate(installUniqueGroupFixture, SCALE);
+    await page.evaluate(installUniqueGroupFixture, FIXTURE);
     const groupStartupStarted = Date.now();
     await page.reload();
     await page.evaluate(waitForPlaylistLoaded, PLAYLIST_LOADED);
@@ -528,7 +522,7 @@ test('records 50,000-item application benchmarks', async ({
     // Settled Search runs last, on a fixture installed again, so its renamed
     // channels and stored indexes reach no other suite.
     const settledFixture = (await reinstallFixture(() =>
-      page.evaluate(installMixedScriptSearchFixture, { epgUrl: FIXTURE.epgUrl })))!;
+      page.evaluate(installMixedScriptSearchFixture, FIXTURE)))!;
     await page.addInitScript(installSettledWorkerProbe);
     const runSettledSearch = async (label: string, catalogs: boolean) => {
       if (catalogs) await page.goto('/');
@@ -547,7 +541,7 @@ test('records 50,000-item application benchmarks', async ({
       return settled;
     };
     suites.search.xtream.settled = await runSettledSearch('Xtream', true);
-    await page.evaluate(installM3USearchFixture);
+    await page.evaluate(installM3USearchFixture, FIXTURE);
     suites.search.m3u.settled = await runSettledSearch('M3U', false);
     const report = {
       version: 1,
@@ -585,11 +579,7 @@ test('records 50,000-item application benchmarks', async ({
     await withAppStopped(
       teardownClient,
       fn => page.evaluate(fn),
-      () => page.evaluate(cleanupBenchmarkFixture, {
-        accountId: FIXTURE.accountId,
-        epgUrl: FIXTURE.epgUrl,
-        backupKey: FIXTURE.backupKey,
-      }),
+      () => page.evaluate(cleanupBenchmarkFixture, FIXTURE),
     );
   }
 });

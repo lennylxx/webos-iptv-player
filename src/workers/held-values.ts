@@ -3,7 +3,7 @@ import { sameCachedValue } from '../services/cache-equality';
 import { isPackedEpgRecord, type PackedEpgFilter } from '../services/epg-cache-codec';
 import { withHeldValue, type HeldWriteRequest, type HeldWriteResult } from '../services/held-records';
 import { serializedBytes } from '../utils/serialized-bytes';
-import { chunkedPlaylistWrites } from '../services/playlist-chunks';
+import { chunkedPlaylistWrites, playlistChannelsBytes } from '../services/playlist-chunks';
 import { catalogChunkMeta } from '../services/catalog-chunks';
 import { CACHE_META_STORE, CATALOG_STORE, EPG_STORE, PLAYLIST_STORE, SEARCH_INDEX_STORE } from '../services/idb-schema';
 import { SearchCacheError, type CacheWrite, type SearchCacheReader } from './search-cache-reader';
@@ -19,6 +19,7 @@ export interface HeldValueWriteRequest extends HeldWriteRequest {
 
 interface HeldValue {
   read(): unknown;
+  measure(): number;
   timer: ReturnType<typeof setTimeout>;
   pool: HoldPool;
 }
@@ -37,13 +38,14 @@ let counter = 0;
 // Distinct per worker, so a token from a replaced worker never matches.
 const workerId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
-function hold(read: () => unknown, pool: HoldPool = 'lists'): string {
+function hold(read: () => unknown, pool: HoldPool = 'lists', measure = () => serializedBytes(read())): string {
   const token = `${workerId}-${String(++counter)}`;
   const pooled: string[] = [];
   values.forEach((held, key) => { if (held.pool === pool) pooled.push(key); });
   while (pooled.length >= HOLD_LIMITS[pool]) releaseHeldValue(pooled.shift()!);
   values.set(token, {
     read,
+    measure,
     pool,
     timer: setTimeout(() => releaseHeldValue(token), CONFIG.XTREAM.HELD_LIST_MS),
   });
@@ -58,13 +60,14 @@ export function holdValue(value: unknown): string {
 export function holdBatches(batches: unknown[][]): string {
   let pending: unknown[][] | null = batches;
   let joined: unknown[] = [];
-  return hold(() => {
+  const read = () => {
     if (pending) {
       joined = joined.concat(...pending);
       pending = null;
     }
     return joined;
-  });
+  };
+  return hold(read, 'lists', () => playlistChannelsBytes(read()));
 }
 
 // Built only once cached, so the task that kept the parts doesn't wait on it.
@@ -76,10 +79,8 @@ export function holdEpg(build: () => unknown): string {
   }, 'epg');
 }
 
-/** `serializedBytes` of the held value, or null once it is gone. */
 export function measureHeldValue(token: string): number | null {
-  const held = values.get(token);
-  return held ? serializedBytes(held.read()) : null;
+  return values.get(token)?.measure() ?? null;
 }
 
 export interface HeldEpgMatchRequest {
