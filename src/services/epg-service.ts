@@ -14,6 +14,7 @@ import { yieldToEventLoop } from '../utils/yield';
 import { programmeRunsOf, type ProgrammeRuns } from './epg-programme-store';
 import { CONFIG } from '../config';
 import { getCachedEpg, setCachedEpg } from './idb-cache';
+import { sameEpgData } from './epg-cache-codec';
 import { releaseHeldRecord } from './held-records';
 import type { CachedEpgFilter } from './idb-cache';
 import { ChannelCustomizationService } from './channel-customization';
@@ -1100,7 +1101,9 @@ class EpgServiceImpl {
       covered = covers(cached.filter, filter);
       filtered = filterParsedEpg(cached.data, filter);
     }
-    const age = Date.now() - cached.timestamp;
+    // A refresh that found the guide unchanged kept the record and renewed this.
+    const refreshedAt = cached.refreshedAt ?? cached.timestamp;
+    const age = Date.now() - refreshedAt;
     const refreshIntervalMs = StorageService.getEpgRefreshIntervalMs();
     const hasTzField = 'tzOffsetMinutes' in cached.data;
     // Program catch-up ids are kept only for the channels whose URL needs
@@ -1111,7 +1114,7 @@ class EpgServiceImpl {
     // A filtered rewrite below keeps the timestamp and the kept id arrays.
     const stored = await this.setState(source.url, {
       data: filtered.data,
-      timestamp: cached.timestamp,
+      timestamp: refreshedAt,
       needsRefresh: !hasTzField || !idsCovered || !hasChannelCatalog || !covered,
       catchupIdsKnown: idsCovered,
       cacheTimestamp: cached.timestamp,
@@ -1133,6 +1136,7 @@ class EpgServiceImpl {
         serializeFilter(filter),
         cached.timestamp,
         refreshIntervalMs,
+        { refreshedAt },
       );
     }
     if (fresh) {
@@ -1211,6 +1215,16 @@ class EpgServiceImpl {
       // A truncated or cut-off parse is usable for this session, but it is not
       // the guide the filter asked for — so it is never cached as the answer.
       const truncated = stats.droppedBudget > 0 || stats.incomplete;
+      // A guide the cache holds exactly that this one repeats; a guide that
+      // moved on usually differs within its first channel.
+      const unchangedFrom = !truncated && programmeCount > 0 && current?.cacheExact
+        && current.cacheTimestamp !== undefined && current.filterKey === filter?.key
+        && await sameEpgData(result, current.data, yieldToEventLoop, CONFIG.EPG.CACHE_DECODE_SLICE_MS)
+        ? current.cacheTimestamp : undefined;
+      if (revision !== this.revision || signal?.aborted) {
+        done();
+        return false;
+      }
       const state: SourceState = {
         data: result,
         timestamp: Date.now(),
@@ -1246,15 +1260,17 @@ class EpgServiceImpl {
         );
       } else if (programmeCount > 0) {
         const cachedAt = Date.now();
-        const stored = await setCachedEpg(
+        // An unchanged guide keeps its record, so its version stays too.
+        const version = await setCachedEpg(
           source.url,
           result,
           serializeFilter(filter),
           cachedAt,
           StorageService.getEpgRefreshIntervalMs(),
+          { unchangedFrom },
         );
-        if (stored) {
-          state.cacheTimestamp = cachedAt;
+        if (version !== null) {
+          state.cacheTimestamp = version;
           state.cacheExact = true;
           for (const listener of epgWriteListeners) listener(source.url);
         }

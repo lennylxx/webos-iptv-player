@@ -20,6 +20,7 @@ export function holdWorkerValue(
       // Left out of the load so it didn't wait on a walk of the whole value.
       : { measure: () => runAppWorkerTask('cache.measure-held', { token }).catch(() => null) }),
     ...(detached ? { detached } : {}),
+    matchEpg: (url, filter) => runAppWorkerTask('cache.match-epg', { token, url, filter }),
     write: request => runAppWorkerTask('cache.write-held', {
       ...request,
       token,

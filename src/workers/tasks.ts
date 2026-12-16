@@ -23,7 +23,7 @@ import type {
   XtreamCatalogStreamResponse,
 } from '../services/xtream-catalog-stream';
 import type { HeldWriteResult } from '../services/held-records';
-import type { HeldValueWriteRequest } from './held-values';
+import type { HeldEpgMatchRequest, HeldValueWriteRequest } from './held-values';
 import type { TidyChannel, TidySuggestion } from '../services/channel-tidy';
 
 export interface M3UWorkerRequest {
@@ -681,6 +681,10 @@ export interface AppWorkerTasks {
   'cache.write-held': {
     request: HeldValueWriteRequest;
     response: HeldWriteResult;
+  };
+  'cache.match-epg': {
+    request: HeldEpgMatchRequest;
+    response: Record<string, unknown> | null | undefined;
   };
   'cache.measure-held': {
     request: { token: string };

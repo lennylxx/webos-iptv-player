@@ -1,4 +1,6 @@
-import { IDBDatabase as FakeIDBDatabase, IDBFactory, IDBObjectStore as FakeIDBObjectStore } from 'fake-indexeddb';
+import {
+  IDBDatabase as FakeIDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore as FakeIDBObjectStore,
+} from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CACHE_FORMAT,
@@ -127,6 +129,20 @@ describe('IdbSearchCacheReader', () => {
     await expect(reader.writeAll([{ store: CATALOG_STORE, value: { key, data: ['new'] } }], TIMEOUT))
       .rejects.toThrow('range_unavailable');
     expect((await reader.read({ store: CATALOG_STORE, key }, TIMEOUT))?.data).toEqual(['old']);
+    db.close();
+  });
+
+  it.each(['b|vod_categories', 'b|vod_all'])('rolls back earlier requests if cloning %s throws', async key => {
+    const factory = new IDBFactory();
+    const db = await openDb(factory, DB_VERSION);
+    const reader = new IdbSearchCacheReader(factory, IDBKeyRange);
+    const ref = { store: CATALOG_STORE, key: 'a|vod_categories' };
+    await put(db, ref.store, { key: ref.key, format: CACHE_FORMAT.catalog, data: ['old'] });
+    await expect(reader.writeAll([
+      { store: ref.store, value: { key: ref.key, format: CACHE_FORMAT.catalog, data: ['new'] } },
+      { store: ref.store, value: { key, data: () => undefined } },
+    ], TIMEOUT)).rejects.toThrow('transaction_failed');
+    expect((await reader.read(ref, TIMEOUT))?.data).toEqual(['old']);
     db.close();
   });
 

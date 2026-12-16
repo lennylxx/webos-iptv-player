@@ -14,6 +14,8 @@ import {
   setCachedCatalog,
   setCachedCatalogState,
   type CachedCatalogMetadata,
+  type CatalogCompanion,
+  type CatalogRenewal,
   type CatalogListState,
 } from './idb-cache';
 import { CATALOG_STORE } from './idb-schema';
@@ -95,6 +97,8 @@ interface CatalogListResult<T> {
   count?: number;
   state?: CatalogListState;
   unchanged?: boolean;
+  /** Its categories, fetched for it and written with it. */
+  categories?: PendingList;
 }
 
 // A cached list's version; `data` only when the caller loaded the list.
@@ -148,10 +152,60 @@ function storeList<T>(
   refused?: (held: HeldRecord, timestamp: number) => Promise<void>,
 ): Promise<number | null> {
   const ttl = StorageService.getXtreamCatalogRefreshIntervalMs();
+  const companion = result.categories;
+  if (companion && !companion.settled && !companion.renewal) {
+    return setCachedCatalog(key, result.data, ttl, result.state, refused, { companion });
+  }
   if (refused) return setCachedCatalog(key, result.data, ttl, result.state, refused);
   return result.state
     ? setCachedCatalog(key, result.data, ttl, result.state)
     : setCachedCatalog(key, result.data, ttl);
+}
+
+// A whole catalog's freshly fetched categories wait for its write, so one
+// transaction stores both, or renews both when neither changed; meanwhile
+// they serve whoever reads them.
+interface PendingList extends CatalogCompanion {
+  generation: number;
+  done?: boolean;
+  /** Unchanged from the cached list, which only needs this renewal. */
+  renewal?: CatalogRenewal;
+}
+
+const pendingLists = new Map<string, PendingList>();
+
+function pendingList(key: string, generation: number): PendingList | null {
+  const pending = pendingLists.get(key);
+  return pending && pending.generation === generation ? pending : null;
+}
+
+// Writes a pending list alone unless it went with its catalog; the cache
+// clearing since drops it.
+async function settlePendingList(pending: PendingList | undefined): Promise<void> {
+  if (!pending || pending.done) return;
+  pending.done = true;
+  try {
+    if (pending.generation !== catalogCacheGeneration()) return;
+    if (pending.settled) {
+      if (pending.settled === 'written') notifyListWritten(pending.key);
+      return;
+    }
+    const { renewal } = pending;
+    if (renewal && (renewal.renewed || await setCachedCatalogState(
+      renewal.key, renewal.timestamp, renewal.state, StorageService.getXtreamCatalogRefreshIntervalMs(),
+    ))) return;
+    // Renewing found the list gone or replaced: write it, unless a newer one is cached.
+    if (pending.generation !== catalogCacheGeneration()) return;
+    const stored = await setCachedCatalog(
+      pending.key, pending.data, StorageService.getXtreamCatalogRefreshIntervalMs(),
+      undefined, undefined, { timestamp: pending.timestamp },
+    );
+    if (stored !== null && pending.generation === catalogCacheGeneration()) notifyListWritten(pending.key);
+  } catch (error) {
+    log.debug('Pending list write failed', pending.key, error);
+  } finally {
+    if (pendingLists.get(pending.key) === pending) pendingLists.delete(pending.key);
+  }
 }
 
 /** A whole catalog that only per-category loads on the page could fetch, which the caller forbade. */
@@ -291,6 +345,7 @@ function refreshListInBackground<T>(
   const generation = catalogCacheGeneration();
   refreshQueue.push(async () => {
     let stored = false;
+    let categories: PendingList | undefined;
     try {
       if (generation !== catalogCacheGeneration()) return;
       let fetched: T[] | CatalogListResult<T>;
@@ -302,6 +357,7 @@ function refreshListInBackground<T>(
         if (lent) lent.fallback = null;
       }
       const result = listResult(fetched);
+      categories = result.categories;
       if (generation !== catalogCacheGeneration()) {
         releaseHeldRecord(result.data);
         return;
@@ -321,9 +377,12 @@ function refreshListInBackground<T>(
       // Search reads completeness from the payload, so a change requires a rewrite.
       if (result.unchanged && result.state && result.state.complete === cached.state?.complete) {
         releaseHeldRecord(result.data);
-        const accepted = await setCachedCatalogState(
-          key, cached.timestamp, result.state, StorageService.getXtreamCatalogRefreshIntervalMs(),
-        );
+        const renewal = result.categories?.renewal;
+        const ttl = StorageService.getXtreamCatalogRefreshIntervalMs();
+        // An unchanged list renews its unchanged categories in the same transaction.
+        const accepted = await (renewal
+          ? setCachedCatalogState(key, cached.timestamp, result.state, ttl, [renewal])
+          : setCachedCatalogState(key, cached.timestamp, result.state, ttl));
         stored = accepted;
         if (generation !== catalogCacheGeneration()) return;
         if (!accepted) {
@@ -355,6 +414,7 @@ function refreshListInBackground<T>(
         err,
       );
     } finally {
+      await settlePendingList(categories);
       queuedRefreshes.delete(key);
       if (task.cancelled && !stored && task.again && refreshGates.get(key)?.gates.size) task.again();
       else releaseRefreshGates(key);
@@ -381,6 +441,8 @@ async function cachedList<T>(
 ): Promise<T[]> {
   const generation = catalogCacheGeneration();
   ensureCatalogActive(generation, signal);
+  const pending = pendingList(key, generation);
+  if (pending) return pending.data as T[];
   const cached = await getCachedCatalog<T[]>(key);
   ensureCatalogActive(generation, signal);
   if (cached && (cached.state || !wholeCatalogKey(key))) {
@@ -398,13 +460,17 @@ async function cachedList<T>(
   }
   const result = listResult(await refetch(signal));
   const { data } = result;
-  ensureCatalogActive(generation, signal);
-  if (data.length || result.state || allowEmpty) {
-    await storeList(key, result);
-    log.debug('fetched', key, `(${data.length})`);
-    notifyListWritten(key);
-    if (result.state?.complete === false) partialLists.add(data);
-    return data;
+  try {
+    ensureCatalogActive(generation, signal);
+    if (data.length || result.state || allowEmpty) {
+      await storeList(key, result);
+      log.debug('fetched', key, `(${data.length})`);
+      notifyListWritten(key);
+      if (result.state?.complete === false) partialLists.add(data);
+      return data;
+    }
+  } finally {
+    await settlePendingList(result.categories);
   }
   log.warn(
     'Catalog returned no items and has no cache',
@@ -676,6 +742,20 @@ async function syncCold<T>(
 ): Promise<SearchCacheRecord | null> {
   const result = listResult(await refetch(signal));
   try {
+    return await storeCold(key, generation, signal, result, committing);
+  } finally {
+    await settlePendingList(result.categories);
+  }
+}
+
+async function storeCold<T>(
+  key: string,
+  generation: number,
+  signal: AbortSignal,
+  result: CatalogListResult<T>,
+  committing: () => void,
+): Promise<SearchCacheRecord | null> {
+  try {
     ensureCatalogActive(generation, signal);
   } catch (error) {
     releaseHeldRecord(result.data);
@@ -828,7 +908,7 @@ export function loadSeriesInfo(
 }
 
 type CatalogPartition<T> =
-  | { ok: true; data: T[]; expiresAt: number }
+  | { ok: true; data: T[]; expiresAt: number; pending?: PendingList }
   | { ok: false; data: T[]; available: boolean; error: unknown; deferred: boolean };
 
 interface CatalogLoadContext {
@@ -884,11 +964,16 @@ async function fetchPartition<T>(
   refetch: (signal?: AbortSignal) => Promise<T[]>,
   previous?: T[] | PreviousList<T>,
   keepStaleOnEmpty = false,
+  // Leave a changed list for the caller to write with its catalog.
+  defer = false,
 ): Promise<CatalogPartition<T>> {
   const { generation, signal } = context;
+  const ttl = StorageService.getXtreamCatalogRefreshIntervalMs();
+  const waiting = pendingList(key, generation);
+  if (waiting) return { ok: true, data: waiting.data as T[], expiresAt: waiting.timestamp + ttl };
   const cached = await getCachedCatalog<T[]>(key);
   ensureCatalogActive(generation, signal);
-  if (cached && fresh(cached.timestamp)) {
+  if (cached && Date.now() < listExpiresAt(cached)) {
     return { ok: true, data: cached.data, expiresAt: listExpiresAt(cached) };
   }
   // The list this falls back to, read only once the request cannot serve.
@@ -935,8 +1020,21 @@ async function fetchPartition<T>(
       error: deferred ? budgetError() : error, deferred,
     };
   }
-  const expiresAt = Date.now() + StorageService.getXtreamCatalogRefreshIntervalMs();
-  await setCachedCatalog(key, data, StorageService.getXtreamCatalogRefreshIntervalMs());
+  const now = Date.now();
+  const expiresAt = now + ttl;
+  if (defer) {
+    // An unchanged list only renews its freshness, with its catalog's.
+    const same = !!cached && sameCatalogItems(cached.data as object[], data as object[]);
+    const pending: PendingList = {
+      key, data: same ? cached!.data : data, timestamp: now, generation,
+      ...(same ? {
+        renewal: { key, timestamp: cached!.timestamp, state: { complete: true, refreshAfter: expiresAt, freshSince: now } },
+      } : {}),
+    };
+    pendingLists.set(key, pending);
+    return { ok: true, data: pending.data as T[], expiresAt, pending };
+  }
+  await setCachedCatalog(key, data, ttl);
   ensureCatalogActive(generation, signal);
   notifyListWritten(key);
   return { ok: true, data, expiresAt };
@@ -1033,6 +1131,9 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
       .map(id => ({ id }));
     return ids.length ? ids : undefined;
   } : undefined;
+  // Fetched categories the result carries; any other exit writes them alone.
+  let pending: PendingList | undefined;
+  let handed = false;
   try {
     // The worker orders the catalog by category, so it needs the ids first.
     const categories = await fetchPartition(
@@ -1040,7 +1141,9 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
       context, fetchCategories,
       oldCategories,
       true,
+      true,
     );
+    if (categories.ok) pending = categories.pending;
     ensureCatalogActive(generation, signal);
     if (!categories.ok && !categories.available) return null;
     const categoryIds = Array.from(new Set(categories.data.map(category => category.id)));
@@ -1091,7 +1194,9 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
       unchanged = old !== undefined && sameCatalogItems(old, result);
     }
     const now = Date.now();
+    handed = true;
     return {
+      ...(pending ? { categories: pending } : {}),
       data: result,
       count: list.count,
       unchanged,
@@ -1107,6 +1212,7 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
   } finally {
     signal?.removeEventListener('abort', cancel);
     controller.abort();
+    if (!handed) await settlePendingList(pending);
   }
 }
 

@@ -4,6 +4,8 @@ import {
   isPackedEpg,
   packEpg,
   packEpgFilter,
+  packedEpgMatches,
+  sameEpgData,
   unpackEpg,
   unpackEpgFilter,
   unpackEpgSliced,
@@ -168,5 +170,63 @@ describe('epg cache codec', () => {
     }
     expect(unpackEpgFilter(null)).toBeNull();
     expect(unpackEpgFilter(undefined)).toBeUndefined();
+  });
+});
+
+describe('comparing a guide with a cached one', () => {
+  const pause = async (): Promise<void> => undefined;
+  const withIds = (data: ParsedEpg): ParsedEpg => {
+    data.programmes.ch0[0].catchupId = 'p1';
+    data.channels.ch1.aliases = ['l1'];
+    return data;
+  };
+
+  it('matches the packing of the same guide a block at a time, pausing between slices', async () => {
+    const data = withIds(guide(3, 400));
+    const stored = packEpg(data);
+    expect(stored.programmes.length).toBeGreaterThan(1);
+    let clock = 0;
+    const paused = vi.fn(pause);
+
+    expect(await packedEpgMatches(data, stored, paused, 1, () => clock++)).toBe(true);
+    expect(paused).toHaveBeenCalled();
+    expect(await packedEpgMatches(
+      await unpackEpgSliced(stored, pause, 1000), packEpg(data), pause, 1000,
+    )).toBe(true);
+  });
+
+  it.each([
+    ['a late programme', (data: ParsedEpg) => { data.programmes.ch2[399].title = 'Other'; }],
+    ['an alias', (data: ParsedEpg) => { data.channels.ch1.aliases = ['l2']; }],
+    ['a catch-up id', (data: ParsedEpg) => { data.programmes.ch0[0].catchupId = 'p2'; }],
+    ['the offset field', (data: ParsedEpg) => { data.tzOffsetMinutes = 60; }],
+  ])('finds %s changed', async (_, change) => {
+    const data = withIds(guide(3, 400));
+    const stored = packEpg(data);
+    const next = withIds(guide(3, 400));
+    change(next);
+
+    expect(await packedEpgMatches(next, stored, pause, 1000)).toBe(false);
+    expect(await sameEpgData(next, data, pause, 1000)).toBe(false);
+  });
+
+  it('finds a cached guide with a block more or less changed, and lets compared blocks go', async () => {
+    const data = guide(2, 300);
+    const longer = packEpg(data);
+    longer.programmes.push('[]');
+    expect(await packedEpgMatches(data, longer, pause, 1000)).toBe(false);
+    expect(await packedEpgMatches(guide(2, 200), packEpg(data), pause, 1000)).toBe(false);
+
+    const released = packEpg(data);
+    expect(await packedEpgMatches(data, released, pause, 1000, undefined, true)).toBe(true);
+    expect(released.programmes.every(block => block === '')).toBe(true);
+  });
+
+  it('matches a guide in memory with its decoded cache copy', async () => {
+    const data = withIds(guide(3, 400));
+    const decoded = await unpackEpgSliced(packEpg(data), pause, 1000);
+
+    expect(await sameEpgData(data, decoded, pause, 1000)).toBe(true);
+    expect(await sameEpgData(decoded, guide(3, 400), pause, 1000)).toBe(false);
   });
 });

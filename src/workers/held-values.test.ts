@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { holdBatches, holdEpg, holdValue, measureHeldValue, writeHeldValue } from './held-values';
+import { holdBatches, holdEpg, holdValue, matchHeldEpg, measureHeldValue, releaseHeldValue, writeHeldValue } from './held-values';
+import { packEpg } from '../services/epg-cache-codec';
 import { serializedBytes } from '../utils/serialized-bytes';
 import { SearchCacheError, type CacheWrite } from './search-cache-reader';
 
@@ -43,6 +44,31 @@ describe('held values', () => {
     expect((await written(token)).result).toBe('written');
   });
 
+  function catalogWrite(maxBytes: number) {
+    return {
+      token: holdValue([{ name: 'Alpha' }]), timeoutMs: 1000, field: 'data',
+      writes: [{ store: STORE, value: { key: 'a|vod_all', timestamp: 1 } }],
+      search: { maxBytes, now: 1, expiresAt: 2 },
+    };
+  }
+
+  it('stores only the source when the index would exceed its budget', async () => {
+    const writes: CacheWrite[] = [];
+    const indexed = vi.fn<() => void>();
+    expect(await writeHeldValue(catalogWrite(1), async batch => { writes.push(...batch); }, undefined, indexed))
+      .toBe('written');
+    expect(writes.map(write => write.store)).toEqual([STORE]);
+    expect(indexed).not.toHaveBeenCalled();
+  });
+
+  it('does not start another transaction after the write deadline', async () => {
+    const request = catalogWrite(10000);
+    const stalled = vi.fn<() => Promise<void>>().mockRejectedValue(new SearchCacheError('write_timeout'));
+    expect(await writeHeldValue(request, stalled)).toBe('failed');
+    expect(stalled).toHaveBeenCalledTimes(1);
+    expect((await written(request.token)).result).toBe('written');
+  });
+
   it('writes a value into a nested field without touching its siblings', async () => {
     const token = holdValue(['a']);
     const writes: CacheWrite[] = [];
@@ -80,6 +106,25 @@ describe('held values', () => {
     expect(build).toHaveBeenCalledTimes(1);
     for (const token of guides.slice(1)) expect((await written(token)).result).toBe('written');
     for (const token of lists) expect((await written(token)).result).toBe('written');
+  });
+
+  it('returns only the matching guide header, never the packed guide or filter', async () => {
+    const data = packEpg({ channels: {}, programmes: {} });
+    const token = holdEpg(() => data);
+    const url = 'http://host/a';
+    const filter = { lists: '[[],[]]' };
+    const stored = { url, timestamp: 1, data, filter };
+    const read = vi.fn(async () => stored);
+    try {
+      expect(await matchHeldEpg({ token, url, filter }, read)).toEqual({ url, timestamp: 1 });
+      expect(await matchHeldEpg({ token, url, filter: null }, read)).toBeNull();
+      expect(await matchHeldEpg({ token, url, filter }, async () => ({
+        ...stored, data: { ...data, programmes: ['[]'] },
+      }))).toBeNull();
+    } finally {
+      releaseHeldValue(token);
+    }
+    expect(await matchHeldEpg({ token, url, filter }, read)).toBeUndefined();
   });
 
   it('lets an unclaimed value go after two minutes', async () => {

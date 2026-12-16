@@ -32,3 +32,10 @@ export function cacheRecordTimestamp(raw: Record<string, unknown>): number {
 export function cacheEntryMetaId(store: string, key: unknown): string {
   return `entry:${store}:${String(key)}`;
 }
+
+// The source key itself can contain separators. Only the final two
+// components are the timestamp and index format.
+export function indexBelongsTo(key: unknown, prefix: string): key is string {
+  return typeof key === 'string' && key.startsWith(prefix)
+    && key.indexOf('|', prefix.length) === key.lastIndexOf('|');
+}

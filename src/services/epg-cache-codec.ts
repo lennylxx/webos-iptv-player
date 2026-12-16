@@ -1,6 +1,7 @@
 import type { EpgChannel, ParsedEpg, Programme } from '../types';
 import { PACKED_EPG_FORMAT } from './idb-schema';
 import { CompactProgrammesBuilder, compactProgrammesOf } from './epg-programme-store';
+import { sameCachedValue } from './cache-equality';
 
 // A cached guide as one structured clone takes seconds to read on a TV, all
 // in one task. Packed as JSON text blocks, the read copies strings only and
@@ -33,64 +34,200 @@ export function isPackedEpg(value: unknown): value is PackedEpg {
     && (value as { format?: unknown }).format === PACKED_EPG_FORMAT;
 }
 
-export function packEpg(data: ParsedEpg): PackedEpg {
+type PackedEpgPart = 'channels' | 'programmes' | 'catchupIds';
+
+function packEpgMeta(data: ParsedEpg): EpgMeta {
   const meta: EpgMeta = {};
   for (const key of META_KEYS) {
     if (Object.prototype.hasOwnProperty.call(data, key)) {
       (meta as Record<string, unknown>)[key] = data[key];
     }
   }
-  const channels: string[] = [];
-  let block: unknown[] = [];
-  let count = 0;
-  for (const id in data.channels) {
-    const channel = data.channels[id];
-    block.push(id, channel.name, channel.icon, channel.aliases ?? null);
-    if (++count === CHANNELS_PER_BLOCK) {
-      channels.push(JSON.stringify(block));
-      block = [];
-      count = 0;
-    }
-  }
-  if (count) channels.push(JSON.stringify(block));
-  const programmes: string[] = [];
-  const catchupIds: string[] = [];
-  let idBlock: unknown[] = [];
-  let idCount = 0;
-  block = [];
-  count = 0;
+  return meta;
+}
+
+interface PackedRuns {
+  ids: string[];
+  run(id: string): { flat: unknown[]; catchupIds: unknown[] | null };
+}
+
+// Each channel's programmes as packing flattens them, in packing order.
+function packedRuns(data: ParsedEpg): PackedRuns {
   const compact = compactProgrammesOf(data.programmes);
-  const channelIds = compact ? compact.ids() : Object.keys(data.programmes);
-  for (const id of channelIds) {
-    const run = compact ? compact.packRun(id) : packList(data.programmes[id]);
-    const flat = run.flat;
-    const ids = run.catchupIds;
-    block.push(id, flat);
-    if (ids) {
-      idBlock.push(id, ids);
-      idCount += ids.length / 2;
-      if (idCount >= CATCHUP_IDS_PER_BLOCK) {
-        catchupIds.push(JSON.stringify(idBlock));
-        idBlock = [];
-        idCount = 0;
-      }
-    }
-    count += flat.length / PROGRAMME_FIELDS;
-    if (count >= PROGRAMMES_PER_BLOCK) {
-      programmes.push(JSON.stringify(block));
-      block = [];
-      count = 0;
-    }
+  return compact
+    ? { ids: compact.ids(), run: id => compact.packRun(id) }
+    : { ids: Object.keys(data.programmes), run: id => packList(data.programmes[id]) };
+}
+
+// Produces a guide's packed blocks in order, handing each to `emit`, so a
+// caller can compare them one at a time instead of holding them all.
+class EpgBlockPacker {
+  private readonly channelIds: string[];
+  private readonly runs: PackedRuns;
+  private channelIndex = 0;
+  private runIndex = 0;
+  private block: unknown[] = [];
+  private count = 0;
+  private idBlock: unknown[] = [];
+  private idCount = 0;
+  private stage: 'channels' | 'programmes' | 'done' = 'channels';
+
+  constructor(
+    private readonly data: ParsedEpg,
+    private readonly emit: (part: PackedEpgPart, text: string) => boolean,
+  ) {
+    this.channelIds = Object.keys(data.channels);
+    this.runs = packedRuns(data);
   }
-  if (block.length) programmes.push(JSON.stringify(block));
-  if (idBlock.length) catchupIds.push(JSON.stringify(idBlock));
+
+  /** Packs until done, until `emit` declines a block, or, after a block, until `pause` says to yield. */
+  step(pause: () => boolean): 'done' | 'stopped' | 'paused' {
+    if (this.stage === 'channels') {
+      const { channels } = this.data;
+      while (this.channelIndex < this.channelIds.length) {
+        const id = this.channelIds[this.channelIndex++];
+        const channel = channels[id];
+        this.block.push(id, channel.name, channel.icon, channel.aliases ?? null);
+        if (++this.count === CHANNELS_PER_BLOCK) {
+          if (!this.flush('channels')) return 'stopped';
+          if (pause()) return 'paused';
+        }
+      }
+      if (this.count && !this.flush('channels')) return 'stopped';
+      this.stage = 'programmes';
+    }
+    if (this.stage === 'programmes') {
+      while (this.runIndex < this.runs.ids.length) {
+        const id = this.runs.ids[this.runIndex++];
+        const run = this.runs.run(id);
+        const flat = run.flat;
+        const ids = run.catchupIds;
+        this.block.push(id, flat);
+        let emitted = false;
+        if (ids) {
+          this.idBlock.push(id, ids);
+          this.idCount += ids.length / 2;
+          if (this.idCount >= CATCHUP_IDS_PER_BLOCK) {
+            if (!this.emit('catchupIds', JSON.stringify(this.idBlock))) return 'stopped';
+            this.idBlock = [];
+            this.idCount = 0;
+            emitted = true;
+          }
+        }
+        this.count += flat.length / PROGRAMME_FIELDS;
+        if (this.count >= PROGRAMMES_PER_BLOCK) {
+          if (!this.flush('programmes')) return 'stopped';
+          emitted = true;
+        }
+        if (emitted && pause()) return 'paused';
+      }
+      if (this.block.length && !this.flush('programmes')) return 'stopped';
+      if (this.idBlock.length && !this.emit('catchupIds', JSON.stringify(this.idBlock))) return 'stopped';
+      this.stage = 'done';
+    }
+    return 'done';
+  }
+
+  private flush(part: 'channels' | 'programmes'): boolean {
+    const text = JSON.stringify(this.block);
+    this.block = [];
+    this.count = 0;
+    return this.emit(part, text);
+  }
+}
+
+/**
+ * Whether two guides pack the same, compared in memory channel by channel
+ * and stopping at the first difference; `pause` runs whenever a slice runs
+ * past `sliceMs`.
+ */
+export async function sameEpgData(
+  a: ParsedEpg,
+  b: ParsedEpg,
+  pause: () => Promise<void>,
+  sliceMs: number,
+  now: () => number = () => performance.now(),
+): Promise<boolean> {
+  if (!sameCachedValue(packEpgMeta(a), packEpgMeta(b))) return false;
+  const channelIds = Object.keys(a.channels);
+  if (!sameCachedValue(channelIds, Object.keys(b.channels))) return false;
+  for (const id of channelIds) {
+    const left = a.channels[id];
+    const right = b.channels[id];
+    if (left.name !== right.name || left.icon !== right.icon
+      || !sameCachedValue(left.aliases ?? null, right.aliases ?? null)) return false;
+  }
+  const left = packedRuns(a);
+  const right = packedRuns(b);
+  if (!sameCachedValue(left.ids, right.ids)) return false;
+  let sliceStart = now();
+  for (const id of left.ids) {
+    if (now() - sliceStart >= sliceMs) {
+      await pause();
+      sliceStart = now();
+    }
+    const { flat, catchupIds } = left.run(id);
+    const other = right.run(id);
+    const otherFlat = other.flat;
+    if (!sameCachedValue(flat, otherFlat) || !sameCachedValue(catchupIds, other.catchupIds)) return false;
+  }
+  return true;
+}
+
+export function packEpg(data: ParsedEpg): PackedEpg {
+  const parts: Record<PackedEpgPart, string[]> = { channels: [], programmes: [], catchupIds: [] };
+  new EpgBlockPacker(data, (part, text) => {
+    parts[part].push(text);
+    return true;
+  }).step(() => false);
   return {
     format: PACKED_EPG_FORMAT,
-    meta,
-    channels,
-    programmes,
-    ...(catchupIds.length ? { catchupIds } : {}),
+    meta: packEpgMeta(data),
+    channels: parts.channels,
+    programmes: parts.programmes,
+    ...(parts.catchupIds.length ? { catchupIds: parts.catchupIds } : {}),
   };
+}
+
+/**
+ * Whether packing `data` would produce exactly `stored`, compared a block at
+ * a time, calling `pause` whenever a slice runs past `sliceMs`. `release`
+ * empties each compared block of `stored`, so a caller's own read copy
+ * shrinks as the comparison runs.
+ */
+export async function packedEpgMatches(
+  data: ParsedEpg,
+  stored: PackedEpg,
+  pause: () => Promise<void>,
+  sliceMs: number,
+  now: () => number = () => performance.now(),
+  release = false,
+): Promise<boolean> {
+  if (!sameCachedValue(packEpgMeta(data), stored.meta)) return false;
+  const seen: Record<PackedEpgPart, number> = { channels: 0, programmes: 0, catchupIds: 0 };
+  const lengths = {
+    channels: stored.channels.length,
+    programmes: stored.programmes.length,
+    catchupIds: stored.catchupIds?.length ?? 0,
+  };
+  const packer = new EpgBlockPacker(data, (part, text) => {
+    const blocks = stored[part];
+    const index = seen[part]++;
+    if (!blocks || blocks[index] !== text) return false;
+    if (release) blocks[index] = '';
+    return true;
+  });
+  let sliceStart = now();
+  for (;;) {
+    const state = packer.step(() => now() - sliceStart >= sliceMs);
+    if (state === 'stopped') return false;
+    if (state === 'done') break;
+    await pause();
+    sliceStart = now();
+  }
+  return seen.channels === lengths.channels
+    && seen.programmes === lengths.programmes
+    && seen.catchupIds === lengths.catchupIds;
 }
 
 function packList(list: Programme[]): { flat: unknown[]; catchupIds: unknown[] | null } {

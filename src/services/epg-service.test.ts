@@ -20,7 +20,10 @@ const {
   parseXMLTVMock: vi.fn(),
 }));
 
-vi.mock('./idb-cache', () => ({ getCachedEpg: vi.fn(), setCachedEpg: vi.fn(async () => true) }));
+vi.mock('./idb-cache', () => ({
+  getCachedEpg: vi.fn(),
+  setCachedEpg: vi.fn(async (...args: unknown[]) => args[3] as number),
+}));
 vi.mock('./storage-service', () => ({
   StorageService: {
     getEpgRefreshIntervalMs: epgRefreshIntervalMock,
@@ -860,12 +863,11 @@ describe('EpgService cache and refresh', () => {
     channelOverrideMock.mockReturnValue(null);
 
     parseXMLTVMock.mockReturnValue(parsed('a', 'Alpha', 'Fresh'));
-    vi.mocked(setCachedEpg).mockResolvedValueOnce(false);
+    vi.mocked(setCachedEpg).mockResolvedValueOnce(null);
     await EpgService.refresh(undefined, true);
     expect(EpgService.programmeCacheOrigin(id)).toBeNull();
     expect(EpgService.getProgrammeCacheRecords()).toEqual([]);
 
-    vi.mocked(setCachedEpg).mockResolvedValueOnce(true);
     await EpgService.refresh(undefined, true);
     const stored = vi.mocked(setCachedEpg).mock.lastCall!;
     expect(EpgService.programmeCacheOrigin(id))
@@ -873,10 +875,45 @@ describe('EpgService cache and refresh', () => {
     expect(EpgService.getProgrammeCacheRecords()).toEqual([{ url: 'http://a', timestamp: stored[3] }]);
   });
 
+  it('serves a cached guide by the age of the last refresh that found it unchanged', async () => {
+    vi.mocked(getCachedEpg).mockResolvedValue({
+      url: 'http://a',
+      timestamp: NOON - 7 * 3600_000,
+      refreshedAt: NOON - 3600_000,
+      data: parsed('a', 'Alpha', 'Cached'),
+    });
+
+    await EpgService.load([source('http://a', ['a'])]);
+
+    expect(fetchXmlMock).not.toHaveBeenCalled();
+    expect(setCachedEpg).not.toHaveBeenCalled();
+  });
+
+  it('keeps the cached version of a guide a refresh repeats', async () => {
+    vi.mocked(getCachedEpg).mockResolvedValueOnce({
+      url: 'http://a',
+      timestamp: NOON - 1000,
+      data: parsed('a', 'Alpha', 'Cached'),
+    });
+    await EpgService.restoreCached([source('http://a', ['a'])]);
+    const id = EpgService.findChannelId(channel({ id: 'a', name: 'Alpha', playlistIds: ['a'] }))!;
+
+    parseXMLTVMock.mockReturnValue(parsed('a', 'Alpha', 'Cached'));
+    vi.mocked(setCachedEpg).mockImplementationOnce(async () => NOON - 1000);
+    await EpgService.refresh(undefined, true);
+    expect(vi.mocked(setCachedEpg).mock.lastCall![5]).toEqual({ unchangedFrom: NOON - 1000 });
+    expect(EpgService.programmeCacheOrigin(id)).toEqual({ url: 'http://a', id: 'a', timestamp: NOON - 1000 });
+
+    parseXMLTVMock.mockReturnValue(parsed('a', 'Alpha', 'Fresh'));
+    await EpgService.refresh(undefined, true);
+    expect(vi.mocked(setCachedEpg).mock.lastCall![5]).toEqual({ unchangedFrom: undefined });
+    expect(EpgService.programmeCacheOrigin(id)?.timestamp).toBe(NOON);
+  });
+
   it('announces a fetched guide once its cache record is stored', async () => {
     await EpgService.restoreCached([source('http://a', ['a'])]);
     parseXMLTVMock.mockReturnValue(parsed('a', 'Alpha', 'Fresh'));
-    let finishWrite: (stored: boolean) => void = () => undefined;
+    let finishWrite: (version: number | null) => void = () => undefined;
     vi.mocked(setCachedEpg).mockImplementationOnce(() =>
       new Promise((resolve) => { finishWrite = resolve; }));
     const records: Array<Array<{ url: string; timestamp: number }>> = [];
@@ -888,7 +925,7 @@ describe('EpgService cache and refresh', () => {
       expect(published).toBe(true);
       expect(records).toEqual([]);
 
-      finishWrite(true);
+      finishWrite(vi.mocked(setCachedEpg).mock.lastCall![3]!);
       await refreshed;
       const stored = vi.mocked(setCachedEpg).mock.lastCall!;
       expect(records).toEqual([[{ url: 'http://a', timestamp: stored[3] }]]);
@@ -1018,7 +1055,7 @@ describe('EpgService cache and refresh', () => {
   });
 
   it('publishes fetched programmes before their cache write completes', async () => {
-    let resolveCacheWrite!: (written: boolean) => void;
+    let resolveCacheWrite!: (version: number | null) => void;
     let markCacheWriteStarted!: () => void;
     const cacheWriteStarted = new Promise<void>(resolve => {
       markCacheWriteStarted = resolve;
@@ -1045,7 +1082,7 @@ describe('EpgService cache and refresh', () => {
     );
     expect(EpgService.getNowPlaying(id!)?.title).toBe('Fresh');
 
-    resolveCacheWrite(true);
+    resolveCacheWrite(vi.mocked(setCachedEpg).mock.lastCall![3]!);
     await loading;
   });
 
@@ -1978,6 +2015,7 @@ describe('EpgService channel pre-filter', () => {
       { ids: ['a'], names: ['alpha'], key: expect.any(String) },
       NOON - CONFIG.DEFAULT_EPG_REFRESH_INTERVAL_MS + 1000,
       CONFIG.DEFAULT_EPG_REFRESH_INTERVAL_MS,
+      { refreshedAt: NOON - CONFIG.DEFAULT_EPG_REFRESH_INTERVAL_MS + 1000 },
     );
     const cachedData = vi.mocked(setCachedEpg).mock.calls[0][1];
     expect(Object.keys(cachedData.channels)).toEqual(['a', 'b']);

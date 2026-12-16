@@ -9,7 +9,7 @@ const { guides, overrides } = vi.hoisted(() => ({
 
 vi.mock('../services/idb-cache', () => ({
   getCachedEpg: vi.fn(async () => null),
-  setCachedEpg: vi.fn(async () => true),
+  setCachedEpg: vi.fn(async (...args: unknown[]) => args[3] as number),
 }));
 vi.mock('../services/storage-service', () => ({
   StorageService: { getEpgRefreshIntervalMs: () => 6 * 60 * 60 * 1000 },

@@ -2,6 +2,7 @@
 // cache write can happen there instead of cloning it on the UI thread.
 
 import type { CatalogListState } from './idb-cache';
+import type { PackedEpgFilter } from './epg-cache-codec';
 
 export interface HeldWrite {
   store: string;
@@ -15,6 +16,8 @@ export interface HeldWriteRequest {
   field: string;
   /** `writes[0]` is a playlist stored as chunks; its key sits at this path. */
   chunkKeyPath?: string;
+  /** Room for an optional index in the same transaction as its source. */
+  search?: { maxBytes: number; now: number; expiresAt: number };
 }
 
 export type HeldWriteResult = 'written' | 'missing' | 'quota_exceeded' | 'failed';
@@ -24,6 +27,8 @@ export interface HeldRecord {
   bytes?: number;
   /** Asks the worker for `bytes` it left out; null once the value is gone. */
   measure?(): Promise<number | null>;
+  /** Matching header, null for a mismatch, undefined if the hold expired. */
+  matchEpg?(url: string, filter?: PackedEpgFilter | null): Promise<Record<string, unknown> | null | undefined>;
   /** The page has no copy, so a lost worker value cannot be written from here. */
   detached?: boolean;
   write(request: HeldWriteRequest): Promise<HeldWriteResult>;
@@ -65,6 +70,7 @@ export function holdRecord(value: object, record: HeldRecord): void {
   const entry: HeldRecord = {
     ...(record.bytes !== undefined ? { bytes: record.bytes } : {}),
     ...(record.measure ? { measure: () => record.measure!() } : {}),
+    ...(record.matchEpg ? { matchEpg: record.matchEpg } : {}),
     ...(record.detached ? { detached: true } : {}),
     write: request => record.write(request),
     ...(record.adopt ? {

@@ -168,7 +168,7 @@ eviction algorithm.
 | `stream-mime-cache` | `key` | `expiresAt`, `lastAccessedAt` | Normalized provider route mapped to detected MIME and probe time; accounted and evicted in the `catalog` category |
 | `subtitle-cache` | `key` | `expiresAt`, `lastAccessedAt` | Provider/result key and downloaded SRT, WebVTT, ASS, or SSA text |
 | `channel-health-cache` | `key` | `expiresAt`, `lastAccessedAt` | Per-channel healthy, suspect, or unavailable status from the latest stream check |
-| `search-index-cache` | `key` | `expiresAt`, `lastAccessedAt` | Folded Search text of one playlist, guide, or catalog cache record, keyed by source store, source key, source timestamp, and index format; one string plus `Uint32Array` offsets. A playlist index also holds each channel's tvg id, name, playlist ids, and channel key, and a guide index its channel names and aliases, so the worker matches channels to the guide without the page. Written by the app worker after the page reserves room; clearing a source store removes its indexes |
+| `search-index-cache` | `key` | `expiresAt`, `lastAccessedAt` | Folded Search text of one playlist, guide, or catalog cache record, keyed by source store, source key, source timestamp, and index format; one string plus `Uint32Array` offsets. A playlist index also holds each channel's tvg id, name, playlist ids, and channel key, and a guide index its channel names and aliases, so the worker matches channels to the guide without the page. Clearing a source store removes its indexes |
 | `cache-meta` | `category` | None | `{bytes, entries, updatedAt}` for `playlist`, `epg`, `catalog`, `subtitle`, `health`, `search`, and `total` |
 
 Known `catalog-cache` key families are:
@@ -214,6 +214,13 @@ concurrent updates cannot apply byte deltas to stale metadata. If metadata is
 missing or predates this envelope, the app scans all cache stores and rebuilds
 it.
 
+When the worker holds a new source, it can save the Search index in the
+source transaction. Movies and series each include their categories when
+available. This normally takes four cache transactions for one playlist,
+one guide, movies, and series. Category-only requests, missing indexes,
+quota recovery, and user data are independent. A matching catalog and its
+categories renew together without rewriting their contents.
+
 The combined playlist uses the key `combined-v5` and an
 FNV-1a signature of the configured playlist JSON. A source edit therefore
 invalidates a structurally valid but now unrelated parsed playlist. Changing
@@ -224,8 +231,8 @@ are parsed again from the source once.
 
 | Category | Refresh setting | Read behavior |
 | --- | --- | --- |
-| Playlist | Off, 1, 3, 6, 12, or 24 hours; default 6 | Requires the current cache key, a matching source signature, and non-empty channels. Startup uses a matching cache at any age; the current setting is compared with the stored timestamp to schedule the next refresh, which runs at once in the background when the cache is overdue. Off keeps a matching cache until its source configuration changes or the user refreshes all data |
-| Program guide | Off, 1, 3, 6, 12, or 24 hours; default 6 | Each source retains its own timestamp. Off stops periodic refresh and ignores age, but a missing or structurally invalid source is still downloaded once so a cold cache can populate |
+| Playlist | Off, 1, 3, 6, 12, or 24 hours; default 6 | Requires the current cache key, a matching source signature, and non-empty channels. Startup uses a matching cache at any age; the current setting is compared with the last refresh time to schedule the next refresh, which runs at once in the background when the cache is overdue. If sources, guides, and channels match the stored chunks exactly and in order, only the refresh, access, and expiry times change. The chunks, their timestamp, and the Search index stay. A missing or mismatched chunk rewrites the whole list. Off keeps a matching cache until its source configuration changes or the user refreshes all data |
+| Program guide | Off, 1, 3, 6, 12, or 24 hours; default 6 | Each source retains its own timestamp and last refresh time. A refresh that repeats the guide held in memory from that record, filter included, compares it with the stored blocks. An exact match updates only the refresh, access, and expiry times, keeping the record, its timestamp, and its Search index. Off stops periodic refresh and ignores age, but a missing or structurally invalid source is still downloaded once so a cold cache can populate |
 | Xtream catalog | 1, 3, 6, 12, or 24 hours; default 6 | Callers compare each entry's timestamp with the current setting. An expired list (categories, category items, or the whole Search catalog) is returned at once and re-fetched in the background for the next open; an expired detail is re-fetched before it is shown. There is no Off option, so Movies, Series, and Search cannot remain permanently stale |
 | Media probe | No expiry | Stored in the catalog category and still subject to LRU/budget cleanup |
 | Stream MIME probe | 7 days | Expired reads become misses; records participate in catalog LRU and accounting |
@@ -233,8 +240,9 @@ are parsed again from the source once.
 | Channel health result | 30 days | Expired results are discarded; a new health check replaces results for checked channels |
 | Search index | 7 days | Used only while its source record's key, timestamp, and the index format still match; otherwise rebuilt from the source record. Built ahead of Search while the UI is idle after startup and after each playlist, guide, catalog, or account change |
 
-Reads update `lastAccessedAt` in a best-effort follow-up transaction. Failure to
-write this bookkeeping does not turn a valid cache hit into a miss.
+Reads update eviction order in memory for the current record version only.
+They do not write to storage. A new session starts from the access times
+recorded when the entries were written or renewed.
 
 ### Refresh scheduling
 
@@ -371,7 +379,9 @@ Cleanup removes data in this order:
 
 A Search index never causes other data to be removed: it replaces older
 indexes of the same source and is skipped when it would take more than 10% of
-the room left in the budget. A failed index write is dropped without a retry.
+the room left in the budget. If the combined write exceeds quota, the
+worker retries the source alone. Search can rebuild a missing index later
+and reserve space for it separately.
 
 This order favors quick startup and live TV while discarding content that is
 usually cheap to download again. Cleanup ahead of a write stops before the

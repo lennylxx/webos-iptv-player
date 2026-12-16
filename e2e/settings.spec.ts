@@ -1,4 +1,5 @@
 import {
+  ageCachedPlaylist,
   liveLoaded,
   test, expect, type Page, routePlaylist, routeLiveManifest, seedPlaylist, PLAYLIST_URL, enterTab, readUserDataStore, afterQueuedTasks, isChromium53,
 } from './helpers';
@@ -1990,6 +1991,8 @@ test.describe('Settings Xtream live categories', () => {
       .find(record => record.key === 'live-categories:x1')?.value.knownIds)
       .toEqual(['c1', 'c2']);
 
+    // Fetch the changed catalog on reload even if the first cache write already finished.
+    await ageCachedPlaylist(page);
     count = 3;
     await page.reload();
     await expect(channels(page)).toHaveCount(1);

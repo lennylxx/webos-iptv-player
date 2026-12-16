@@ -1,10 +1,16 @@
 import { CONFIG } from '../config';
+import { sameCachedValue } from '../services/cache-equality';
+import { isPackedEpgRecord, type PackedEpgFilter } from '../services/epg-cache-codec';
 import { withHeldValue, type HeldWriteRequest, type HeldWriteResult } from '../services/held-records';
 import { serializedBytes } from '../utils/serialized-bytes';
 import { chunkedPlaylistWrites } from '../services/playlist-chunks';
 import { catalogChunkMeta } from '../services/catalog-chunks';
-import { CACHE_META_STORE, CATALOG_STORE } from '../services/idb-schema';
-import { SearchCacheError, type CacheWrite } from './search-cache-reader';
+import { CACHE_META_STORE, CATALOG_STORE, EPG_STORE, PLAYLIST_STORE, SEARCH_INDEX_STORE } from '../services/idb-schema';
+import { SearchCacheError, type CacheWrite, type SearchCacheReader } from './search-cache-reader';
+import { buildSourceIndex, sourceIndexCandidate, sourceIndexRecord, type SourceIndex } from './search-source-index';
+import { createLogger } from '../utils/logger';
+
+const log = createLogger('HeldValues');
 
 export interface HeldValueWriteRequest extends HeldWriteRequest {
   token: string;
@@ -76,6 +82,25 @@ export function measureHeldValue(token: string): number | null {
   return held ? serializedBytes(held.read()) : null;
 }
 
+export interface HeldEpgMatchRequest {
+  token: string;
+  url: string;
+  filter?: PackedEpgFilter | null;
+}
+
+export async function matchHeldEpg(
+  { token, url, filter }: HeldEpgMatchRequest,
+  read: SearchCacheReader['read'],
+): Promise<Record<string, unknown> | null | undefined> {
+  const held = values.get(token);
+  if (held?.pool !== 'epg') return undefined;
+  const raw = await read({ store: EPG_STORE, key: url }, CONFIG.XTREAM.HELD_WRITE_TIMEOUT_MS);
+  if (!raw || !isPackedEpgRecord(raw)) return null;
+  const { data, filter: storedFilter, ...header } = raw;
+  return sameCachedValue(storedFilter ?? null, filter ?? null) && sameCachedValue(data, held.read())
+    ? header : null;
+}
+
 export function releaseHeldValue(token: string): void {
   const held = values.get(token);
   if (!held) return;
@@ -92,10 +117,27 @@ export function adoptHeldValue(token: string, adopt: (value: unknown) => boolean
   return adopted;
 }
 
+function indexForWrite(
+  store: string, record: Record<string, unknown>, plan: HeldWriteRequest['search'],
+): SourceIndex | null {
+  if (!plan || (store !== PLAYLIST_STORE && store !== EPG_STORE && store !== CATALOG_STORE)) return null;
+  const key = store === EPG_STORE ? record.url : record.key;
+  if (typeof key !== 'string' || typeof record.timestamp !== 'number') return null;
+  try {
+    return buildSourceIndex({ store, key, timestamp: record.timestamp }, record);
+  } catch (error) {
+    if (!(error instanceof SearchCacheError || error instanceof SyntaxError
+      || error instanceof TypeError || error instanceof RangeError)) throw error;
+    log.warn('Skipping an unavailable search index', store, error.name);
+    return null;
+  }
+}
+
 export async function writeHeldValue(
   request: HeldValueWriteRequest,
   writeAll: (writes: CacheWrite[], timeoutMs: number) => Promise<void>,
   onWritten?: (store: string, value: Record<string, unknown>) => void,
+  onIndexed?: (index: SourceIndex) => void,
 ): Promise<HeldWriteResult> {
   const held = values.get(request.token);
   const [first, ...rest] = request.writes;
@@ -107,8 +149,35 @@ export async function writeHeldValue(
   const writes: CacheWrite[] = request.chunkKeyPath
     ? chunkedPlaylistWrites(first.store, value, request.chunkKeyPath)
     : [{ store: first.store, value }];
+  const batch = [...writes, ...rest];
+  const plan = request.search;
+  let index = indexForWrite(first.store, value, plan);
   try {
-    await writeAll([...writes, ...rest], request.timeoutMs);
+    if (plan && index) {
+      const { bytes } = sourceIndexCandidate(index);
+      if (bytes <= plan.maxBytes) {
+        const { now, expiresAt } = plan;
+        const indexed: CacheWrite = {
+          store: SEARCH_INDEX_STORE, replaceIndexPrefix: index.prefix,
+          value: {
+            ...sourceIndexRecord(index), cacheCategory: 'search', byteSize: bytes,
+            createdAt: now, updatedAt: now, lastAccessedAt: now, expiresAt,
+          },
+        };
+        try {
+          await writeAll([...batch, indexed], request.timeoutMs);
+        } catch (error) {
+          // The index is disposable. A failed combined write must not evict
+          // other records to make room for it or lose the source.
+          if (!(error instanceof SearchCacheError)
+            || !['quota_exceeded', 'write_failed', 'transaction_failed', 'range_unavailable', 'store_missing']
+              .includes(error.reason)) throw error;
+          log.warn('Retrying the source without its search index', error.reason);
+          index = null;
+        }
+      } else index = null;
+    }
+    if (!index) await writeAll(batch, request.timeoutMs);
   } catch (error) {
     if (error instanceof SearchCacheError && error.reason === 'range_unavailable') return 'missing';
     return error instanceof SearchCacheError && error.reason === 'quota_exceeded'
@@ -117,5 +186,6 @@ export async function writeHeldValue(
   }
   releaseHeldValue(request.token);
   onWritten?.(first.store, value);
+  if (index) onIndexed?.(index);
   return 'written';
 }

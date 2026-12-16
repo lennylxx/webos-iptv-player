@@ -1,5 +1,6 @@
 import {
-  CACHE_FORMAT, CACHE_META_STORE, CATALOG_STORE, DB_NAME, DB_VERSION, EPG_STORE, PLAYLIST_STORE, cacheEntryMetaId,
+  CACHE_FORMAT, CACHE_META_STORE, CATALOG_STORE, DB_NAME, DB_VERSION, EPG_STORE, PLAYLIST_STORE, SEARCH_INDEX_STORE,
+  cacheEntryMetaId, indexBelongsTo,
 } from '../services/idb-schema';
 import { isPackedEpgRecord } from '../services/epg-cache-codec';
 import { catalogChunkRange, joinCatalogRecord, putCatalogRecord, wholeCatalogKey } from '../services/catalog-chunks';
@@ -37,8 +38,52 @@ export interface SearchCacheReader {
 export interface CacheWrite {
   store: string;
   value?: CachedRecord;
+  replaceIndexPrefix?: string;
   /** Deletes the keys in [lower, upper] before the puts after it. */
   deleteRange?: [string, string];
+}
+
+// The source and its counters are already queued. Read the post-write
+// total and replace only the index generation belonging to this source.
+function replaceIndex(tx: IDBTransaction, ranges: typeof IDBKeyRange, prefix: string, index: CachedRecord): IDBRequest {
+  const store = tx.objectStore(SEARCH_INDEX_STORE);
+  const meta = tx.objectStore(CACHE_META_STORE);
+  const start = cacheEntryMetaId(SEARCH_INDEX_STORE, '');
+  const old = meta.getAll(ranges.bound(start, `${start}\uffff`));
+  const keys = store.getAllKeys(ranges.bound(prefix, `${prefix}\uffff`));
+  const search = meta.get('search');
+  const total = meta.get('total');
+  total.onsuccess = () => {
+    try {
+      let bytes = Number(index.byteSize);
+      let entries = 1;
+      for (const key of keys.result) {
+        if (key !== index.key && indexBelongsTo(key, prefix)) store.delete(key);
+      }
+      for (const entry of old.result) {
+        if (!indexBelongsTo(entry.key, prefix)) {
+          if (typeof entry.expiresAt !== 'number' || entry.expiresAt > Number(index.updatedAt)) continue;
+          store.delete(entry.key);
+        }
+        bytes -= entry.byteSize;
+        entries--;
+        if (entry.key !== index.key) meta.delete(entry.category);
+      }
+      for (const [category, counter] of [['search', search.result], ['total', total.result]] as const) {
+        meta.put({
+          category, bytes: (counter?.bytes ?? 0) + bytes,
+          entries: (counter?.entries ?? 0) + entries, updatedAt: index.updatedAt,
+        });
+      }
+      meta.put({
+        category: cacheEntryMetaId(SEARCH_INDEX_STORE, index.key), store: SEARCH_INDEX_STORE, key: index.key,
+        cacheCategory: 'search', byteSize: index.byteSize, expiresAt: index.expiresAt, lastAccessedAt: index.lastAccessedAt,
+      });
+    } catch {
+      tx.abort();
+    }
+  };
+  return store.put(index);
 }
 
 // Failures that will not clear up while this worker lives.
@@ -103,7 +148,8 @@ export class IdbSearchCacheReader implements SearchCacheReader {
 
   /** Puts every value in one transaction, so all of them land or none does. */
   writeAll(writes: CacheWrite[], timeoutMs: number): Promise<void> {
-    if (!this.keyRange && writes.some(write => write.store === CATALOG_STORE && wholeCatalogKey(write.value?.key))) {
+    if (!this.keyRange && writes.some(write => write.replaceIndexPrefix
+      || (write.store === CATALOG_STORE && wholeCatalogKey(write.value?.key)))) {
       return Promise.reject(new SearchCacheError('range_unavailable'));
     }
     const stores = writes.map(write => write.store).filter((store, i, all) => all.indexOf(store) === i);
@@ -116,6 +162,10 @@ export class IdbSearchCacheReader implements SearchCacheReader {
           last = store.delete(this.keyRange.bound(write.deleteRange[0], write.deleteRange[1]));
         }
         if (write.value) {
+          if (write.replaceIndexPrefix && this.keyRange) {
+            last = replaceIndex(tx, this.keyRange, write.replaceIndexPrefix, write.value);
+            continue;
+          }
           last = write.store === CATALOG_STORE && this.keyRange
             ? putCatalogRecord(store, write.value, this.keyRange)
             : store.put(write.value);
@@ -172,6 +222,7 @@ export class IdbSearchCacheReader implements SearchCacheReader {
           request = issue(tx);
         } catch (error) {
           if (!tx) this.forget(db);
+          else if (mode === 'readwrite') tx.abort();
           fail(isQuotaError(error) ? 'quota_exceeded' : 'transaction_failed');
           return;
         }

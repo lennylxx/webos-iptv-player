@@ -21,6 +21,7 @@ export function catalogChunkMeta<T extends object>(meta: T, record: RecordValue)
   return { ...meta, chunkCount: count };
 }
 
+// The caller owns the transaction and must abort it if queuing a write throws.
 export function putCatalogRecord(
   store: IDBObjectStore,
   record: RecordValue,
@@ -28,27 +29,21 @@ export function putCatalogRecord(
 ): IDBRequest<IDBValidKey> {
   const { key, data, timestamp } = record;
   if (!wholeCatalogKey(key)) return store.put(record);
-  try {
-    store.delete(catalogChunkRange(key, ranges));
-    if (!Array.isArray(data) || data.length <= CATALOG_CHUNK_SIZE) return store.put(record);
-    store.delete(key);
-    // Two replacements can share a timestamp, even across the page and worker.
-    const writeId = crypto.getRandomValues(new Uint32Array(4)).join('-');
-    let chunkCount = 0;
-    for (let i = 0; i < data.length; i += CATALOG_CHUNK_SIZE) {
-      store.put({
-        key: [key, chunkCount++], format: CACHE_FORMAT.catalog, timestamp, writeId,
-        items: data.slice(i, i + CATALOG_CHUNK_SIZE),
-      });
-    }
-    return store.put({
-      ...record, key: [key, -1], data: null, writeId, chunkCount, itemCount: data.length, chunkSize: CATALOG_CHUNK_SIZE,
+  store.delete(catalogChunkRange(key, ranges));
+  if (!Array.isArray(data) || data.length <= CATALOG_CHUNK_SIZE) return store.put(record);
+  store.delete(key);
+  // Two replacements can share a timestamp, even across the page and worker.
+  const writeId = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  let chunkCount = 0;
+  for (let i = 0; i < data.length; i += CATALOG_CHUNK_SIZE) {
+    store.put({
+      key: [key, chunkCount++], format: CACHE_FORMAT.catalog, timestamp, writeId,
+      items: data.slice(i, i + CATALOG_CHUNK_SIZE),
     });
-  } catch (error) {
-    // A synchronous clone error does not abort the deletes and puts already queued.
-    store.transaction.abort();
-    throw error;
   }
+  return store.put({
+    ...record, key: [key, -1], data: null, writeId, chunkCount, itemCount: data.length, chunkSize: CATALOG_CHUNK_SIZE,
+  });
 }
 
 interface CatalogHeader extends RecordValue {

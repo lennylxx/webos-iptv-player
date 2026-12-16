@@ -239,6 +239,10 @@ export class SearchWorkerIndex {
   retainCatalogRecord(store: string, record: CachedRecord): void {
     this.shared.retainCatalogRecord(store, record);
   }
+
+  retainStoredIndex(index: SourceIndex): void {
+    this.shared.retainStoredIndex(index);
+  }
 }
 
 // One owner's index: its sources reference the shared values they came

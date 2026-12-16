@@ -34,15 +34,19 @@ import {
   CACHE_FORMAT,
   cacheEntryMetaId,
   cacheRecordTimestamp,
+  indexBelongsTo,
   PLAYLIST_CACHE_KEY,
 } from './idb-schema';
 import { JSON_NULL_BYTES, serializedBytes } from '../utils/serialized-bytes';
+import { cachedChannelMatches, sameCachedValue } from './cache-equality';
 import { yieldToEventLoop } from '../utils/yield';
 import {
   type EpgFilterLists,
   isPackedEpgRecord,
   packEpg,
   packEpgFilter,
+  packedEpgMatches,
+  type PackedEpgFilter,
   unpackEpgFilter,
   unpackEpgSliced,
 } from './epg-cache-codec';
@@ -106,6 +110,8 @@ interface CacheEntryMeta {
   lastAccessedAt: number;
   /** The record's own timestamp, so the app worker can tell its version cheaply. */
   timestamp?: number;
+  /** A refresh after `timestamp` found the record unchanged and kept it. */
+  refreshedAt?: number;
   format?: number;
   chunkCount?: number;
   state?: CatalogListState;
@@ -141,7 +147,10 @@ export interface CachedEpgFilter extends EpgFilterLists {
 
 export interface CachedEpgEntry {
   url: string;
+  /** The record's version: when its content was written. */
   timestamp: number;
+  /** When a refresh last confirmed the content; `timestamp` when none has. */
+  refreshedAt?: number;
   data: ParsedEpg;
   /** Channel filter the entry was parsed with; absent means the whole feed. */
   filter?: CachedEpgFilter | null;
@@ -199,7 +208,7 @@ const UNKNOWN_QUOTA: QuotaEstimate = { usage: null, quota: null, share: STANDARD
 
 let metadataPromise: Promise<boolean> | null = null;
 let mutationChain: Promise<void> = Promise.resolve();
-const accessTouches = new Map<string, number>();
+const accessTouches = new Map<string, { timestamp: number; accessedAt: number }>();
 let storageEstimateCache: { value: QuotaEstimate; timestamp: number } | null = null;
 let prefixedQuery: Promise<QuotaEstimate> | null = null;
 let prefixedQuotaSilent = false;
@@ -270,12 +279,13 @@ function persistScheduledPlaylist(): void {
     pending.sourceSignature,
     pending.refreshIntervalMs,
     pending.sourceIds,
-  ).then((stored) => {
-    if (stored) {
+  ).then((outcome) => {
+    if (outcome) {
       for (const listener of playlistWriteListeners) listener();
       log.info(
         'Playlist cache write completed',
         'event=playlist.cache.write.completed',
+        `outcome=${outcome}`,
         `channels=${String(pending.channels.length)}`,
         `epg=${String(pending.epgSources.length)}`,
         `elapsedMs=${String(Date.now() - started)}`,
@@ -364,6 +374,9 @@ export function scheduleCachedPlaylist(
   }
   if (scheduledPlaylist) discardScheduledPlaylist('rescheduled', channels);
   const scheduledAt = Date.now();
+  // A worker-held copy pins the parser until the write finishes. Only
+  // defer the page's own large clone past worker idle termination.
+  const delay = heldRecord(channels) ? 0 : CONFIG.PLAYLIST_CACHE_WRITE_DELAY_MS;
   scheduledPlaylist = {
     channels,
     epgSources,
@@ -379,23 +392,17 @@ export function scheduleCachedPlaylist(
     'event=playlist.cache.write.scheduled',
     `channels=${String(channels.length)}`,
     `epg=${String(epgSources.length)}`,
-    `delayMs=${String(CONFIG.PLAYLIST_CACHE_WRITE_DELAY_MS)}`,
+    `delayMs=${String(delay)}`,
   );
   if (typeof requestAnimationFrame === 'function') {
     playlistFrame = requestAnimationFrame(() => {
       playlistFrame = requestAnimationFrame(() => {
         playlistFrame = null;
-        playlistTimer = setTimeout(
-          persistScheduledPlaylist,
-          CONFIG.PLAYLIST_CACHE_WRITE_DELAY_MS,
-        );
+        playlistTimer = setTimeout(persistScheduledPlaylist, delay);
       });
     });
   } else {
-    playlistTimer = setTimeout(
-      persistScheduledPlaylist,
-      CONFIG.PLAYLIST_CACHE_WRITE_DELAY_MS,
-    );
+    playlistTimer = setTimeout(persistScheduledPlaylist, delay);
   }
 }
 
@@ -557,7 +564,7 @@ async function readRaw(store: CacheStore, key: IDBValidKey): Promise<StoredRecor
       await removeUnusableRecord(store, key);
       return null;
     }
-    void touchEntry(store, key, cacheRecordTimestamp(raw));
+    touchEntry(store, key, cacheRecordTimestamp(raw));
     return raw;
   } catch (err) {
     if (store === CATALOG_STORE) {
@@ -581,32 +588,22 @@ async function readRaw(store: CacheStore, key: IDBValidKey): Promise<StoredRecor
   }
 }
 
-async function touchEntry(
+function touchEntry(
   store: CacheStore,
   key: IDBValidKey,
   timestamp: number,
-): Promise<void> {
+): void {
   const id = entryMetaId(store, key);
   const now = Date.now();
   const lastTouch = accessTouches.get(id);
-  if (lastTouch !== undefined && now - lastTouch < ACCESS_TOUCH_INTERVAL_MS) return;
-  accessTouches.set(id, now);
-  const db = await openDb();
-  if (!db) return;
-  try {
-    const tx = db.transaction(META_STORE, 'readwrite');
-    const metadata = tx.objectStore(META_STORE);
-    const request = metadata.get(id);
-    request.onsuccess = () => {
-      const current: unknown = request.result;
-      if (isCacheEntryMeta(current) && current.timestamp === timestamp) {
-        metadata.put({ ...current, lastAccessedAt: now });
-      }
-    };
-    await transactionDone(tx);
-  } catch {
-    // Access-time bookkeeping must not turn a valid cache hit into a miss.
-  }
+  if (lastTouch?.timestamp === timestamp && now - lastTouch.accessedAt < ACCESS_TOUCH_INTERVAL_MS) return;
+  accessTouches.set(id, { timestamp, accessedAt: now });
+}
+
+function lastUse(entry: CacheEntryMeta): number {
+  const touch = accessTouches.get(entry.category);
+  return touch && touch.timestamp === entry.timestamp
+    ? Math.max(entry.lastAccessedAt, touch.accessedAt) : entry.lastAccessedAt;
 }
 
 function emptyUsage(): Record<CacheCategory, CacheUsageEntry> {
@@ -669,6 +666,14 @@ async function rebuildMetadata(db: IDBDatabase): Promise<void> {
     bytes: sum.bytes + categories[category].bytes,
     entries: sum.entries + categories[category].entries,
   }), { bytes: 0, entries: 0 });
+  // A pristine cache needs no cleanup. Publish its format marker with the
+  // first real record rather than committing a transaction full of zeroes.
+  if (!entries.length && !chunkBytes.size) {
+    const empty = db.transaction([META_STORE, SEARCH_INDEX_STORE], 'readonly');
+    const counts = await Promise.all([META_STORE, SEARCH_INDEX_STORE].map(name =>
+      requestResult(empty.objectStore(name).count())));
+    if (counts.every(count => count === 0)) return;
+  }
   const metaTx = db.transaction([META_STORE, SEARCH_INDEX_STORE], 'readwrite');
   metaTx.objectStore(SEARCH_INDEX_STORE).clear();
   const metaStore = metaTx.objectStore(META_STORE);
@@ -894,7 +899,7 @@ async function collectCandidates(): Promise<CacheCandidate[]> {
       category: record.cacheCategory,
       byteSize: record.byteSize,
       expiresAt: record.expiresAt,
-      lastAccessedAt: record.lastAccessedAt,
+      lastAccessedAt: lastUse(record),
     }));
   } catch (err) {
     log.warn(
@@ -1082,18 +1087,38 @@ function isQuotaError(err: unknown): boolean {
   );
 }
 
+// A second record that lands in the same transaction, after the first's,
+// unless a newer one is cached by then.
+interface CompanionWrite {
+  record: StoredRecord;
+  settle: (outcome: 'written' | 'newer') => void;
+  dropped?: boolean;
+}
+
 async function commitRecord(
   store: CacheStore,
   record: StoredRecord,
   previous: CacheEntryMeta | null,
   slot: HeldSlot | null = null,
+  extra: CompanionWrite | null = null,
+  withIndex = true,
 ): Promise<boolean> {
   const db = await openDb();
   if (!db) throw new Error('IndexedDB unavailable');
+  const companionKey = extra?.record[cacheKeyPath(store)] as IDBValidKey | undefined;
+  // Read again per attempt: a prune or a newer write may have changed it.
+  const companionPrevious = extra && !extra.dropped ? await readEntryMeta(store, companionKey!) : null;
+  if (extra && !extra.dropped
+    && (companionPrevious?.timestamp ?? -Infinity) > cacheRecordTimestamp(extra.record)) {
+    extra.dropped = true;
+    extra.settle('newer');
+  }
+  const companion = extra && !extra.dropped ? extra : null;
   const metadata = await readMetadata();
   const category = categoryForStore(store);
-  const deltaBytes = record.byteSize - (previous?.byteSize ?? 0);
-  const deltaEntries = previous ? 0 : 1;
+  const deltaBytes = record.byteSize - (previous?.byteSize ?? 0)
+    + (companion ? companion.record.byteSize - (companionPrevious?.byteSize ?? 0) : 0);
+  const deltaEntries = (previous ? 0 : 1) + (companion && !companionPrevious ? 1 : 0);
   const categoryUsage = metadata.categories[category];
   const now = Date.now();
   const key = record[cacheKeyPath(store)] as IDBValidKey;
@@ -1108,40 +1133,74 @@ async function commitRecord(
     entries: Math.max(0, metadata.total.entries + deltaEntries),
     updatedAt: now,
   }];
+  const marker = !metadata.total.entries
+    ? [{ category: ENTRY_META_INDEX_KEY, version: ENTRY_META_VERSION, formats: CACHE_FORMAT, updatedAt: now }]
+    : [];
   const chunked = isChunkedWrite(store, record, slot);
   if (slot) {
     const held = slot.record;
+    let maxBytes = 0;
+    if (withIndex && (store === PLAYLIST_STORE || store === EPG_STORE
+      || (store === CATALOG_STORE && wholeCatalogKey(key)))) {
+      const estimate = await cachedStorageEstimate();
+      const budget = cacheBudget(estimate, metadata);
+      let room = budget === null ? Infinity : budget - Math.max(0, metadata.total.bytes + deltaBytes);
+      if (estimate.quota !== null && estimate.usage !== null) {
+        room = Math.min(room, Math.floor(estimate.quota * 0.8) - estimate.usage - Math.max(0, deltaBytes));
+      }
+      maxBytes = Math.floor(room * CONFIG.SEARCH.INDEX_BUDGET_SHARE);
+    }
     const result = await held.write({
       field: slot.field,
+      ...(maxBytes > 0 ? { search: { maxBytes, now, expiresAt: now + SEARCH_INDEX_TTL_MS } } : {}),
       ...(chunked ? { chunkKeyPath: cacheKeyPath(store) } : {}),
       writes: [
         { store, value: withHeldValue(record, slot.field, null) },
         { store: META_STORE, value: { ...entryMeta(store, key, record) } },
-        ...meta.map(value => ({ store: META_STORE, value: { ...value } })),
+        ...[...meta, ...marker].map(value => ({ store: META_STORE, value: { ...value } })),
+        ...(companion ? [
+          { store, value: companion.record },
+          { store: META_STORE, value: { ...entryMeta(store, companionKey!, companion.record) } },
+        ] : []),
       ],
     });
-    if (result === 'written') return true;
+    if (result === 'written') {
+      companion?.settle('written');
+      return true;
+    }
     if (result === 'quota_exceeded') throw new DOMException('Cache quota exceeded', 'QuotaExceededError');
     if (result === 'failed') throw new Error('Worker cache write failed');
     if (held.detached) throw new Error('Worker lost the value to cache');
     return false;
   }
   const tx = db.transaction([store, META_STORE], 'readwrite');
-  if (chunked) {
-    for (const write of chunkedPlaylistWrites(store, record, cacheKeyPath(store))) {
-      if (write.deleteRange) {
-        tx.objectStore(store).delete(IDBKeyRange.bound(write.deleteRange[0], write.deleteRange[1]));
+  try {
+    const records = tx.objectStore(store);
+    const accounting = tx.objectStore(META_STORE);
+    if (chunked) {
+      for (const write of chunkedPlaylistWrites(store, record, cacheKeyPath(store))) {
+        if (write.deleteRange) records.delete(IDBKeyRange.bound(write.deleteRange[0], write.deleteRange[1]));
+        if (write.value) records.put(write.value);
       }
-      if (write.value) tx.objectStore(store).put(write.value);
+    } else if (store === CATALOG_STORE) {
+      putCatalogRecord(records, record, IDBKeyRange);
+    } else {
+      records.put(record);
     }
-  } else if (store === CATALOG_STORE) {
-    putCatalogRecord(tx.objectStore(store), record, IDBKeyRange);
-  } else {
-    tx.objectStore(store).put(record);
+    const entry = entryMeta(store, key, record);
+    accounting.put(store === CATALOG_STORE ? catalogChunkMeta(entry, record) : entry);
+    for (const value of meta) accounting.put(value);
+    for (const value of marker) accounting.put(value);
+    if (companion) {
+      if (store === CATALOG_STORE) putCatalogRecord(records, companion.record, IDBKeyRange);
+      else records.put(companion.record);
+      accounting.put(entryMeta(store, companionKey!, companion.record));
+    }
+  } catch (error) {
+    // A synchronous clone failure leaves earlier requests queued.
+    tx.abort();
+    throw error;
   }
-  const entry = entryMeta(store, key, record);
-  tx.objectStore(META_STORE).put(store === CATALOG_STORE ? catalogChunkMeta(entry, record) : entry);
-  for (const value of meta) tx.objectStore(META_STORE).put(value);
   await transactionDone(tx, (error) => {
     if (store === CATALOG_STORE) {
       log.warn(
@@ -1153,6 +1212,7 @@ async function commitRecord(
       );
     }
   });
+  companion?.settle('written');
   return true;
 }
 
@@ -1183,8 +1243,10 @@ async function commitWithFallback(
   key: IDBValidKey,
   record: StoredRecord,
   target: { held: HeldSlot | null },
+  companion: CompanionWrite | null = null,
+  withIndex = true,
 ): Promise<void> {
-  if (await commitRecord(store, record, await readEntryMeta(store, key), target.held)) return;
+  if (await commitRecord(store, record, await readEntryMeta(store, key), target.held, companion, withIndex)) return;
   logHeldFallback(store, 'write', 'page');
   if (target.held) usePageValue(record, target.held);
   target.held = null;
@@ -1192,13 +1254,22 @@ async function commitWithFallback(
   record.byteSize = 0;
   record.byteSize = serializedBytes(record);
   await ensureCapacity(record.byteSize - measured);
-  await commitRecord(store, record, await readEntryMeta(store, key));
+  await commitRecord(store, record, await readEntryMeta(store, key), null, companion);
+}
+
+// `extra.companion`: a record for the same transaction, settled once written
+// or found older than the cached one. `extra.keepNewer`: a newer cached
+// record stays, and the write is refused.
+interface PutExtra {
+  companion?: { raw: CacheWrite; settle: (outcome: 'written' | 'newer') => void };
+  keepNewer?: boolean;
 }
 
 async function putRawNow(
   store: CacheStore,
   raw: CacheWrite,
   slot: HeldSlot | null = null,
+  extra: PutExtra = {},
 ): Promise<boolean> {
   const key = raw[cacheKeyPath(store)] as IDBValidKey | undefined;
   if (key === undefined || key === null) return false;
@@ -1223,15 +1294,21 @@ async function putRawNow(
     held = null;
   }
   const previous = await readEntryMeta(store, key);
+  if (extra.keepNewer && (previous?.timestamp ?? -Infinity) > raw.timestamp) return false;
   const record = recordForWrite(
     store,
     raw,
     held && bytes !== null ? { field: held.field, bytes } : null,
   );
-  await ensureCapacity(Math.max(0, record.byteSize - (previous?.byteSize ?? 0)));
+  const companion: CompanionWrite | null = extra.companion
+    ? { record: recordForWrite(store, extra.companion.raw), settle: extra.companion.settle }
+    : null;
+  // Room for the small companion as if new; each commit counts its copy afresh.
+  await ensureCapacity(Math.max(0, record.byteSize - (previous?.byteSize ?? 0))
+    + (companion?.record.byteSize ?? 0));
   const target = { held };
   try {
-    await commitWithFallback(store, key, record, target);
+    await commitWithFallback(store, key, record, target, companion);
     return true;
   } catch (err) {
     if (isQuotaError(err)) {
@@ -1242,9 +1319,9 @@ async function putRawNow(
         `category=${categoryForStore(store)}`,
         `recordBytes=${record.byteSize}`,
       );
-      await pruneBytes(record.byteSize + CLEANUP_MARGIN_BYTES);
+      await pruneBytes(record.byteSize + (companion?.record.byteSize ?? 0) + CLEANUP_MARGIN_BYTES);
       try {
-        await commitWithFallback(store, key, record, target);
+        await commitWithFallback(store, key, record, target, companion, false);
         return true;
       } catch (retryErr) {
         if (store === CATALOG_STORE) {
@@ -1294,8 +1371,9 @@ function putRaw(
   store: CacheStore,
   raw: CacheWrite,
   held: HeldSlot | null = null,
+  extra: PutExtra = {},
 ): Promise<boolean> {
-  return enqueueMutation(() => putRawNow(store, raw, held));
+  return enqueueMutation(() => putRawNow(store, raw, held, extra));
 }
 
 const SEARCH_SOURCE_STORES: readonly CacheStore[] = [PLAYLIST_STORE, EPG_STORE, CATALOG_STORE];
@@ -1394,6 +1472,61 @@ function playlistSourceSignature(): string {
   return (hash >>> 0).toString(16);
 }
 
+// The refresh time a record's metadata holds for that version of it.
+function refreshedAtOf(entry: CacheEntryMeta | null, version: number): number {
+  const at = entry?.timestamp === version ? entry.refreshedAt : undefined;
+  return typeof at === 'number' && Number.isFinite(at) ? at : version;
+}
+
+async function readRefreshedAt(store: CacheStore, key: IDBValidKey, version: number): Promise<number> {
+  try {
+    return refreshedAtOf(await readEntryMeta(store, key), version);
+  } catch {
+    return version;
+  }
+}
+
+/**
+ * Records that a refresh at `refreshedAt` found the record `version` of `key`
+ * unchanged, in its metadata only: the record, its version, and so any
+ * Search index built from it stay. `reads` are made against the record's
+ * store in the same transaction and `verify` checks their results, so a
+ * record replaced or removed meanwhile is not renewed.
+ */
+async function renewEntry(
+  store: CacheStore,
+  key: IDBValidKey,
+  version: number,
+  refreshedAt: number,
+  refreshIntervalMs: number | null,
+  reads: (records: IDBObjectStore) => IDBRequest[],
+  verify: (results: unknown[]) => boolean,
+): Promise<CacheEntryMeta | null> {
+  const db = await openDb();
+  if (!db) return null;
+  const tx = db.transaction([store, META_STORE], 'readwrite');
+  const metadata = tx.objectStore(META_STORE);
+  const requests = reads(tx.objectStore(store));
+  // Requests complete in order, so the reads have their results by now.
+  const request = metadata.get(entryMetaId(store, key));
+  const renewed: { entry: CacheEntryMeta | null } = { entry: null };
+  request.onsuccess = () => {
+    const entry = entryMetaOf(request.result);
+    if (!entry || entry.timestamp !== version) return;
+    if (!verify(requests.map(read => read.result as unknown))) return;
+    const next: CacheEntryMeta = {
+      ...entry,
+      refreshedAt,
+      lastAccessedAt: Math.max(entry.lastAccessedAt, refreshedAt),
+      expiresAt: refreshIntervalMs === null ? null : refreshedAt + refreshIntervalMs,
+    };
+    metadata.put(next);
+    renewed.entry = next;
+  };
+  await transactionDone(tx);
+  return renewed.entry;
+}
+
 export async function getCachedEpg(url: string): Promise<CachedEpgEntry | null> {
   const raw = await readRaw(EPG_STORE, url);
   if (!raw) return null;
@@ -1401,31 +1534,121 @@ export async function getCachedEpg(url: string): Promise<CachedEpgEntry | null> 
     discardInvalidRecord(EPG_STORE, url);
     return null;
   }
+  const timestamp = cacheRecordTimestamp(raw);
   return {
     url,
-    timestamp: cacheRecordTimestamp(raw),
+    timestamp,
+    refreshedAt: await readRefreshedAt(EPG_STORE, url, timestamp),
     data: await unpackEpgSliced(raw.data, yieldToEventLoop, CONFIG.EPG.CACHE_DECODE_SLICE_MS),
     filter: unpackEpgFilter(raw.filter),
   };
 }
 
+function samePackedFilter(
+  stored: PackedEpgFilter | null | undefined,
+  next: PackedEpgFilter | null | undefined,
+): boolean {
+  // Absent and null both mean a guide parsed without a filter.
+  if (stored == null || next == null) return stored == null && next == null;
+  return sameCachedValue(stored, next);
+}
+
+// Whether writing `data` and `filter` would store exactly what the cached
+// guide `version` for `url` holds, compared a block at a time.
+async function epgUnchanged(
+  url: string,
+  version: number,
+  data: ParsedEpg,
+  filter: PackedEpgFilter | null | undefined,
+): Promise<boolean> {
+  try {
+    // Another version is there now, so the body is not read.
+    const entry = await readEntryMeta(EPG_STORE, url);
+    if (entry?.timestamp !== version) return false;
+    const held = heldRecord(data);
+    if (held?.matchEpg) {
+      const header = await held.matchEpg(url, filter).catch(() => undefined);
+      if (header !== undefined) return !!header && header.timestamp === version && isStoredRecord(EPG_STORE, header);
+      // A restarted worker lost its copy. The page can still compare its own.
+      if (held.detached) return false;
+    }
+    const db = await openDb();
+    if (!db) return false;
+    const raw = await requestResult<Record<string, unknown> | undefined>(
+      db.transaction(EPG_STORE, 'readonly').objectStore(EPG_STORE).get(url),
+    );
+    if (!raw || !isStoredRecord(EPG_STORE, raw) || !isPackedEpgRecord(raw)
+      || raw.timestamp !== version || !samePackedFilter(raw.filter, filter)) return false;
+    // The read is this task's own copy, so each compared block is let go.
+    return await packedEpgMatches(data, raw.data, yieldToEventLoop, CONFIG.EPG.CACHE_DECODE_SLICE_MS, undefined, true);
+  } catch {
+    return false;
+  }
+}
+
+function renewCachedEpg(
+  url: string,
+  version: number,
+  refreshedAt: number,
+  refreshIntervalMs: number | null,
+): Promise<CacheEntryMeta | null> {
+  return renewEntry(EPG_STORE, url, version, refreshedAt, refreshIntervalMs,
+    records => [records.count(url)], ([count]) => count === 1)
+    .catch(() => null);
+}
+
+export interface EpgCacheWriteOptions {
+  /** A refresh after `timestamp` that a write under that earlier version keeps. */
+  refreshedAt?: number;
+  /**
+   * The cached version the caller found holding the same guide in memory.
+   * The record is then compared, and kept when it holds exactly this write.
+   */
+  unchangedFrom?: number;
+}
+
+/**
+ * Stores a guide, or only renews the metadata of the cached version named
+ * `unchangedFrom` when it holds exactly this guide and filter. Resolves to
+ * the version stored, `timestamp` or the kept one, or null when nothing was.
+ */
 export async function setCachedEpg(
   url: string,
   data: ParsedEpg,
   filter?: CachedEpgFilter | null,
   timestamp = Date.now(),
   refreshIntervalMs: number | null = CONFIG.DEFAULT_EPG_REFRESH_INTERVAL_MS,
-): Promise<boolean> {
+  { refreshedAt = timestamp, unchangedFrom }: EpgCacheWriteOptions = {},
+): Promise<number | null> {
   const held = heldRecord(data);
+  const packedFilter = filter ? packEpgFilter(filter) : filter;
   try {
-    return await putRaw(EPG_STORE, {
-      url,
-      timestamp,
-      // The worker packs its own copy; a page fallback packs this one.
-      data: held ? data : packEpg(data),
-      filter: filter ? packEpgFilter(filter) : filter,
-      expiresAt: refreshIntervalMs === null ? null : timestamp + refreshIntervalMs,
-    }, held && { record: held, field: 'data', pageValue: () => packEpg(data) });
+    return await enqueueMutation(async () => {
+      const version = unchangedFrom !== undefined
+        && await epgUnchanged(url, unchangedFrom, data, packedFilter) ? unchangedFrom : null;
+      const kept = version === null
+        ? null : await renewCachedEpg(url, version, refreshedAt, refreshIntervalMs);
+      if (version !== null && kept) {
+        log.info(
+          'EPG cache kept; the refresh found it unchanged',
+          'event=persistence.cache.renewed',
+          'category=epg',
+          `bytes=${String(kept.byteSize)}`,
+        );
+        return version;
+      }
+      const stored = await putRawNow(EPG_STORE, {
+        url,
+        timestamp,
+        // The worker packs its own copy; a page fallback packs this one.
+        data: held ? data : packEpg(data),
+        filter: packedFilter,
+        expiresAt: refreshIntervalMs === null ? null : timestamp + refreshIntervalMs,
+      }, held && { record: held, field: 'data', pageValue: () => packEpg(data) });
+      if (!stored) return null;
+      if (refreshedAt !== timestamp) await renewCachedEpg(url, timestamp, refreshedAt, refreshIntervalMs);
+      return timestamp;
+    });
   } finally {
     held?.release();
   }
@@ -1538,7 +1761,7 @@ export async function getCachedCatalogMetadata(key: string): Promise<CachedCatal
   const metadata = await readCatalogMetadata(key, true);
   if (metadata?.timestamp === undefined) return null;
   // The worker reads the record by reference, so this read is its use.
-  void touchEntry(CATALOG_STORE, key, metadata.timestamp);
+  touchEntry(CATALOG_STORE, key, metadata.timestamp);
   const state = catalogListState(metadata.state);
   return { timestamp: metadata.timestamp, ...(state ? { state } : {}) };
 }
@@ -1555,17 +1778,30 @@ function catalogListState(value: unknown): CatalogListState | undefined {
   };
 }
 
+/** A list fetched at `timestamp`, written in the same transaction as another. */
+export interface CatalogCompanion {
+  key: string;
+  data: unknown;
+  timestamp: number;
+  /** Set once it needs no write of its own: written, or older than the one cached. */
+  settled?: 'written' | 'newer';
+}
+
 // `refused`: the worker's held list a refused write leaves, before it is let go.
+// `options.timestamp`: when the list was fetched; a newer cached list stays.
 export async function setCachedCatalog(
   key: string,
   data: unknown,
   ttlMs: number | null = CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS,
   state?: CatalogListState,
   refused?: (held: HeldRecord, timestamp: number) => Promise<void>,
+  options?: { timestamp?: number; companion?: CatalogCompanion },
 ): Promise<number | null> {
   if (isSpentStandIn(data)) return null;
-  const timestamp = Date.now();
+  const timestamp = options?.timestamp ?? Date.now();
   const held = heldRecord(data);
+  const expiresAt = (at: number): number | null => (ttlMs === null ? null : at + ttlMs);
+  const companion = options?.companion;
   let stored = false;
   try {
     stored = await putRaw(CATALOG_STORE, {
@@ -1574,8 +1810,27 @@ export async function setCachedCatalog(
       timestamp,
       data,
       ...(state ? { state } : {}),
-      expiresAt: ttlMs === null ? null : timestamp + ttlMs,
-    }, held && { record: held, field: 'data' });
+      expiresAt: expiresAt(timestamp),
+    }, held && { record: held, field: 'data' }, {
+      ...(options?.timestamp !== undefined ? { keepNewer: true } : {}),
+      ...(companion ? {
+        companion: {
+          raw: {
+            key: companion.key,
+            format: CACHE_FORMAT.catalog,
+            timestamp: companion.timestamp,
+            data: companion.data,
+            expiresAt: expiresAt(companion.timestamp),
+          },
+          settle: (outcome) => {
+            companion.settled = outcome;
+            if (outcome === 'written') {
+              rememberRecord(companion.data, { store: CATALOG_STORE, key: companion.key, timestamp: companion.timestamp });
+            }
+          },
+        },
+      } : {}),
+    });
     if (!stored && held && refused) await refused(held, timestamp);
   } finally {
     held?.release();
@@ -1585,11 +1840,20 @@ export async function setCachedCatalog(
   return timestamp;
 }
 
+/** Another list's freshness, renewed in the same transaction while it is still at `timestamp`. */
+export interface CatalogRenewal {
+  key: string;
+  timestamp: number;
+  state: CatalogListState;
+  renewed?: boolean;
+}
+
 export function setCachedCatalogState(
   key: string,
   sourceTimestamp: number,
   state: CatalogListState,
   ttlMs: number | null = CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS,
+  also: CatalogRenewal[] = [],
 ): Promise<boolean> {
   const generation = catalogGeneration;
   return enqueueMutation(async () => {
@@ -1600,21 +1864,27 @@ export function setCachedCatalogState(
       const now = Date.now();
       const tx = db.transaction(META_STORE, 'readwrite');
       const metadata = tx.objectStore(META_STORE);
-      const request = metadata.get(entryMetaId(CATALOG_STORE, key));
-      let accepted = false;
-      request.onsuccess = () => {
-        const source: unknown = request.result;
-        if (generation !== catalogGeneration || !isCacheEntryMeta(source)
-          || source.format !== CACHE_FORMAT.catalog || source.timestamp !== sourceTimestamp) return;
-        metadata.put({
-          ...source,
-          state,
-          expiresAt: ttlMs === null ? null : now + ttlMs,
-          lastAccessedAt: now,
-        } satisfies CacheEntryMeta);
-        accepted = true;
+      const renew = (renewal: CatalogRenewal, accept: () => void): void => {
+        const request = metadata.get(entryMetaId(CATALOG_STORE, renewal.key));
+        request.onsuccess = () => {
+          const source: unknown = request.result;
+          if (generation !== catalogGeneration || !isCacheEntryMeta(source)
+            || source.format !== CACHE_FORMAT.catalog || source.timestamp !== renewal.timestamp) return;
+          metadata.put({
+            ...source,
+            state: renewal.state,
+            expiresAt: ttlMs === null ? null : now + ttlMs,
+            lastAccessedAt: now,
+          } satisfies CacheEntryMeta);
+          accept();
+        };
       };
+      let accepted = false;
+      const renewed: Array<() => void> = [];
+      renew({ key, timestamp: sourceTimestamp, state }, () => { accepted = true; });
+      for (const renewal of also) renew(renewal, () => renewed.push(() => { renewal.renewed = true; }));
       await transactionDone(tx);
+      for (const mark of renewed) mark();
       return accepted;
     } catch (error) {
       log.warn(
@@ -1784,14 +2054,12 @@ export async function openCachedPlaylist(
   const raw = await readRaw(PLAYLIST_STORE, PLAYLIST_CACHE_KEY);
   if (!raw) return null;
   const payload = raw.data as CachedPlaylistPayload | undefined;
-  const timestamp = cacheRecordTimestamp(raw);
-  if (
-    payload?.sourceSignature !== playlistSourceSignature()
-    || (refreshIntervalMs !== null && Date.now() - timestamp >= refreshIntervalMs)
-  ) {
-    return null;
-  }
-  const ref: CacheRecordRef = { store: PLAYLIST_STORE, key: PLAYLIST_CACHE_KEY, timestamp };
+  const version = cacheRecordTimestamp(raw);
+  if (payload?.sourceSignature !== playlistSourceSignature()) return null;
+  // Its age runs from the last refresh that found it unchanged.
+  const timestamp = await readRefreshedAt(PLAYLIST_STORE, PLAYLIST_CACHE_KEY, version);
+  if (refreshIntervalMs !== null && Date.now() - timestamp >= refreshIntervalMs) return null;
+  const ref: CacheRecordRef = { store: PLAYLIST_STORE, key: PLAYLIST_CACHE_KEY, timestamp: version };
   const info = playlistChunkInfo(payload);
   if (!info?.channelCount) return null;
   const head = {
@@ -1882,9 +2150,72 @@ export async function setCachedPlaylist(
     timestamp,
     playlistSourceSignature(),
     refreshIntervalMs,
-  );
+  ).then(outcome => outcome !== null);
 }
 
+type PlaylistWriteOutcome = 'written' | 'renewed';
+
+function playlistHeadMatches(stored: CachedPlaylistPayload, next: CachedPlaylistPayload): boolean {
+  return stored.sourceSignature === next.sourceSignature
+    && sameCachedValue(stored.sourceIds, next.sourceIds)
+    && sameCachedValue(stored.epgSources, next.epgSources);
+}
+
+// The version of the cached playlist when writing `next` would store the same
+// sources, guides, and channels in the same order. The chunks are read and
+// compared one at a time, so no second copy of the list is ever whole.
+async function unchangedPlaylistVersion(next: CachedPlaylistPayload & { channels: Channel[] }): Promise<number | null> {
+  try {
+    const db = await openDb();
+    if (!db) return null;
+    const tx = db.transaction([PLAYLIST_STORE, META_STORE], 'readonly');
+    const records = tx.objectStore(PLAYLIST_STORE);
+    const [raw, chunkRecords, meta] = await Promise.all([
+      requestResult<Record<string, unknown> | undefined>(records.get(PLAYLIST_CACHE_KEY)),
+      requestResult(records.count(IDBKeyRange.bound(...playlistChunkRange(PLAYLIST_CACHE_KEY)))),
+      requestResult<unknown>(tx.objectStore(META_STORE).get(entryMetaId(PLAYLIST_STORE, PLAYLIST_CACHE_KEY))),
+    ]);
+    const entry = entryMetaOf(meta);
+    if (!raw || !isStoredRecord(PLAYLIST_STORE, raw) || entry?.timestamp !== raw.timestamp) return null;
+    const head = raw.data as CachedPlaylistPayload | undefined;
+    const info = playlistChunkInfo(head);
+    const { channels } = next;
+    if (!head || !info || info.chunkCount !== chunkRecords || info.channelCount !== channels.length
+      || !playlistHeadMatches(head, next)) return null;
+    let offset = 0;
+    for (let index = 0; index < info.chunkCount; index++) {
+      const chunk = await readPlaylistChunk(index, raw.timestamp);
+      if (!chunk || offset + chunk.length > channels.length) return null;
+      for (let i = 0; i < chunk.length; i++) {
+        if (!cachedChannelMatches(chunk[i], channels[offset + i])) return null;
+      }
+      offset += chunk.length;
+    }
+    return offset === channels.length ? cacheRecordTimestamp(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function renewCachedPlaylist(
+  version: number,
+  sourceSignature: string,
+  refreshedAt: number,
+  refreshIntervalMs: number | null,
+): Promise<CacheEntryMeta | null> {
+  return renewEntry(PLAYLIST_STORE, PLAYLIST_CACHE_KEY, version, refreshedAt, refreshIntervalMs, records => [
+    records.get(PLAYLIST_CACHE_KEY),
+    records.count(IDBKeyRange.bound(...playlistChunkRange(PLAYLIST_CACHE_KEY))),
+  ], ([head, chunks]) => {
+    const record = head as Record<string, unknown> | undefined;
+    const data = record?.data as CachedPlaylistPayload | undefined;
+    return record?.timestamp === version && data?.sourceSignature === sourceSignature
+      && playlistChunkInfo(data)?.chunkCount === chunks;
+  }).catch(() => null);
+}
+
+// A refresh that found the cached playlist unchanged only renews its
+// metadata: the chunks, their version, and its Search index stay.
 function setCachedPlaylistWithSignature(
   channels: Channel[],
   epgSources: EpgSource[],
@@ -1892,34 +2223,45 @@ function setCachedPlaylistWithSignature(
   sourceSignature: string,
   refreshIntervalMs: number | null,
   sourceIds?: string[],
-): Promise<boolean> {
+): Promise<PlaylistWriteOutcome | null> {
   const held = heldRecord(channels);
   if (!channels.length) {
     held?.release();
-    return Promise.resolve(false);
+    return Promise.resolve(null);
   }
-  return putRaw(PLAYLIST_STORE, {
-    key: PLAYLIST_CACHE_KEY,
+  const generation = playlistGeneration;
+  const payload = {
+    sourceSignature,
+    channels,
+    epgSources,
     timestamp,
-    data: {
-      sourceSignature,
-      channels,
-      epgSources,
-      timestamp,
-      ...(sourceIds ? { sourceIds } : {}),
-    } satisfies CachedPlaylistPayload,
-    expiresAt: refreshIntervalMs === null ? null : timestamp + refreshIntervalMs,
-  }, held && { record: held, field: 'data.channels' }).then(async (stored) => {
-    held?.release();
-    if (stored) {
-      rememberRecord(channels, { store: PLAYLIST_STORE, key: PLAYLIST_CACHE_KEY, timestamp });
-      // Off the save's path, and once a launch: only an upgrade leaves any.
-      if (!stalePlaylistsChecked) {
-        stalePlaylistsChecked = true;
-        void evictStalePlaylists();
-      }
+    ...(sourceIds ? { sourceIds } : {}),
+  } satisfies CachedPlaylistPayload;
+  return enqueueMutation(async (): Promise<PlaylistWriteOutcome | null> => {
+    const version = await unchangedPlaylistVersion(payload);
+    // A clear queued behind this one would remove what it renews.
+    if (version !== null && generation === playlistGeneration
+      && await renewCachedPlaylist(version, sourceSignature, timestamp, refreshIntervalMs)) {
+      rememberRecord(channels, { store: PLAYLIST_STORE, key: PLAYLIST_CACHE_KEY, timestamp: version });
+      return 'renewed';
     }
-    return stored;
+    const stored = await putRawNow(PLAYLIST_STORE, {
+      key: PLAYLIST_CACHE_KEY,
+      timestamp,
+      data: payload,
+      expiresAt: refreshIntervalMs === null ? null : timestamp + refreshIntervalMs,
+    }, held && { record: held, field: 'data.channels' });
+    if (!stored) return null;
+    rememberRecord(channels, { store: PLAYLIST_STORE, key: PLAYLIST_CACHE_KEY, timestamp });
+    return 'written';
+  }).then((outcome) => {
+    held?.release();
+    // Off the save's path, and once a launch: only an upgrade leaves any.
+    if (outcome && !stalePlaylistsChecked) {
+      stalePlaylistsChecked = true;
+      void evictStalePlaylists();
+    }
+    return outcome;
   }, (error: unknown) => {
     held?.release();
     throw error;
@@ -2077,15 +2419,18 @@ export function reserveSearchIndex(
     const now = Date.now();
     const replaced = (await collectCandidates()).filter(item =>
       item.store === SEARCH_INDEX_STORE && (
-        (typeof item.key === 'string' && item.key.indexOf(candidate.prefix) === 0)
+        indexBelongsTo(item.key, candidate.prefix)
         || (item.expiresAt !== null && item.expiresAt <= now)
       ));
     await deleteCandidates(replaced);
     try {
       // Also drops an index written without accounting, e.g. across a clear.
       const tx = db.transaction(SEARCH_INDEX_STORE, 'readwrite');
-      tx.objectStore(SEARCH_INDEX_STORE)
-        .delete(IDBKeyRange.bound(candidate.prefix, `${candidate.prefix}\uffff`));
+      const indexes = tx.objectStore(SEARCH_INDEX_STORE);
+      const keys = indexes.getAllKeys(IDBKeyRange.bound(candidate.prefix, `${candidate.prefix}\uffff`));
+      keys.onsuccess = () => {
+        for (const key of keys.result) if (indexBelongsTo(key, candidate.prefix)) indexes.delete(key);
+      };
       await transactionDone(tx);
     } catch (err) {
       log.warn(

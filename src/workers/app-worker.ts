@@ -3,7 +3,7 @@ import { cancelM3ULoad, fetchAndParseM3UInWorker } from '../parsers/m3u-loader';
 import { cancelXMLTVLoad, fetchAndParseXMLTVInWorker } from '../parsers/xmltv-loader';
 import { cancelLiveStreamsCatalog, loadLiveStreamsCatalog } from '../services/xtream-client';
 import { cancelXtreamCatalogStream, streamXtreamCatalogInWorker } from '../services/xtream-catalog-stream';
-import { adoptHeldValue, measureHeldValue, releaseHeldValue, writeHeldValue } from './held-values';
+import { adoptHeldValue, matchHeldEpg, measureHeldValue, releaseHeldValue, writeHeldValue } from './held-values';
 import { exposeWorkerTasks, type WorkerTaskHandlers } from './worker-rpc';
 import { SearchWorkerIndex } from './search-index';
 import { IdbSearchCacheReader } from './search-cache-reader';
@@ -40,11 +40,13 @@ const handlers: WorkerTaskHandlers<AppWorkerTasks> = {
     request,
     (writes, timeoutMs) => cacheDb.writeAll(writes, timeoutMs),
     (store, value) => searchIndex.retainCatalogRecord(store, value),
+    index => searchIndex.retainStoredIndex(index),
   ),
   'cache.adopt-held': request => Promise.resolve(adoptHeldValue(
     request.token,
     value => searchIndex.adoptCatalogList(request.key, request.timestamp, value, request.state),
   )),
+  'cache.match-epg': request => matchHeldEpg(request, (record, timeout) => cacheDb.read(record, timeout)),
   'cache.measure-held': request => Promise.resolve(measureHeldValue(request.token)),
   'cache.release-held': (request) => {
     releaseHeldValue(request.token);

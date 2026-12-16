@@ -288,8 +288,7 @@ export class SharedSearchSources {
       }
       const stored = parseSourceIndex(ref, await readOptional(read, sourceIndexKey(ref)));
       if (stored) {
-        this.offered.add(stored.key);
-        this.sources.set(stored.prefix, stored);
+        this.retainStoredIndex(stored);
         loaded.persisted++;
         return stored;
       }
@@ -307,6 +306,11 @@ export class SharedSearchSources {
         return built;
       }, deadline);
     });
+  }
+
+  retainStoredIndex(index: SourceIndex): void {
+    this.offered.add(index.key);
+    this.sources.set(index.prefix, index);
   }
 
   private knownSource(ref: SearchCacheRecord, persist: SearchIndexCandidate[]): SourceIndex | null {
