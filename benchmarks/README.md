@@ -263,7 +263,9 @@ BENCHMARK_MEMORY_GROWTH=all BENCHMARK_INTERACTIVE_CPU_RATE=1 npm run benchmark
 `memory-growth-suite.mjs` owns the scale matrix, memory metrics and report.
 It reuses the interactive fixture server and Search flow. The opt-in
 desktop sweep runs `searchSteady` once per point with a fresh
-browser context, unthrottled network and no CPU profiler. The command uses
+browser context, unthrottled network and no CPU profiler. Unset
+`BENCHMARK_INTERACTIVE_PROFILE_DIR` before running a growth sweep; the
+runner rejects profiling because it changes Search timings. The command uses
 native desktop CPU speed; it is not a TV timing baseline. It waits for Live
 and the guide to settle before searching. Each row covers the entire launch,
 including import and search, not just the module whose input changed.
@@ -341,6 +343,43 @@ the counts down by realm and store. Missing worker probes and incomplete
 samples fail the run rather than reporting zero writes. The `changed`
 phase requires a committed write to `epg-cache`; a download, metadata
 update, deletion, or aborted write alone does not qualify.
+
+### Compare memory growth and writes
+
+`benchmarks/baseline.json` keeps independent `memoryGrowth` and
+`cacheWrites` sections keyed by profile. A normal `benchmark:update`
+preserves both. Run a subset against its checked-in reference:
+
+```sh
+BENCHMARK_MEMORY_GROWTH=account-l BENCHMARK_INTERACTIVE_CPU_RATE=1 npm run benchmark:check
+BENCHMARK_CACHE_WRITES=account-l npm run benchmark:check
+```
+
+`node benchmarks/compare.mjs --growth` and `--cache-writes` compare the
+corresponding latest report without rerunning it. To compare saved JSON
+files, pass their paths with `--growth` or `--cache-writes`. Without
+a profile mode the comparator rejects paths rather than reading the
+ordinary report. Add `--update` to replace only the
+profiles in those reports. Save each report before the next run overwrites
+it. For example, to refresh the three-run growth reference:
+
+```sh
+for n in 1 2 3; do
+  BENCHMARK_MEMORY_GROWTH=combined-xs,combined-l,account-s,account-m,account-l \
+    BENCHMARK_INTERACTIVE_CPU_RATE=1 npm run benchmark || exit 1
+  cp test-output/benchmarks/growth-latest.json "test-output/benchmarks/growth-$n.json"
+done
+node benchmarks/compare.mjs --growth --update test-output/benchmarks/growth-[123].json
+```
+
+The comparator rejects incomplete sweeps and mismatched workloads,
+browser versions or growth settings. It gates median peak and retained
+memory and median Search latencies using the normal relative tolerance
+with floors of 8 MiB and 100 ms. It also reports the largest sampled
+peak against the 250 MiB budget; that warning is not a regression gate.
+For writes, all five phases are required. Each metric uses its maximum
+across runs. Any increase in counts fails; logical bytes use the relative
+tolerance, so a zero-byte reference still requires zero bytes.
 
 ### Cold-launch time to interactive
 
@@ -650,9 +689,11 @@ never fails the comparison, and regressions are still judged by the
 relative gates above. `enforced` in `memory-budget.mjs` would make it a
 gate: an enforced budget gates the p50; the max is a warning only.
 
-Only two modes have metrics to list; a plain desktop run prints a line
+The following modes have metrics to list; a plain desktop run prints a line
 saying it has none:
 
+- `--growth`: desktop page and Worker heaps plus backing storage. With
+  `--tv`, sampled renderer RSS instead.
 - `--interactive`: each flow's `heap.totalPeakMiB`, the highest sampled
   sum of the page's and the Worker's JS heaps. The line shows the p50 of
   the runs and their max, and marks `MAX OVER BUDGET` when only the max
@@ -667,7 +708,68 @@ desktop browser's own processes, so it does not compare with a TV.
 
 ## LG webOS runner
 
-Run the TV benchmark only on a disposable or development installation of
+### Memory growth and cache writes
+
+Use the same running development installation as the ordinary TV suites.
+The runner checks the installed version, `js/app.js` and `js/app-worker.js`
+against the local build. It does not build, install or remove an app.
+Use a build without startup playlist presets for baseline measurements.
+The runner pins the synthetic playlist and blocks phone and upload sync
+during measurement, but a preset can still trigger cache eviction.
+Run one mode at a time:
+
+```sh
+TV_DEVICE=lab BENCHMARK_CACHE_WRITES=combined-xs npm run benchmark:tv
+TV_DEVICE=lab BENCHMARK_MEMORY_GROWTH=account-l npm run benchmark:tv
+TV_DEVICE=lab BENCHMARK_CACHE_WRITES=account-l npm run benchmark:tv
+node benchmarks/compare.mjs --tv --growth
+node benchmarks/compare.mjs --tv --cache-writes
+```
+
+The runner uses the ordinary TV fixture backup and restore. It injects
+a cold account into the installed player, keeps its cache through all
+five write phases, and resets it before the next profile. Cleanup restores
+the original backup. After an interruption use `npm run benchmark:tv:cleanup`.
+
+Each successful sweep saves a timestamped report and refreshes only
+`test-output/benchmarks/tv-growth-latest.json` or
+`test-output/benchmarks/tv-cache-writes-latest.json`. No baseline is
+changed by measuring or comparing. Add `--update` to the matching
+comparison to merge **only the measured profiles** into `memoryGrowth`
+or `cacheWrites` in `benchmarks/tv-baseline.json`. For example:
+
+```sh
+node benchmarks/compare.mjs --tv --growth --update
+node benchmarks/compare.mjs --tv --cache-writes --update
+```
+
+To aggregate repeated runs, pass the saved JSON paths after the flags.
+Use the same selection, device, firmware and build for every run. New
+reports identify the installed build by a digest of the app and Worker
+bundles rather than the Git revision of the machine running the benchmark.
+The profile includes the reported storage quota. Comparing a different
+quota fails the configuration check rather than attributing a change
+in index admission to the build.
+The ordinary TV suite, render measurements, unselected profiles and
+desktop baseline are independent. A normal TV baseline update also
+preserves both profile sections.
+
+The TV runs at native speed over the LAN. Growth samples renderer RSS
+every 100 ms. Comparisons show which profiles ran first, the cache bytes
+and entries already present, and, for growth, the starting RSS and its
+increase to peak. These are diagnostics, not regression gates. The memory
+budget still uses absolute peak RSS.
+`VmHWM` covers the renderer's entire lifetime, including
+earlier profiles, so it is diagnostic only. Retained RSS is
+measured after collecting the page and Worker heaps, while Search is
+open. The separate JS heap metrics exclude backing storage, which TV CDP
+may not expose. Do not compare them with the desktop combined figures.
+The write probe runs separately and counts actual IndexedDB requests
+even when the TV has room for fewer indexes than a desktop.
+
+### Ordinary TV suites
+
+Run the ordinary TV benchmark only on a disposable or development installation of
 the app. Its writes can make the app's cache budget evict the device's
 other caches (catalogs, guide, subtitles); cleanup restores only what the
 fixture replaced and lets the app rebuild its accounting, so those caches

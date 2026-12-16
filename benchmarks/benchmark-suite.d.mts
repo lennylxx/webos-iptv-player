@@ -6,6 +6,7 @@ export interface BenchmarkFixtureOptions {
   backupKey: string;
   /** Install again over a run's state, keeping the first install's backup. */
   keepBackup?: boolean;
+  profilePlaylist?: { id: string; url: string };
   /** `channel-state` records to back up, which cleanup restores or removes. */
   channelStateKeys?: string[];
 }

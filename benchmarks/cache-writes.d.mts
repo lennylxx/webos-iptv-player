@@ -1,4 +1,4 @@
-export function installWriteProbe(): void;
+export function installWriteProbe(report?: (text: string) => void): void;
 export function trackWrites(phase: 'cold' | 'warm' | 'unchanged' | 'renewed' | 'changed'): {
   record(text: string): void;
   quiet(ms: number): boolean;

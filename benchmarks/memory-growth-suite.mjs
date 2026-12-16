@@ -136,6 +136,9 @@ export function selectedGrowthCases(selection) {
 }
 
 export async function runMemoryGrowth(selection, { cpuRate, measure, writeReport }) {
+  if (process.env.BENCHMARK_INTERACTIVE_PROFILE_DIR) {
+    throw new Error('Unset BENCHMARK_INTERACTIVE_PROFILE_DIR: CPU profiling changes memory growth timings');
+  }
   const results = [];
   const failures = [];
   for (const point of selectedGrowthCases(selection)) {

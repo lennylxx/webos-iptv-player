@@ -9,6 +9,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { CACHE_FORMAT } from '../src/services/idb-schema.ts';
+import { xtreamEpgUrl } from '../src/utils/xtream-url.ts';
 import {
   connectCdpWithAresFallback,
   resolveConfiguredDeviceIp,
@@ -261,7 +262,7 @@ const SETTLED_TIMEOUT_MS = 420_000 + SETTLED_RUN_TIMEOUT_MS * (3 + 2 * (1 + QUER
 // starts again, so no timed suite pays for it.
 async function rebuildCacheAccounting(client) {
   await installParserBundle(client);
-  await evaluate(client, rebuildBenchmarkCacheAccounting, undefined, INSTALL_TIMEOUT_MS);
+  return evaluate(client, rebuildBenchmarkCacheAccounting, undefined, INSTALL_TIMEOUT_MS);
 }
 
 async function installParserBundle(client) {
@@ -371,14 +372,15 @@ async function hasBenchmarkBackup({ backupKey }) {
   }
 }
 
-async function installFixture(client, { keepBackup = false } = {}) {
+async function installFixture(client, { keepBackup = false, profilePlaylist } = {}) {
   return evaluate(client, installBenchmarkFixture, {
     scale: SCALE,
     catalogFormat: CACHE_FORMAT.catalog,
-    accountId: ACCOUNT_ID,
-    epgUrl: EPG_URL,
+    accountId: profilePlaylist ? profilePlaylist.id : ACCOUNT_ID,
+    epgUrl: profilePlaylist ? xtreamEpgUrl({ baseUrl: profilePlaylist.url, ...profilePlaylist.xtream }) : EPG_URL,
     backupKey: BACKUP_KEY,
     keepBackup,
+    profilePlaylist,
     channelStateKeys: [LARGE_PLAYLIST.accountId, LARGE_PLAYLIST_REFRESH_ACCOUNT_ID]
       .map(liveCategorySnapshotKey),
   }, INSTALL_TIMEOUT_MS);
@@ -713,11 +715,9 @@ async function runLargePlaylistRefreshMemory(client) {
   };
 }
 
-// The TV side of runAfterLeaveBenchmark, over CDP. `appUrl` loads the app
-// from the stopped page a fixture install leaves.
-async function runAfterLeaveMemory(client, appUrl = null) {
+async function observeTvWorkers(client) {
   const unsubscribers = new Map();
-  const workers = await observeWorkers({
+  return observeWorkers({
     send: (method, params) => boundedCall(client, method, params, GC_TIMEOUT_MS),
     on: (method, listener) => { unsubscribers.set(listener, client.on(method, listener)); },
     off: (_method, listener) => {
@@ -725,6 +725,12 @@ async function runAfterLeaveMemory(client, appUrl = null) {
       unsubscribers.delete(listener);
     },
   }, { cpuRate: 1, profile: false });
+}
+
+// The TV side of runAfterLeaveBenchmark, over CDP. `appUrl` loads the app
+// from the stopped page a fixture install leaves.
+async function runAfterLeaveMemory(client, appUrl = null) {
+  const workers = await observeTvWorkers(client);
   try {
     return await runAfterLeaveBenchmark({
       accountId: ACCOUNT_ID,
@@ -754,14 +760,14 @@ async function runAfterLeaveMemory(client, appUrl = null) {
   }
 }
 
-async function runTvBenchmark() {
+async function runTvBenchmark(profileRun) {
   const connection = await connect();
   const { client } = connection;
   const onSignal = () => connection.close();
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
   try {
-    await checkDebuggerSupport(client, cleanupOnly ? {} : { minChromium: MIN_CHROMIUM });
+    await checkDebuggerSupport(client, cleanupOnly ? {} : { minChromium: profileRun ? 87 : MIN_CHROMIUM });
   } catch (error) {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
@@ -783,6 +789,17 @@ async function runTvBenchmark() {
   let failure = null;
   try {
     const build = await verifyInstalledBuild(client);
+    if (profileRun) {
+      return await profileRun(client, {
+        appId: APP_ID, build, evaluate, readDevice, observeTvWorkers, readRendererMemory,
+        advertisedHost: SERVER_HOST, port: SERVER_PORT,
+        prepare: options => withAppStopped(client, fn => evaluate(client, fn), async () => {
+          fixtureAttempted = true;
+          await installFixture(client, options);
+          return rebuildCacheAccounting(client);
+        }),
+      });
+    }
     // The app stays stopped while the fixture and its accounting go in, so
     // nothing it had running or deferred writes over them.
     let fixtureSetupMs = 0;
@@ -1111,6 +1128,12 @@ if (args[0] === '--render') {
     console.error(error instanceof MeasurementError ? error.message : 'TV render measurement failed; no new report written.');
     process.exitCode = 1;
   }
+} else if (!cleanupOnly && (process.env.BENCHMARK_MEMORY_GROWTH || process.env.BENCHMARK_CACHE_WRITES)) {
+  if (args.length || process.env.BENCHMARK_TV_SUITES !== undefined || LARGE_PLAYLIST_ONLY || AFTER_LEAVE_ONLY) {
+    throw new Error('Run TV profiles separately from other TV suites');
+  }
+  const { runTvProfiles } = await import('./tv-profiles.mjs');
+  await runTvProfiles(runTvBenchmark);
 } else if (args.length && !(args.length === 1 && cleanupOnly)) {
   throw new Error('Expected no arguments, --cleanup, or --render with --dry-run or --install-pair');
 } else {

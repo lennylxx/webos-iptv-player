@@ -72,6 +72,11 @@ export async function installBenchmarkFixture(options) {
         db.close();
         throw new Error('No benchmark backup to keep for the second fixture install');
       }
+      if (Boolean(existing.data.profile) !== Boolean(options.profilePlaylist)
+        || (options.profilePlaylist && existing.data.profile.accountId !== options.accountId)) {
+        db.close();
+        throw new Error('The pending backup belongs to a different fixture');
+      }
     } else if (existing) {
       db.close();
       throw new Error(
@@ -113,7 +118,16 @@ export async function installBenchmarkFixture(options) {
       // The records the app keeps for the benchmark's own accounts, such as
       // a Live-category snapshot, which cleanup puts back as they were.
       let channelState = null;
-      if (options.channelStateKeys && db.objectStoreNames.contains('channel-state')) {
+      let profile = null;
+      if (options.profilePlaylist) {
+        // Startup can prune other accounts' snapshots, and the advanced clock can expire reminders.
+        const tx = db.transaction(['channel-state', 'reminders'], 'readonly');
+        const [states, reminders] = await Promise.all([
+          requestValue(tx.objectStore('channel-state').getAll()),
+          requestValue(tx.objectStore('reminders').getAll()),
+        ]);
+        profile = { accountId: options.accountId, epgUrl: options.epgUrl, states, reminders };
+      } else if (options.channelStateKeys && db.objectStoreNames.contains('channel-state')) {
         const stateTx = db.transaction('channel-state', 'readonly');
         const states = stateTx.objectStore('channel-state');
         channelState = await Promise.all(options.channelStateKeys.map(async (key) => ({
@@ -142,6 +156,7 @@ export async function installBenchmarkFixture(options) {
           playbackProgress,
           parentalConfig,
           channelState,
+          ...(profile && { profile }),
         },
       });
       const backupParental = () => {
@@ -176,6 +191,40 @@ export async function installBenchmarkFixture(options) {
           );
         }
         throw error;
+      }
+    }
+
+    // Network profiles need a cold account, not the ordinary preloaded catalog.
+    if (options.profilePlaylist) {
+      try {
+        const tx = db.transaction([
+          'user-meta', 'playlist-cache', 'catalog-cache', 'epg-cache', 'cache-meta',
+          'recently-watched', 'playback-progress', 'channel-state', 'reminders',
+        ], 'readwrite');
+        const playlist = tx.objectStore('playlist-cache');
+        playlist.delete('combined-v5');
+        playlist.delete(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'));
+        const prefix = options.accountId + '|';
+        const catalog = tx.objectStore('catalog-cache');
+        catalog.delete(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+        catalog.delete(IDBKeyRange.bound([prefix], [prefix + '\uffff']));
+        tx.objectStore('epg-cache').delete(options.epgUrl);
+        if (options.keepBackup && existing.data.profile.epgUrl !== options.epgUrl) {
+          // The fixture server can bind a new port between profiles.
+          tx.objectStore('epg-cache').delete(existing.data.profile.epgUrl);
+          existing.data.profile.epgUrl = options.epgUrl;
+          tx.objectStore('user-meta').put(existing);
+        }
+        tx.objectStore('cache-meta').delete('entry-index');
+        for (const name of ['recently-watched', 'playback-progress', 'channel-state', 'reminders']) {
+          tx.objectStore(name).clear();
+        }
+        await transactionDone(tx);
+        localStorage.clear();
+        localStorage.setItem('iptv_playlists', JSON.stringify([options.profilePlaylist]));
+        return { channels: 0 };
+      } finally {
+        db.close();
       }
     }
 
@@ -745,19 +794,17 @@ export async function cleanupBenchmarkFixture(options) {
       for (const store of optionalStores) {
         if (db.objectStoreNames.contains(store)) cleanupStores.push(store);
       }
+      if (data && data.profile) cleanupStores.push('reminders');
       const has = (store) => cleanupStores.indexOf(store) >= 0;
       const cleanupTx = db.transaction(cleanupStores, 'readwrite');
       const restored = transactionDone(cleanupTx);
       try {
-        if (data) cleanupTx.objectStore('epg-cache').delete(options.epgUrl);
+        const fixture = (data && data.profile) || options;
+        if (data) cleanupTx.objectStore('epg-cache').delete(fixture.epgUrl);
         const catalog = cleanupTx.objectStore('catalog-cache');
-        const cursorRequest = catalog.openCursor();
-        cursorRequest.onsuccess = () => {
-          const cursor = cursorRequest.result;
-          if (!cursor) return;
-          if (String(cursor.key).indexOf(options.accountId + '|') === 0) cursor.delete();
-          cursor.continue();
-        };
+        const prefix = fixture.accountId + '|';
+        catalog.delete(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+        catalog.delete(IDBKeyRange.bound([prefix], [prefix + '\uffff']));
         if (data && has('playlist-cache')) {
           const playlist = cleanupTx.objectStore('playlist-cache');
           playlist.delete(IDBKeyRange.bound('combined-v5#', 'combined-v5#\uffff'));
@@ -772,7 +819,14 @@ export async function cleanupBenchmarkFixture(options) {
           if (data.parentalConfig) parental.put(data.parentalConfig);
           else parental.delete('config');
         }
-        if (data && has('channel-state') && Array.isArray(data.channelState)) {
+        if (data && data.profile) {
+          const states = cleanupTx.objectStore('channel-state');
+          states.clear();
+          for (const record of data.profile.states) states.put(record);
+          const reminders = cleanupTx.objectStore('reminders');
+          reminders.clear();
+          for (const record of data.profile.reminders) reminders.put(record);
+        } else if (data && has('channel-state') && Array.isArray(data.channelState)) {
           const states = cleanupTx.objectStore('channel-state');
           for (const entry of data.channelState) {
             if (entry.record) states.put(entry.record);

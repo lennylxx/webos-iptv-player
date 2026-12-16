@@ -21,6 +21,9 @@ const STORES = [
   ['playback-progress', 'key'],
   ['recently-watched', 'key'],
   ['user-meta', 'key'],
+  ['channel-state', 'key'],
+  ['reminders', 'key'],
+  ['parental-control', 'key'],
   ['search-index-cache', 'key'],
   ['channel-health-cache', 'key'],
   ['cache-meta', 'category'],
@@ -70,6 +73,74 @@ beforeEach(async () => {
   globalThis.indexedDB = new IDBFactory();
   localStorage.clear();
   (await openDb()).close();
+});
+
+describe('TV profiles in the installed player', () => {
+  const playlist = { id: 'p1', url: 'http://host/a' };
+  const snapshot = 'live-categories:p1';
+  const options = {
+    ...FIXTURE, accountId: playlist.id, profilePlaylist: playlist,
+    epgUrl: 'http://host/a/guide',
+  };
+
+  it('keeps other accounts and reminders out of startup pruning and the simulated clock', async () => {
+    const records = {
+      'channel-state': { key: 'live-categories:p2', value: { ids: ['1'] } },
+      reminders: { key: 'reminder:ch1', value: { startMs: Date.now() + HOUR } },
+    };
+    for (const [name, row] of Object.entries(records)) {
+      await withStore(name, 'readwrite', store => store.put(row));
+    }
+    await installBenchmarkFixture(options);
+    for (const name of Object.keys(records)) {
+      expect(await withStore(name, 'readonly', store => store.count())).toBe(0);
+    }
+    await installBenchmarkFixture({ ...options, keepBackup: true });
+    await cleanupBenchmarkFixture(FIXTURE);
+    for (const [name, row] of Object.entries(records)) {
+      expect(await withStore(name, 'readonly', store => store.getAll())).toEqual([row]);
+    }
+  });
+
+  it('starts each profile cold in the player database and restores the first backup after an interruption', async () => {
+    localStorage.setItem('iptv_playlists', 'original');
+    const original = { key: 'combined-v5', data: ['ch1'] };
+    await withStore('playlist-cache', 'readwrite', store => store.put(original));
+    await withStore('parental-control', 'readwrite', store => store.put({ key: 'config', value: 1 }));
+    await withStore('channel-state', 'readwrite', store => store.put({ key: snapshot, value: 1 }));
+    await withStore('catalog-cache', 'readwrite', store => store.put({ key: ['p2|vod_all', 0] }));
+    await withStore('epg-cache', 'readwrite', store => store.put({ url: EPG_URL }));
+    await withStore('cache-meta', 'readwrite', store => store.put({ category: 'entry-index', version: 1 }));
+    await installBenchmarkFixture(options);
+    expect(JSON.parse(localStorage.getItem('iptv_playlists'))).toEqual([playlist]);
+    expect(await withStore('parental-control', 'readonly', store => store.get('config'))).toBeUndefined();
+    await expect(installBenchmarkFixture(options)).rejects.toThrow(/interrupted/);
+    const next = { ...options, keepBackup: true, epgUrl: 'http://host/b/guide',
+      profilePlaylist: { ...playlist, url: 'http://host/b' } };
+    for (const point of [options, next]) {
+      if (point.keepBackup) await installBenchmarkFixture(point);
+      expect(await withStore('playlist-cache', 'readonly', store => store.count())).toBe(0);
+      expect(await withStore('cache-meta', 'readonly', store => store.get('entry-index'))).toBeUndefined();
+      expect(await withStore('channel-state', 'readonly', store => store.get(snapshot))).toBeUndefined();
+      expect(await withStore('catalog-cache', 'readonly', store => store.getAllKeys())).toEqual([['p2|vod_all', 0]]);
+      expect(await withStore('epg-cache', 'readonly', store => store.getAllKeys())).toEqual([EPG_URL]);
+      await withStore('playlist-cache', 'readwrite', store => store.put({ key: 'combined-v5#00000' }));
+      await withStore('epg-cache', 'readwrite', store => store.put({ url: point.epgUrl }));
+      await withStore('channel-state', 'readwrite', store => store.put({ key: snapshot, value: 2 }));
+      await withStore('catalog-cache', 'readwrite', store => {
+        store.put({ key: 'p1|vod_categories' });
+        store.put({ key: ['p1|vod_all', 0] });
+      });
+    }
+    await cleanupBenchmarkFixture(FIXTURE);
+    expect(localStorage.getItem('iptv_playlists')).toBe('original');
+    expect(await withStore('playlist-cache', 'readonly', store => store.getAll())).toEqual([original]);
+    expect(await withStore('epg-cache', 'readonly', store => store.getAllKeys())).toEqual([EPG_URL]);
+    expect(await withStore('catalog-cache', 'readonly', store => store.getAllKeys())).toEqual([['p2|vod_all', 0]]);
+    expect(await withStore('parental-control', 'readonly', store => store.get('config'))).toMatchObject({ value: 1 });
+    expect(await withStore('channel-state', 'readonly', store => store.get(snapshot))).toMatchObject({ value: 1 });
+    expect(await withStore('user-meta', 'readonly', store => store.get(FIXTURE.backupKey))).toBeUndefined();
+  });
 });
 
 describe('settled Search fixture', () => {

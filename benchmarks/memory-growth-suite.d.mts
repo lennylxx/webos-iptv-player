@@ -42,5 +42,5 @@ export function runMemoryGrowth(selection: string, options: {
     growth: ReturnType<typeof growthHeap> | null;
     storage: Awaited<ReturnType<typeof readGrowthStorage>> | null;
   }>;
-  writeReport(name: string, report: unknown): Promise<void>;
+  writeReport(name: string, report: { results: unknown[]; failures: unknown[] }): Promise<void>;
 }): Promise<void>;

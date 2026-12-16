@@ -17,6 +17,13 @@ export function budgetRows(report, budgetMiB = webosMemoryBudget.mib) {
     maxShare: maxMiB === null ? null : maxMiB / budgetMiB,
     maxOver: maxMiB !== null && maxMiB > budgetMiB,
   });
+  for (const [label, result] of Object.entries(report.suites?.memoryGrowth ?? {})) {
+    if (report.target === 'webos-tv') {
+      add(`memoryGrowth.${label}.peakRssMiB`, result.peakRssMiB, result.maxPeakRssMiB);
+    } else {
+      add(`memoryGrowth.${label}.combinedPeakMiB`, result.combinedPeakMiB, result.maxPeakMiB);
+    }
+  }
   for (const [network, flows] of Object.entries(report.suites?.interactive ?? {})) {
     for (const [flow, result] of Object.entries(flows ?? {})) {
       const peak = result?.heap?.totalPeakMiB;
@@ -50,7 +57,7 @@ const percent = share => `${(share * 100).toFixed(1)}%`;
 export function formatBudget(rows, budgetMiB = webosMemoryBudget.mib, enforced = webosMemoryBudget.enforced) {
   const title = `webOS memory budget: ${budgetMiB} MiB (LG's ${budgetMiB} MB read as MiB; `
     + `${enforced ? 'enforced' : 'report only'})`;
-  if (!rows.length) return [`${title}: no applicable metrics in this report (run --interactive or --tv)`];
+  if (!rows.length) return [`${title}: no applicable metrics in this report (run --interactive, --growth or --tv)`];
   const width = Math.max(40, ...rows.map(row => row.metric.length));
   const hasMax = rows.some(row => row.maxMiB !== null);
   const lines = [
@@ -72,6 +79,9 @@ export function formatBudget(rows, budgetMiB = webosMemoryBudget.mib, enforced =
   ];
   if (rows.some(row => row.metric.startsWith('interactive.'))) {
     lines.push('totalPeakMiB: highest sampled sum of the page and Worker JS heaps; latest is the p50 of runs.');
+  }
+  if (rows.some(row => row.metric.endsWith('.combinedPeakMiB'))) {
+    lines.push('combinedPeakMiB: sampled page and Worker heaps plus backing storage; latest is the p50 of runs.');
   }
   if (rows.some(row => row.metric === 'memory.highWaterMiB')) {
     lines.push('memory.highWaterMiB: renderer peak RSS since the process started (VmHWM).');

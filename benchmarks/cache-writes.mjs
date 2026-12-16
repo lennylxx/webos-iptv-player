@@ -1,8 +1,8 @@
 // Runs before the app in both realms. Report on transaction completion:
 // an idle worker may disappear before the page finishes its search.
-export function installWriteProbe() {
+export function installWriteProbe(report = text => console.debug(text)) {
   const realm = typeof window === 'undefined' ? 'worker' : 'page';
-  const send = (event, stores) => console.debug('benchmark:idb:' + JSON.stringify({ realm, event, stores }));
+  const send = (event, stores) => report('benchmark:idb:' + JSON.stringify({ realm, event, stores }));
   const transactions = new WeakMap();
   const observe = (prototype, methods) => {
     for (const method of methods) {

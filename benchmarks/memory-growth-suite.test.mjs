@@ -1,8 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { generateInteractiveFixture } from './interactive-suite.mjs';
 import { growthHeap, growthPeaks, memoryGrowthCases, runMemoryGrowth, searchHeapTimeline } from './memory-growth-suite.mjs';
 
 describe('memory growth fixtures', () => {
+  it('rejects CPU profiling before measuring or publishing a growth sample', async () => {
+    vi.stubEnv('BENCHMARK_INTERACTIVE_PROFILE_DIR', 'profiles');
+    const measure = vi.fn();
+    const writeReport = vi.fn();
+    try {
+      await expect(runMemoryGrowth('combined-xs', { cpuRate: 1, measure, writeReport }))
+        .rejects.toThrow(/BENCHMARK_INTERACTIVE_PROFILE_DIR/);
+      expect(measure).not.toHaveBeenCalled();
+      expect(writeReport).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('rejects the whole selection before starting a valid case if another label is unknown', async () => {
     let started = false;
     await expect(runMemoryGrowth('combined-xs,unknown', {

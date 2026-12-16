@@ -228,10 +228,13 @@ test('records 50,000-item application benchmarks', async ({
   }
   if (MEMORY_GROWTH) {
     test.setTimeout(0);
+    const profiles = workloadProfiles(MEMORY_GROWTH, browser, {
+      ...INTERACTIVE_DEVICE, workerThrottle: INTERACTIVE_WORKER_THROTTLE,
+    });
     await runMemoryGrowth(MEMORY_GROWTH, {
       cpuRate: INTERACTIVE_DEVICE.cpuRate,
       measure: (server, label) => runInteractiveFlow(browser, server, 'searchSteady', 'unthrottled', label, 'growth'),
-      writeReport: writeBenchmarkReport,
+      writeReport: (name, report) => writeBenchmarkReport(name, { profiles, ...report }),
     });
     return;
   }
@@ -791,7 +794,14 @@ async function prepareInteractivePage(page: Page, flow: InteractiveFlow, appOnly
   });
 }
 
+// Include every requested case even in a checkpoint written mid-sweep.
+function workloadProfiles(selection: string, browser: Browser, settings = {}) {
+  return Object.fromEntries(selectedGrowthCases(selection).map(({ label, ...fixture }) =>
+    [label, { ...fixture, browserVersion: browser.version(), ...settings }]));
+}
+
 async function runCacheWrites(browser: Browser, selection: string) {
+  const profiles = workloadProfiles(selection, browser);
   const results = [];
   for (const point of selectedGrowthCases(selection)) {
     const server = await startInteractiveBenchmarkServer(point);
@@ -847,7 +857,7 @@ async function runCacheWrites(browser: Browser, selection: string) {
           + `${totals.userTx} user transactions, ${totals.writeRequests} cache requests, `
           + `${totals.logicalWriteBytes} logical bytes`);
         await page.close();
-        await writeBenchmarkReport('cache-writes-latest.json', { results });
+        await writeBenchmarkReport('cache-writes-latest.json', { profiles, results });
       }
     } finally {
       await context.close();
