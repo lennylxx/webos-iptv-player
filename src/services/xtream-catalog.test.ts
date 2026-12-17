@@ -88,6 +88,7 @@ import {
   onCatalogListRefreshed,
   onCatalogListWritten,
   loadVodStreams,
+  refreshPagedCategory,
   syncAllVodStreams,
   forgetAdoptedList,
   WholeCatalogUnavailable,
@@ -170,6 +171,30 @@ describe('xtream-catalog', () => {
     const out = await loadVodStreams(account, '1');
     expect(out).toEqual([{ accountId: 'x1', streamId: '10' }]);
     expect(clientMock.getVodStreams).not.toHaveBeenCalled();
+  });
+
+  it('shares an expired page refresh and honors the renewed snapshot without a body read', async () => {
+    const key = 'x1|series|1';
+    const data = [{ accountId: 'x1', seriesId: 's1' }];
+    const timestamp = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    cacheStore.set(key, { key, timestamp, data });
+    const gate = pause();
+    clientMock.getSeries.mockImplementationOnce(async () => { await gate.wait; return data; });
+    const snapshot = { timestamp, count: data.length };
+    refreshPagedCategory(account, 'series', '1', snapshot);
+    refreshPagedCategory(account, 'series', '1', snapshot);
+    await settle();
+    expect(clientMock.getSeries).toHaveBeenCalledOnce();
+    expect(getCachedCatalog).not.toHaveBeenCalled();
+    gate.release();
+    await settle();
+    expect(setCachedCatalogState).toHaveBeenCalledOnce();
+    expect(setCachedCatalog).not.toHaveBeenCalled();
+    vi.mocked(getCachedCatalog).mockClear();
+    refreshPagedCategory(account, 'series', '1', { ...snapshot, state: cacheStore.get(key)?.state });
+    await settle();
+    expect(clientMock.getSeries).toHaveBeenCalledOnce();
+    expect(getCachedCatalog).not.toHaveBeenCalled();
   });
 
   it('caches the sorting fields of both category lists', async () => {

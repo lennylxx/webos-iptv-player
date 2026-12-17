@@ -1,13 +1,71 @@
 import { CACHE_FORMAT } from './idb-schema';
+import type { SeriesItem, VodItem } from '../types';
 import { JSON_NULL_BYTES, serializedBytes } from '../utils/serialized-bytes';
 import { catalogBlockBytes, packCatalogBlock, unpackCatalogColumns } from './catalog-columns';
 
 export const CATALOG_CHUNK_SIZE = 4000;
+export const CATEGORY_PAGE_THRESHOLD = 20_000;
 
 type RecordValue = Record<string, unknown>;
 
+// A downloaded list can seed the first page only for its own physical write.
+const categoryWrites = new WeakMap<unknown[], string>();
+
+export function categoryWriteVersion(rows: unknown[]): string | undefined {
+  return categoryWrites.get(rows);
+}
+
+export function catalogVersion(key: string, timestamp: number, writeId: string): string {
+  return `${key}:${timestamp}:${writeId}`;
+}
+
 export function wholeCatalogKey(key: unknown): key is string {
-  return typeof key === 'string' && (key.endsWith('|vod_all') || key.endsWith('|series_all'));
+  return typeof key === 'string' && (key.endsWith('|vod_all') || key.endsWith('|series_all')) && !categoryKey(key);
+}
+
+export function categoryKey(key: unknown): key is string {
+  return typeof key === 'string' && /^[^|]+\|(vod_streams|series)\|/.test(key);
+}
+
+export function chunkableCatalogKey(key: unknown): key is string {
+  return wholeCatalogKey(key) || categoryKey(key);
+}
+
+export function movieCatalogKey(key: string): boolean {
+  return wholeCatalogKey(key) ? key.endsWith('|vod_all') : /^[^|]+\|vod_streams\|/.test(key);
+}
+
+export function chunkCatalog(key: unknown, data: unknown): data is unknown[] {
+  return Array.isArray(data) && (wholeCatalogKey(key) ? data.length > CATALOG_CHUNK_SIZE
+    : categoryKey(key) && data.length > CATEGORY_PAGE_THRESHOLD);
+}
+
+function isTitle(value: unknown, accountId: string): value is Omit<SeriesItem, 'seriesId'> {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Partial<SeriesItem>;
+  return item.accountId === accountId
+    && typeof item.name === 'string' && typeof item.categoryId === 'string'
+    && typeof item.rating === 'string' && typeof item.poster === 'string'
+    && (item.year === undefined || Number.isFinite(item.year))
+    && (item.addedAt === undefined || Number.isFinite(item.addedAt))
+    && (item.genre === undefined || typeof item.genre === 'string')
+    && (item.backdrop === undefined || typeof item.backdrop === 'string');
+}
+
+export function isMovie(value: unknown, accountId: string): value is VodItem {
+  return isTitle(value, accountId) && 'streamId' in value && typeof value.streamId === 'string'
+    && !!value.streamId && 'containerExtension' in value && typeof value.containerExtension === 'string';
+}
+
+export function isSeries(value: unknown, accountId: string): value is SeriesItem {
+  return isTitle(value, accountId) && 'seriesId' in value && typeof value.seriesId === 'string' && !!value.seriesId;
+}
+
+function validCategory(key: string, rows: unknown[]): boolean {
+  if (!categoryKey(key)) return true;
+  const accepts = movieCatalogKey(key) ? isMovie : isSeries;
+  const accountId = key.slice(0, key.indexOf('|'));
+  return rows.every(row => accepts(row, accountId));
 }
 
 // Compound keys cannot collide with any of the catalog's string keys.
@@ -16,9 +74,9 @@ export function catalogChunkRange(key: string, ranges: typeof IDBKeyRange): IDBK
 }
 
 export function catalogChunkMeta<T extends object>(meta: T, record: RecordValue) {
-  if (!wholeCatalogKey(record.key)) return meta;
+  if (!chunkableCatalogKey(record.key)) return meta;
   const count = typeof record.chunkCount === 'number' ? record.chunkCount
-    : Array.isArray(record.data) ? Math.ceil(record.data.length / CATALOG_CHUNK_SIZE) : 0;
+    : chunkCatalog(record.key, record.data) ? Math.ceil(record.data.length / CATALOG_CHUNK_SIZE) : 0;
   if (count < 2) return meta;
   return { ...meta, chunkCount: count };
 }
@@ -60,19 +118,22 @@ export function putCatalogRecord(
   store: IDBObjectStore,
   record: RecordValue,
   ranges: typeof IDBKeyRange,
+  replaceChunks = true,
 ): IDBRequest<IDBValidKey> {
   const { key, data, timestamp } = record;
-  if (!wholeCatalogKey(key)) return store.put(record);
-  store.delete(catalogChunkRange(key, ranges));
-  if (!Array.isArray(data) || data.length <= CATALOG_CHUNK_SIZE) return store.put(record);
+  if (!chunkableCatalogKey(key)) return store.put(record);
+  const split = chunkCatalog(key, data);
+  if (replaceChunks || split) store.delete(catalogChunkRange(key, ranges));
+  if (!split) return store.put(record);
   store.delete(key);
   // Two replacements can share a timestamp, even across the page and worker.
   const writeId = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  if (categoryKey(key) && typeof timestamp === 'number') categoryWrites.set(data, catalogVersion(key, timestamp, writeId));
   let chunkCount = 0;
   for (let i = 0; i < data.length; i += CATALOG_CHUNK_SIZE) {
     store.put({
       key: [key, chunkCount++], format: CACHE_FORMAT.catalog, timestamp, writeId,
-      ...packCatalogBlock(data.slice(i, i + CATALOG_CHUNK_SIZE), key.endsWith('|vod_all')),
+      ...packCatalogBlock(data.slice(i, i + CATALOG_CHUNK_SIZE), movieCatalogKey(key)),
     });
   }
   return store.put({
@@ -106,7 +167,7 @@ export function catalogItems(key: string, head: CatalogHeader, index: number, va
   const count = Math.min(head.chunkSize, head.itemCount - index * head.chunkSize);
   if ('columns' in chunk) {
     if ('items' in chunk || chunk.count !== count || count > CATALOG_CHUNK_SIZE) return null;
-    const items = unpackCatalogColumns(chunk.columns, count, key.endsWith('|vod_all'));
+    const items = unpackCatalogColumns(chunk.columns, count, movieCatalogKey(key));
     if (!items) return null;
     // Page windows reuse this clone through the block LRU. Decode only once.
     delete chunk.columns;
@@ -116,13 +177,14 @@ export function catalogItems(key: string, head: CatalogHeader, index: number, va
 }
 
 export function joinCatalogRecord(key: string, flat: RecordValue | undefined, chunks: unknown[]): RecordValue | null {
-  if (flat) return flat.format === CACHE_FORMAT.catalog && Array.isArray(flat.data) && !chunks.length ? flat : null;
+  if (flat) return flat.format === CACHE_FORMAT.catalog && Array.isArray(flat.data) && !chunks.length
+    && !chunkCatalog(key, flat.data) && validCategory(key, flat.data) ? flat : null;
   const head = catalogHeader(key, chunks[0]);
   if (!head || chunks.length !== head.chunkCount + 1) return null;
   const parts: unknown[][] = [];
   for (let i = 1; i < chunks.length; i++) {
     const items = catalogItems(key, head, i - 1, chunks[i]);
-    if (!items) return null;
+    if (!items || !validCategory(key, items)) return null;
     parts.push(items);
   }
   const data = new Array<unknown>(head.itemCount);

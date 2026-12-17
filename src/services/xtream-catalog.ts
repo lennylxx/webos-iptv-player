@@ -1084,6 +1084,20 @@ export function loadVodStreams(
   );
 }
 
+// The opening page already verified the snapshot. Queue just its metadata,
+// like cachedList, without retaining the window or reading the other blocks.
+export function refreshPagedCategory(
+  account: PlaylistEntry, kind: 'vod' | 'series', categoryId: string,
+  snapshot: CachedCatalogMetadata & { count: number },
+): void {
+  if (fresh(verifiedAt(snapshot))) return;
+  const { timestamp, state, count } = snapshot;
+  const key = `${account.id}|${kind === 'vod' ? 'vod_streams' : 'series'}|${categoryId}`;
+  refreshListInBackground<VodItem | SeriesItem>(key, { timestamp, state, count }, signal => kind === 'vod'
+    ? clientFor(account).getVodStreams(categoryId, signal)
+    : clientFor(account).getSeries(categoryId, signal), true, undefined, undefined);
+}
+
 export function loadVodInfo(
   account: PlaylistEntry,
   vodId: string,

@@ -1,12 +1,12 @@
 import type { SeriesItem, VodItem } from '../types';
-import { catalogHeader, catalogItems } from './catalog-chunks';
+import { catalogChunkRange, catalogHeader, catalogItems, catalogVersion, categoryKey, isMovie, isSeries } from './catalog-chunks';
 import {
-  catalogBlocks, catalogCacheGeneration, discardBrokenCatalog, ensureMetadata, isCatalogClearing,
-  reportCatalogEvictionFailure,
+  catalogBlocks, catalogCacheGeneration, catalogListState, discardBrokenCatalog, ensureMetadata, isCatalogClearing,
+  reportCatalogEvictionFailure, touchCatalog, type CachedCatalogMetadata,
 } from './idb-cache';
 import { CACHE_META_STORE, CATALOG_STORE, openPersistenceDb, requestResult, transactionDone } from './idb-database';
 import { CACHE_FORMAT, cacheEntryMetaId } from './idb-schema';
-import { createPagedDataSource, type BlockRead, type OpenPageResult } from './paged-data-source';
+import { createPagedDataSource, type BlockRead, type OpenPageResult, type PagedDataSource } from './paged-data-source';
 
 export const CATALOG_PAGE_SIZE = 100;
 
@@ -16,36 +16,19 @@ interface Catalog<T> {
   accepts: (item: unknown, accountId: string) => item is T;
 }
 
-interface Header {
+interface Header extends CachedCatalogMetadata {
   version: string;
   count: number;
   chunkSize: number;
+  genres: string[];
 }
+
+export type CategoryPages<T> = PagedDataSource<T> & CachedCatalogMetadata & { genres: string[] };
+export type CategoryOpen<T> = CategoryPages<T> | Exclude<OpenPageResult<T>, PagedDataSource<T>>;
 
 type WindowResult<T> = { status: 'ok'; header: Header; rows: T[] }
   | { status: 'broken'; timestamp: number }
   | { status: 'unpaged' | 'cacheMiss' | 'stale' };
-
-function isTitle(value: unknown, accountId: string): value is Omit<SeriesItem, 'seriesId'> {
-  if (!value || typeof value !== 'object') return false;
-  const item = value as Partial<SeriesItem>;
-  return item.accountId === accountId
-    && typeof item.name === 'string' && typeof item.categoryId === 'string'
-    && typeof item.rating === 'string' && typeof item.poster === 'string'
-    && (item.year === undefined || Number.isFinite(item.year))
-    && (item.addedAt === undefined || Number.isFinite(item.addedAt))
-    && (item.genre === undefined || typeof item.genre === 'string')
-    && (item.backdrop === undefined || typeof item.backdrop === 'string');
-}
-
-function isMovie(value: unknown, accountId: string): value is VodItem {
-  return isTitle(value, accountId) && 'streamId' in value && typeof value.streamId === 'string'
-    && !!value.streamId && 'containerExtension' in value && typeof value.containerExtension === 'string';
-}
-
-function isSeries(value: unknown, accountId: string): value is SeriesItem {
-  return isTitle(value, accountId) && 'seriesId' in value && typeof value.seriesId === 'string' && !!value.seriesId;
-}
 
 async function readWindow<T>(
   db: IDBDatabase, catalog: Catalog<T>, snapshot: Header | null, start: number, count: number,
@@ -58,6 +41,7 @@ async function readWindow<T>(
   // Detect a flat list without reading its payload.
   const flat = store.count(key);
   const head = store.get([key, -1]);
+  const stored = snapshot ? null : store.count(catalogChunkRange(key, IDBKeyRange));
   const meta = tx.objectStore(CACHE_META_STORE).get(cacheEntryMetaId(CATALOG_STORE, key));
   const done = transactionDone(tx);
   const end = start + count;
@@ -77,17 +61,20 @@ async function readWindow<T>(
     }
     const [, blocks] = await Promise.all([done, Promise.all(parts.map(part => part.result))]);
 
-    const entry = meta.result as { format?: number; timestamp?: number; chunkCount?: number } | undefined;
+    const entry = meta.result as {
+      format?: number; timestamp?: number; chunkCount?: number; state?: unknown;
+    } | undefined;
     if (entry?.format !== CACHE_FORMAT.catalog) return { status: 'cacheMiss' };
     const timestamp = entry.timestamp;
     if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) return { status: 'cacheMiss' };
     if (flat.result && entry.chunkCount === undefined) return { status: snapshot ? 'stale' : 'unpaged' };
     const record = catalogHeader(key, head.result);
-    if (flat.result || !record || record.timestamp !== timestamp || record.chunkCount !== entry.chunkCount) {
+    if (flat.result || !record || record.timestamp !== timestamp || record.chunkCount !== entry.chunkCount
+      || (stored && stored.result !== record.chunkCount + 1)) {
       return { status: 'broken', timestamp };
     }
     const { chunkSize, itemCount: length } = record;
-    const version = `${key}:${timestamp}:${record.writeId}`;
+    const version = catalogVersion(key, timestamp, record.writeId);
     if (snapshot && (version !== snapshot.version || length !== snapshot.count || chunkSize !== snapshot.chunkSize)) {
       return { status: 'stale' };
     }
@@ -98,14 +85,20 @@ async function readWindow<T>(
       const offset = (first + i) * chunkSize;
       for (let j = Math.max(start - offset, 0); j < Math.min(end - offset, items.length); j++) {
         const item = items[j];
-        if (!catalog.accepts(item, catalog.accountId)) return { status: 'cacheMiss' };
+        if (!catalog.accepts(item, catalog.accountId)) {
+          return categoryKey(key) ? { status: 'broken', timestamp } : { status: 'cacheMiss' };
+        }
         rows.push({ ...item });
       }
     }
     if (mayCache?.()) {
       for (let i = 0; i < blocks.length; i++) catalogBlocks.remember(version, first + i, blocks[i], prefetch);
     }
-    return { status: 'ok', header: { version, count: length, chunkSize }, rows };
+    const genres = record.genres;
+    return { status: 'ok', header: snapshot ?? {
+      version, count: length, chunkSize, timestamp, state: catalogListState(entry.state),
+      genres: Array.isArray(genres) && genres.every(item => typeof item === 'string') ? genres : [],
+    }, rows };
   } finally {
     for (const part of parts) part.release?.();
   }
@@ -138,7 +131,7 @@ async function read<T>(
 }
 
 // Physical catalog order, before any UI sorting, filtering or concealment.
-async function openCatalog<T>(catalog: Catalog<T>, signal?: AbortSignal): Promise<OpenPageResult<T>> {
+async function openCatalog<T>(catalog: Catalog<T>, signal?: AbortSignal): Promise<CategoryOpen<T>> {
   if (!catalog.accountId) throw new TypeError('A catalog snapshot requires an account ID');
   const generation = catalogCacheGeneration();
   let result;
@@ -152,13 +145,15 @@ async function openCatalog<T>(catalog: Catalog<T>, signal?: AbortSignal): Promis
   if (generation !== catalogCacheGeneration()) return { status: 'cacheMiss' };
   if (result.status !== 'ok') return { status: result.status === 'stale' ? 'cacheMiss' : result.status };
   const { header } = result;
-  return createPagedDataSource<T>(header, CATALOG_PAGE_SIZE, async (start, count, cancelled, prefetch) => {
+  touchCatalog(catalog.key, header.timestamp);
+  const source = createPagedDataSource<T>(header, CATALOG_PAGE_SIZE, async (start, count, cancelled, prefetch) => {
     if (generation !== catalogCacheGeneration()) return { status: 'stale' };
     const page = await read(catalog, header, start, count, cancelled, prefetch);
     if (generation !== catalogCacheGeneration() || page.status === 'unpaged') return { status: 'stale' };
     if (page.status !== 'ok') return { status: page.status };
     return { status: 'ok', rows: page.rows };
   }, catalogBlocks);
+  return Object.assign(source, { timestamp: header.timestamp, state: header.state, genres: header.genres });
 }
 
 export function openMovies(accountId: string, signal?: AbortSignal): Promise<OpenPageResult<VodItem>> {
@@ -167,4 +162,12 @@ export function openMovies(accountId: string, signal?: AbortSignal): Promise<Ope
 
 export function openSeries(accountId: string, signal?: AbortSignal): Promise<OpenPageResult<SeriesItem>> {
   return openCatalog({ accountId, key: `${accountId}|series_all`, accepts: isSeries }, signal);
+}
+
+export function openMovieCategory(accountId: string, categoryId: string, signal?: AbortSignal): Promise<CategoryOpen<VodItem>> {
+  return openCatalog({ accountId, key: `${accountId}|vod_streams|${categoryId}`, accepts: isMovie }, signal);
+}
+
+export function openSeriesCategory(accountId: string, categoryId: string, signal?: AbortSignal): Promise<CategoryOpen<SeriesItem>> {
+  return openCatalog({ accountId, key: `${accountId}|series|${categoryId}`, accepts: isSeries }, signal);
 }

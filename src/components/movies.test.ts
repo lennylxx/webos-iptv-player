@@ -9,7 +9,7 @@ const { catalogMock, storageMock, watchlistState, toastMock } = vi.hoisted(() =>
     marks: {} as Record<string, { watched?: boolean; hidden?: boolean }>,
   };
   return {
-    catalogMock: { loadVodCategories: vi.fn(), loadVodStreams: vi.fn(), loadVodInfo: vi.fn() },
+    catalogMock: { loadVodCategories: vi.fn(), loadVodStreams: vi.fn(), loadVodInfo: vi.fn(), refreshPagedCategory: vi.fn() },
     watchlistState,
     storageMock: {
       getLlmConfig: vi.fn(() => ({ baseUrl: 'http://host/v1', model: 'm1' })),
@@ -66,6 +66,9 @@ import { FocusRing } from '../navigation/focus-ring';
 import { setInputMode } from '../navigation/input-mode';
 import { VirtualGrid } from '../utils/virtual-grid';
 import { ParentalControlService } from '../services/parental-control';
+import * as pages from '../services/catalog-pages';
+import { createPagedDataSource } from '../services/paged-data-source';
+import { CATALOG_CHUNK_SIZE, CATEGORY_PAGE_THRESHOLD } from '../services/catalog-chunks';
 import { ProgramTranslation, resetProgramTranslationForTests, TRANSLATION_DWELL_MS } from './program-translation';
 import { LlmError } from '../services/llm/client';
 import { scopeId } from '../test/scope-id';
@@ -3024,20 +3027,17 @@ describe('Movies progressive rails', () => {
     await settle();
     const state = view as unknown as {
       categories: unknown[]; railSlots: unknown[]; sidebarCategoryIndex: Map<string, number>;
-      itemsByCategory: Record<string, unknown>; serverItemsByCategory: Record<string, unknown>;
-      sortedByCategory: Record<string, unknown>; currentVod: unknown; currentInfo: unknown;
+      sources: Map<string, unknown>; currentVod: unknown; currentInfo: unknown;
     };
     expect(state.currentInfo).not.toBeNull();
-    expect(Object.keys(state.serverItemsByCategory).sort()).toEqual(['1', '2']);
+    expect(Array.from(state.sources.keys()).sort()).toEqual(['1', '2']);
 
     view.deactivate();
     const dropped = () => {
       expect(state.categories).toEqual([]);
       expect(state.railSlots).toEqual([]);
       expect(state.sidebarCategoryIndex.size).toBe(0);
-      expect(state.itemsByCategory).toEqual({});
-      expect(state.serverItemsByCategory).toEqual({});
-      expect(state.sortedByCategory).toEqual({});
+      expect(state.sources.size).toBe(0);
       expect(state.currentVod).toBeNull();
       expect(state.currentInfo).toBeNull();
       expect(container.querySelector('.catalog-tile, .movies-detail')).toBeNull();
@@ -3092,6 +3092,68 @@ describe('Movies progressive rails', () => {
     expect(requested().sort()).toEqual(['1', '2', '3', '4', '5']);
     expect(container.querySelector('.catalog-tile[data-item-id="40"]')).not.toBeNull();
     expect(view.focusScope.focusKey).toBe(JSON.stringify(['browse', 'cat:1', 'i:1:10']));
+  });
+
+  it('skips unloaded rails above the viewport on a jump to the last rail', async () => {
+    Object.assign(layout, { on: true, height: 1080, scroll: 0 });
+    catalogMock.loadVodCategories.mockResolvedValue(cats(6));
+    deferLoads([]);
+    const view = newView();
+    await view.open(account);
+    expect(requested()).toEqual(['1', '2', '3']);
+    layout.scroll = RAIL_TOP + 4 * RAIL_STRIDE;
+    container.querySelector('.catalog-rails')!.dispatchEvent(new Event('scroll'));
+    await frame();
+    await settle();
+    expect(requested()).toEqual(['1', '2', '3', '5', '6']);
+  });
+
+  it('defers a late offscreen page that needs a full read after hiding a title', async () => {
+    Object.assign(layout, { on: true, height: 1080, scroll: 0 });
+    catalogMock.loadVodCategories.mockResolvedValue(cats(6));
+    catalogMock.loadVodInfo.mockResolvedValue(null);
+    deferLoads([]);
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const source = createPagedDataSource({
+      version: 'v1', count: CATEGORY_PAGE_THRESHOLD + 1, chunkSize: CATALOG_CHUNK_SIZE,
+    }, pages.CATALOG_PAGE_SIZE, async (_start, length) => {
+      await wait;
+      return { status: 'ok', rows: Array.from({ length }, (_, i) => vod(String(i), `Title ${i}`)) };
+    });
+    vi.stubGlobal('indexedDB', (await import('fake-indexeddb')).indexedDB);
+    const open = vi.spyOn(pages, 'openMovieCategory').mockImplementation(async (_, id) => id === '1'
+      ? Object.assign(source, { genres: [], timestamp: Date.now() }) : { status: 'unpaged' });
+    const view = newView();
+    try {
+      const opening = view.open(account);
+      await settle();
+      const scroll = async (top: number) => {
+        layout.scroll = top;
+        container.querySelector('.catalog-rails')!.dispatchEvent(new Event('scroll'));
+        await frame();
+        await settle();
+      };
+      await scroll(RAIL_TOP + 4 * RAIL_STRIDE);
+      hover(container.querySelector<HTMLElement>('[data-item-id="60"]')!);
+      pressKey(view, 'select');
+      await settle();
+      hover(container.querySelector<HTMLElement>('[data-action="hide"]')!);
+      pressKey(view, 'select');
+      expect(watchlistState.marks['vod|60']?.hidden).toBe(true);
+      pressKey(view, 'back');
+      release();
+      await opening;
+      await settle();
+      expect(requested()).not.toContain('1');
+      await scroll(0);
+      expect(requested().filter(id => id === '1')).toHaveLength(1);
+    } finally {
+      release();
+      view.deactivate();
+      open.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('loads the rail after the one the focus moves to', async () => {

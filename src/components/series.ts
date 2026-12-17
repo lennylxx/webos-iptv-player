@@ -4,7 +4,8 @@ import { html, raw, Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { runtimeMinutes } from '../utils/time';
 import { StorageService } from '../services/storage-service';
-import { loadSeriesCategories, loadSeries, loadSeriesInfo } from '../services/xtream-catalog';
+import { loadSeriesCategories, loadSeriesInfo } from '../services/xtream-catalog';
+import { seriesCategory } from '../services/category-source';
 import { xtreamEpisodeUrl, type XtreamCredentials } from '../utils/xtream-url';
 import { CatalogView, type CatalogHandlers, type CollectionKind, type CollectionEntry, type TranslationTarget } from './catalog-view';
 import { programDescription, programTitleLabel, programView, ProgramTranslation, type TranslationSource } from './program-translation';
@@ -32,6 +33,7 @@ const EPISODE_LABEL = /^(.*?) — S(\d+)E(\d+)(?: — |$)/;
 // screen with a season selector over an episode list. The browse/grid/nav
 // machinery lives in CatalogView.
 export class Series extends CatalogView<SeriesCategory, SeriesItem> {
+  protected readonly createSource = seriesCategory;
   protected get kicker(): string { return t('common.series'); }
   protected readonly resumeKind: ResumeKind = 'episode';
   protected readonly continueCaptionLine = true;
@@ -72,20 +74,11 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
   ): Promise<SeriesCategory[]> {
     return loadSeriesCategories(account, signal);
   }
-  protected loadItems(
-    account: PlaylistEntry,
-    categoryId: string,
-    signal: AbortSignal,
-  ): Promise<SeriesItem[]> {
-    return loadSeries(account, categoryId, signal);
-  }
   protected itemId(s: SeriesItem): string { return s.seriesId; }
   protected itemName(s: SeriesItem): string { return s.name; }
   protected itemPoster(s: SeriesItem): string { return s.poster; }
   protected itemBackdrop(s: SeriesItem): string { return s.backdrop ?? ''; }
   protected itemCategoryId(s: SeriesItem): string { return s.categoryId; }
-  protected withCategoryId(s: SeriesItem, categoryId: string): SeriesItem { return { ...s, categoryId }; }
-  protected itemGenre(s: SeriesItem): string { return s.genre ?? ''; }
   protected clearDetail(): void {
     this.detailController?.abort();
     this.detailController = null;
@@ -161,8 +154,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
     const owner = entry.watchlistOwner!;
     // An entry saved before the owner carried the series' name and poster.
     if (!owner.name || !owner.poster) {
-      const loaded = (this.itemsByCategory[entry.categoryId ?? ''] ?? [])
-        .find(item => item.seriesId === owner.itemId);
+      const loaded = this.sources.get(entry.categoryId ?? '')?.find(owner.itemId);
       if (loaded) return loaded;
     }
     return {

@@ -3,11 +3,11 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SeriesItem, VodItem } from '../types';
 import { PageBlockCache, type PagedDataSource, type PageResult } from './paged-data-source';
-import { CATALOG_CHUNK_SIZE as size } from './catalog-chunks';
+import { CATALOG_CHUNK_SIZE as size, CATEGORY_PAGE_THRESHOLD } from './catalog-chunks';
 import * as cache from './idb-cache';
 import { clearCachedCatalog, getCachedCatalog, getCachedCatalogMetadata, setCachedCatalog } from './idb-cache';
 import { CACHE_META_STORE, CATALOG_STORE, openPersistenceDb, requestResult, transactionDone } from './idb-database';
-import { CATALOG_PAGE_SIZE, openMovies, openSeries } from './catalog-pages';
+import { CATALOG_PAGE_SIZE, openMovieCategory, openMovies, openSeries, openSeriesCategory } from './catalog-pages';
 import { PageNavigator } from './page-navigator';
 import { holdRecord, type HeldWriteResult } from './held-records';
 import { serializedBytes } from '../utils/serialized-bytes';
@@ -124,6 +124,87 @@ describe('page block cache', () => {
 describe('catalog pages', () => {
   beforeEach(async () => { await clearCachedCatalog(); });
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it('pages only oversized categories and drops the blocks on a smaller replacement', async () => {
+    const id = 'c1', key = `${account}|vod_streams|${id}`;
+    const data = movies(CATEGORY_PAGE_THRESHOLD);
+    await setCachedCatalog(key, data);
+    expect(await openMovieCategory(account, id)).toEqual({ status: 'unpaged' });
+    const flatBytes = (await cache.getCacheUsage()).categories.catalog.bytes;
+    data.push({ ...data[0], streamId: 'last', genre: 'g2 / g3' });
+    data[0].genre = 'g1, g2';
+    const timestamp = await setCachedCatalog(key, data);
+    expect((await cache.getCacheUsage()).categories.catalog.bytes).toBeLessThan(flatBytes);
+    const all = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+    const source = await openMovieCategory(account, id);
+    if (source.status !== 'ready') throw new Error(source.status);
+    expect(source.count).toBe(data.length);
+    expect(source.genres).toEqual(['g1', 'g2', 'g3']);
+    expect(source.timestamp).toBe(timestamp);
+    expect(await source.readRange(size - 1, 3)).toEqual({ status: 'ok', rows: data.slice(size - 1, size + 2) });
+    expect(await source.readRange(data.length - 1, 1)).toEqual({ status: 'ok', rows: data.slice(-1) });
+    expect(all).not.toHaveBeenCalled();
+    expect((await getCachedCatalog(key))?.data).toEqual(data);
+    const reader = new IdbSearchCacheReader(indexedDB);
+    expect(await reader.count({ store: CATALOG_STORE, key }, 5000)).toBe(1);
+    expect((await reader.read({ store: CATALOG_STORE, key }, 5000))?.data).toEqual(data);
+    await setCachedCatalog(key, data.slice(0, 3));
+    expect(await source.readRange(0, 1)).toEqual({ status: 'stale' });
+    source.close();
+    const db = (await openPersistenceDb())!;
+    expect(await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).count())).toBe(1);
+    expect((await getCachedCatalog(key))?.data).toEqual(data.slice(0, 3));
+  });
+
+  it.each(['accountId', 'streamId'])('rejects a broken category %s on both a page and a full read', async field => {
+    const key = `${account}|vod_streams|c1`;
+    const rows = movies(CATEGORY_PAGE_THRESHOLD + 1);
+    rows[size] = { ...rows[size], [field]: field === 'accountId' ? 'x2' : '' };
+    await setCachedCatalog(key, rows);
+    const source = await openMovieCategory(account, 'c1');
+    if (source.status !== 'ready') throw new Error(source.status);
+    expect(await source.readRange(size, 1)).toEqual({ status: 'cacheMiss' });
+    source.close();
+    await cache.flushCacheWrites();
+    expect(await getCachedCatalogMetadata(key)).toBeNull();
+    await setCachedCatalog(key, rows);
+    expect(await getCachedCatalog(key)).toBeNull();
+    expect(await getCachedCatalogMetadata(key)).toBeNull();
+  });
+
+  it('reads a small category without scanning the chunk range', async () => {
+    const key = `${account}|vod_streams|c1`;
+    const rows = movies(4);
+    await setCachedCatalog(key, rows);
+    const all = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+    expect((await getCachedCatalog(key))?.data).toEqual(rows);
+    expect(all).not.toHaveBeenCalled();
+  });
+
+  it('preserves series fields and renewed freshness on a paged category after a metadata rebuild', async () => {
+    const key = `${account}|series|c1`;
+    const rows = movies(CATEGORY_PAGE_THRESHOLD + 1).map(({ streamId, containerExtension: _ext, ...item }) => ({
+      ...item, seriesId: streamId, genre: 'g1', year: 2021,
+    }));
+    const timestamp = (await setCachedCatalog(key, rows))!;
+    const freshSince = timestamp + 100;
+    await cache.setCachedCatalogState(key, timestamp, { complete: true, freshSince, refreshAfter: freshSince + 5000 });
+    const bytes = (await cache.getCacheUsage()).categories.catalog.bytes;
+    const db = (await openPersistenceDb())!;
+    const tx = db.transaction(CACHE_META_STORE, 'readwrite');
+    tx.objectStore(CACHE_META_STORE).delete('entry-index');
+    await transactionDone(tx);
+    vi.resetModules();
+    const cold = await import('./idb-cache');
+    expect((await cold.getCacheUsage()).categories.catalog.bytes).toBe(bytes);
+    const source = await openSeriesCategory(account, 'c1');
+    if (source.status !== 'ready') throw new Error(source.status);
+    expect(source.state?.freshSince).toBe(freshSince);
+    expect(await source.readRange(size, 1)).toEqual({ status: 'ok', rows: [rows[size]] });
+    await clearCachedCatalog();
+    expect(await source.readRange(size, 1)).toEqual({ status: 'stale' });
+    source.close();
+  });
 
   it('stores compact movie blocks without losing optional fields or delimiter characters', async () => {
     const data = movies(size + 3);

@@ -4,7 +4,8 @@ import { html, raw, Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { runtimeMinutes } from '../utils/time';
 import { StorageService } from '../services/storage-service';
-import { loadVodCategories, loadVodStreams, loadVodInfo } from '../services/xtream-catalog';
+import { loadVodCategories, loadVodInfo } from '../services/xtream-catalog';
+import { movieCategory } from '../services/category-source';
 import { xtreamVodUrl } from '../utils/xtream-url';
 import { CatalogView, type CollectionKind, type CollectionEntry, type TranslationTarget } from './catalog-view';
 import { programDescription, programView, ProgramTranslation, type TranslationSource } from './program-translation';
@@ -17,6 +18,7 @@ import { t, tp } from '../i18n';
 // categories" drill-in) → per-category poster grid → a detail screen with
 // Play / Resume. The browse/grid/nav machinery lives in CatalogView.
 export class Movies extends CatalogView<VodCategory, VodItem> {
+  protected readonly createSource = movieCategory;
   protected get kicker(): string { return t('common.movies'); }
   protected readonly resumeKind: ResumeKind = 'vod';
   protected readonly parentalKind = 'vod' as const;
@@ -37,20 +39,11 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
   ): Promise<VodCategory[]> {
     return loadVodCategories(account, signal);
   }
-  protected loadItems(
-    account: PlaylistEntry,
-    categoryId: string,
-    signal: AbortSignal,
-  ): Promise<VodItem[]> {
-    return loadVodStreams(account, categoryId, signal);
-  }
   protected itemId(v: VodItem): string { return v.streamId; }
   protected itemName(v: VodItem): string { return v.name; }
   protected itemPoster(v: VodItem): string { return v.poster; }
   protected itemBackdrop(v: VodItem): string { return v.backdrop ?? ''; }
   protected itemCategoryId(v: VodItem): string { return v.categoryId; }
-  protected withCategoryId(v: VodItem, categoryId: string): VodItem { return { ...v, categoryId }; }
-  protected itemGenre(v: VodItem): string { return v.genre ?? ''; }
   protected clearDetail(): void {
     this.detailController?.abort();
     this.detailController = null;

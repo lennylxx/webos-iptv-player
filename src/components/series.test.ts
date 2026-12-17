@@ -815,14 +815,14 @@ describe('Series detail', () => {
     const { view } = await openWith();
     await openDetail(view);
     const state = view as unknown as {
-      currentInfo: unknown; episodeList: unknown; episodeSource: unknown; itemsByCategory: Record<string, unknown>;
+      currentInfo: unknown; episodeList: unknown; episodeSource: unknown; sources: Map<string, unknown>;
     };
     expect(state.episodeSource).not.toBeNull();
     view.deactivate();
     expect(state.currentInfo).toBeNull();
     expect(state.episodeList).toBeNull();
     expect(state.episodeSource).toBeNull();
-    expect(state.itemsByCategory).toEqual({});
+    expect(state.sources.size).toBe(0);
     expect(container.querySelector('.series-episodes, .catalog-tile')).toBeNull();
   });
 
