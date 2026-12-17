@@ -47,11 +47,15 @@ function fresh(timestamp: number): boolean {
   return Date.now() - timestamp < StorageService.getXtreamCatalogRefreshIntervalMs();
 }
 
-function listExpiresAt(cached: CachedCatalogMetadata): number {
+function verifiedAt(cached: CachedCatalogMetadata): number {
+  return cached.state?.freshSince ?? cached.timestamp;
+}
+
+// Only a whole catalog has a retry deadline or a cap from its oldest partition.
+function wholeExpiresAt(cached: CachedCatalogMetadata): number {
   if (cached.state && !cached.state.complete) return cached.state.refreshAfter;
   return Math.min(
-    (cached.state?.freshSince ?? cached.timestamp)
-      + StorageService.getXtreamCatalogRefreshIntervalMs(),
+    verifiedAt(cached) + StorageService.getXtreamCatalogRefreshIntervalMs(),
     cached.state?.refreshAfter ?? Infinity,
   );
 }
@@ -68,7 +72,7 @@ export async function getSearchCatalogExpiresAt(
   const [vod, series] = await Promise.all(keys.map(async (key) => {
     const cached = await wholeCatalogMetadata(key);
     const kept = adoptedList(key, cached);
-    return kept ? kept.until : cached ? listExpiresAt(cached) : null;
+    return kept ? kept.until : cached ? wholeExpiresAt(cached) : null;
   }));
   if (vod === null || series === null) return null;
   return Math.min(vod, series);
@@ -199,8 +203,8 @@ function pendingList(key: string, generation: number): PendingList | null {
 
 interface PartitionResult<T> {
   data: T[];
-  expiresAt: number;
-  stored: boolean;
+  freshSince: number;
+  stored?: 'written' | 'renewed';
 }
 
 interface PartitionLoad {
@@ -227,7 +231,7 @@ function activePartition(key: string, generation: number): PartitionLoad | undef
 
 // A cache read can outlive an entire download. On a refused write only
 // readers already in flight can take the actual rows instead of re-reading.
-type ListRows = Pick<PartitionResult<unknown>, 'data' | 'expiresAt'>;
+type ListRows = Pick<PartitionResult<unknown>, 'data' | 'freshSince'>;
 
 interface ListRead {
   changed?: CachedCatalogMetadata | 'pending' | 'refused';
@@ -295,25 +299,45 @@ function waitForList<T>(
   });
 }
 
-function loadPartition<T>(
+async function renewPartition(
+  generation: number, renewal: CatalogRenewal, data: unknown[], ttl: number,
+): Promise<'renewed' | 'present' | 'missing'> {
+  const { key, timestamp, state } = renewal;
+  const accepted = renewal.renewed || await setCachedCatalogState(key, timestamp, state, ttl);
+  ensureCatalogActive(generation);
+  if (accepted) {
+    publishList(key, renewal);
+    return 'renewed';
+  }
+  // A failed metadata write does not mean the body needs replacing.
+  const latest = await getCachedCatalogMetadata(key);
+  ensureCatalogActive(generation);
+  if (!latest) return 'missing';
+  if (latest.timestamp === timestamp) publishList(key, 'refused', { data, freshSince: verifiedAt(renewal) });
+  else publishList(key, latest);
+  return 'present';
+}
+
+function loadPartition<T extends object>(
   key: string,
   generation: number,
   signal: AbortSignal | undefined,
   fetch: (signal: AbortSignal) => Promise<T[]>,
   allowEmpty: boolean,
-  defer?: (data: T[], timestamp: number, expiresAt: number) => void,
+  cached?: CachedCatalogEntry<T[]> | (CachedCatalogMetadata & { count?: number }),
+  defer?: (pending: PendingList) => void,
   context?: CatalogLoadContext,
 ): Promise<PartitionResult<T>> {
   ensureCatalogActive(generation, signal);
   const ttl = StorageService.getXtreamCatalogRefreshIntervalMs();
   const pending = pendingList(key, generation);
-  if (pending) return Promise.resolve({ data: pending.data as T[], expiresAt: pending.timestamp + ttl, stored: false });
+  if (pending) return Promise.resolve({ data: pending.data as T[], freshSince: pending.timestamp });
   let load = activePartition(key, generation);
   if (!load) {
     const controller = new AbortController();
     const created: PartitionLoad = {
       generation, controller, callers: 0, phase: 'queued',
-      result: Promise.resolve().then(async () => {
+      result: Promise.resolve().then(async (): Promise<PartitionResult<T>> => {
         const start = (): Promise<T[]> => {
           ensureCatalogActive(generation, controller.signal);
           created.phase = 'downloading';
@@ -322,18 +346,47 @@ function loadPartition<T>(
         const data = context?.attempt ? await requestPartition(controller.signal, start) : await start();
         ensureCatalogActive(generation, controller.signal);
         const timestamp = Date.now();
-        const expiresAt = timestamp + ttl;
-        if (!allowEmpty && !data.length) return { data, expiresAt, stored: false };
+        const result: PartitionResult<T> = { data, freshSince: timestamp };
+        if (!allowEmpty && !data.length) return result;
         created.phase = 'committing';
-        if (defer && !signal?.aborted) {
-          defer(data, timestamp, expiresAt);
-          return { data, expiresAt, stored: false };
+        // Search already read the rows. A queued refresh holds only the
+        // version and count, so read the body only if it could match.
+        let previous: CachedCatalogEntry<T[]> | undefined;
+        if (cached && 'data' in cached) previous = cached;
+        else if (cached?.count === data.length) {
+          previous = await getCachedCatalog<T[]>(key) ?? undefined;
+          ensureCatalogActive(generation);
+          if (previous && (previous.timestamp !== cached.timestamp || verifiedAt(previous) > verifiedAt(cached))) {
+            return { data: previous.data, freshSince: verifiedAt(previous) };
+          }
         }
-        const written = await setCachedCatalog(key, data, ttl);
+        const matched = matchingVersion(previous, data);
+        const renewal: CatalogRenewal | undefined = matched && {
+          key, timestamp: matched.timestamp, state: { complete: true, refreshAfter: timestamp + ttl, freshSince: timestamp },
+        };
+        if (defer && !signal?.aborted) {
+          const pending: PendingList = { key, data, timestamp, generation, renewal };
+          publishList(key, 'pending');
+          pendingLists.set(key, pending);
+          defer(pending);
+          return result;
+        }
+        if (renewal) {
+          const outcome = await renewPartition(generation, renewal, data, ttl);
+          if (outcome === 'renewed') result.stored = outcome;
+          if (outcome !== 'missing') return result;
+          ensureCatalogActive(generation);
+        }
+        const written = renewal
+          ? await setCachedCatalog(key, data, ttl, undefined, undefined, { timestamp })
+          : await setCachedCatalog(key, data, ttl);
         ensureCatalogActive(generation);
-        const result = { data, expiresAt, stored: written !== null };
-        if (written !== null) notifyListWritten(key, written);
-        else publishList(key, 'refused', result);
+        if (written === null) {
+          publishList(key, 'refused', result);
+          return result;
+        }
+        notifyListWritten(key, written);
+        result.stored = 'written';
         return result;
       }),
     };
@@ -365,16 +418,9 @@ async function settlePendingList(pending: PendingList | undefined): Promise<void
       if (pending.settled === 'written') notifyListWritten(pending.key, pending.timestamp);
       return;
     }
-    const { renewal } = pending;
-    if (renewal && (renewal.renewed || await setCachedCatalogState(
-      renewal.key, renewal.timestamp, renewal.state, StorageService.getXtreamCatalogRefreshIntervalMs(),
-    ))) {
-      if (pending.generation === catalogCacheGeneration()) publishList(pending.key, renewal);
-      return;
-    }
-    // Renewing found the list gone or replaced: write it, unless a newer one is cached.
-    if (pending.generation !== catalogCacheGeneration()) return;
     const ttl = StorageService.getXtreamCatalogRefreshIntervalMs();
+    if (pending.renewal && await renewPartition(pending.generation, pending.renewal, pending.data, ttl) !== 'missing') return;
+    if (pending.generation !== catalogCacheGeneration()) return;
     const stored = await setCachedCatalog(
       pending.key, pending.data, ttl,
       undefined, undefined, { timestamp: pending.timestamp },
@@ -389,7 +435,7 @@ async function settlePendingList(pending: PendingList | undefined): Promise<void
     const latest = await getCachedCatalogMetadata(pending.key);
     if (pending.generation !== catalogCacheGeneration()) return;
     if (latest && latest.timestamp > pending.timestamp) publishList(pending.key, latest);
-    else publishList(pending.key, 'refused', { data: pending.data, expiresAt: pending.timestamp + ttl });
+    else publishList(pending.key, 'refused', { data: pending.data, freshSince: pending.timestamp });
   } catch (error) {
     log.debug('Pending list write failed', pending.key, error);
   } finally {
@@ -434,7 +480,7 @@ function keepAdopted(
     generation,
     timestamp: kept.timestamp,
     // Due as a cached record would be: a list missing categories soon.
-    until: listExpiresAt({ timestamp: kept.timestamp, ...(result.state ? { state: result.state } : {}) }),
+    until: wholeExpiresAt({ timestamp: kept.timestamp, ...(result.state ? { state: result.state } : {}) }),
     held: kept.held,
   });
   return true;
@@ -507,13 +553,10 @@ async function runWholeLoad<T>(
   }
   ensureCatalogActive(generation);
   if (completed.outcome === 'refused') {
-    publishList(key, 'refused', completed.data ? { data: completed.data, expiresAt: 0 } : undefined);
+    publishList(key, 'refused', completed.data ? { data: completed.data, freshSince: 0 } : undefined);
   }
   if (access.stale && completed.record) {
-    for (const listener of refreshListeners) {
-      if (completed.outcome === 'renewed') listener(key, false);
-      else listener(key);
-    }
+    notifyListRefreshed(key, completed.outcome === 'renewed');
   } else if (access.stale) {
     log.warn('Catalog refresh could not be kept; keeping stale data', 'event=xtream.catalog.stale',
       `resource=${resourceFor(key)}`, 'reason=not_stored');
@@ -578,9 +621,16 @@ export function onCatalogListRefreshed(listener: (key: string, changed?: boolean
   };
 }
 
+function notifyListRefreshed(key: string, renewed: boolean): void {
+  for (const listener of refreshListeners) {
+    if (renewed) listener(key, false);
+    else listener(key);
+  }
+}
+
 // Refresh independently of the view. Unchanged catalogs only renew freshness,
 // preserving the payload version and its prepared worker index.
-function refreshListInBackground<T>(
+function refreshListInBackground<T extends object>(
   key: string,
   // `count`: the size of a list the refresh reads only if it needs it.
   cached: CachedCatalogMetadata & { count?: number },
@@ -629,10 +679,10 @@ function refreshListInBackground<T>(
         return;
       }
       const result = await loadPartition(key, generation, undefined,
-        async () => listResult(await refetch()).data, allowEmpty);
+        async () => listResult(await refetch()).data, allowEmpty, cached);
       if (generation !== catalogCacheGeneration()) return;
       if (result.stored) {
-        for (const listener of refreshListeners) listener(key);
+        notifyListRefreshed(key, result.stored === 'renewed');
       } else if (!allowEmpty && !result.data.length) {
         log.warn('Catalog refresh was empty; keeping stale data', 'event=xtream.catalog.stale',
           `resource=${resourceFor(key)}`, 'reason=empty', `items=${cached.count ?? 'unloaded'}`);
@@ -691,7 +741,7 @@ export function isPartialCatalogList(list: object): boolean {
 
 // Serve any cached list at once, re-fetching an expired one in the background;
 // only a cold cache waits on the network.
-async function cachedList<T>(
+async function cachedList<T extends object>(
   key: string,
   signal: AbortSignal | undefined,
   refetch: RefetchList<T>,
@@ -715,7 +765,8 @@ async function cachedList<T>(
   const keepRows = current.changed === 'refused' && cached?.state;
   if (!keepRows && needsReread(current, cached)) return cachedList(key, signal, refetch, allowEmpty);
   if (cached && (cached.state || !wholeCatalogKey(key))) {
-    if (!keepRows && Date.now() >= listExpiresAt(cached)) {
+    const expired = wholeCatalogKey(key) ? Date.now() >= wholeExpiresAt(cached) : !fresh(verifiedAt(cached));
+    if (!keepRows && expired) {
       // The refresh reads the list again if it needs it, so none waits in the queue.
       const version: CachedCatalogMetadata & { count: number } = {
         timestamp: cached.timestamp, count: cached.data.length,
@@ -758,7 +809,7 @@ async function cachedList<T>(
 // not be cached; the caller then loads the list itself. `gate` lets a failed
 // whole request load per category on the page once it resolves; null forbids
 // that, and such a caller leaves a stale list's refresh to the others.
-async function syncedList<T>(
+async function syncedList<T extends object>(
   key: string,
   signal: AbortSignal | undefined,
   gate: PageLoadGate | null | undefined,
@@ -782,7 +833,7 @@ async function syncedList<T>(
   const adopted = adoptedList(key, cached);
   if (adopted) return { store: CATALOG_STORE, key, timestamp: adopted.timestamp };
   if (cached) {
-    if (!versionOnly && Date.now() >= listExpiresAt(cached)) {
+    if (!versionOnly && Date.now() >= wholeExpiresAt(cached)) {
       refreshListInBackground(key, cached, refetch, false, signal, gate);
     }
     return { store: CATALOG_STORE, key, timestamp: cached.timestamp };
@@ -1081,9 +1132,29 @@ export function loadSeriesInfo(
   );
 }
 
+type LoadedPartition<T> = { ok: true; data: T[]; freshSince: number; fromCache?: boolean };
 type CatalogPartition<T> =
-  | { ok: true; data: T[]; expiresAt: number }
+  | LoadedPartition<T>
   | { ok: false; data: T[]; available: boolean; error: unknown; deferred: boolean };
+
+interface CategoryOptions<T> {
+  previous: () => Promise<T[] | undefined>;
+  verified?: LoadedPartition<T>;
+  defer?: (pending: PendingList) => void;
+}
+
+function freshPartition<T>(
+  cached: CachedCatalogEntry<T[]> | null, verified?: LoadedPartition<T>,
+): LoadedPartition<T> | undefined {
+  // Both use the current interval. Prefer the committed body on a tie.
+  if (cached) {
+    const freshSince = verifiedAt(cached);
+    if (!verified || freshSince >= verified.freshSince) {
+      return fresh(freshSince) ? { ok: true, data: cached.data, freshSince, fromCache: true } : undefined;
+    }
+  }
+  return verified && fresh(verified.freshSince) ? verified : undefined;
+}
 
 interface CatalogLoadContext {
   generation: number;
@@ -1133,19 +1204,15 @@ function requestPartition<T>(signal: AbortSignal, request: () => Promise<T[]>): 
   });
 }
 
-async function fetchPartition<T>(
+async function fetchPartition<T extends object>(
   key: string,
   context: CatalogLoadContext,
   refetch: (signal: AbortSignal) => Promise<T[]>,
-  previous?: () => Promise<T[] | undefined>,
-  keepStaleOnEmpty = false,
-  // Leave a changed list for the caller to write with its catalog.
-  defer?: (pending: PendingList) => void,
+  categories?: CategoryOptions<T>,
 ): Promise<CatalogPartition<T>> {
   const { generation, signal } = context;
-  const ttl = StorageService.getXtreamCatalogRefreshIntervalMs();
   const waiting = pendingList(key, generation);
-  if (waiting) return { ok: true, data: waiting.data as T[], expiresAt: waiting.timestamp + ttl };
+  if (waiting) return { ok: true, data: waiting.data as T[], freshSince: waiting.timestamp };
   const finishRead = beginListRead(key);
   let cached;
   let current: ListRead;
@@ -1155,22 +1222,27 @@ async function fetchPartition<T>(
     current = finishRead();
   }
   ensureCatalogActive(generation, signal);
-  if (current.rows) return { ok: true, data: current.rows.data as T[], expiresAt: current.rows.expiresAt };
-  if (needsReread(current, cached)) return fetchPartition(key, context, refetch, previous, keepStaleOnEmpty, defer);
-  if (cached && Date.now() < listExpiresAt(cached)) {
-    return { ok: true, data: cached.data, expiresAt: listExpiresAt(cached) };
+  if (current.rows) return { ok: true, data: current.rows.data as T[], freshSince: current.rows.freshSince };
+  if (needsReread(current, cached)) return fetchPartition(key, context, refetch, categories);
+  const verified = categories?.verified;
+  const active = activePartition(key, generation);
+  const timedOut = context.timedOut();
+  // A newer download can be committing while its old body is still visible.
+  if (!active || (timedOut && active.phase !== 'committing')) {
+    const available = freshPartition(cached, verified);
+    if (available) return available;
   }
   // The list this falls back to, read only once the request cannot serve.
   const staleData = async (): Promise<T[] | undefined> => {
     if (cached) return cached.data;
-    if (!previous) return undefined;
-    const old = await previous();
+    if (!categories) return undefined;
+    const old = await categories.previous();
     ensureCatalogActive(generation, signal);
     return old;
   };
   const budgetError = (): XtreamRequestError =>
     new XtreamRequestError('timeout', 'Catalog load exceeded its time budget');
-  if (context.timedOut() && activePartition(key, generation)?.phase !== 'committing') {
+  if (timedOut && active?.phase !== 'committing') {
     const stale = await staleData();
     return {
       ok: false, data: stale ?? [], available: stale !== undefined,
@@ -1178,21 +1250,10 @@ async function fetchPartition<T>(
     };
   }
   try {
-    const result = await loadPartition(key, generation, signal, refetch, !keepStaleOnEmpty,
-      defer && ((data, timestamp, expiresAt) => {
-        const same = !!cached && sameCatalogItems(cached.data as object[], data as object[]);
-        const pending: PendingList = {
-          key, data: same ? cached!.data : data, timestamp, generation,
-          ...(same ? {
-            renewal: { key, timestamp: cached!.timestamp, state: { complete: true, refreshAfter: expiresAt, freshSince: timestamp } },
-          } : {}),
-        };
-        publishList(key, 'pending');
-        pendingLists.set(key, pending);
-        defer(pending);
-      }), context);
+    const result = await loadPartition(key, generation, signal, refetch, !categories,
+      cached ?? undefined, categories?.defer, context);
     ensureCatalogActive(generation, signal);
-    if (keepStaleOnEmpty && !result.data.length) {
+    if (categories && !result.data.length) {
       const stale = await staleData();
       if (stale?.length) {
         log.warn(
@@ -1205,11 +1266,13 @@ async function fetchPartition<T>(
       }
       throw new XtreamRequestError('request_failed', 'Catalog refresh returned no items');
     }
-    return { ok: true, data: result.data, expiresAt: result.expiresAt };
+    return { ok: true, data: result.data, freshSince: result.freshSince };
   } catch (error) {
     ensureCatalogActive(generation, signal);
     const deferred = context.timedOut();
     if (isXtreamRequestCancelled(error) && !deferred) throw error;
+    const available = freshPartition(cached, verified);
+    if (available) return available;
     const stale = await staleData();
     return {
       ok: false, data: stale ?? [], available: stale !== undefined,
@@ -1233,13 +1296,14 @@ async function fetchWholeCatalog<T extends { categoryId: string }>(
   signal?: AbortSignal,
   access?: FallbackAccess,
 ): Promise<CatalogListResult<T>> {
-  const { accountId, resource, fetchItems, fetchCategories, itemId } = source;
+  const { accountId, resource } = source;
   const key = `${accountId}|${resource}`;
   const previous = previousList<T>(key, access);
   const generation = catalogCacheGeneration();
+  const categories: CategoryOptions<{ id: string }> = { previous: previousCategories(previous) };
   ensureActive(signal);
   if (typeof Worker !== 'undefined') {
-    const whole = await fetchCatalogInOneRequest(source, signal, access, previous);
+    const whole = await fetchCatalogInOneRequest(source, signal, access, previous, categories);
     if (whole) return whole;
   }
   // Only a caller still waiting when the whole request fails may allow
@@ -1262,9 +1326,7 @@ async function fetchWholeCatalog<T extends { categoryId: string }>(
     };
     try {
       ensureCatalogActive(generation, allowed);
-      const result = await fetchCatalogPartitions(
-        accountId, resource, context, fetchItems, fetchCategories, itemId, previous,
-      );
+      const result = await fetchCatalogPartitions(source, context, previous, categories);
       ensureCatalogActive(generation, allowed);
       return result;
     } catch (error) {
@@ -1294,6 +1356,7 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
   signal: AbortSignal | undefined,
   access: FallbackAccess | undefined,
   previous: PreviousList<T>,
+  fallbackCategories: CategoryOptions<{ id: string }>,
 ): Promise<CatalogListResult<T> | null> {
   const { accountId, resource, fetchCategories } = source;
   const generation = catalogCacheGeneration();
@@ -1321,10 +1384,10 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
     // The worker orders the catalog by category, so it needs the ids first.
     const categories = await fetchPartition(
       `${accountId}|${resource === 'vod_all' ? 'vod_categories' : 'series_categories'}`,
-      context, fetchCategories,
-      previousCategories<T>(required => access?.permitted() ? previous(required) : undefined),
-      true,
-      list => { pending = list; },
+      context, fetchCategories, {
+        previous: async () => access?.permitted() ? fallbackCategories.previous() : undefined,
+        defer: list => { pending = list; },
+      },
     );
     ensureCatalogActive(generation, signal);
     if (!categories.ok && !categories.available) return null;
@@ -1373,6 +1436,7 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
         : { code };
       await setCachedCatalog(fallbackKey, marker, StorageService.getXtreamCatalogRefreshIntervalMs());
       ensureCatalogActive(generation, signal);
+      if (categories.ok && !categories.fromCache) fallbackCategories.verified = categories;
       return null;
     }
     const list: WholeList<T> = whole.ok ? whole.list : { data: [], count: 0 };
@@ -1403,14 +1467,12 @@ async function fetchCatalogInOneRequest<T extends { categoryId: string }>(
 }
 
 async function fetchCatalogPartitions<T extends { categoryId: string }>(
-  accountId: string,
-  resource: 'vod_all' | 'series_all',
+  source: CatalogSource<T>,
   context: CatalogLoadContext,
-  fetchItems: (categoryId: string, signal?: AbortSignal) => Promise<T[]>,
-  fetchCategories: (signal?: AbortSignal) => Promise<Array<{ id: string }>>,
-  itemId: (item: T) => string,
   loadPrevious: PreviousList<T>,
+  fallbackCategories: CategoryOptions<{ id: string }>,
 ): Promise<CatalogListResult<T>> {
+  const { accountId, resource, fetchItems, fetchCategories, itemId } = source;
   const { generation, signal } = context;
   // Partition writes can evict the snapshot, so read a known version first.
   const initial = await loadPrevious();
@@ -1419,11 +1481,7 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
   const itemResource = resource === 'vod_all' ? 'vod_streams' : 'series';
   const cursorKey = `${accountId}|${resource}_cursor`;
   const [categories, cursor] = await Promise.all([
-    fetchPartition(
-      `${accountId}|${categoryResource}`, context, fetchCategories,
-      previousCategories(loadPrevious),
-      true,
-    ),
+    fetchPartition(`${accountId}|${categoryResource}`, context, fetchCategories, fallbackCategories),
     getCachedCatalog<{ nextCategory: string }>(cursorKey),
   ]);
   ensureCatalogActive(generation, signal);
@@ -1488,7 +1546,7 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
   }
   const result: T[] = [];
   const seen = new Set<string>();
-  let expiresAt = categories.ok ? categories.expiresAt : 0;
+  let freshSince = categories.ok ? categories.freshSince : 0;
   let failure = categories.ok ? null : { error: categories.error };
   let stale = 0;
   let available = 0;
@@ -1498,7 +1556,7 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
     const partition = partitions.get(categoryId)!;
     if (partition.ok) {
       available++;
-      expiresAt = Math.min(expiresAt, partition.expiresAt);
+      freshSince = Math.min(freshSince, partition.freshSince);
     } else {
       if (partition.deferred) deferred++;
       if (!failure) failure = { error: partition.error };
@@ -1534,10 +1592,9 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
     matched: matchingVersion(previous, result),
     state: {
       complete: !failure,
-      refreshAfter: failure ? Date.now() + CONFIG.XTREAM.CATALOG_RETRY_DELAY_MS : expiresAt,
-      ...(!failure ? {
-        freshSince: expiresAt - StorageService.getXtreamCatalogRefreshIntervalMs(),
-      } : {}),
+      refreshAfter: failure ? Date.now() + CONFIG.XTREAM.CATALOG_RETRY_DELAY_MS
+        : freshSince + StorageService.getXtreamCatalogRefreshIntervalMs(),
+      ...(!failure ? { freshSince } : {}),
     },
   };
 }
