@@ -1061,22 +1061,37 @@ test('emptying the box on a result detail over Movies brings back its browse', a
 test('clearing Search reloads a Movies browse its deep link interrupted', async ({ page }) => {
   await seedSearch(page);
   await routeLiveManifest(page);
-  // Hold the first Movies category load so the deep link interrupts it.
-  let held = false;
-  await page.route('**/player_api.php*', (route) => {
-    if (!held && route.request().url().includes('get_vod_categories')) {
-      held = true;
-      return;
-    }
-    return route.fallback();
+  let downloads = 0;
+  page.on('request', request => {
+    if (request.url().includes('get_vod_categories')) downloads++;
   });
   await page.goto('/');
   await liveLoaded(page);
+  // Delay only the browse's cache miss. The network request is shared
+  // with Search, so blocking it would prevent the deep link itself.
+  await page.evaluate(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
+      const request = get.call(this, key);
+      if (this.name !== 'catalog-cache' || key !== 'x1|vod_categories') return request;
+      IDBObjectStore.prototype.get = get;
+      Object.defineProperty(request, 'onsuccess', {
+        set(listener: (event: Event) => void) {
+          request.addEventListener('success', event => {
+            Object.assign(window, { releaseMoviesRead: () => listener.call(request, event) });
+          });
+        },
+      });
+      return request;
+    };
+  });
   await enterTab(page, 'movies');
+  await page.waitForFunction(() => 'releaseMoviesRead' in window);
   await expect(page.locator('#view-movies .catalog-loading')).toBeVisible();
   await enterSearch(page);
 
   await openMovieResult(page, 'one');
+  await page.evaluate(() => (window as typeof window & { releaseMoviesRead: () => void }).releaseMoviesRead());
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
   await expect(page.locator('#view-search')).toBeVisible();
 
@@ -1084,6 +1099,7 @@ test('clearing Search reloads a Movies browse its deep link interrupted', async 
   await expect(page.locator('#view-movies')).toBeVisible();
   await expect(page.locator('#view-movies .catalog-browse .catalog-tile[data-item-id="10"]'))
     .toContainText('Movie One');
+  expect(downloads).toBe(1);
 });
 
 test('a movie result opened by POINTER can then be played by pointer (tab-bar focus is dropped)', async ({ page }) => {
