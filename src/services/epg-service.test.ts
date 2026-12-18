@@ -2093,9 +2093,13 @@ describe('EpgService channel pre-filter', () => {
         .toBeGreaterThan(0);
     });
 
-    it('serves it after the playlist only reordered its channels', async () => {
+    it('keeps the stored fingerprint after reordering channels with source names and catch-up ids', async () => {
       const channels = many(3);
-      cachedWithExtra(await cacheFor(channels));
+      channels[0].sourceName = 'Alpha';
+      channels[1].catchup = 'vod';
+      const filter = await cacheFor(channels);
+      expect(filter.key).toBe('2.1e2u6zi.nxo2ec');
+      cachedWithExtra(filter);
 
       await EpgService.restoreCached([source('http://a', ['a'])], channels.slice().reverse());
 

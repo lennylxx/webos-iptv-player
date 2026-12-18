@@ -259,12 +259,13 @@ function emptyFilter(mappedIds: string[]): SourceFilter {
  */
 class FilterKey {
   private readonly head: HashPair;
-  private sum: HashPair = [0, 0];
+  private readonly sum: HashPair = [0, 0];
+  private readonly scratch: HashPair = [0, 0];
   private count = 0;
 
   constructor(private readonly source: EpgSource, mappedIds: string[]) {
-    let head = hashString(SEED, filterSourceKey(source));
-    for (const id of mappedIds.slice().sort()) head = hashString(head, id);
+    const head = hashString(SEED, filterSourceKey(source));
+    for (const id of mappedIds.slice().sort()) hashString(head, id, head);
     this.head = head;
   }
 
@@ -272,14 +273,15 @@ class FilterKey {
   // channel it is mapped to, so a cached guide is checked for its ids.
   addChannel(channel: Channel, needsCatchupIds: boolean): void {
     if (!channel.id && !channel.name && !channel.sourceName) return;
-    let hash = hashString(SEED, channel.id || '');
-    hash = hashString(hash, channel.name || '');
-    hash = hashString(hash, channel.sourceName || '');
+    const hash = hashString(SEED, channel.id || '', this.scratch);
+    hashString(hash, channel.name || '', hash);
+    hashString(hash, channel.sourceName || '', hash);
     if (needsCatchupIds) {
-      hash = hashString(hash, '\u0001catchup-id');
-      hash = hashString(hash, mappedEpgIdIn(this.source, channel) ?? '');
+      hashString(hash, '\u0001catchup-id', hash);
+      hashString(hash, mappedEpgIdIn(this.source, channel) ?? '', hash);
     }
-    this.sum = [(this.sum[0] + hash[0]) | 0, (this.sum[1] + hash[1]) | 0];
+    this.sum[0] = (this.sum[0] + hash[0]) | 0;
+    this.sum[1] = (this.sum[1] + hash[1]) | 0;
     this.count++;
   }
 
@@ -291,10 +293,10 @@ class FilterKey {
 
 type HashPair = [number, number];
 
-const SEED: HashPair = [0x811c9dc5, 0x9747b28c];
+const SEED: Readonly<HashPair> = [0x811c9dc5, 0x9747b28c];
 
 // Length-prefixed, so ('ab', 'c') and ('a', 'bc') never hash alike.
-function hashString(start: HashPair, value: string): HashPair {
+function hashString(start: Readonly<HashPair>, value: string, out: HashPair = [0, 0]): HashPair {
   let a = Math.imul(start[0] ^ value.length, 0x01000193);
   let b = Math.imul(start[1] ^ value.length, 0x5bd1e995);
   for (let i = 0; i < value.length; i++) {
@@ -303,7 +305,9 @@ function hashString(start: HashPair, value: string): HashPair {
     b = Math.imul(b ^ code, 0x5bd1e995);
     b ^= b >>> 15;
   }
-  return [a, b];
+  out[0] = a;
+  out[1] = b;
+  return out;
 }
 
 function buildFilter(source: EpgSource, channels: Channel[], mappedIds: string[]): SourceFilter {

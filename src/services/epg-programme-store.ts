@@ -1,3 +1,4 @@
+import { CONFIG } from '../config';
 import type { Programme } from '../types';
 
 // A large guide held as Programme objects costs two Dates and an object per
@@ -298,16 +299,29 @@ export class CompactProgrammesBuilder {
   private strings: unknown[] = [''];
   private interned: Map<unknown, number> | null = new Map<unknown, number>([['', 0]]);
   private size = 0;
-  private starts = new Float64Array(INITIAL_CAPACITY);
-  private stops = new Float64Array(INITIAL_CAPACITY);
-  private titles = new Uint32Array(INITIAL_CAPACITY);
-  private descriptions = new Uint32Array(INITIAL_CAPACITY);
-  private categories = new Uint32Array(INITIAL_CAPACITY);
-  private icons = new Uint32Array(INITIAL_CAPACITY);
-  private catchupIds = new Uint32Array(INITIAL_CAPACITY);
+  private starts: Float64Array;
+  private stops: Float64Array;
+  private titles: Uint32Array;
+  private descriptions: Uint32Array;
+  private categories: Uint32Array;
+  private icons: Uint32Array;
+  private catchupIds: Uint32Array;
   private runStarts: number[] = [];
   private runLengths: number[] = [];
   private index: RunIndex = Object.create(null) as RunIndex;
+
+  constructor(programmeCount = INITIAL_CAPACITY) {
+    // Only a download knows the count up front. The blocks still determine the final size.
+    const capacity = Number.isSafeInteger(programmeCount) && programmeCount > 0
+      && programmeCount <= CONFIG.EPG.MAX_RETAINED_PROGRAMMES ? programmeCount : INITIAL_CAPACITY;
+    this.starts = new Float64Array(capacity);
+    this.stops = new Float64Array(capacity);
+    this.titles = new Uint32Array(capacity);
+    this.descriptions = new Uint32Array(capacity);
+    this.categories = new Uint32Array(capacity);
+    this.icons = new Uint32Array(capacity);
+    this.catchupIds = new Uint32Array(capacity);
+  }
 
   private intern(value: unknown): number {
     const known = this.interned!.get(value);

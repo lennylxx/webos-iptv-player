@@ -375,9 +375,10 @@ export async function unpackEpgSliced(
   pause: () => Promise<void>,
   sliceMs: number,
   now: () => number = () => performance.now(),
+  programmeCount?: number,
 ): Promise<ParsedEpg> {
   const data = emptyGuide(packed);
-  const builder = new CompactProgrammesBuilder();
+  const builder = new CompactProgrammesBuilder(programmeCount);
   const tasks: Array<() => void> = [
     ...packed.channels.map(text => () => decodeChannels(text, data.channels)),
     ...packed.programmes.map(text => () => decodeCompactProgrammes(text, builder)),

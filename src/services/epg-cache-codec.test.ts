@@ -151,6 +151,14 @@ describe('epg cache codec', () => {
     expect(pauses).toBeGreaterThanOrEqual(Math.floor(blocks / 2) - 1);
   });
 
+  it.each([0, 1, 12, Number.MAX_SAFE_INTEGER])('decodes the actual runs despite a count hint of %s', async hint => {
+    const data = guide(3, 2);
+    data.programmes.ch2[1].catchupId = 'p1';
+    const packed = packEpg(data);
+    const decoded = await unpackEpgSliced(packed, async () => undefined, 1000, undefined, hint);
+    expect(packEpg(decoded)).toEqual(packed);
+  });
+
   it('decodes a sliced guide into columns and builds a channel only when read', async () => {
     const data: ParsedEpg = {
       channels: { ch1: { name: 'Alpha', icon: '' } },

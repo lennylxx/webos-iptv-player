@@ -127,6 +127,8 @@ export async function fetchAndParseXMLTV(
         { format: PACKED_EPG_FORMAT, meta: {}, ...blocks },
         yieldToEventLoop,
         CONFIG.EPG.CACHE_DECODE_SLICE_MS,
+        undefined,
+        result.stats.programmesKept,
       );
       data.channels = guide.channels;
       data.programmes = guide.programmes;

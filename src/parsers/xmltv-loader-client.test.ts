@@ -15,6 +15,7 @@ class FakeWorker {
   static instances: FakeWorker[] = [];
   static respond = true;
   static chunks: unknown[] = [];
+  static programmesKept = 0;
   static held: { token: string } | null = null;
   static attempts = 1;
   static posted: unknown[] = [];
@@ -43,7 +44,7 @@ class FakeWorker {
         id,
         result: {
           data: { channels: {}, programmes: {}, tzOffsetMinutes: null },
-          stats: { programmesKept: 0, droppedBudget: 0 },
+          stats: { programmesKept: FakeWorker.programmesKept, droppedBudget: 0 },
           ...(FakeWorker.held ? { held: FakeWorker.held } : {}),
           metrics: {
             transport: 'stream',
@@ -90,6 +91,7 @@ afterEach(() => {
   FakeWorker.instances = [];
   FakeWorker.respond = true;
   FakeWorker.chunks = [];
+  FakeWorker.programmesKept = 0;
   FakeWorker.held = null;
   FakeWorker.attempts = 1;
   FakeWorker.posted = [];
@@ -155,7 +157,7 @@ describe('fetchAndParseXMLTV worker client', () => {
     expect(FakeWorker.terminations).toBe(1);
   });
 
-  it('decodes the guide blocks the worker sends, yielding between slices', async () => {
+  it('yields between guide blocks without growing or trimming columns when the worker knows the count', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.stubGlobal('document', { baseURI: 'http://host/app/index.html' });
     vi.stubGlobal('Worker', FakeWorker);
@@ -170,6 +172,7 @@ describe('fetchAndParseXMLTV worker client', () => {
     const programmes: Record<string, ReturnType<typeof entry>[]> = {};
     for (let index = 0; index < 3000; index++) programmes[`ch${String(index)}`] = [entry('P', 19)];
     programmes.ch1 = [entry('Earlier', 19), entry('Later', 20)];
+    FakeWorker.programmesKept = 3001;
     const packed = packEpg({ channels: { ch1: { name: 'Alpha', icon: '' } }, programmes });
     FakeWorker.chunks = [
       { kind: 'guide', part: 'channels', blocks: packed.channels },
@@ -180,9 +183,13 @@ describe('fetchAndParseXMLTV worker client', () => {
     vi.spyOn(performance, 'now').mockImplementation(() => (clock += 20));
     const yields = vi.mocked(yieldToEventLoop);
     yields.mockClear();
+    const grow = vi.spyOn(Float64Array.prototype, 'set');
+    const trim = vi.spyOn(Float64Array.prototype, 'subarray');
 
     const result = await fetchAndParseXMLTV('http://host/a');
 
+    expect(grow).not.toHaveBeenCalled();
+    expect(trim).not.toHaveBeenCalled();
     expect(packed.programmes.length).toBeGreaterThan(1);
     expect(yields).toHaveBeenCalled();
     expect(result.data.channels).toEqual({ ch1: { name: 'Alpha', icon: '' } });
