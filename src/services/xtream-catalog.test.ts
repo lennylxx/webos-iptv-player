@@ -1001,6 +1001,218 @@ describe('xtream-catalog whole-catalog (search)', () => {
       }
     });
 
+    it('renews unchanged partitions together without rewriting the bodies or losing per-list freshness', async () => {
+      const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+      const keys = [first, second, third].map((item, i) => {
+        const part = partitionKey(item.categoryId);
+        cacheStore.set(part, { key: part, timestamp: stale - i, data: [{ ...item }] });
+        return part;
+      });
+      expect(await load(account)).toEqual([first, second, third]);
+      expect(setCachedCatalogState).toHaveBeenCalledOnce();
+      expect(vi.mocked(setCachedCatalog).mock.calls.map(([k]) => k)).toEqual([`x1|${categoryKey}`, key]);
+      for (const [i, part] of keys.entries()) {
+        expect(cacheStore.get(part)?.timestamp).toBe(stale - i);
+        expect(cacheStore.get(part)?.state?.freshSince).toBeGreaterThan(stale);
+      }
+    });
+
+    it('serves a pending renewal to browse and flushes it if the catalog is canceled', async () => {
+      const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+      const part = partitionKey('1');
+      const cached = [{ ...first }];
+      cacheStore.set(part, { key: part, timestamp: stale, data: cached });
+      const controller = new AbortController();
+      const blocked = pause();
+      items.mockImplementation(async (id: string) => {
+        if (id === '1') return [first];
+        await blocked.wait;
+        return [];
+      });
+      const result = expect(load(account, controller.signal)).rejects.toMatchObject({ code: 'cancelled' });
+      try {
+        await vi.waitFor(() => expect(items).toHaveBeenCalledTimes(3));
+        expect(setCachedCatalogState).not.toHaveBeenCalled();
+        const browse = resource === 'vod_all' ? loadVodStreams : loadSeries;
+        // The cache version used to release a full list is keyed by array identity.
+        expect(await browse(account, '1')).toBe(cached);
+        controller.abort();
+        await result;
+        await settle();
+        expect(items).toHaveBeenCalledTimes(3);
+        expect(cacheStore.get(part)?.state?.freshSince).toBeGreaterThan(stale);
+        expect(cacheStore.has(key)).toBe(false);
+      } finally {
+        controller.abort();
+        blocked.release();
+        await result;
+      }
+    });
+
+    it.each(['batch', 'retry', 'refused'])('notifies a browser joining Search only after a successful renewal (%s)', async mode => {
+      const browse = resource === 'vod_all' ? loadVodStreams : loadSeries;
+      const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+      for (const item of [first, second]) {
+        const part = partitionKey(item.categoryId);
+        cacheStore.set(part, { key: part, timestamp: stale, data: [{ ...item }] });
+      }
+      const shared = pause(), tail = pause();
+      items.mockImplementation(async (id: string) => {
+        if (id === '1') { await shared.wait; return [first]; }
+        if (id === '2') return [second];
+        await tail.wait;
+        return [third];
+      });
+      const refreshed = vi.fn<(key: string, changed?: boolean) => void>();
+      onTestFinished(onCatalogListRefreshed(refreshed));
+      const renew = vi.mocked(setCachedCatalogState);
+      if (mode !== 'batch') renew.mockResolvedValueOnce(false);
+      if (mode === 'refused') renew.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+      const search = load(account);
+      try {
+        await settle();
+        expect(await browse(account, '1')).toEqual([first]);
+        shared.release();
+        await settle();
+        expect(refreshed).not.toHaveBeenCalled();
+        expect(renew).not.toHaveBeenCalled();
+      } finally {
+        shared.release();
+        tail.release();
+        await search;
+      }
+      expect(items).toHaveBeenCalledTimes(3);
+      expect(renew).toHaveBeenCalledTimes(mode === 'batch' ? 1 : 3);
+      if (mode === 'refused') expect(refreshed).not.toHaveBeenCalled();
+      else expect(refreshed).toHaveBeenCalledExactlyOnceWith(partitionKey('1'), false);
+    });
+
+    it.each(['before', 'after'])('notifies queued browsers whose slots open %s the batch commits', async slot => {
+      const browse = resource === 'vod_all' ? loadVodStreams : loadSeries;
+      const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+      const busy = pause(), network = pause(), commit = pause();
+      const blockers = Array.from({ length: CONFIG.XTREAM.BACKGROUND_REFRESH_CONCURRENCY }, (_, i) => `busy${i}`);
+      for (const id of [...blockers, '1', '2']) {
+        const part = partitionKey(id);
+        cacheStore.set(part, { key: part, timestamp: stale, data: id === '1' ? [first] : id === '2' ? [second] : [] });
+      }
+      items.mockImplementation(async (id: string) => {
+        if (blockers.includes(id)) { await busy.wait; return [third]; }
+        await network.wait;
+        return id === '1' ? [first] : id === '2' ? [second] : [third];
+      });
+      const renew = vi.mocked(setCachedCatalogState);
+      const original = renew.getMockImplementation()!;
+      renew.mockImplementationOnce(async (...args) => { await commit.wait; return original(...args); });
+      const refreshed = vi.fn<(key: string, changed?: boolean) => void>();
+      onTestFinished(onCatalogListRefreshed((k, changed) => {
+        if (k === partitionKey('1') || k === partitionKey('2')) refreshed(k, changed);
+      }));
+      await Promise.all(blockers.map(id => browse(account, id)));
+      const search = load(account);
+      try {
+        await settle();
+        expect(await browse(account, '1')).toEqual([first]);
+        network.release();
+        await settle();
+        expect(renew).toHaveBeenCalledOnce();
+        // The second browser reads an expired page after the batch has started.
+        refreshPagedCategory(account, resource === 'vod_all' ? 'vod' : 'series', '2', { timestamp: stale, count: 1 });
+        if (slot === 'before') busy.release();
+        await settle();
+        expect(refreshed).not.toHaveBeenCalled();
+        commit.release();
+        await search;
+        expect(refreshed).toHaveBeenCalledWith(partitionKey('1'), false);
+        expect(refreshed).toHaveBeenCalledWith(partitionKey('2'), false);
+      } finally {
+        busy.release();
+        network.release();
+        commit.release();
+        await search;
+        await settle();
+      }
+      expect(refreshed).toHaveBeenCalledTimes(2);
+      expect(items).toHaveBeenCalledTimes(blockers.length + 3);
+    });
+
+    it('bounds renewal transactions and commits the last partial batch', async () => {
+      const limit = CONFIG.XTREAM.CATALOG_RENEWAL_BATCH_SIZE;
+      const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+      const groups = Array.from({ length: limit + 1 }, (_, i) => ({ id: String(i), name: `Group ${i}` }));
+      categories.mockResolvedValue(groups);
+      items.mockResolvedValue([]);
+      for (const { id } of groups) {
+        const part = partitionKey(id);
+        cacheStore.set(part, { key: part, timestamp: stale, data: [] });
+      }
+      expect(await load(account)).toEqual([]);
+      expect(vi.mocked(setCachedCatalogState).mock.calls.map(call => 1 + (call[4]?.length ?? 0))).toEqual([limit, 1]);
+      expect(groups.every(({ id }) => cacheStore.get(partitionKey(id))?.state?.complete)).toBe(true);
+    });
+
+    it('bounds the cancellation flush when shared downloads finish after the Search deadline', async () => {
+      const browse = resource === 'vod_all' ? loadVodStreams : loadSeries;
+      const limit = CONFIG.XTREAM.CATALOG_RENEWAL_BATCH_SIZE;
+      const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+      const groups = Array.from({ length: limit + 2 }, (_, i) => ({ id: String(i), name: `Group ${i}` }));
+      categories.mockResolvedValue(groups);
+      for (const { id } of groups) {
+        const part = partitionKey(id);
+        cacheStore.set(part, { key: part, timestamp: stale, data: [] });
+      }
+      const downloads = pause(), reading = pause();
+      items.mockImplementation(async (id: string) => {
+        if (Number(id) >= limit - 1) await downloads.wait;
+        return [];
+      });
+      const read = vi.mocked(getCachedCatalog);
+      const original = read.getMockImplementation()!;
+      read.mockImplementation(async k => {
+        if (k === partitionKey(String(limit + 1))) await reading.wait;
+        return original(k);
+      });
+      const controller = new AbortController();
+      vi.useFakeTimers();
+      try {
+        const search = expect(load(account, controller.signal)).rejects.toMatchObject({ code: 'cancelled' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(items).toHaveBeenCalledTimes(limit + 1);
+        await Promise.all([limit - 1, limit].map(id => browse(account, String(id))));
+        await vi.advanceTimersByTimeAsync(CONFIG.XTREAM.CATALOG_LOAD_BUDGET_MS);
+        downloads.release();
+        await vi.advanceTimersByTimeAsync(0);
+        controller.abort();
+        reading.release();
+        await search;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.mocked(setCachedCatalogState).mock.calls.map(call => 1 + (call[4]?.length ?? 0))).toEqual([limit, 1]);
+        expect(cacheStore.has(key)).toBe(false);
+      } finally {
+        controller.abort();
+        reading.release();
+        downloads.release();
+        read.mockImplementation(original);
+        vi.useRealTimers();
+      }
+    });
+
+    it('drops a pending batch when the cache is cleared during its transaction', async () => {
+      const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+      for (const item of [first, second, third]) {
+        const part = partitionKey(item.categoryId);
+        cacheStore.set(part, { key: part, timestamp: stale, data: [item] });
+      }
+      vi.mocked(setCachedCatalogState).mockImplementationOnce(async () => {
+        cacheState.generation++;
+        cacheStore.clear();
+        return false;
+      });
+      await expect(load(account)).rejects.toMatchObject({ code: 'cancelled' });
+      expect(setCachedCatalogState).toHaveBeenCalledOnce();
+      expect(cacheStore.size).toBe(0);
+    });
+
     it('uses the current interval after renewing a partition and its category names', async () => {
       const names = resource === 'vod_all' ? loadVodCategories : loadSeriesCategories;
       const browse = resource === 'vod_all' ? loadVodStreams : loadSeries;

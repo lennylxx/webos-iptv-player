@@ -183,18 +183,26 @@ function storeList<T>(
     : setCachedCatalog(key, result.data, ttl);
 }
 
-// A whole catalog's freshly fetched categories wait for its write, so one
-// transaction stores both, or renews both when neither changed; meanwhile
-// they serve whoever reads them.
+// Categories waiting for the whole catalog's write and unchanged partitions
+// waiting for a batch renewal serve other readers in the meantime.
 interface PendingList extends CatalogCompanion {
   data: unknown[];
   generation: number;
   done?: boolean;
+  notifyRefresh?: boolean;
   /** Unchanged from the cached list, which only needs this renewal. */
   renewal?: CatalogRenewal;
 }
 
 const pendingLists = new Map<string, PendingList>();
+
+function holdPendingList<T extends PendingList>(pending: T): T {
+  // Publishing 'pending' makes an already queued refresh skip its own download.
+  if (pending.renewal) pending.notifyRefresh = queuedRefreshes.get(pending.key)?.generation === pending.generation;
+  publishList(pending.key, 'pending');
+  pendingLists.set(pending.key, pending);
+  return pending;
+}
 
 function pendingList(key: string, generation: number): PendingList | null {
   const pending = pendingLists.get(key);
@@ -215,9 +223,12 @@ interface PartitionLoad {
   result: Promise<PartitionResult<unknown>>;
 }
 
+type PendingRenewal = PendingList & { renewal: CatalogRenewal };
+
 // A Search slot can join a browser download or wait in the network queue.
 interface PartitionAttempt {
   load?: PartitionLoad;
+  renewals?: PendingRenewal[];
 }
 
 // Browse, background refresh and per-category Search share the download
@@ -303,9 +314,10 @@ async function renewPartition(
   generation: number, renewal: CatalogRenewal, data: unknown[], ttl: number,
 ): Promise<'renewed' | 'present' | 'missing'> {
   const { key, timestamp, state } = renewal;
-  const accepted = renewal.renewed || await setCachedCatalogState(key, timestamp, state, ttl);
+  const accepted = await setCachedCatalogState(key, timestamp, state, ttl);
   ensureCatalogActive(generation);
   if (accepted) {
+    renewal.renewed = true;
     publishList(key, renewal);
     return 'renewed';
   }
@@ -365,13 +377,17 @@ function loadPartition<T extends object>(
           key, timestamp: matched.timestamp, state: { complete: true, refreshAfter: timestamp + ttl, freshSince: timestamp },
         };
         if (defer && !signal?.aborted) {
-          const pending: PendingList = { key, data, timestamp, generation, renewal };
-          publishList(key, 'pending');
-          pendingLists.set(key, pending);
-          defer(pending);
+          defer(holdPendingList({ key, data, timestamp, generation, renewal }));
           return result;
         }
         if (renewal) {
+          const batch = context?.attempt?.renewals;
+          if (batch && previous && !signal?.aborted) {
+            // The stored array carries the version reference used by paged browsing.
+            result.data = previous.data;
+            batch.push(holdPendingList({ key, data: result.data, timestamp, generation, renewal }));
+            return result;
+          }
           const outcome = await renewPartition(generation, renewal, data, ttl);
           if (outcome === 'renewed') result.stored = outcome;
           if (outcome !== 'missing') return result;
@@ -407,8 +423,7 @@ function loadPartition<T extends object>(
   }, budget && { signal: budget, load: joined });
 }
 
-// Writes a pending list alone unless it went with its catalog; the cache
-// clearing since drops it.
+// Writes a pending list alone unless its shared transaction succeeded.
 async function settlePendingList(pending: PendingList | undefined): Promise<void> {
   if (!pending || pending.done) return;
   pending.done = true;
@@ -416,6 +431,10 @@ async function settlePendingList(pending: PendingList | undefined): Promise<void
     if (pending.generation !== catalogCacheGeneration()) return;
     if (pending.settled) {
       if (pending.settled === 'written') notifyListWritten(pending.key, pending.timestamp);
+      return;
+    }
+    if (pending.renewal?.renewed) {
+      publishList(pending.key, pending.renewal);
       return;
     }
     const ttl = StorageService.getXtreamCatalogRefreshIntervalMs();
@@ -427,6 +446,7 @@ async function settlePendingList(pending: PendingList | undefined): Promise<void
     );
     if (pending.generation !== catalogCacheGeneration()) return;
     if (stored !== null) {
+      pending.settled = 'written';
       notifyListWritten(pending.key, stored);
       return;
     }
@@ -440,6 +460,25 @@ async function settlePendingList(pending: PendingList | undefined): Promise<void
     log.debug('Pending list write failed', pending.key, error);
   } finally {
     if (pendingLists.get(pending.key) === pending) pendingLists.delete(pending.key);
+    if (pending.notifyRefresh && pending.generation === catalogCacheGeneration()) {
+      if (pending.renewal?.renewed) notifyListRefreshed(pending.key, true);
+      else if (pending.settled === 'written') notifyListRefreshed(pending.key, false);
+    }
+  }
+}
+
+async function settlePartitionRenewals(batch: PendingRenewal[]): Promise<void> {
+  if (!batch.length) return;
+  try {
+    if (batch.length > 1 && batch[0].generation === catalogCacheGeneration()) {
+      const [first, ...also] = batch.map(list => list.renewal);
+      first.renewed = await setCachedCatalogState(
+        first.key, first.timestamp, first.state, StorageService.getXtreamCatalogRefreshIntervalMs(), also,
+      );
+    }
+  } finally {
+    // Only unconfirmed entries retry individually and check for eviction.
+    await Promise.all(batch.map(settlePendingList));
   }
 }
 
@@ -640,6 +679,11 @@ function refreshListInBackground<T extends object>(
   caller: PageLoadGate | null | undefined,
 ): void {
   const generation = catalogCacheGeneration();
+  const pending = pendingList(key, generation);
+  if (pending?.renewal) {
+    pending.notifyRefresh = true;
+    return;
+  }
   const queued = queuedRefreshes.get(key);
   if (queued?.generation === generation) {
     if (queued.access.stopped && caller !== null) {
@@ -1508,8 +1552,9 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
   let next = 0;
   let afterStarted = 0;
   let firstQueued = categoryIds.length;
-  const load = async (): Promise<void> => {
-    const attempt: PartitionAttempt = {};
+  const renewals: PendingRenewal[] = [];
+  const batchSize = CONFIG.XTREAM.CATALOG_RENEWAL_BATCH_SIZE;
+  const load = async (attempt: PartitionAttempt): Promise<void> => {
     const itemContext = { ...context, attempt };
     while (next < categoryIds.length) {
       const offset = next++;
@@ -1530,11 +1575,20 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
         if (!partition.available) missing = true;
       }
       partitions.set(categoryId, partition);
+      if (renewals.length >= batchSize) {
+        await settlePartitionRenewals(renewals.splice(0, batchSize));
+      }
     }
   };
-  const loads: Array<Promise<void>> = [];
-  for (let i = 0; i < CONFIG.XTREAM.CATALOG_LOAD_CONCURRENCY; i++) loads.push(load());
-  await Promise.all(loads);
+  const attempts = Array.from({ length: CONFIG.XTREAM.CATALOG_LOAD_CONCURRENCY },
+    (): PartitionAttempt => ({ renewals }));
+  try {
+    await Promise.all(attempts.map(load));
+  } finally {
+    // A shared download can finish after the catalog's caller has left.
+    for (const attempt of attempts) attempt.renewals = undefined;
+    while (renewals.length) await settlePartitionRenewals(renewals.splice(0, batchSize));
+  }
   ensureCatalogActive(generation, signal);
   const budgetExhausted = (!categories.ok || failed > 0) && context.timedOut();
   if (budgetExhausted && categoryIds.length) {
