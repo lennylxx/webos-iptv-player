@@ -24,7 +24,7 @@
 
 | Catch-up resume | Channel info |
 | --- | --- |
-| ![Catch-up resume](https://github.com/user-attachments/assets/5c621701-63e7-489c-8183-5bbfdbd35fa1) | ![Channel info](https://github.com/user-attachments/assets/a10818cc-551e-445e-b980-1b4e8a1d31d5) |
+| ![Catch-up resume](https://github.com/user-attachments/assets/5c621701-63e7-489c-8183-5bbfdbd35fa1) | ![Channel info](https://github.com/user-attachments/assets/6882413f-cbb7-47d3-957f-dcfd6b17dfb2) |
 
 | Playback overlays | Subtitles |
 | --- | --- |
@@ -32,11 +32,11 @@
 
 | Subtitle search | Movies |
 | --- | --- |
-| ![Subtitle search](https://github.com/user-attachments/assets/4ef9c97e-131b-4e4f-bf9a-c753d66f2956) | ![Movies](https://github.com/user-attachments/assets/d7f96e75-6e9c-433e-8281-77932ebddb66) |
+| ![Subtitle search](https://github.com/user-attachments/assets/daad2d0e-5710-41bd-be0f-c0dd0a70d303) | ![Movies](https://github.com/user-attachments/assets/d7f96e75-6e9c-433e-8281-77932ebddb66) |
 
 | Movie detail | Series detail |
 | --- | --- |
-| ![Movie detail](https://github.com/user-attachments/assets/5ca33557-a326-4bf8-ad44-7d722546bd4c) | ![Series detail](https://github.com/user-attachments/assets/46d324de-0671-42cf-809b-8e238d693a32) |
+| ![Movie detail](https://github.com/user-attachments/assets/5ca33557-a326-4bf8-ad44-7d722546bd4c) | ![Series detail](https://github.com/user-attachments/assets/2b8b8562-e68f-42d7-a718-51ca329591be) |
 
 | Search | Settings |
 | --- | --- |

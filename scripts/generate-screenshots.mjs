@@ -20,7 +20,7 @@
 //                      and the Setup tab
 //   player.png         playback overlays: channel switcher + action menu
 //   channel-info.png   channel info bar (the OSD) — live DVR (timeshift) view,
-//                      scrubbing back with a seek-bar preview frame
+//                      scrubbing forward with a seek-bar preview frame
 //   subtitles.png      self-rendered WebVTT cues — ::cue colors + positioning
 //   subtitle-search.png  online subtitle search overlay — provider-labeled results
 //                      with the right-aligned download-count badge
@@ -252,12 +252,22 @@ const SUBTITLE_CUES = [
   { text: '<c.red>Default</c> — no settings (bottom center)' },
 ];
 
+// Fictional catalog titles shared by the movie, series, and subtitle fixtures.
+const ADJ = ['Silent', 'Broken', 'Golden', 'Crimson', 'Hidden', 'Frozen', 'Electric', 'Wild',
+  'Distant', 'Iron', 'Velvet', 'Neon', 'Midnight', 'Lost', 'Rising', 'Savage', 'Hollow',
+  'Radiant', 'Shattered', 'Northern'];
+const NOUN = ['Horizon', 'Empire', 'Harbor', 'Echo', 'Voyage', 'Circuit', 'Starfield', 'Verdict',
+  'Signal', 'Legacy', 'Tide', 'Mirage', 'Stardust', 'Ember', 'Summit', 'Drift', 'Lantern',
+  'Orbit', 'Ashes', 'Meridian'];
+const catTitle = (i) => `${ADJ[i % ADJ.length]} ${NOUN[(i * 7 + 3 + Math.floor(i / NOUN.length)) % NOUN.length]}`;
+
 // Mocked provider search responses for the online-subtitle-search shot
 // (subtitle-search.png). Each body mirrors that provider's real API shape, so the
 // actual providers + aggregator + SubtitleSearchOverlay render them end to end.
 // Only OpenSubtitles reports a download count (SubDL/Assrt don't), so the badge
 // appears only on its rows — the real production behavior.
-const SUB_TITLE = 'Silent Harbor';
+const SUB_MOVIE_ID = 100;
+const SUB_TITLE = catTitle(SUB_MOVIE_ID);
 const OS_SUBS_JSON = JSON.stringify({
   data: [
     { attributes: { language: 'en', release: `${SUB_TITLE} 2021 1080p BluRay x264`, hearing_impaired: false, download_count: 8432, files: [{ file_id: 101, file_name: 'a.srt' }] } },
@@ -283,13 +293,6 @@ const ASSRT_SUBS_JSON = JSON.stringify({
 // generated SVG gradients keyed by a per-item hue.
 // ---------------------------------------------------------------------------
 
-const ADJ = ['Silent', 'Broken', 'Golden', 'Crimson', 'Hidden', 'Frozen', 'Electric', 'Wild',
-  'Distant', 'Iron', 'Velvet', 'Neon', 'Midnight', 'Lost', 'Rising', 'Savage', 'Hollow',
-  'Radiant', 'Shattered', 'Northern'];
-const NOUN = ['Horizon', 'Empire', 'Harbor', 'Echo', 'Voyage', 'Circuit', 'Starfield', 'Verdict',
-  'Signal', 'Legacy', 'Tide', 'Mirage', 'Stardust', 'Ember', 'Summit', 'Drift', 'Lantern',
-  'Orbit', 'Ashes', 'Meridian'];
-const catTitle = (i) => `${ADJ[i % ADJ.length]} ${NOUN[(i * 7 + 3 + Math.floor(i / NOUN.length)) % NOUN.length]}`;
 const hueFor = (i) => (i * 47 + 200) % 360;
 const XT_BASE = 'http://xtream.local:8080';
 const poster = (hue) => `${XT_BASE}/img/p.svg?h=${hue}`;
@@ -786,7 +789,7 @@ async function setupPage(page, {
   if (subs) {
     await page.addInitScript(() => {
       localStorage.setItem('iptv_online_subtitles', JSON.stringify({
-        preferredLanguage: 'en',
+        preferredLanguage: '',
         subdl: { apiKey: 'demo' },
         assrt: { apiKey: '' },
         opensubtitles: { apiKey: 'demo', username: 'demo', password: 'demo', token: '', tokenTs: 0 },
@@ -1073,9 +1076,6 @@ try {
       video.poster = poster;
       video.style.objectFit = 'cover';
     }, LIVE_PREVIEW_POSTER);
-    await page.locator('.live-preview-message').evaluate((message) => {
-      message.style.display = 'none';
-    });
     await page.locator('.channel-main').evaluate((list) => {
       list.scrollTop = 1;
       list.dispatchEvent(new Event('scroll'));
@@ -1083,6 +1083,9 @@ try {
     await page.locator('.channel-scroll-indicator.visible').waitFor({ state: 'visible' });
     await clearToasts(page);
     await page.waitForTimeout(400);
+    // The empty mock stream can still fire waiting during startup.
+    await page.locator('#video-player').evaluate((video) => video.dispatchEvent(new Event('playing')));
+    await page.locator('.live-preview-badge').waitFor({ state: 'visible' });
     await shoot(page, 'live-preview.png');
     console.log('  live-preview.png');
     await context.close();
@@ -1453,11 +1456,10 @@ try {
 
   // 5) Channel info bar (the OSD) — the live DVR (timeshift) view: rewound ~2 min
   //    behind the live edge (scrubber, "behind live" offset, LIVE control) and
-  //    scrubbing back with a seek-bar preview frame, driven by the feature-rich
+  //    scrubbing forward with a seek-bar preview frame, driven by the feature-rich
   //    master so the stream-info pills all show.
   {
-    // 22:28, near the program's end: the live edge, and the preview frame
-    // above the knob, sit right of the stream-info pills on the timeline.
+    // 22:28, near the program's end, keeps the live edge on the right.
     const { context, page } = await newPage({ fakeStream: true, clockShift: 10 * 60_000 });
     // (screenshot-only) A live stream reports duration Infinity; give it a large
     // seekable window so the DVR bar renders. Fake a 4K frame for the resolution
@@ -1494,13 +1496,17 @@ try {
       const realSetTimeout = window.setTimeout;
       window.setTimeout = (fn, ms, ...args) => (ms === 800 ? 0 : realSetTimeout(fn, ms, ...args));
     }, frameGradient('60% 32%'));
-    // Scrub back 80 s (the frozen clock keeps every press on the 10 s step): a
-    // ghost knob clear of the playhead with the server's preview frame above
-    // it, just right of the stream-info row so the bubble hides none of it.
-    for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowLeft');
+    // Scrub forward 90 s, just short of live, to pin the preview to the
+    // right edge of the bar and keep the track labels visible.
+    for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowRight');
     await page.locator('#player-osd .osd-scrub-image').waitFor({ state: 'visible' });
+    await page.locator('#player-osd .si-audio-codec', { hasText: 'Atmos' }).waitFor({ state: 'visible' });
     await clearToasts(page);
     await page.waitForTimeout(400);
+    // Let the preview extend slightly past the bar to reveal more of NEXT.
+    await page.locator('#player-osd .osd-scrub-bubble').evaluate((bubble) => {
+      bubble.style.left = '24px';
+    });
     await shoot(page, 'channel-info.png');
     console.log('  channel-info.png');
     await context.close();
@@ -1566,7 +1572,7 @@ try {
     await gotoChannels(page, base);
     await enterTab(page, 'movies');
     // The first Continue-Watching tile — guaranteed visible; its detail has a Play button.
-    const movieTile = page.locator('#view-movies .catalog-tile[data-item-id="100"]').first();
+    const movieTile = page.locator(`#view-movies .catalog-tile[data-item-id="${SUB_MOVIE_ID}"]`).first();
     await movieTile.waitFor({ state: 'visible', timeout: 15_000 });
     await page.waitForTimeout(600);
     await movieTile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
