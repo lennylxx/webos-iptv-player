@@ -196,6 +196,26 @@
       </details>
 
       <details class="config-group">
+        <summary><span class="config-type">ST</span><span data-message="stalkerPortal">Stalker portal</span></summary>
+        <form class="config-fields" data-action="stalker">
+          <label class="config-field">
+            <span data-message="portalUrl">Portal URL</span>
+            <input class="config-input" name="portalUrl" type="text" inputmode="url"
+              placeholder="http://example.com/c/" autocomplete="off" autocapitalize="off"
+              spellcheck="false" required>
+          </label>
+          <label class="config-field">
+            <span data-message="macAddress">MAC address</span>
+            <input class="config-input" name="mac" type="text"
+              placeholder="00:1A:79:00:00:00" autocomplete="off" autocapitalize="characters"
+              spellcheck="false" required>
+          </label>
+          <button class="config-save" type="submit" data-message="addPortal">Add portal</button>
+          <p class="config-status" aria-live="polite"></p>
+        </form>
+      </details>
+
+      <details class="config-group">
         <summary><span class="config-type">EPG</span><span data-message="programGuideSources">Manual XMLTV sources</span></summary>
         <form class="config-fields epg-editor" data-action="manual-epg-sources"
           id="epg-form">

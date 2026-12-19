@@ -84,7 +84,8 @@ class SetupClientImpl {
     const llm = StorageService.getLlmConfig();
     const state: SetupState = {
       playlists: playlists
-        .filter(item => item.source !== 'upload' && item.source !== 'xtream')
+        .filter(item =>
+          item.source !== 'upload' && item.source !== 'xtream' && item.source !== 'stalker')
         .map(item => ({
           id: item.id,
           name: item.name,
@@ -100,6 +101,18 @@ class SetupClientImpl {
           username: item.xtream!.username,
           ...(isSourceEnabled(item) ? {} : { enabled: false }),
         })),
+      ...(playlists.some(item => item.source === 'stalker' && item.stalker)
+        ? {
+            stalkerAccounts: playlists
+              .filter(item => item.source === 'stalker' && item.stalker)
+              .map(item => ({
+                id: item.id,
+                name: item.name,
+                portalUrl: item.url,
+                ...(isSourceEnabled(item) ? {} : { enabled: false }),
+              })),
+          }
+        : {}),
       uploadedPlaylists: playlists
         .filter(item => item.source === 'upload')
         .map(item => ({
@@ -182,7 +195,11 @@ class SetupClientImpl {
 
     const previousPlaylists = StorageService.getPlaylists();
     let playlists: PlaylistEntry[] = previousPlaylists
-      .map(item => ({ ...item, xtream: item.xtream && { ...item.xtream } }));
+      .map(item => ({
+        ...item,
+        xtream: item.xtream && { ...item.xtream },
+        stalker: item.stalker && { ...item.stalker },
+      }));
     const previousManualEpgSources = StorageService.getManualEpgSources();
     let manualEpgSources = previousManualEpgSources;
     const previousOnlineSubtitles = StorageService.getOnlineSubtitleConfig();
@@ -205,7 +222,8 @@ class SetupClientImpl {
       if (action.type === 'playlist' && typeof action.url === 'string' &&
           typeof action.name === 'string') {
         const existing = playlists.findIndex(item =>
-          item.source !== 'upload' && item.source !== 'xtream' && item.url === action.url);
+          item.source !== 'upload' && item.source !== 'xtream' && item.source !== 'stalker' &&
+          item.url === action.url);
         const name = action.name.trim() ||
           (existing >= 0 ? playlists[existing].name : new URL(action.url).hostname);
         const entry: PlaylistEntry = {
@@ -246,6 +264,27 @@ class SetupClientImpl {
               ? { liveCategories: playlists[existing].xtream!.liveCategories }
               : {}),
           },
+        };
+        if (existing >= 0) playlists[existing] = entry;
+        else playlists.push(entry);
+        playlistActionIds.push(action.id);
+      } else if (action.type === 'stalker' &&
+          typeof action.portalUrl === 'string' &&
+          typeof action.mac === 'string') {
+        const existing = playlists.findIndex(item =>
+          item.source === 'stalker' && item.url === action.portalUrl &&
+          item.stalker?.mac === action.mac);
+        const entry: PlaylistEntry = {
+          id: existing >= 0 ? playlists[existing].id : genPlaylistId(),
+          name: existing >= 0
+            ? playlists[existing].name
+            : action.portalUrl.replace(/^https?:\/\//i, ''),
+          url: action.portalUrl,
+          source: 'stalker',
+          ...(existing >= 0 && playlists[existing].enabled === false
+            ? { enabled: false }
+            : {}),
+          stalker: { mac: action.mac },
         };
         if (existing >= 0) playlists[existing] = entry;
         else playlists.push(entry);

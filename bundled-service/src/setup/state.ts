@@ -103,12 +103,26 @@ export function parseSetupState(value: unknown): SetupState {
       ...enabledState(item.enabled),
     };
   });
+  if (input.stalkerAccounts !== undefined &&
+      (!Array.isArray(input.stalkerAccounts) || input.stalkerAccounts.length > 100)) {
+    throw new Error('Invalid Stalker accounts');
+  }
+  const stalkerAccounts = (input.stalkerAccounts ?? []).map(value => {
+    const item = objectValue(value);
+    return {
+      id: stringValue(item.id, 'Stalker id', 120),
+      name: stringValue(item.name, 'Stalker name', 120),
+      portalUrl: httpUrl(item.portalUrl, 'portal URL'),
+      ...enabledState(item.enabled),
+    };
+  });
   const parsedManualEpgSources = manualEpgSources(input.manualEpgSources);
   const onlineSubtitles = objectValue(input.onlineSubtitles);
   return {
     playlists,
     xtreamAccounts,
     uploadedPlaylists,
+    ...(input.stalkerAccounts === undefined ? {} : { stalkerAccounts }),
     manualEpgSources: parsedManualEpgSources,
     onlineSubtitles: {
       preferredLanguage: subtitleLanguage(onlineSubtitles.preferredLanguage),
@@ -160,6 +174,7 @@ export class SetupStateStore {
       playlists: state.playlists.map(item => ({ ...item })),
       xtreamAccounts: state.xtreamAccounts.map(item => ({ ...item })),
       uploadedPlaylists: state.uploadedPlaylists.map(item => ({ ...item })),
+      ...(state.stalkerAccounts ? { stalkerAccounts: state.stalkerAccounts.map(item => ({ ...item })) } : {}),
       manualEpgSources: state.manualEpgSources.map(item => ({
         url: item.url,
         playlistIds: item.playlistIds.slice(),
@@ -174,6 +189,9 @@ export class SetupStateStore {
       playlists: this.state.playlists.map(item => ({ ...item })),
       xtreamAccounts: this.state.xtreamAccounts.map(item => ({ ...item })),
       uploadedPlaylists: this.state.uploadedPlaylists.map(item => ({ ...item })),
+      ...(this.state.stalkerAccounts
+        ? { stalkerAccounts: this.state.stalkerAccounts.map(item => ({ ...item })) }
+        : {}),
       manualEpgSources: this.state.manualEpgSources.map(item => ({
         url: item.url,
         playlistIds: item.playlistIds.slice(),

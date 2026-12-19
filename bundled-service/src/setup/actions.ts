@@ -7,6 +7,7 @@ import {
   stringValue,
   subtitleLanguage,
 } from './validation';
+import { normalizeStalkerMac, normalizeStalkerPortalUrl } from '../shared/stalker-protocol';
 
 export type { SetupAction, SetupActionPayload } from '../shared/setup';
 
@@ -48,6 +49,20 @@ function parseManualEpgSources(value: unknown): ManualEpgSource[] {
   });
 }
 
+function stalkerPortalUrl(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid portal URL');
+  const url = httpUrl(normalizeStalkerPortalUrl(value), 'portal URL');
+  // The service does not verify certificates, so the MAC never travels over https.
+  if (/^https:/i.test(url)) throw new Error('Only http portals are supported');
+  return url;
+}
+
+function stalkerMac(value: unknown): string {
+  const mac = typeof value === 'string' ? normalizeStalkerMac(value) : null;
+  if (!mac) throw new Error('Invalid MAC address');
+  return mac;
+}
+
 export function parseSetupAction(value: unknown): SetupActionPayload {
   const input = objectValue(value);
   if (input.type === 'playlist') {
@@ -63,6 +78,13 @@ export function parseSetupAction(value: unknown): SetupActionPayload {
       serverUrl: httpUrl(input.serverUrl, 'server URL'),
       username: stringValue(input.username, 'username', 256),
       password: passwordValue(input.password),
+    };
+  }
+  if (input.type === 'stalker') {
+    return {
+      type: 'stalker',
+      portalUrl: stalkerPortalUrl(input.portalUrl),
+      mac: stalkerMac(input.mac),
     };
   }
   if (input.type === 'manual-epg-sources') {

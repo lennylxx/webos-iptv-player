@@ -571,6 +571,11 @@ function renderSources(state: Partial<SetupState>): void {
       'XC', item.name, `${item.serverUrl} · ${item.username}`, item.id, item.enabled !== false));
     count += 1;
   }
+  for (const item of state.stalkerAccounts || []) {
+    configuredList.appendChild(configuredItem(
+      'ST', item.name, item.portalUrl, item.id, item.enabled !== false));
+    count += 1;
+  }
   if (count === 0) {
     const empty = document.createElement('div');
     empty.className = 'configured-empty';
@@ -595,6 +600,7 @@ function renderSetupState(state: Partial<SetupState>): void {
   epgPlaylists = [];
   for (const item of state.playlists || []) epgPlaylists.push({ id: item.id, name: item.name });
   for (const item of state.xtreamAccounts || []) epgPlaylists.push({ id: item.id, name: item.name });
+  for (const item of state.stalkerAccounts || []) epgPlaylists.push({ id: item.id, name: item.name });
   for (const item of state.uploadedPlaylists || []) epgPlaylists.push({ id: item.id, name: item.uploadId });
   if (!epgDirty) {
     manualEpgSources = (state.manualEpgSources || []).map(source => ({

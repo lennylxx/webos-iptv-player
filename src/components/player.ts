@@ -43,6 +43,8 @@ import {
 import { EpgService } from '../services/epg-service';
 import { startOverCatchup, startOverProgramme } from '../services/start-over';
 import { XtreamArchiveService } from '../services/xtream-archive';
+import { resolveStalkerLink } from '../services/stalker-playback';
+import { isStalkerChannelUrl } from '../utils/stalker-url';
 import { StorageService } from '../services/storage-service';
 import type { AspectRatio } from '../services/aspect-ratio';
 import { PlayerAspect } from './player-aspect';
@@ -164,6 +166,8 @@ export class Player {
   // The Magic Remote pointer over the seek bar previews that spot.
   private hoverFraction: number | null = null;
   private streamUrl = '';
+  // Bumped by every loadStream, so a portal link that outlives its load is dropped.
+  private loadToken = 0;
   private previewUrl: string | null = null;
   private preview = new SeekPreview(() => this.osd.refreshProgress());
   private wasPlayingBeforeHide = false;
@@ -1832,6 +1836,37 @@ export class Player {
   }
 
   private loadStream(url: string, extras: Record<string, string> | null, opts?: PipelineLoadOptions): void {
+    const load = ++this.loadToken;
+    if (!this.vod && isStalkerChannelUrl(url)) {
+      this.loadStalkerStream(url, extras, opts, load);
+      return;
+    }
+    this.startStream(url, extras, opts);
+  }
+
+  // A portal's links are short-lived, so a Stalker channel keeps a fixed address
+  // and asks its portal for the link each time it loads, a reload included.
+  private loadStalkerStream(
+    url: string,
+    extras: Record<string, string> | null,
+    opts: PipelineLoadOptions | undefined,
+    load: number,
+  ): void {
+    const generation = this.playbackGeneration;
+    void resolveStalkerLink(this.currentChannel, url, StorageService.getPlaylists()).then((outcome) => {
+      // Another load, or stop(), took over while the portal answered.
+      if (load !== this.loadToken || generation !== this.playbackGeneration || !this.playbackActive) return;
+      if (outcome.ok) {
+        this.startStream(outcome.url, extras, opts);
+        return;
+      }
+      log.warn('Stalker link failed', 'event=stalker.link.failed', `reason=${outcome.reason}`, this.playbackLabel());
+      // A failure retrying cannot fix skips the reconnect loop.
+      this.onError(outcome.permanent ? 'unsupported' : undefined);
+    });
+  }
+
+  private startStream(url: string, extras: Record<string, string> | null, opts?: PipelineLoadOptions): void {
     this.movieFileLoadStarted = false;
     this.tsLiveReported = false;
     this.tsSeekLanded = null;
