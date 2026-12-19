@@ -9,6 +9,37 @@ const VIDEO_OUTPUT = 'luna://com.webos.service.videooutput/display';
 
 export type LunaTransport = 'HLS' | 'MPEG-DASH';
 
+export interface LunaAudioTrack {
+  index: number;
+  language: string;
+  selected: boolean;
+  codec?: string;
+  channels?: number;
+}
+
+export function audioTrackInfo(info: unknown): LunaAudioTrack[] | null {
+  if (!info || typeof info !== 'object') return null;
+  const programs = (info as Record<string, unknown>).programInfo;
+  const program: unknown = Array.isArray(programs) ? programs[0] : null;
+  const list = program && typeof program === 'object'
+    ? (program as Record<string, unknown>).audioTrackInfo
+    : undefined;
+  if (!Array.isArray(list)) return null;
+  return list.map((item: unknown, index) => {
+    const record = item && typeof item === 'object' ? item as Record<string, unknown> : {};
+    const language = typeof record.language === 'string' ? record.language.trim() : '';
+    const channels = record.channels;
+    return {
+      index,
+      language: language.toLowerCase() === 'und' ? '' : language,
+      selected: record.selected === true,
+      codec: typeof record.codec === 'string' ? record.codec.trim() : undefined,
+      channels: typeof channels === 'number' && Number.isInteger(channels) && channels > 0
+        ? channels : undefined,
+    };
+  });
+}
+
 export interface LunaDisplayRect {
   x: number;
   y: number;

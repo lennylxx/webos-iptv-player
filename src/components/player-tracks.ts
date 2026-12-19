@@ -30,6 +30,7 @@ import { getCachedSubtitle, setCachedSubtitle } from '../services/idb-cache';
 import { isLunaAvailable, lunaRequest } from '../services/luna';
 import {
   audioLabel,
+  audioLanguageKey,
   chooseAudioIndex,
   isPrefMatch,
   mapLunaAudio,
@@ -971,6 +972,19 @@ export class PlayerTracks {
     return shared ? audioLabel({ ...option, lang: '' }) : languageName(option.lang);
   }
 
+  lunaAtmos(): boolean {
+    if (!this.manifestAudio.some(track => track.atmos)) return false;
+    const tracks = this.pipeline.lunaAudioTracks();
+    const { renditions } = mapLunaAudio(tracks, this.manifestAudio);
+    if (!renditions) return false;
+    const selected = tracks.filter(track => track.selected);
+    if (selected.length !== 1 || !renditions[selected[0].index]?.atmos) return false;
+    // Order alone can label a picker row, but cannot distinguish JOC from
+    // ordinary audio among renditions with the same (or missing) language.
+    const key = audioLanguageKey(selected[0].language);
+    return renditions.every(track => track.atmos || (!!key && audioLanguageKey(track.lang) !== key));
+  }
+
   private lunaAudioOptions(): { options: AudioOption[]; naming: string } {
     const tracks = this.pipeline.lunaAudioTracks();
     const { renditions, naming } = mapLunaAudio(tracks, this.manifestAudio);
@@ -997,10 +1011,10 @@ export class PlayerTracks {
     this.lunaAudioReported = true;
     const pref = StorageService.getAudioPref(this.preferenceKey());
     // UMS may list ISO 639-2 codes where the pick saved a 2-letter one.
-    const keyed = options.map(option => ({ ...option, lang: languageKey(option.lang) }));
+    const keyed = options.map(option => ({ ...option, lang: audioLanguageKey(option.lang) }));
     // Names paired by position are display-only: a wrong guess must not switch.
     const paired = naming !== 'order';
-    const keyedPref = pref && paired ? { name: pref.name, lang: languageKey(pref.lang) } : null;
+    const keyedPref = pref && paired ? { name: pref.name, lang: audioLanguageKey(pref.lang) } : null;
     const index = chooseAudioIndex(keyed, keyedPref);
     const matched = isPrefMatch(keyed.find(option => option.index === index), keyedPref);
     const pick = !pref ? 'none' : !paired ? 'unpaired' : matched ? 'saved' : 'missed';

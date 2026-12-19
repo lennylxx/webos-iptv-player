@@ -427,6 +427,22 @@ describe('parseMpd', () => {
       </AdaptationSet></Period>`));
     expect(r.variants.every(v => v.atmos)).toBe(true);
     expect(r.variants[0].audioCodec).toBe('ec-3');
+    expect(r.audio[0].atmos).toBe(true);
+  });
+
+  it('only marks a DASH track when every representation carries JOC', () => {
+    const joc = `<SupplementalProperty schemeIdUri="${DOLBY_JOC}" value="JOC"/>`;
+    const r = parseMpd(mpd(`<Period>${VIDEO_SET}
+      <AdaptationSet contentType="audio" lang="l1" codecs="ec-3">
+        <Representation id="a1">${joc}</Representation>
+        <Representation id="a2"/>
+      </AdaptationSet>
+      <AdaptationSet contentType="audio" lang="l2" codecs="ec-3">
+        <Representation id="a3">${joc}</Representation>
+        <Representation id="a4">${joc}</Representation>
+      </AdaptationSet></Period>`));
+    expect(r.audio[0].atmos).toBeFalsy();
+    expect(r.audio[1].atmos).toBe(true);
   });
 
   it('reads only the first period of a multi-period manifest', () => {

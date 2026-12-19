@@ -2050,7 +2050,7 @@ describe('PlayerTracks Luna audio', () => {
   let tracks: PlayerTracks;
   let log: MockInstance<typeof console.log>;
 
-  const manifest = (audio: Array<{ name: string; lang: string }>) => ({
+  const manifest = (audio: Array<{ name: string; lang: string; atmos?: boolean }>) => ({
     audio: audio.map(item => ({ ...item, isDefault: false })),
     subtitles: [],
     closedCaptions: [],
@@ -2084,6 +2084,29 @@ describe('PlayerTracks Luna audio', () => {
 
   afterEach(() => {
     log.mockRestore();
+  });
+
+  it('withholds Atmos when equal track counts conceal a language mismatch', () => {
+    luna[1].language = 'l1';
+    tracks.applyManifest(manifest([
+      { name: 'Track 1', lang: 'l1', atmos: true },
+      { name: 'Track 2', lang: 'l2' },
+    ]));
+    expect(tracks.lunaAtmos()).toBe(false);
+  });
+
+  it('pairs regional names and Atmos together when UMS reverses the order', () => {
+    luna[0].language = 'l1-B';
+    luna[1].language = 'l1-A';
+    tracks.applyManifest(manifest([
+      { name: 'Track 1', lang: 'l1-A', atmos: true },
+      { name: 'Track 2', lang: 'l1-B' },
+    ]));
+    expect(tracks.getAudioTracks().map(track => track.label)).toEqual(['Track 2', 'Track 1']);
+    expect(tracks.lunaAtmos()).toBe(false);
+    luna[0].selected = false;
+    luna[1].selected = true;
+    expect(tracks.lunaAtmos()).toBe(true);
   });
 
   it('names UMS audio from the manifest, pairing same-language renditions in order', () => {

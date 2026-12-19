@@ -957,7 +957,7 @@ describe('LunaMediaElement audio', () => {
 
     expect(onAudioTracks).toHaveBeenCalledOnce();
     expect(element.audioTracks()).toEqual([
-      { index: 0, language: 'l1', selected: true },
+      { index: 0, language: 'l1', selected: true, codec: 'c1', channels: 2 },
       { index: 1, language: '', selected: false },
     ]);
     onEvent(SOURCE_INFO);
@@ -1048,6 +1048,12 @@ describe('LunaMediaElement audio', () => {
     onEvent(SOURCE_INFO);
 
     expect(element.audioTracks().map(track => track.selected)).toEqual([false, true]);
+    onEvent({ sourceInfo: { programInfo: [{ audioTrackInfo: [
+      { language: 'l1', selected: true, channels: -1 },
+      { language: 'und', channels: 6 },
+    ] }] } });
+    expect(element.audioTracks().map(track => [track.selected, track.channels]))
+      .toEqual([[false, undefined], [true, 6]]);
     expect(info.filter(line => line.includes('event=audio.luna.tracks.changed'))).toEqual([
       expect.stringContaining('event=audio.luna.tracks.changed session=1 load=1 change=selected '
         + 'count=2>2 langs=l1,und selected=1>0 kept=true'),

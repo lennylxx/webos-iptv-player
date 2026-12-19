@@ -179,6 +179,15 @@ describe('parseAudioRenditions', () => {
     expect(parseAudioRenditions(m)[0].lang).toBe('l1');
   });
 
+  it('does not carry JOC across tiers that disagree on the same rendition', () => {
+    const joc = '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Track 1",CHANNELS="16/JOC"';
+    const plain = '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="b",NAME="Track 1",CHANNELS="2"';
+    expect(parseAudioRenditions(joc)[0].atmos).toBe(true);
+    for (const lines of [[joc, plain], [plain, joc]]) {
+      expect(parseAudioRenditions(lines.join('\n'))[0].atmos).toBeFalsy();
+    }
+  });
+
   it('returns [] when there are no audio renditions', () => {
     expect(parseAudioRenditions('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8')).toEqual([]);
   });

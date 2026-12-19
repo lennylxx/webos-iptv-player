@@ -64,13 +64,20 @@ function sameLanguageCode(a: string, b: string): boolean {
   return !!key && key === languageKey(b);
 }
 
+// Fold the ISO 639 code without losing region or script distinctions.
+export function audioLanguageKey(tag: string): string {
+  const [primary, ...suffix] = tag.trim().toLowerCase().split(/[-_]/);
+  const key = languageKey(primary);
+  return key ? [key, ...suffix].join('-') : '';
+}
+
 // Parse the EXT-X-MEDIA:TYPE=AUDIO renditions from an HLS master playlist, in
 // declaration order, deduped by name+language (some manifests repeat the audio
 // group per quality tier). webOS native exposes these tracks with empty
 // name/language, so the manifest is the only source of real names on-device.
 export function parseAudioRenditions(manifest: string): ManifestAudio[] {
   const out: ManifestAudio[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, ManifestAudio>();
   for (const line of manifest.split(/\r?\n/)) {
     if (!line.startsWith('#EXT-X-MEDIA:') || !/TYPE=AUDIO(?:,|$)/.test(line)) continue;
     // Anchor each attribute on a `:`/`,` so LANGUAGE doesn't match ASSOC-LANGUAGE.
@@ -78,9 +85,17 @@ export function parseAudioRenditions(manifest: string): ManifestAudio[] {
     const name = attr('NAME');
     const lang = attr('LANGUAGE');
     const key = JSON.stringify([name, lang]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ name, lang, isDefault: /[:,]DEFAULT=YES(?:,|$)/.test(line) });
+    const atmos = /\bJOC\b/i.test(attr('CHANNELS'));
+    const previous = seen.get(key);
+    if (previous) {
+      // Luna does not identify the quality tier. All copies must agree.
+      if (!atmos) delete previous.atmos;
+      continue;
+    }
+    const track: ManifestAudio = { name, lang, isDefault: /[:,]DEFAULT=YES(?:,|$)/.test(line) };
+    if (atmos) track.atmos = true;
+    seen.set(key, track);
+    out.push(track);
   }
   return out;
 }
@@ -115,8 +130,8 @@ export function mapLunaAudio(
   const used = new Set<number>();
   const renditions: ManifestAudio[] = [];
   for (const track of luna) {
-    const key = languageKey(track.language);
-    const match = manifest.findIndex((item, i) => !used.has(i) && languageKey(item.lang) === key);
+    const key = audioLanguageKey(track.language);
+    const match = manifest.findIndex((item, i) => !used.has(i) && audioLanguageKey(item.lang) === key);
     if (match < 0) return { renditions: null, naming: 'lang_mismatch' };
     used.add(match);
     renditions.push(manifest[match]);

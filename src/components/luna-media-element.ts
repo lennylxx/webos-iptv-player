@@ -1,5 +1,6 @@
 import { CONFIG } from '../config';
 import {
+  audioTrackInfo,
   buildLoadParameters,
   findWindowId,
   foregroundAppInfo,
@@ -12,6 +13,7 @@ import {
   setDisplayWindow,
   setMediaVolume,
   subscribeMedia,
+  type LunaAudioTrack,
   type LunaDisplay,
   type LunaTransport,
 } from '../services/luna-media';
@@ -56,13 +58,6 @@ export interface LunaMediaElementOptions {
   onAudioTracks?: () => void;
   /** True when the caller placed the picture itself; skips setDisplayWindow. */
   onDisplay?: () => boolean;
-}
-
-/** An audio rendition as UMS lists it; `index` is what selectTrack takes. */
-export interface LunaAudioTrack {
-  index: number;
-  language: string;
-  selected: boolean;
 }
 
 interface AudioSwitch {
@@ -166,25 +161,6 @@ function errorCode(error: unknown): number {
 function displayMode(display: LunaDisplay): string {
   return display === 'full' ? 'mode=full'
     : `mode=rect rect=${String(display.x)},${String(display.y)},${String(display.width)}x${String(display.height)}`;
-}
-
-// sourceInfo's programInfo[0].audioTrackInfo, read defensively; null when absent.
-function audioTrackInfo(info: Record<string, unknown>): LunaAudioTrack[] | null {
-  const programs = info.programInfo;
-  const program: unknown = Array.isArray(programs) ? programs[0] : null;
-  const list = program && typeof program === 'object'
-    ? (program as Record<string, unknown>).audioTrackInfo
-    : undefined;
-  if (!Array.isArray(list)) return null;
-  return list.map((item: unknown, index) => {
-    const record = item && typeof item === 'object' ? item as Record<string, unknown> : {};
-    const language = typeof record.language === 'string' ? record.language.trim() : '';
-    return {
-      index,
-      language: language.toLowerCase() === 'und' ? '' : language,
-      selected: record.selected === true,
-    };
-  });
 }
 
 function protoMethod(name: 'play' | 'pause' | 'load'): (this: HTMLMediaElement) => unknown {
@@ -873,7 +849,10 @@ export class LunaMediaElement {
       : audio.some((track, i) => track.language !== this.audio[i].language) ? 'langs' : 'selected';
     const keep = change === 'selected' && (this.audioConfirmed >= 0 || !!this.audioSwitch);
     if (!first) this.reportAudioChange(change, audio, keep);
-    if (keep) return;
+    if (keep) {
+      for (const track of audio) track.selected = this.audio[track.index].selected;
+      if (JSON.stringify(audio) === JSON.stringify(this.audio)) return;
+    }
     this.audio = audio;
     if (change !== 'selected') this.audioConfirmed = -1;
     if (this.state === 'loaded') this.options.onAudioTracks?.();

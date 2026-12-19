@@ -599,10 +599,15 @@ export function parseMpd(
         }
       }
     } else if (kind === 'audio') {
-      audio.push({ name: label(set), lang: set.getAttribute('lang') || '', isDefault: false });
+      const track: ManifestAudio = { name: label(set), lang: set.getAttribute('lang') || '', isDefault: false };
+      // UMS identifies the adaptation set, not the representation playing within it.
+      if (isAtmos(set) || (reps.length > 0 && reps.every(isAtmos))) {
+        track.atmos = true;
+        atmos = true;
+      }
+      audio.push(track);
       priorities.push(parseInt(set.getAttribute('selectionPriority') || '0', 10) || 0);
       if (!audioCodec) audioCodec = attr(set, rep, 'codecs');
-      if (!atmos) atmos = isAtmos(set, rep);
     } else if (kind === 'text') {
       subtitles.push({
         name: label(set),
@@ -683,15 +688,12 @@ function dvRange(codecs: string): string {
 }
 
 // A Dolby JOC descriptor identifies Atmos carried by E-AC-3 or AC-4.
-function isAtmos(set: Element, rep: Element | null): boolean {
-  const scopes = rep ? [set, rep] : [set];
-  for (const scope of scopes) {
-    for (const name of ['SupplementalProperty', 'EssentialProperty', 'AudioChannelConfiguration']) {
-      for (const el of children(scope, name)) {
-        const scheme = (el.getAttribute('schemeIdUri') || '').toLowerCase();
-        const value = el.getAttribute('value') || '';
-        if (scheme.indexOf('dolby') >= 0 && /\bJOC\b/i.test(value)) return true;
-      }
+function isAtmos(scope: Element): boolean {
+  for (const name of ['SupplementalProperty', 'EssentialProperty', 'AudioChannelConfiguration']) {
+    for (const el of children(scope, name)) {
+      const scheme = (el.getAttribute('schemeIdUri') || '').toLowerCase();
+      const value = el.getAttribute('value') || '';
+      if (scheme.indexOf('dolby') >= 0 && /\bJOC\b/i.test(value)) return true;
     }
   }
   return false;

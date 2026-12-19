@@ -168,6 +168,8 @@ export const CONFIG = {
     LUNA_MEDIA_CALL_TIMEOUT_MS: 5000,   // one unanswered Luna call counts as failed
     LUNA_MEDIA_FORCE_PLAY_MS: 2500,     // no loadCompleted after subscribe: send play anyway
     LUNA_MEDIA_METADATA_WAIT_MS: 2000,  // hold loadedmetadata for sourceInfo's duration
+    NATIVE_AUDIO_POLL_MS: 16,           // catch the element's mediaId before UMS sends sourceInfo
+    NATIVE_AUDIO_TIMEOUT_MS: 3000,
     LUNA_MEDIA_SEEK_TIMEOUT_MS: 5000,   // no seekDone within this ends the seek anyway
     LUNA_MEDIA_PLACEHOLDER_QUIET_MS: 2000, // placeholder events stay hidden this long after restore
     LUNA_MEDIA_TRANSIENT_FAILURES: 2,   // transient fallbacks before a channel stays off Luna

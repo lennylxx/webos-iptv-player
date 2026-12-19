@@ -1,9 +1,16 @@
 import type { AudioTrackOption, SubtitleTrackOption } from '../types';
 import { t } from '../i18n';
+import { audioLanguageKey } from './audio-tracks';
+
+interface AudioRendition {
+  language: string;
+  atmos: boolean;
+}
 
 export type StreamVariant = {
   width: number; height: number; videoCodec: string; audioCodec: string;
   atmos: boolean; videoRange: string; frameRate: number;
+  mixedAtmos?: AudioRendition[];
   /** Peak bits per second (HLS BANDWIDTH, DASH @bandwidth); 0 when absent. */
   bandwidth?: number;
   /** HLS AVERAGE-BANDWIDTH; 0 when absent. */
@@ -91,12 +98,16 @@ function classify(token: string): 'video' | 'audio' | null {
 // the variant only points at via AUDIO="group"; we also honour an inline CHANNELS.
 export function parseVariants(manifest: string): StreamVariant[] {
   const lines = manifest.split(/\r?\n/);
-  const atmosGroups = new Set<string>();
+  const audioGroups = new Map<string, AudioRendition[]>();
   for (const line of lines) {
     if (!line.startsWith('#EXT-X-MEDIA:') || !/TYPE=AUDIO/i.test(line)) continue;
     const grp = line.match(/GROUP-ID="([^"]*)"/i);
     const chan = line.match(/CHANNELS="([^"]*)"/i);
-    if (grp && chan && /\bJOC\b/i.test(chan[1])) atmosGroups.add(grp[1]);
+    if (!grp) continue;
+    const group = audioGroups.get(grp[1]) ?? [];
+    const language = line.match(/[:,]LANGUAGE="([^"]*)"/i)?.[1] ?? '';
+    group.push({ language: audioLanguageKey(language), atmos: /\bJOC\b/i.test(chan?.[1] ?? '') });
+    audioGroups.set(grp[1], group);
   }
 
   const variants: StreamVariant[] = [];
@@ -119,12 +130,16 @@ export function parseVariants(manifest: string): StreamVariant[] {
         else if (kind === 'audio' && !audioCodec) audioCodec = tok.trim();
       }
     }
+    const group = aud ? audioGroups.get(aud[1]) : undefined;
+    const hasJoc = group?.some(track => track.atmos);
+    const mixed = hasJoc && group?.some(track => !track.atmos);
     variants.push({
       width: res ? parseInt(res[1], 10) : 0,
       height: res ? parseInt(res[2], 10) : 0,
       videoCodec,
       audioCodec,
-      atmos: (chan ? /\bJOC\b/i.test(chan[1]) : false) || (aud ? atmosGroups.has(aud[1]) : false),
+      atmos: !mixed && (!!hasJoc || /\bJOC\b/i.test(chan?.[1] ?? '')),
+      mixedAtmos: mixed ? group : undefined,
       videoRange: range ? range[1] : '',
       frameRate: fps ? parseFloat(fps[1]) : 0,
       bandwidth: peak ? parseInt(peak[1], 10) : 0,
@@ -134,6 +149,30 @@ export function parseVariants(manifest: string): StreamVariant[] {
   return variants;
 }
 
+function variantAtmos(variant: StreamVariant, tracks: AudioTrackList | undefined): boolean {
+  const group = variant.mixedAtmos;
+  if (!group) return variant.atmos;
+  if (!tracks || tracks.length !== group.length) return false;
+  // Native alternates often lack language tags. Only use declaration order
+  // when the count and all available language tags agree.
+  let active = -1;
+  for (let i = 0; i < tracks.length; i++) {
+    const language = audioLanguageKey(tracks[i].language || '');
+    if (language && language !== group[i].language) return false;
+    if (tracks[i].enabled) {
+      if (active !== -1) return false;
+      active = i;
+    }
+  }
+  return active !== -1 && group[active].atmos;
+}
+
+// Resolution alone cannot distinguish otherwise identical variants with different audio groups.
+export function nativeAtmos(variants: StreamVariant[], picked: StreamVariant, tracks: AudioTrackList | undefined): boolean {
+  return variants.every(variant => variant.width !== picked.width || variant.height !== picked.height
+    || variantAtmos(variant, tracks));
+}
+
 // Exact resolution match against the real videoWidth/Height. Unknown size → null.
 export function pickVariant(variants: StreamVariant[], width: number, height: number): StreamVariant | null {
   if (!width || !height) return null;
@@ -141,8 +180,20 @@ export function pickVariant(variants: StreamVariant[], width: number, height: nu
 }
 
 // Friendly name from a CODECS token; '' for empty/unknown (caller omits it).
-export function codecName(codec: string): string {
-  return CODECS[fourcc(codec)]?.name ?? '';
+export function codecName(codec: string, atmos = false): string {
+  const key = fourcc(codec);
+  // UMS names the decoder rather than the MP4 sample entry.
+  const token = key === 'aac' ? 'mp4a' : key === 'ac3' ? 'ac-3' : key === 'eac3' ? 'ec-3' : key;
+  const name = CODECS[token]?.name ?? '';
+  // A manifest's audio group can include both Atmos and non-Atmos codecs.
+  return atmos && (token === 'ec-3' || token === 'ac-4' || token === 'mlpa') ? `${name} Atmos` : name;
+}
+
+// Default layouts, not the TV's speaker configuration. JOC counts objects.
+export function surroundLabel(channels: string | number | undefined): string {
+  if (channels === 6 || channels === '6') return '5.1';
+  if (channels === 8 || channels === '8') return '7.1';
+  return '';
 }
 
 export function audioSummary(tracks: AudioTrackOption[]): string {

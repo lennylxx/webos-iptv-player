@@ -63,7 +63,7 @@ import type { QualityMenuState } from './player-menu';
 import { CONFIG } from '../config';
 import { StallWatchdog, type StallProbe, type StallRecovery } from '../utils/stall-watchdog';
 import { StartupWatchdog, type StartupFailure, type StartupProbe } from '../utils/startup-watchdog';
-import { resolutionBadge, hdrLabel, frameRateLabel, pickVariant, codecName, audioSummary, subtitleSummary, type StreamVariant, type MediaInfo } from '../utils/stream-info';
+import { resolutionBadge, hdrLabel, frameRateLabel, pickVariant, nativeAtmos, codecName, surroundLabel, audioSummary, subtitleSummary, type StreamVariant, type MediaInfo } from '../utils/stream-info';
 import { extFromUrl, diagnosticStreamUrl, isMovieFileUrl, streamUrlMime } from '../utils/url';
 import { isWebOS } from '../utils/platform';
 import { VodReconnect, type VodOutage } from './vod-reconnect';
@@ -305,11 +305,12 @@ export class Player {
       qualityRule: () => qualityRule(StorageService.getVideoQuality(),
         StorageService.getQualityOverride(aspectPreferenceKey(this.currentChannel, this.vod))),
       onEngineQualityTiers: () => this.onPlaybackStateChanged(),
+      onStreamInfoChanged: () => this.refreshOsd(),
       onError: reason => this.onError(reason),
       onAudioTracksUpdated: () => {
         this.tracks.applyHlsAudioSelection();
         this.tracks.applyLunaAudioSelection();
-        if (this.osd.isVisible()) this.osd.render();
+        this.refreshOsd();
         // A Luna switch confirms later, so the open menu's Audio row needs it too.
         this.onPlaybackStateChanged();
       },
@@ -542,10 +543,16 @@ export class Player {
       if (this.osd.isVisible()) this.osd.render();
     });
     // Some platforms populate audio/text tracks asynchronously, after loadedmetadata.
+    const refreshAudio = () => {
+      if (el === this.videoEl) this.refreshOsd();
+    };
+    el.audioTracks?.addEventListener?.('change', refreshAudio);
+    el.audioTracks?.addEventListener?.('removetrack', refreshAudio);
     el.audioTracks?.addEventListener?.('addtrack', () => {
       if (el !== this.videoEl) return;
       this.logLateVodTracks(el, null);
       this.tracks.applyNativeAudioSelection();
+      this.refreshOsd();
     });
     el.textTracks?.addEventListener?.('addtrack', (e: TrackEvent) => {
       if (el !== this.videoEl) return;
@@ -1918,6 +1925,7 @@ export class Player {
     const tiersChanged = manifest.qualityTiers.length !== this.qualityTiers.length;
     this.qualityTiers = manifest.qualityTiers;
     this.tracks.applyManifest(manifest);
+    this.refreshOsd();
     if (tiersChanged) this.onPlaybackStateChanged();
   }
 
@@ -3119,25 +3127,31 @@ export class Player {
       ? pickVariant(this.manifestVariants, v.videoWidth, v.videoHeight)
       : null;
     const vCodec = codecName(lvl?.videoCodec ?? variant?.videoCodec ?? info?.videoCodec ?? '');
-    const aCodecName = codecName(lvl?.audioCodec ?? variant?.audioCodec ?? info?.audioCodec ?? '');
+    const ums = this.pipeline.umsAudioTrack();
     // Atmos (JOC): native path from the manifest variant's audio group; hls.js from
     // the active audio track's channel layout — loadLevelObj carries no channels.
     const hlsChannels = lvl?.audioChannels ?? '';
-    const atmos = lvl?.audioAtmos ?? (variant?.atmos || /\bJOC\b/i.test(hlsChannels));
-    const aCodec = aCodecName && atmos ? `${aCodecName} Atmos` : aCodecName;
+    const luna = this.pipeline.isLunaActive();
+    const atmos = luna ? this.tracks.lunaAtmos()
+      : variant ? nativeAtmos(this.manifestVariants, variant, v?.audioTracks)
+      : lvl?.audioAtmos ?? /\bJOC\b/i.test(hlsChannels);
+    const aCodec = luna && atmos && !ums?.codec ? 'Atmos'
+      : codecName(ums?.codec ?? '', atmos)
+        || codecName(lvl?.audioCodec ?? variant?.audioCodec ?? info?.audioCodec ?? '', atmos);
+    const audioCodec = [aCodec, surroundLabel(ums?.channels ?? hlsChannels)].filter(Boolean).join(' ');
     const hdr = hdrLabel(lvl?.videoRange ?? variant?.videoRange ?? info?.hdr ?? '');
     const fps = frameRateLabel(lvl?.frameRate ?? variant?.frameRate ?? info?.fps ?? 0);
     const drm = this.pipeline.drmLabel();
     const audio = audioSummary(this.tracks.getAudioTracks());
     const subtitle = subtitleSummary(this.tracks.getSubtitleTracks());
-    if (!(badge || hdr || drm || fps || vCodec || aCodec || audio || subtitle)) return null;
+    if (!(badge || hdr || drm || fps || vCodec || audioCodec || audio || subtitle)) return null;
     return {
       resolution: badge,
       hdr,
       drm,
       fps,
       videoCodec: vCodec,
-      audioCodec: aCodec,
+      audioCodec,
       audio,
       subtitle,
     };

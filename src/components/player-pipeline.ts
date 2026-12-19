@@ -35,9 +35,11 @@ import {
   lunaHeaderNames,
   tlsUnsafeHeaderNames,
   withoutHeaders,
+  type LunaAudioTrack,
   type LunaDisplay,
 } from '../services/luna-media';
-import { LunaMediaElement, type LunaAudioTrack, type LunaFallbackReason } from './luna-media-element';
+import { LunaMediaElement, type LunaFallbackReason } from './luna-media-element';
+import { NativeAudioInfo } from './native-audio-info';
 import { parseClosedCaptions, parseSubtitleRenditions } from '../utils/subtitle-tracks';
 import { parseVariants, type StreamVariant } from '../utils/stream-info';
 import { mediaOptionSourceType } from '../utils/webos-media-option';
@@ -272,6 +274,7 @@ export interface PlayerPipelineOptions {
   onEngineQualityTiers?: () => void;
   onError: (reason?: 'unsupported') => void;
   onAudioTracksUpdated: () => void;
+  onStreamInfoChanged?: () => void;
   onSubtitleTracksUpdated: () => void;
   onManifest: (manifest: PipelineManifest) => void;
   /** Playback moved between Luna and the element mid-load; clocked renderers must restart. */
@@ -358,6 +361,7 @@ export class PlayerPipeline {
   // Bumped when a newer source takes the element, whose load() aborts the
   // pending play() of the one before.
   private nativePlaySeq = 0;
+  private readonly nativeAudio = new NativeAudioInfo();
   private lunaDisplay: LunaDisplay = 'full';
   private lunaUrl = '';
   // A User-Agent-only HLS load on the element, which Luna may retry once.
@@ -416,7 +420,10 @@ export class PlayerPipeline {
   constructor(private callbacks: PlayerPipelineOptions) {}
 
   setVideoElement(videoEl: HTMLVideoElement): void {
-    if (this.videoEl !== videoEl) this.engineTeardown = null;
+    if (this.videoEl !== videoEl) {
+      this.engineTeardown = null;
+      this.nativeAudio.reset();
+    }
     this.videoEl = videoEl;
   }
 
@@ -524,6 +531,12 @@ export class PlayerPipeline {
 
   streamInfo(): PipelineStreamInfo | null {
     return this.engine?.streamInfo() ?? null;
+  }
+
+  umsAudioTrack(): LunaAudioTrack | undefined {
+    if (!this.luna) return this.nativeAudio.current(this.videoEl);
+    const tracks = this.luna.audioTracks();
+    return tracks.length === 1 ? tracks[0] : tracks.find(track => track.selected);
   }
 
   drmLabel(): string {
@@ -1108,6 +1121,7 @@ export class PlayerPipeline {
   // Stops the element's source, so it neither keeps playing nor errors
   // under the load that replaces it.
   private detachSource(videoEl: HTMLVideoElement): void {
+    this.nativeAudio.reset();
     if (!videoEl.getAttribute('src') && !videoEl.querySelector('source')) return;
     videoEl.removeAttribute('src');
     videoEl.innerHTML = '';
@@ -1245,6 +1259,7 @@ export class PlayerPipeline {
   }
 
   private destroyLoaders(): void {
+    this.nativeAudio.reset();
     this.msePending = false;
     if (this.luna) {
       const luna = this.luna;
@@ -1613,6 +1628,7 @@ export class PlayerPipeline {
       },
       onDisplay: (): boolean => this.luna === luna && (this.callbacks.onLunaDisplay?.() ?? false),
     });
+    this.nativeAudio.reset();
     this.luna = luna;
     this.lunaUrl = url;
     this.preopenProxy(token);
@@ -1997,6 +2013,7 @@ export class PlayerPipeline {
   private playNative(url: string, mime: string): void {
     const videoEl = this.videoEl;
     if (!videoEl) return;
+    this.nativeAudio.watch(videoEl, () => this.callbacks.onStreamInfoChanged?.());
     // A <source> with an explicit MIME tells the player the format even when the
     // URL has no file extension.
     videoEl.removeAttribute('src');
@@ -2057,6 +2074,9 @@ export class PlayerPipeline {
       // fills them and fires their *_TRACKS_UPDATED events separately, so apply
       // the saved picks there.
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, this.callbacks.onAudioTracksUpdated);
+      hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, () => {
+        if (this.hls === hls) this.callbacks.onStreamInfoChanged?.();
+      });
       hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, this.callbacks.onSubtitleTracksUpdated);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (rule.kind !== 'auto') {
@@ -2518,7 +2538,7 @@ export class PlayerPipeline {
         closedCaptions.map(c => c.instreamId || c.name || '?').join(', '));
     }
     if (variants.length) log.info('manifest variants:', variants.length);
-    // On Luna the manifest only feeds subtitles, captions and audio names;
+    // On Luna the manifest only feeds subtitles, captions and audio renditions;
     // UMS alone picks the variant.
     this.callbacks.onManifest({
       audio: audio.length >= 2 || luna ? audio : [],

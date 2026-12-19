@@ -183,7 +183,7 @@ describe('PlayerOsd', () => {
         drm: 'PlayReady',
         fps: '30',
         videoCodec: 'Codec 1',
-        audioCodec: 'Codec 2',
+        audioCodec: 'Codec 2 5.1',
         audio: 'Track 1',
         subtitle: 'Track 2',
       },
@@ -197,6 +197,7 @@ describe('PlayerOsd', () => {
     expect(container.textContent).toContain('PlayReady');
     expect(container.textContent).toContain('30fps');
     expect(container.textContent).toContain('Codec 1');
+    expect(container.querySelector('.si-audio-codec')?.textContent).toBe('Codec 2 5.1');
     expect(container.textContent).toContain('Audio Track: Track 1');
 
     state = snapshot({

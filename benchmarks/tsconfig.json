@@ -5,6 +5,7 @@
     "types": ["node", "@playwright/test"]
   },
   "include": [
+    "../src/globals.d.ts",
     "./**/*.ts",
     "./playwright.config.ts"
   ]

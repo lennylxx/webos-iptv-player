@@ -19,6 +19,7 @@ class FakeLoader {}
 class FakeHls {
   static readonly Events = {
     AUDIO_TRACKS_UPDATED: 'audio',
+    AUDIO_TRACK_SWITCHED: 'audio-switched',
     SUBTITLE_TRACKS_UPDATED: 'subtitle',
     MANIFEST_PARSED: 'manifest',
     FRAG_BUFFERED: 'fragment',
@@ -660,7 +661,9 @@ describe('PlayerPipeline HLS integration', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(contentTypeResponse(
       'application/vnd.apple.mpegurl',
     )));
-    const pipeline = new PlayerPipeline(callbacks());
+    const changed = vi.fn<() => void>();
+    const opts = callbacks({ onStreamInfoChanged: changed });
+    const pipeline = new PlayerPipeline(opts);
     pipeline.setVideoElement(videoElement());
     pipeline.load('http://host/a', null);
     await settle();
@@ -672,6 +675,9 @@ describe('PlayerPipeline HLS integration', () => {
     ]);
     expect(pipeline.setMseAudioTrack(0)).toBe(true);
     expect(hls.audioTrack).toBe(0);
+    hls.emit(FakeHls.Events.AUDIO_TRACK_SWITCHED);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(opts.onAudioTracksUpdated).not.toHaveBeenCalled();
     expect(pipeline.setMseAudioTrack(9)).toBe(false);
     expect(pipeline.setMseSubtitleTrack(-1)).toBe(true);
     expect(hls.subtitleDisplay).toBe(false);
@@ -684,6 +690,9 @@ describe('PlayerPipeline HLS integration', () => {
       frameRate: 30,
       audioChannels: '2',
     });
+    pipeline.destroy();
+    hls.emit(FakeHls.Events.AUDIO_TRACK_SWITCHED);
+    expect(changed).toHaveBeenCalledOnce();
   });
 });
 

@@ -309,6 +309,10 @@
   max-width: 224px;
 }
 
+.si-pill.si-audio-codec {
+  max-width: 16em;
+}
+
 .si-text {
   min-width: 40px;
   font-size: 20px;

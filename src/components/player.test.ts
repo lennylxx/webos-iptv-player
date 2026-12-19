@@ -67,6 +67,10 @@ vi.mock('../services/subtitle-search/subtitle-search-service', () => ({
 }));
 
 import { Player } from './player';
+import { PlayerPipeline } from './player-pipeline';
+import { parseVariants } from '../utils/stream-info';
+import { parseAudioRenditions } from '../utils/audio-tracks';
+import { parseMpd } from '../parsers/mpd-manifest';
 import { formatDuration, formatTime } from '../utils/time';
 import { Focus } from '../navigation/focus-scope';
 import { setInputMode } from '../navigation/input-mode';
@@ -294,6 +298,172 @@ const commitSeek = () => vi.advanceTimersByTime(CONFIG.PLAYER.SEEK_COMMIT_DELAY)
 const press = (action: 'left' | 'right', times: number) => {
   for (let i = 0; i < times; i++) player.handleAction(action);
 };
+
+describe('Player surround sound', () => {
+  const audioList = () => {
+    const tracks = Object.assign(new EventTarget(), { length: 0 });
+    Object.defineProperty(video, 'audioTracks', { value: tracks });
+    player.init(video);
+    return tracks;
+  };
+
+  it('refreshes late native tracks and removals without a change event', () => {
+    const tracks = audioList();
+    const track = vi.spyOn(PlayerPipeline.prototype, 'umsAudioTrack');
+    onTestFinished(() => { track.mockRestore(); });
+    player.play(0);
+    track.mockReturnValue({ index: 0, language: '', selected: true, codec: 'ac3', channels: 6 });
+    tracks.dispatchEvent(new Event('addtrack'));
+    expect(container.textContent).toContain('5.1');
+    track.mockReturnValue(undefined);
+    tracks.dispatchEvent(new Event('removetrack'));
+    expect(container.textContent).not.toContain('5.1');
+  });
+
+  it('keeps the resync message when audio metadata and track events arrive', () => {
+    const tracks = audioList();
+    player.play(0, CATCHUP);
+    player.resyncAV();
+    expect(container.textContent).toContain('Resyncing');
+    player['pipeline']['callbacks'].onStreamInfoChanged?.();
+    tracks.dispatchEvent(new Event('change'));
+    tracks.dispatchEvent(new Event('addtrack'));
+    tracks.dispatchEvent(new Event('removetrack'));
+    expect(container.textContent).toContain('Resyncing');
+  });
+
+  it('follows the current UMS codec and drops the layout when switching to stereo', () => {
+    const track = vi.spyOn(PlayerPipeline.prototype, 'umsAudioTrack');
+    onTestFinished(() => { track.mockRestore(); });
+    const audioTracks = audioList();
+    Object.assign(video, { videoWidth: 1920, videoHeight: 1080 });
+    const active = { index: 0, language: '', selected: true };
+    track.mockReturnValue({ ...active, codec: 'eac3', channels: 6 });
+    player.play(0);
+    player['pipeline']['callbacks'].onManifest({
+      variants: [{ width: 1920, height: 1080, videoCodec: '', videoRange: '', frameRate: 0,
+        audioCodec: 'ec-3', atmos: true }],
+      audio: [], subtitles: [], closedCaptions: [], masterUrl: 'http://host/a', qualityTiers: [],
+    });
+    audioTracks.dispatchEvent(new Event('change'));
+    const pills = () => Array.from(container.querySelectorAll('.si-pill'), el => el.textContent);
+    expect(pills()).toEqual(['Dolby Digital+ Atmos 5.1']);
+    track.mockReturnValue({ ...active, codec: 'aac', channels: 2 });
+    audioTracks.dispatchEvent(new Event('change'));
+    expect(pills()).toEqual(['AAC']);
+  });
+
+  it('only shows Atmos for the active JOC rendition within a mixed E-AC-3 group', () => {
+    const tracks = Object.assign(new EventTarget(), {
+      0: { enabled: true, language: 'l1' }, 1: { enabled: false, language: 'l2' }, length: 2,
+    });
+    Object.defineProperty(video, 'audioTracks', { value: tracks });
+    Object.assign(video, { videoWidth: 1920, videoHeight: 1080 });
+    player.init(video);
+    player.play(0);
+    const variants = parseVariants([
+      '#EXTM3U',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Track 1",LANGUAGE="l1",CHANNELS="16/JOC"',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Track 2",LANGUAGE="l2",CHANNELS="2"',
+      '#EXT-X-STREAM-INF:RESOLUTION=1920x1080,CODECS="ec-3",AUDIO="a"',
+      'v.m3u8',
+    ].join('\n'));
+    player['pipeline']['callbacks'].onManifest({
+      variants, audio: [], subtitles: [], closedCaptions: [], masterUrl: 'http://host/a', qualityTiers: [],
+    });
+    const codec = () => container.querySelector('.si-audio-codec')?.textContent;
+    tracks.dispatchEvent(new Event('change'));
+    expect(codec()).toBe('Dolby Digital+ Atmos');
+    tracks[0].enabled = false;
+    tracks[1].enabled = true;
+    tracks.dispatchEvent(new Event('change'));
+    expect(codec()).toBe('Dolby Digital+');
+    tracks[0].enabled = true;
+    tracks.length = 1;
+    tracks.dispatchEvent(new Event('removetrack'));
+    expect(codec()).toBe('Dolby Digital+');
+  });
+
+  it.each(['HLS', 'DASH'])('follows the selected Luna %s rendition without video variants', format => {
+    player.play(0);
+    const pipeline = player['pipeline'];
+    const tracks = [
+      { index: 0, language: 'l2', selected: true, codec: 'eac3' },
+      { index: 1, language: 'l1', selected: false, codec: 'eac3' },
+    ];
+    vi.spyOn(pipeline, 'isLunaActive').mockReturnValue(true);
+    vi.spyOn(pipeline, 'lunaAudioTracks').mockReturnValue(tracks);
+    vi.spyOn(pipeline, 'umsAudioTrack').mockImplementation(() => tracks.find(track => track.selected));
+    const audio = format === 'DASH' ? parseMpd(`<MPD><Period>
+      <AdaptationSet contentType="audio" lang="l1" codecs="ec-3">
+        <SupplementalProperty schemeIdUri="urn:dolby:audio" value="JOC"/>
+        <Representation id="a1"/>
+      </AdaptationSet>
+      <AdaptationSet contentType="audio" lang="l2" codecs="ec-3"><Representation id="a2"/></AdaptationSet>
+    </Period></MPD>`).audio : parseAudioRenditions([
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Track 1",LANGUAGE="l1",CHANNELS="16/JOC"',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Track 2",LANGUAGE="l2",CHANNELS="2"',
+    ].join('\n'));
+    pipeline['callbacks'].onManifest({
+      variants: [], audio, subtitles: [], closedCaptions: [], masterUrl: '', qualityTiers: [],
+    });
+    const codec = () => container.querySelector('.si-audio-codec')?.textContent;
+    pipeline['callbacks'].onAudioTracksUpdated();
+    expect(codec()).toBe('Dolby Digital+');
+    tracks[0].selected = false;
+    tracks[1].selected = true;
+    pipeline['callbacks'].onAudioTracksUpdated();
+    expect(codec()).toBe('Dolby Digital+ Atmos');
+    tracks[1].codec = '';
+    pipeline['callbacks'].onAudioTracksUpdated();
+    expect(codec()).toBe('Atmos');
+    tracks[1].codec = 'eac3';
+    tracks[0].selected = true;
+    tracks[1].selected = false;
+    pipeline['callbacks'].onAudioTracksUpdated();
+    expect(codec()).toBe('Dolby Digital+');
+  });
+
+  it.each([
+    ['regional language conflict', 'l1-A', 'l1-B', ''],
+    ['conflicting variants', 'l1', 'l1', '#EXT-X-STREAM-INF:RESOLUTION=1920x1080,CODECS="ec-3",AUDIO="b"'],
+  ])('omits Atmos for a %s', (_case, declared, active, other) => {
+    const tracks = Object.assign(new EventTarget(), {
+      0: { enabled: true, language: active }, 1: { enabled: false, language: '' }, length: 2,
+    });
+    Object.defineProperty(video, 'audioTracks', { value: tracks });
+    Object.assign(video, { videoWidth: 1920, videoHeight: 1080 });
+    player.init(video);
+    player.play(0);
+    const variants = parseVariants([
+      `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",LANGUAGE="${declared}",CHANNELS="16/JOC"`,
+      `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="${other ? 'b' : 'a'}",LANGUAGE="l1-B",CHANNELS="2"`,
+      '#EXT-X-STREAM-INF:RESOLUTION=1920x1080,CODECS="ec-3",AUDIO="a"',
+      'v.m3u8', other, 'w.m3u8',
+    ].join('\n'));
+    player['pipeline']['callbacks'].onManifest({
+      variants, audio: [], subtitles: [], closedCaptions: [], masterUrl: '', qualityTiers: [],
+    });
+    tracks.dispatchEvent(new Event('change'));
+    expect(container.querySelector('.si-audio-codec')?.textContent).toBe('Dolby Digital+');
+  });
+
+  it('shows the active MSE layout without treating JOC objects as channels', () => {
+    const stream = vi.spyOn(PlayerPipeline.prototype, 'streamInfo');
+    onTestFinished(() => { stream.mockRestore(); });
+    const info = { videoCodec: '', videoRange: '', frameRate: 0, audioCodec: 'ec-3' };
+    stream.mockReturnValue({ ...info, audioChannels: '8' });
+    player.play(0);
+    const text = () => container.querySelector('.osd-stream-info')?.textContent?.trim();
+    expect(text()).toBe('Dolby Digital+ 7.1');
+    stream.mockReturnValue({ ...info, audioCodec: '', audioChannels: '8' });
+    player['pipeline']['callbacks'].onStreamInfoChanged?.();
+    expect(container.querySelector('.si-audio-codec')?.textContent).toBe('7.1');
+    stream.mockReturnValue({ ...info, audioChannels: '6/JOC' });
+    player['pipeline']['callbacks'].onStreamInfoChanged?.();
+    expect(text()).toBe('Dolby Digital+ Atmos');
+  });
+});
 
 describe('Player authorization gates', () => {
   it('defers live playback until the authorizer runs the action', () => {

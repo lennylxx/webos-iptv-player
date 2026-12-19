@@ -919,7 +919,7 @@ export class PlayerOsd {
         ${info.drm ? html`<span class="si-pill">${info.drm}</span>` : ''}
         ${info.fps ? html`<span class="si-pill">${info.fps}fps</span>` : ''}
         ${info.videoCodec ? html`<span class="si-pill">${info.videoCodec}</span>` : ''}
-        ${info.audioCodec ? html`<span class="si-pill">${info.audioCodec}</span>` : ''}
+        ${info.audioCodec ? html`<span class="si-pill si-audio-codec">${info.audioCodec}</span>` : ''}
         ${info.audio || info.subtitle ? html`<div class="osd-tracks">
           ${info.audio ? html`<span class="si-text">${audioTrackText(info.audio)}</span>` : ''}
           ${info.subtitle ? html`<span class="si-text">${t('player.subtitlesTrack', { name: info.subtitle })}</span>` : ''}

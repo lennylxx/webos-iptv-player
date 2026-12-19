@@ -456,6 +456,7 @@ export interface ManifestAudio {
   name: string;
   lang: string;
   isDefault: boolean;
+  atmos?: boolean;
 }
 
 /** A selectable subtitle track for the picker. `index` -1 is the synthetic "Off"
