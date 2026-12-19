@@ -188,7 +188,7 @@ export class PlayerMenu {
     return this.isVisible;
   }
 
-  show(): void {
+  show(section: 'main' | 'audio' | 'subtitles' = 'main'): void {
     if (this.isVisible) return;
     if (!this.scope && this.el) {
       const el = this.el;
@@ -216,7 +216,9 @@ export class PlayerMenu {
       this.el.classList.add('visible');
     }
     if (this.scope) Focus.push(this.scope);
-    this.openAt(0);
+    if (section === 'audio') this.openAudio();
+    else if (section === 'subtitles') this.openSubtitles();
+    else this.openAt(0);
     this.resetTimer();
     this.onVisibilityChange();
   }

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { notifyPointerGone } from '../navigation/input-mode';
+import { Focus } from '../navigation/focus-scope';
 import { CONFIG } from '../config';
 import { StorageService } from '../services/storage-service';
 import type { Channel, Programme, VodQueueItem } from '../types';
@@ -139,6 +140,29 @@ describe('PlayerOsd', () => {
     expect(container.querySelector('#player-osd')?.classList.contains('hidden')).toBe(true);
   });
 
+  it.each(['left', 'right'] as const)('keeps %s episode navigation in the row at the series boundary', direction => {
+    const scope = Focus.register({ id: 'view.player', root: container, defaultKey: () => null });
+    Focus.setBase(() => scope);
+    try {
+      state = snapshot({ playback: playback(120, 30), vodTitle: 'Series 1',
+        stepRange: { min: 0, max: 120 }, episodeNav: { previous: true, next: true } });
+      callbacks.onSkipEpisode = step => {
+        state = { ...state, episodeNav: { previous: step > 0, next: step < 0 } };
+        osd.render();
+      };
+      osd.show();
+      for (const action of ['down', direction, direction, 'select'] as const) {
+        expect(osd.handleControlKey(action, true)).toBe(true);
+      }
+      expect(scope.focusKey).toBe('playpause');
+      const inward = direction === 'left' ? 'right' : 'left';
+      expect(osd.handleControlKey(inward, true)).toBe(true);
+      expect(scope.focusKey).toBe(inward === 'right' ? 'step:1' : 'step:-1');
+    } finally {
+      Focus.uninstall();
+    }
+  });
+
   it('uses the configured auto-hide timeout', () => {
     StorageService.setPlayerOsdTimeoutMs(3000);
     osd.show();
@@ -220,6 +244,22 @@ describe('PlayerOsd', () => {
 
     expect(container.textContent).toContain('Audio Track 1');
     expect(container.textContent).not.toContain('Audio Track: Audio Track 1');
+  });
+
+  it('updates the return-to-live control without a guide or DVR bar', () => {
+    state = snapshot({ playback: playback(Infinity) });
+    osd.show();
+    state = { ...state, liveLag: 65_000 };
+    osd.refreshProgress();
+    const live = container.querySelector<HTMLButtonElement>('[data-golive][data-focusable]');
+    expect(live?.textContent).toBe('Go to live');
+    live!.getBoundingClientRect = () => rect(100, 980, 120, 64);
+    container.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 120, clientY: 1000 }));
+    expect(callbacks.onGoLive).toHaveBeenCalledOnce();
+    state = { ...state, liveLag: 0 };
+    osd.refreshProgress();
+    expect(container.querySelector('[data-golive]')).toBeNull();
+    expect(container.querySelector('.osd-dvr-live.is-live')?.textContent).toBe('LIVE');
   });
 
   it('refreshes progress and switches an open Live OSD to the DVR window bar without a guide', () => {
@@ -467,6 +507,31 @@ describe('PlayerOsd', () => {
     });
   });
 
+  it('repeats a held seek, stops outside the OSD, and consumes the release click', () => {
+    state = snapshot({ vodTitle: 'Video 1', playback: playback(600, 60) });
+    callbacks.onStep = vi.fn();
+    state.stepRange = { min: 0, max: 600 };
+    osd.show();
+    const step = container.querySelector<HTMLButtonElement>('[data-step="1"]')!;
+    step.getBoundingClientRect = () => rect(100, 100, 72, 64);
+    const click = () => step.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 120, clientY: 120 }));
+    const press = () => step.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    press();
+    vi.advanceTimersByTime(CONFIG.PLAYER.SEEK_STEP_HOLD * 2);
+    document.dispatchEvent(new MouseEvent('mouseup'));
+    click();
+    vi.advanceTimersByTime(CONFIG.PLAYER.SEEK_STEP_HOLD);
+    expect(vi.mocked(callbacks.onStep).mock.calls).toEqual([[1], [1]]);
+    press();
+    document.dispatchEvent(new MouseEvent('mouseup'));
+    click();
+    expect(callbacks.onStep).toHaveBeenCalledTimes(3);
+    press();
+    osd.hide();
+    vi.advanceTimersByTime(CONFIG.PLAYER.SEEK_STEP_HOLD);
+    expect(callbacks.onStep).toHaveBeenCalledTimes(3);
+  });
+
   it('routes pointer seeks and control clicks through callbacks', () => {
     state = snapshot({
       playback: playback(120, 30),
@@ -637,6 +702,28 @@ describe('PlayerOsd program translation', () => {
     expect(hint()).toBe('Translate program info with AI');
   });
 
+  it('keeps the next program and its translation when DVR crosses a guide gap', async () => {
+    state = snapshot({
+      playback: playback(Infinity, 300),
+      dvr: { start: 0, end: 600, length: 600, position: 300, fraction: 0.5, behindLive: 300, atLiveEdge: false },
+      nowPlaying: { ...PROGRAMME, title: 'Earlier' },
+      upcoming: PROGRAMME,
+    });
+    osd.show();
+    state = { ...state, nowPlaying: null };
+    osd.refreshProgress();
+    expect(title()).toBeUndefined();
+    expect(container.querySelector('.osd-next-title')?.textContent).toContain(PROGRAMME.title);
+    expect(container.querySelector('.osd-next-time')?.textContent).toBe(formatTime(PROGRAMME.start));
+    osd.toggleTranslation();
+    await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
+    expect(container.querySelector('.osd-next-title')?.textContent).toContain('Programm 1');
+    expect(container.querySelector('.osd-dvr-behind')?.textContent).toBe('-5:00');
+    state = { ...state, upcoming: { ...PROGRAMME, start: PROGRAMME.stop, title: 'Programme 2' } };
+    osd.refreshProgress();
+    expect(container.querySelector('.osd-next-title')?.textContent).toContain('Programme 2');
+  });
+
   it('offers Green for the next title when the current program has no text', async () => {
     state = snapshot({ nowPlaying: { ...PROGRAMME, title: '', description: '' }, upcoming: PROGRAMME });
     osd.show();
@@ -801,6 +888,33 @@ describe('PlayerOsd program translation', () => {
     expect(hint()).toBe('Show original');
   });
 
+  it.each(['keys', 'pointer'])('recovers %s focus when Show original disappears during VOD', input => {
+    const scope = Focus.register({ id: 'view.player', root: container, defaultKey: () => null });
+    Focus.setBase(() => scope);
+    try {
+      ProgramTranslation.toggle();
+      state = snapshot({ channel: null, vodTitle: 'Video 1', playback: playback(120, 30),
+        stepRange: { min: 0, max: 120 } });
+      osd.show();
+      if (input === 'keys') {
+        for (const action of ['down', 'right', 'right'] as const) osd.handleControlKey(action, true);
+      } else {
+        container.querySelector('[data-osd-translate]')!.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+      }
+      expect(scope.focusKey).toBe('osd-translate');
+      if (input === 'keys') osd.handleControlKey('select', true);
+      else osd.toggleTranslation();
+      expect(hint()).toBeUndefined();
+      expect(scope.focusKey).toBe(input === 'keys' ? 'playpause' : null);
+      if (input === 'keys') {
+        expect(osd.handleControlKey('right', true)).toBe(true);
+        expect(scope.focusKey).toBe('step:1');
+      }
+    } finally {
+      Focus.uninstall();
+    }
+  });
+
   it('offers no translation for a program without a title or description', () => {
     state = snapshot({ nowPlaying: { ...PROGRAMME, title: '', description: '' } });
     osd.show();
@@ -817,23 +931,23 @@ describe('PlayerOsd program translation', () => {
     await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
     expect(title()).toBe('Programm 1');
     const row = Array.from(container.querySelector('.osd-programme-title')!.children).map(child => child.className);
-    expect(row).toEqual(['osd-programme-title-text', 'program-translation-label is-title', 'osd-translate']);
+    expect(row).toEqual(['osd-programme-title-text', 'program-translation-label is-title']);
     expect(container.querySelector('.osd-programme-title .program-translation-label')?.textContent).toBe('AI translation');
     expect(container.querySelector('.osd-description')).toBeNull();
   });
 
-  it('puts its hint at the end of the title row, after a title that truncates', () => {
+  it('keeps translation in the tools row for live and catch-up', () => {
     const titleRow = () => {
       const row = container.querySelector('.osd-programme-title')!;
       return {
         children: Array.from(row.children).map(child => child.className),
         title: row.querySelector('.osd-programme-title-text')?.textContent,
-        hint: row.querySelector('.osd-translate [data-osd-translate]')?.textContent?.trim(),
+        hint: container.querySelector('.osd-tools [data-osd-translate]')?.textContent?.trim(),
       };
     };
     osd.show();
     expect(titleRow()).toEqual({
-      children: ['osd-programme-title-text', 'osd-translate'],
+      children: ['osd-programme-title-text'],
       title: 'Programme 1',
       hint: 'Translate program info with AI',
     });
@@ -845,7 +959,7 @@ describe('PlayerOsd program translation', () => {
     });
     osd.render();
     expect(titleRow()).toEqual({
-      children: ['osd-programme-title-text', 'osd-translate'],
+      children: ['osd-programme-title-text'],
       title: 'Programme 2',
       hint: 'Translate program info with AI',
     });
@@ -877,9 +991,8 @@ describe('PlayerOsd episode skips', () => {
       onPlayNext: vi.fn(), onCancelNext: vi.fn(), onSkipEpisode,
     });
     osd.show();
-    const row = Array.from(container.querySelectorAll('.osd-progress-row > button'))
-      .map((b) => b.getAttribute('data-skip-episode') ?? (b.hasAttribute('data-playpause') ? 'play' : 'other'));
-    expect(row.slice(0, 3)).toEqual(['-1', 'play', '1']);
+    const row = Array.from(container.querySelectorAll('.osd-transport > button')).map(b => b.getAttribute('data-key'));
+    expect(row).toEqual(['episode:-1', 'step:-1', 'playpause', 'step:1', 'episode:1']);
     const previous = container.querySelector<HTMLElement>('[data-skip-episode="-1"]')!;
     const next = container.querySelector<HTMLElement>('[data-skip-episode="1"]')!;
     expect(previous.hasAttribute('disabled')).toBe(true);

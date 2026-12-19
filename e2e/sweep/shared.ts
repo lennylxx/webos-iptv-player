@@ -74,6 +74,8 @@ export interface Screen extends ProbeScreen {
   // D explores what keys scroll into view too, once nothing on screen at the
   // start has keys left: a key leads off screen before the way back.
   followScroll?: boolean;
+  // Hover previews a control but cannot set the starting point of a key move.
+  placeByKeys?: boolean;
   // Keys that close the screen by design (the player menu), and how to tell
   // it closed; after one does, `open` shows it again. A key that leaves the
   // screen open but loses focus is still judged.

@@ -561,10 +561,17 @@ test('CH+ and CH- step through a series\' episodes, as the OSD skips do', async 
   await expect(title).toContainText('S1 E2');
   await expect(previous).toBeEnabled();
   await expect(next).toBeEnabled();
-  // The skips sit a row gap either side of play/pause, which never moves.
+  // The skips flank the seek buttons, with Pause fixed at the screen center.
   const [before, middle, after] = await Promise.all([previous, playPause, next].map((l) => l.evaluate(rect)));
-  expect(middle.left - before.right).toBe(12);
-  expect(after.left - middle.right).toBe(12);
+  expect(middle.left - before.right).toBe(after.left - middle.right);
+  expect(middle.left + middle.width / 2).toBe(960);
+  expect(middle.height).toBeGreaterThanOrEqual(56);
+  const [back, forward] = await osd.locator('[data-step]').evaluateAll(buttons => buttons.map(button => {
+    const { left, right } = button.getBoundingClientRect();
+    return { left, right };
+  }));
+  expect(back.left).toBeGreaterThan(before.right);
+  expect(forward.right).toBeLessThan(after.left);
 
   await page.keyboard.press('PageUp');
   await expect(title).toContainText('S1 E3');

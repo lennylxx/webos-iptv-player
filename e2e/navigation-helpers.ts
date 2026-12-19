@@ -46,6 +46,17 @@ export async function focusedKey(page: Page, root: string, tabBar: string): Prom
   }, [root, tabBar] as const);
 }
 
+// Give both OSD walks a seekable movie with room to step in either direction.
+export async function seedOsdPlayback(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    Object.defineProperties(HTMLMediaElement.prototype, {
+      readyState: { configurable: true, get: () => 4 },
+      duration: { configurable: true, get: () => 600 },
+      currentTime: { configurable: true, writable: true, value: 300 },
+    });
+  });
+}
+
 export async function hover(target: Locator): Promise<void> {
   await target.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
 }

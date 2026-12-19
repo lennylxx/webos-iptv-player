@@ -50,10 +50,12 @@ html.q-no-flex-gap .live-preview-legend > * + * { margin-left: 8px; }
 html.q-no-flex-gap .live-preview-hint > * + * { margin-left: 8px; }
 html.q-no-flex-gap .osd-channel > * + * { margin-left: 16px; }
 html.q-no-flex-gap .osd-stream-info > * + * { margin-left: 8px; }
-html.q-no-flex-gap .osd-programme-detail > * + * { margin-left: 16px; }
+html.q-no-flex-gap .osd-tracks > * + * { margin-left: 24px; }
+html.q-no-flex-gap .osd-programme > * + * { margin-left: 16px; }
 html.q-no-flex-gap .osd-programme-time > * + * { margin-left: 16px; }
 html.q-no-flex-gap .osd-progress-row > * + * { margin-left: 12px; }
-html.q-no-flex-gap .osd-next > * + * { margin-left: 12px; }
+html.q-no-flex-gap .osd-tools > * + * { margin-left: 16px; }
+html.q-no-flex-gap .osd-transport > * + * { margin-left: 36px; }
 html.q-no-flex-gap .osd-next-episode > * + * { margin-left: 24px; }
 html.q-no-flex-gap .osd-next-episode-actions > * + * { margin-left: 12px; }
 html.q-no-flex-gap .osd-next-episode-actions button > * + * { margin-left: 8px; }

@@ -55,7 +55,6 @@ const KNOWN_FAILING: Known[] = [];
 const SWEEP_GAPS: Partial<Record<SurfaceId, Gap>> = {
   'tabbar:tabs': { elsewhere: 'every screen reaches it with Up, and e2e/tab-bar.spec.ts walks it' },
   'player.menu:phone': { elsewhere: 'needs a faked bundled service; e2e/phone-remote.spec.ts walks its one row and Back' },
-  'view.player': { elsewhere: 'the player has no focus ring; arrows switch channels or open the sidebar and menu, walked in e2e/player.spec.ts' },
 };
 
 // Installed before the app loads, so every probe is one page round trip.
@@ -501,6 +500,7 @@ async function travel(page: Page, s: Screen, id: string, run: Run): Promise<bool
 
 // Focus `id` by hover with `other` hovered first, else by keys.
 async function place(page: Page, s: Screen, id: string, other: string | null, run: Run): Promise<string> {
+  if (s.placeByKeys) return await travel(page, s, id, run) ? '' : `no key path to ${id}`;
   await leaveTabBar(page, s);
   const why = await page.evaluate(([q, target, away]) =>
     (window as unknown as ProbeWindow).__navProbe.place(q, target, away), [probeOf(s), id, other] as const);

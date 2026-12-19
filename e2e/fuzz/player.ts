@@ -1,6 +1,6 @@
 import { routeFakeAi, type Page } from '../helpers';
-import { hover } from '../navigation-helpers';
-import { TAB_BAR, type Surface, clickAt, clickStill, enterDetail, openTab, waitShown } from './shared';
+import { hover, seedOsdPlayback } from '../navigation-helpers';
+import { TAB_BAR, type Surface, clickAt, clickStill, enterDetail, openTab, pressRemote, waitShown } from './shared';
 
 // Every channel's master: two audio renditions, two subtitles, and three
 // variants, so the live menu lists every track page and Video Quality.
@@ -229,6 +229,17 @@ export const playerFuzzSurfaces: Record<string, Surface> = {
     from: TAB_BAR, player: true, needs: [], seed: seedTracks, avoid: [],
     async enter(page) {
       if (await playLive(page)) await closeOverlays(page);
+    },
+  },
+  'player-osd': {
+    scope: 'view.player',
+    shows: '#player-osd .osd-controls .focused',
+    from: FROM, player: true, needs: [], seed: seedOsdPlayback, avoid: [],
+    async enter(page) {
+      if (!await playVod(page)) return;
+      await closeOverlays(page);
+      if (!await shown(page, OSD)) await pressRemote(page, 'Yellow');
+      await page.keyboard.press('ArrowDown');
     },
   },
   'player-sidebar': {

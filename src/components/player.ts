@@ -84,6 +84,7 @@ import {
 } from '../services/playback-rate';
 import {
   PlayerOsd,
+  type PlayerOsdOptions,
   upNextCard,
   vodHeading,
   type PlayerOsdScrub,
@@ -101,6 +102,7 @@ type LiveFailureKey = 'player.streamError' | 'player.streamErrorHeadersOff';
 interface LiveSeek {
   win: DvrWindow;
   dvr: DvrWindow | null;
+  edgeAt: number;
   programme: Programme | null;
   aired: number;
 }
@@ -153,7 +155,11 @@ export class Player {
   private pendingSeekTarget: number | null = null;
   // Left/Right presses move this target; the seek itself is applied once the
   // presses stop (or on OK), so a long jump costs one native seek, not many.
-  private scrub: { target: number; dir: 1 | -1; since: number } | null = null;
+  private scrub: {
+    target: number | 'live' | { clockMs: number; dvrTime?: number };
+    dir: 1 | -1;
+    since: number;
+  } | null = null;
   private scrubTimer: ReturnType<typeof setTimeout> | null = null;
   // The Magic Remote pointer over the seek bar previews that spot.
   private hoverFraction: number | null = null;
@@ -284,6 +290,7 @@ export class Player {
       action();
       return true;
     },
+    openMenu?: PlayerOsdOptions['onMenu'],
   ) {
     this.container = container;
     this.onBack = onBack;
@@ -365,6 +372,10 @@ export class Player {
       onPlayNext: () => this.playNextItem(),
       onCancelNext: () => this.cancelNextItem(),
       onSkipEpisode: (step) => this.skipEpisode(step),
+      onMenu: openMenu,
+      hasAudio: () => this.getAudioTracks().filter(track => track.available !== false).length >= 2,
+      hasSubtitles: () => this.getSubtitleTracks().some(track => track.available !== false) || this.subtitleSearchAvailable(),
+      onStep: dir => this.scrubBy(dir),
       // The OSD auto-reveals exactly while no sidebar or menu holds the keys.
       colorKeysTaken: () => !this.canAutoRevealOsd(),
     });
@@ -458,7 +469,13 @@ export class Player {
       if (status && this.liveSessionActive && !this.liveFailure) this.livePlaybackStatus = status;
       this.onPlaybackStateChanged();
     };
-    onCurrent('pause', () => update('paused'));
+    const syncPlayback = () => {
+      if (this.osd.isVisible()) this.osd.syncPlayback(el.paused);
+    };
+    onCurrent('pause', () => {
+      update('paused');
+      syncPlayback();
+    });
     onCurrent('volumechange', () => {
       if (this.liveSessionActive && !this.vod) this.rememberLiveAudio();
       update();
@@ -530,6 +547,7 @@ export class Player {
     // `play` queued before a quick re-pause finds the element paused again.
     onCurrent('play', () => {
       if (!el.paused) this.userPaused = false;
+      syncPlayback();
     });
     onCurrent('playing', () => {
       if (this.tsSeekLanded && this.tsSeekLanded.at === 0) this.tsSeekLanded.at = Date.now();
@@ -557,7 +575,6 @@ export class Player {
       this.markTrackedLiveHealthy();
       if (this.resyncing) this.endResync();
       this.confirmLiveHistory(el);
-      if (this.osd.isVisible()) this.osd.resetTimer();
       this.finishLunaRestore(el);
       const session = this.catchupSession;
       if (session) session.pausedRetry = false;
@@ -566,6 +583,7 @@ export class Player {
         this.userPaused = true;
         el.pause();
       }
+      syncPlayback();
     });
     onCurrent('waiting', () => {
       this.vodRetry.noteWaiting();
@@ -657,6 +675,7 @@ export class Player {
       if (this.plainLive()) {
         this.liveDvr.pause();
         this.startDvrPauseTick();
+        this.osd.refreshProgress();
       }
       // Luna answers its pause command asynchronously; unmute after it lands.
       const paused = el.pause() as unknown;
@@ -1078,6 +1097,7 @@ export class Player {
   private startPlaybackGeneration(): void {
     this.movieEnded = false;
     this.dropScrub();
+    this.osd.clearPointer();
     this.hoverFraction = null;
     this.cancelLiveHistoryTimer();
     this.cancelErrorAdvance();
@@ -1510,6 +1530,9 @@ export class Player {
         break;
       case 'yellow':
         this.showOSD();
+        break;
+      case 'green':
+        this.osd.toggleTranslation();
         break;
       case 'channel_up':
       case 'channel_down':
@@ -2167,6 +2190,13 @@ export class Player {
     this.osd.show();
   }
 
+  handleOsdKey(action: Action): boolean {
+    // Let the player's Back path cancel the target before leaving the controls.
+    if (action === 'back' && this.scrub) return false;
+    // Live keeps Up/Down for channel changes. VOD has no channels.
+    return this.osd.handleControlKey(action, this.isVod());
+  }
+
   getVideoElement(): HTMLVideoElement | null { return this.videoEl; }
 
   isInLivePreview(): boolean { return this.livePreviewMode; }
@@ -2258,17 +2288,19 @@ export class Player {
     const channel = this.currentChannel;
     const programme = channel && this.liveSessionActive && !this.catchupInfo && !this.vod
       && !this.isMovieFile() ? startOverProgramme(channel) : null;
-    if (!programme) return dvr ? { win: dvr, dvr, programme: null, aired: 0 } : null;
-    const aired = (Date.now() - programme.start.getTime()) / 1000;
+    // Anchor the archive to the same segment edge as the preview, not the time of the click.
+    const edgeAt = dvr ? this.liveDvr.edgeAt(dvr.end, !!this.videoEl && !this.videoEl.paused) : Date.now();
+    if (!programme) return dvr ? { win: dvr, dvr, edgeAt, programme: null, aired: 0 } : null;
+    const aired = (edgeAt - programme.start.getTime()) / 1000;
     if (dvr) {
       // A live edge lags now, so a window about as long as the program aired holds its start.
       const holds = aired <= dvr.length + CONFIG.PLAYER.START_OVER_LIVE_GAP;
       const win = holds ? dvr : { start: dvr.end - aired, end: dvr.end, length: aired };
-      return { win, dvr, programme, aired };
+      return { win, dvr, edgeAt, programme, aired };
     }
     // A part must end at least the gap behind now, as an archive lags live.
     if (aired <= CONFIG.PLAYER.START_OVER_LIVE_GAP) return null;
-    return { win: { start: 0, end: aired, length: aired }, dvr: null, programme, aired };
+    return { win: { start: 0, end: aired, length: aired }, dvr: null, edgeAt, programme, aired };
   }
 
   // An Xtream account's archive decides what can start over. It loads when a
@@ -2315,8 +2347,8 @@ export class Player {
     return this.osd.isVisible() && this.seekable();
   }
 
-  // Without a DVR window, Left and Right keep the channel list and menu, and
-  // only the pointer seeks on the program bar to start the program over.
+  // Without a DVR window, Left and Right keep the channel list and menu.
+  // The program bar and transport buttons can still use the archive.
   private canPointerSeek(): boolean {
     return this.canSeek() || (this.osd.isVisible() && !!this.liveSeek());
   }
@@ -2553,10 +2585,9 @@ export class Player {
 
   /** The [min, max] media time a seek may land on: the DVR window's playable
    *  span, or the whole VOD/catch-up duration. */
-  private seekRange(): { min: number; max: number } | null {
+  private seekRange(seek = this.liveSeek()): { min: number; max: number } | null {
     const v = this.videoEl;
     if (!v) return null;
-    const seek = this.liveSeek();
     if (seek && !seek.dvr) return { min: 0, max: seek.win.end };
     if (seek?.dvr) return { min: this.liveSeekMin(seek), max: seek.dvr.end - CONFIG.PLAYER.DVR_GO_LIVE_PAD };
     if (this.catchupSession?.fromOffset) {
@@ -2572,15 +2603,35 @@ export class Player {
     return null;
   }
 
+  // A DVR window can appear or disappear between presses. Its media clock
+  // and the archive's program-relative seconds refer to different origins.
+  private scrubTarget(seek: LiveSeek | null): number | null {
+    const target = this.scrub?.target;
+    if (typeof target === 'number') return target;
+    if (!target || !seek) return null;
+    if (target === 'live') return seek.win.end;
+    // Manifest updates move the window in segment-sized jumps, not in wall-clock time.
+    if (seek.dvr && target.dvrTime !== undefined) {
+      const edge = seek.dvr.end - CONFIG.PLAYER.DVR_GO_LIVE_PAD;
+      return Math.max(oldestDvrTarget(seek.dvr), Math.min(edge, target.dvrTime));
+    }
+    const behind = (seek.edgeAt - target.clockMs) / 1000;
+    const time = seek.win.end - behind;
+    if (time < this.liveSeekMin(seek) || behind < 0) return null;
+    if (!seek.dvr && behind < CONFIG.PLAYER.START_OVER_LIVE_GAP) return null;
+    return time;
+  }
+
   /** One Left/Right press: move the pending scrub target by a step that grows
    *  while the direction is held, and (re)arm the commit timer. Reversing
    *  direction restarts the acceleration so the user can fine-tune an overshoot. */
   private scrubBy(dir: 1 | -1): void {
     this.warmArchive();
-    const range = this.seekRange();
+    const seek = this.liveSeek();
+    const range = this.seekRange(seek);
     if (!range) return;
     const prev = this.scrub;
-    const from = prev?.target ?? this.seekPosition(this.liveSeek());
+    const from = this.scrubTarget(seek) ?? this.seekPosition(seek);
     // Already at (or past) the bound: a clamp would move the target the
     // opposite way, e.g. Right a few seconds behind the live edge.
     if (dir > 0 ? from >= range.max : from <= range.min) {
@@ -2590,8 +2641,18 @@ export class Player {
     const now = Date.now();
     const since = prev && prev.dir === dir ? prev.since : now;
     const step = scrubStep(now - since, range.max - range.min);
-    const target = Math.max(range.min, Math.min(range.max, from + dir * step));
-    this.scrub = { target, dir, since };
+    let target: number | 'live' = Math.max(range.min, Math.min(range.max, from + dir * step));
+    // With only an archive, there is no playable point between its end and live.
+    if (seek && !seek.dvr && target > range.max - CONFIG.PLAYER.START_OVER_LIVE_GAP) {
+      target = dir < 0 ? range.max - CONFIG.PLAYER.START_OVER_LIVE_GAP : 'live';
+    }
+    this.scrub = {
+      target: seek && target !== 'live' ? {
+        clockMs: this.liveClockAt(seek, target),
+        dvrTime: seek.dvr && target >= oldestDvrTarget(seek.dvr) ? target : undefined,
+      } : target,
+      dir, since,
+    };
     if (this.scrubTimer) clearTimeout(this.scrubTimer);
     // A panel opened meanwhile keeps the OSD down.
     this.scrubTimer = setTimeout(() => this.commitScrub(this.osd.isVisible(), 'timer'), CONFIG.PLAYER.SEEK_COMMIT_DELAY);
@@ -2603,9 +2664,21 @@ export class Player {
   commitScrub(showControls = true, via: 'ok' | 'timer' = 'ok'): boolean {
     const scrub = this.scrub;
     if (!scrub) return false;
-    const before = this.seekLogContext();
+    const seek = this.liveSeek();
+    const before = this.seekLogContext(seek);
+    const target = this.scrubTarget(seek);
     this.dropScrub();
-    const landed = this.seekTo(scrub.target, showControls);
+    if (scrub.target === 'live') {
+      this.goToLive();
+      this.refreshProgress();
+      this.logSeek('commit', via, before, scrub.target);
+      return true;
+    }
+    if (target === null) {
+      this.refreshProgress();
+      return true;
+    }
+    const landed = this.seekTo(target, showControls);
     if (landed !== null) this.logSeek('commit', via, before, landed);
     return true;
   }
@@ -2614,7 +2687,9 @@ export class Player {
    *  were. Returns whether there was a scrub to cancel. */
   cancelScrub(): boolean {
     if (!this.scrub) return false;
-    this.logSeek('cancel', 'back', this.seekLogContext(), this.scrub.target);
+    const seek = this.liveSeek();
+    const target = this.scrubTarget(seek);
+    if (target !== null) this.logSeek('cancel', 'back', this.seekLogContext(seek), target);
     this.dropScrub();
     if (this.osd.isVisible()) this.osd.resetTimer();
     this.refreshProgress();
@@ -2642,14 +2717,9 @@ export class Player {
     if (landed !== null) this.logSeek('commit', 'pointer', before, landed);
   }
 
-  // The wall-clock time of the seek window's live edge.
-  private liveEdgeAt(seek: LiveSeek): number {
-    return this.liveDvr.edgeAt(seek.win.end, !!this.videoEl && !this.videoEl.paused);
-  }
-
   // The wall-clock time a live media time plays.
   private liveClockAt(seek: LiveSeek, time: number): number {
-    return this.liveEdgeAt(seek) - (seek.win.end - time) * 1000;
+    return seek.edgeAt - (seek.win.end - time) * 1000;
   }
 
   // The program on the live bar: the one airing at the playhead, which a
@@ -2659,7 +2729,7 @@ export class Player {
     const onAir = EpgService.getNowPlaying(epgId);
     if (!seek) return onAir;
     // A key scrub lays the bar on the program it is headed into.
-    const at = this.liveClockAt(seek, this.scrub?.target ?? this.seekPosition(seek));
+    const at = this.liveClockAt(seek, this.scrubTarget(seek) ?? this.seekPosition(seek));
     if (onAir && at >= onAir.start.getTime()) return onAir;
     // A gap in the guide there shows the window rather than another program.
     return EpgService.getProgrammeAt(epgId, at);
@@ -2677,7 +2747,7 @@ export class Player {
     if (!programme) return null;
     const length = (programme.stop.getTime() - programme.start.getTime()) / 1000;
     if (length <= 0) return null;
-    const aired = (this.liveEdgeAt(seek) - programme.start.getTime()) / 1000;
+    const aired = (seek.edgeAt - programme.start.getTime()) / 1000;
     return { origin: seek.win.end - aired, length };
   }
 
@@ -2699,8 +2769,7 @@ export class Player {
     return Math.max(0, Math.min(1, (target - line.origin) / line.length));
   }
 
-  private seekLogContext(): { kind: string; from: number; win: DvrWindow | null } {
-    const seek = this.liveSeek();
+  private seekLogContext(seek = this.liveSeek()): { kind: string; from: number; win: DvrWindow | null } {
     const kind = seek ? (seek.dvr ? 'dvr' : 'program') : this.vod ? 'vod' : this.catchupInfo ? 'catchup'
       : this.isMovieFile() ? 'file' : 'live';
     const from = this.catchupSession?.fromOffset || seek ? this.seekPosition(seek) : this.videoEl?.currentTime ?? 0;
@@ -2713,8 +2782,9 @@ export class Player {
     what: 'commit' | 'cancel',
     via: string,
     { kind, from, win }: { kind: string; from: number; win: DvrWindow | null },
-    to: number,
+    target: number | 'live',
   ): void {
+    const to = target === 'live' ? win?.end ?? from : target;
     log.info(what === 'commit' ? 'Seek' : 'Seek canceled', `event=seek.${what}`, `via=${via}`, `kind=${kind}`,
       `from=${Math.round(from)}`, `to=${Math.round(to)}`,
       ...(win ? [`behind=${Math.round(Math.max(0, win.end - to))}`] : []));
@@ -2854,7 +2924,12 @@ export class Player {
       return;
     }
     const v = this.videoEl;
-    if (!v || !this.plainLive() || this.liveDvr.lag() <= 0) return;
+    if (!v || !this.plainLive()) return;
+    if (this.scrub) {
+      this.dropScrub();
+      this.refreshProgress();
+    }
+    if (this.liveDvr.lag() <= 0) return;
     // A live buffer joins live again at its newest point; a stream without
     // one only by loading again.
     const last = v.seekable ? v.seekable.length - 1 : -1;
@@ -3050,7 +3125,9 @@ export class Player {
     // A catch-up of the program on air shows what follows it, as live does.
     const onAir = this.catchupClock ? this.catchupInfo : null;
     const guideId = epgId ?? (onAir && channel ? EpgService.findChannelId(channel) : null);
-    const after = programme ? programme.start.getTime() : onAir ? onAir.start * 1000 : Date.now();
+    // In a guide gap NEXT follows the DVR playhead, which can be hours behind live.
+    const after = programme ? programme.start.getTime() : onAir ? onAir.start * 1000
+      : seek?.dvr ? this.liveClockAt(seek, this.scrubTarget(seek) ?? position) : Date.now();
     const upcoming = guideId ? EpgService.getUpcoming(guideId, 1, after) : [];
     return {
       playback: video ? {
@@ -3075,7 +3152,7 @@ export class Player {
       dvr: seek?.dvr && video
         ? dvrState(seek.win, position, CONFIG.PLAYER.DVR_LIVE_EDGE)
         : null,
-      liveEdgeAt: seek?.dvr ? this.liveEdgeAt(seek) : undefined,
+      liveEdgeAt: seek?.dvr ? seek.edgeAt : undefined,
       startOver: !!seek && !seek.dvr,
       liveLag: this.plainLive() ? this.liveDvr.behindShown() : 0,
       catchupClock: !!this.catchupInfo && this.catchupClock,
@@ -3084,6 +3161,7 @@ export class Player {
       upcoming: upcoming[0] ?? null,
       streamInfo: this.streamInfo(),
       scrub: this.scrubSnapshot(position, seek),
+      stepRange: this.vod || this.catchupInfo || this.isMovieFile() || seek ? this.seekRange(seek) : null,
     };
   }
 
@@ -3103,7 +3181,7 @@ export class Player {
     const v = this.videoEl;
     const duration = this.playbackDuration();
     const hover = this.hoverFraction;
-    let target: number | null = this.scrub?.target ?? null;
+    let target = this.scrubTarget(seek);
     // Laid on the program at the target, so worked out once that is known.
     let line = seek && target === null && hover !== null ? this.liveTimeline(seek) : null;
     if (target === null && hover !== null && v) {

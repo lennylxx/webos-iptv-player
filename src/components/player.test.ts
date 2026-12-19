@@ -379,6 +379,48 @@ describe('Player pointer OSD reveal', () => {
 describe('Player catch-up seeking', () => {
   beforeEach(() => player.play(0, CATCHUP)); // catch-up → OSD shown, seekable
 
+  it('keeps the OSD button and timeout in sync when the media changes pause state', () => {
+    const button = () => container.querySelector('[data-playpause]')!;
+    video.pause();
+    player.showOSD();
+    const playIcon = button().querySelector('path')!.getAttribute('d');
+    void video.play();
+    video.dispatchEvent(new Event('playing'));
+    expect(button().getAttribute('aria-label')).toBe(t('player.pause'));
+    expect(button().querySelector('path')!.getAttribute('d')).not.toBe(playIcon);
+    video.pause();
+    video.dispatchEvent(new Event('pause'));
+    expect(button().getAttribute('aria-label')).toBe(t('player.play'));
+    expect(button().querySelector('path')!.getAttribute('d')).toBe(playIcon);
+    vi.advanceTimersByTime(StorageService.getPlayerOsdTimeoutMs());
+    expect(player['osd'].isVisible()).toBe(true);
+    void video.play();
+    video.dispatchEvent(new Event('play'));
+    expect(button().getAttribute('aria-label')).toBe(t('player.pause'));
+  });
+
+  it('only offers selectable tracks or subtitle search in the OSD', () => {
+    const first = { index: 0, label: 'Track 1', active: true };
+    const second = { index: 1, label: 'Track 2', active: false };
+    const unavailable = { ...second, available: false };
+    const audio = vi.spyOn(player, 'getAudioTracks').mockReturnValue([first, unavailable]);
+    const subtitles = vi.spyOn(player, 'getSubtitleTracks').mockReturnValue([unavailable]);
+    const search = vi.spyOn(player, 'subtitleSearchAvailable').mockReturnValue(false);
+    const shortcut = (name: string) => container.querySelector<HTMLButtonElement>(`[data-osd-menu="${name}"]`)!;
+    player.showOSD();
+    expect(shortcut('audio').disabled).toBe(true);
+    expect(shortcut('subtitles').disabled).toBe(true);
+    audio.mockReturnValue([first, second]);
+    subtitles.mockReturnValue([second]);
+    player.refreshOsd();
+    expect(shortcut('audio').disabled).toBe(false);
+    expect(shortcut('subtitles').disabled).toBe(false);
+    subtitles.mockReturnValue([]);
+    search.mockReturnValue(true);
+    player.refreshOsd();
+    expect(shortcut('subtitles').disabled).toBe(false);
+  });
+
   it('renders a seek bar showing the playback position and total', () => {
     expect(container.querySelector('[data-seekbar]')).not.toBeNull();
     expect(elapsed()).toBe('0:00');
@@ -3960,6 +4002,7 @@ describe('Player Luna suspend and resume', () => {
     const { fresh } = reloaded(Infinity);
     fresh.dispatchEvent(new Event('playing'));
     expect((player as unknown as { liveDvr: LiveDvrClock }).liveDvr.isPaused()).toBe(true);
+    expect(container.querySelector('[data-golive]')?.textContent).toBe(t('player.goLive'));
   });
 
   function startProxied(duration: number, at: number) {
@@ -4542,6 +4585,7 @@ describe('Player start over', () => {
       vi.setSystemTime(new Date((PROG_START + 3600 + 60) * 1000));
       video.dispatchEvent(new Event('timeupdate'));
       player.showOSD();
+      expect(container.querySelector('.osd-now-label')?.textContent).toBe(t('player.timeshift'));
       expect(container.querySelector('.osd-time-end')?.textContent).toBe(formatTime(PROGRAMME.stop));
       expect(container.querySelector('.osd-next-title')?.textContent).toContain('Next');
     });
@@ -4563,6 +4607,7 @@ describe('Player start over', () => {
       player.play(0, { ...ON_AIR, start: PROG_START - 3600, end: PROG_START });
       await flush();
       player.showOSD();
+      expect(container.querySelector('.osd-now-label')?.textContent).toBe(t('common.catchup'));
       expect(container.querySelector('[data-golive]')).toBeNull();
       expect(container.querySelector('.osd-progress-aired')).toBeNull();
     });
@@ -4588,6 +4633,41 @@ describe('Player start over', () => {
       expect(player['osd'].seekAtPointer(100, 18)).toBe(true); // a tenth of the hour
       expect(params(load.mock.calls[0][0])).toEqual({ start: PROG_START + 360, end: NOW });
       expect(player.getCurrentCatchupStart()).toBe(PROG_START * 1000);
+      expect(container.querySelector('.osd-now-label')?.textContent).toBe(t('player.timeshift'));
+    });
+
+    it('offers rewind into the archive at live and previews the first playable offset', async () => {
+      keepElement();
+      player.play(0);
+      await flush();
+      const back = container.querySelector<HTMLButtonElement>('[data-step="-1"]')!;
+      const forward = container.querySelector<HTMLButtonElement>('[data-step="1"]')!;
+      expect(back.disabled).toBe(false);
+      expect(forward.disabled).toBe(true);
+      back.getBoundingClientRect = () => new DOMRect(800, 980, 72, 64);
+      const load = loads();
+      back.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 836, clientY: 1012 }));
+      expect(container.querySelector('.osd-scrub-delta')?.textContent).toBe('-0:30');
+      expect(forward.disabled).toBe(false);
+      expect(player.commitScrub()).toBe(true);
+      expect(params(load.mock.calls[0][0])).toEqual({ start: NOW - CONFIG.PLAYER.START_OVER_LIVE_GAP, end: NOW });
+    });
+
+    it('keeps LIVE as the target when an archive step is reversed and the commit runs late', async () => {
+      keepElement();
+      player.play(0);
+      await flush();
+      const load = loads();
+      player['scrubBy'](-1);
+      player['scrubBy'](1);
+      expect(container.querySelector('.osd-scrub-time')?.textContent).toBe(t('common.live'));
+      vi.setSystemTime(new Date(NOW * 1000 + 1500));
+      video.dispatchEvent(new Event('timeupdate'));
+      expect(container.querySelector('.osd-scrub-time')?.textContent).toBe(t('common.live'));
+      expect(player.commitScrub()).toBe(true);
+      expect(load).not.toHaveBeenCalled();
+      expect(player.getCurrentCatchupStart()).toBeNull();
+      expect(container.querySelector('[data-scrub]')).toBeNull();
     });
 
     it('leaves Left and Right to the channel list and menu', async () => {
@@ -4681,6 +4761,95 @@ describe('Player start over', () => {
     player.play(0);
     await flush();
     expect(player.seekState()).toBeNull();
+    expect(container.querySelector<HTMLButtonElement>('[data-step="-1"]')!.disabled).toBe(true);
+    vi.setSystemTime(new Date((PROG_START + 60) * 1000));
+    video.dispatchEvent(new Event('timeupdate'));
+    expect(container.querySelector<HTMLButtonElement>('[data-step="-1"]')!.disabled).toBe(false);
+  });
+
+  it.each([false, true])('LIVE cancels a pending archive rewind before it commits (paused: %s)', async paused => {
+    const { video: live } = fakeLiveVideo(0, 8, 5);
+    player.init(live);
+    airing();
+    keepElement();
+    player.play(0);
+    await flush();
+    if (paused) {
+      player.handleAction('pause');
+      vi.setSystemTime(new Date((NOW + 60) * 1000));
+    }
+    const load = loads();
+    player['scrubBy'](-1);
+    expect(container.querySelector('[data-scrub]')).not.toBeNull();
+    const button = container.querySelector<HTMLButtonElement>('[data-golive]')!;
+    button.getBoundingClientRect = () => new DOMRect(80, 980, 160, 64);
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 100, clientY: 1000 }));
+    expect(container.querySelector('[data-scrub]')).toBeNull();
+    commitSeek();
+    expect(load).not.toHaveBeenCalled();
+    expect(player.getCurrentCatchupStart()).toBeNull();
+    expect(live.paused).toBe(false);
+  });
+
+  it('starts the archive at the previewed instant while the DVR edge holds still', async () => {
+    const { video: live } = fakeLiveVideo(0, 360, 5);
+    player.init(live);
+    airing();
+    keepElement();
+    player.play(0);
+    await flush();
+    const load = loads();
+    vi.setSystemTime(new Date((NOW + 8) * 1000));
+    player.handleAction('left');
+    const preview = player['osdSnapshot']().scrub?.clock;
+    expect(preview?.getTime()).toBe((NOW - 365) * 1000);
+    player.commitScrub();
+    expect(params(load.mock.calls[0][0]).start * 1000).toBe(preview?.getTime());
+  });
+
+  it('maps a pending archive rewind to the same instant in a newly available DVR window', async () => {
+    const { video: live, setWindow } = fakeLiveVideo(0, 5, 5);
+    player.init(live);
+    airing();
+    player.play(0);
+    await flush();
+    player['scrubBy'](-1);
+    vi.setSystemTime(new Date((NOW + 1) * 1000));
+    setWindow(0, 360);
+    live.currentTime = 360;
+    live.dispatchEvent(new Event('timeupdate'));
+    expect(container.querySelector('.osd-scrub-delta')?.textContent).toBe('-0:31');
+    player.commitScrub();
+    expect(live.currentTime).toBe(329);
+  });
+
+  it('maps a pending DVR rewind to the same instant in the archive when the window disappears', async () => {
+    const { video: live, setWindow } = fakeLiveVideo(0, 360, 330);
+    player.init(live);
+    airing();
+    keepElement();
+    player.play(0);
+    await flush();
+    const load = loads();
+    player.handleAction('left');
+    setWindow(355, 360);
+    player.commitScrub();
+    expect(params(load.mock.calls[0][0])).toEqual({ start: NOW - 40, end: NOW });
+  });
+
+  it('cancels a DVR target before the archived program when the window disappears', async () => {
+    const { video: live, setWindow } = fakeLiveVideo(0, 900, 250);
+    player.init(live);
+    airing();
+    keepElement();
+    player.play(0);
+    await flush();
+    const load = loads();
+    player.handleAction('left');
+    setWindow(895, 900);
+    commitSeek();
+    expect(load).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-scrub]')).toBeNull();
   });
 
   it('counts a DVR window about as long as the program aired as holding its start', async () => {
@@ -4844,6 +5013,18 @@ describe('Player live DVR', () => {
     expect((container.querySelector('.osd-progress-bar') as HTMLElement).style.width).toBe('50%');
   });
 
+  it.each([
+    { from: 200, expected: 190 },
+    { from: 8, expected: 6 + OLDEST_PAD },
+  ])('keeps a DVR rewind from $from on the media clock as the window slides', ({ from, expected }) => {
+    setWindow(0, 360);
+    live.currentTime = from;
+    player.handleAction('left');
+    setWindow(6, 366);
+    commitSeek();
+    expect(live.currentTime).toBe(expected);
+  });
+
   it('logs where a seek landed and how far behind live', () => {
     const info = vi.spyOn(console, 'log').mockImplementation(() => {});
     press('left', 3);
@@ -4928,6 +5109,24 @@ describe('Player live DVR', () => {
       vi.mocked(EpgService.getNowPlaying).mockReturnValue(null);
     });
   };
+
+  it('looks for NEXT from the DVR playhead in a guide gap, not from live', () => {
+    const now = Date.UTC(2026, 0, 1, 12, 30);
+    vi.setSystemTime(now);
+    const next = { start: new Date(now - 1200_000), stop: new Date(now + 1800_000),
+      title: 'Programme 1', description: '', category: '', icon: '' };
+    guide(next);
+    vi.mocked(EpgService.getUpcoming).mockImplementation((_, _count, after) =>
+      after !== undefined && after < next.start.getTime() ? [next] : []);
+    onTestFinished(() => { vi.mocked(EpgService.getUpcoming).mockReturnValue([]); });
+    const { video: hour } = fakeLiveVideo(0, 3600, 3600);
+    player.init(hour);
+    player.play(0);
+    expect(player.seekFromPhone(2100)).toBe(true);
+    expect(container.querySelector('.osd-programme-title')).toBeNull();
+    expect(container.querySelector('.osd-next-title')?.textContent).toContain(next.title);
+    expect(container.querySelector('.osd-next-time')?.textContent).toBe(formatTime(next.start));
+  });
 
   it('points a hover before the window\'s oldest point at that point, where a click lands', () => {
     const now = Date.UTC(2026, 0, 1, 12);

@@ -1,5 +1,5 @@
 import { expect, liveLoaded, routeFakeAi, type Page } from '../helpers';
-import { hover } from '../navigation-helpers';
+import { hover, seedOsdPlayback } from '../navigation-helpers';
 import { type Screen, openTab } from './shared';
 
 // The first channel's master: two audio renditions, two subtitles, and three
@@ -158,6 +158,27 @@ async function openSidebar(page: Page): Promise<void> {
 const sidebarRight = (page: Page) => page.locator('#player-sidebar').evaluate((el) => Math.round(el.getBoundingClientRect().right));
 
 export const playerScreens: Screen[] = [
+  {
+    name: 'Player OSD controls',
+    scope: 'view.player',
+    root: '#player-osd .osd-controls',
+    focusables: 'button:enabled',
+    columns: [], tags: [], cross: [],
+    placeByKeys: true,
+    seed: seedOsdPlayback,
+    async open(page) {
+      await playVod(page);
+      const osd = page.locator('#player-osd');
+      await expect(osd.locator('[data-step]:enabled')).toHaveCount(2);
+      await page.keyboard.press('ArrowDown');
+      await expect(osd.locator('[data-playpause]')).toHaveClass(/focused/);
+    },
+    closedBy: {
+      keys: ['up'],
+      closed: async page => await page.locator('#player-osd').isVisible()
+        && !await page.locator('#player-osd .focused').count(),
+    },
+  },
   liveMenu('Player menu', 'player.menu:main'),
   vodMenu('Player menu VOD', 'player.menu:main'),
   liveMenu('Player menu audio', 'player.menu:audio', ['__audio_open__', '[data-menu-action="__audio_track__"]']),

@@ -278,7 +278,7 @@ test('Green translates both programs in the player info', async ({ page }) => {
   await page.keyboard.press('Enter');
   await expect(page.locator('.osd-programme-title-text')).toHaveText('Program 12');
   // The hint sits on the title row, after the title.
-  await expect(page.locator('.osd-programme-title [data-osd-translate]')).toHaveText('Translate program info with AI');
+  await expect(page.locator('.osd-tools [data-osd-translate]')).toHaveText('Translate program info with AI');
 
   await key(page, GREEN);
   await expect(page.locator('.osd-programme-title-text')).toHaveText('Programm 12');

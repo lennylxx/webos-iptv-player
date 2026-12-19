@@ -113,6 +113,113 @@
   color: var(--text-primary);
 }
 
+/* Ease into the first line like the catalog tab bar, then deepen through the controls. */
+.player-osd.osd-playback {
+  --osd-rise: 80px;
+  --osd-ramp: calc(var(--osd-rise) + 16px);
+  --osd-ink: var(--accent);
+  --osd-track: rgba(255, 255, 255, 0.32);
+  --osd-fade: linear-gradient(
+    rgba(3, 8, 16, 0) 0,
+    rgba(3, 8, 16, 0.016) calc(var(--osd-ramp) * 0.07),
+    rgba(3, 8, 16, 0.055) calc(var(--osd-ramp) * 0.16),
+    rgba(3, 8, 16, 0.12) calc(var(--osd-ramp) * 0.28),
+    rgba(3, 8, 16, 0.21) calc(var(--osd-ramp) * 0.4),
+    rgba(3, 8, 16, 0.34) calc(var(--osd-ramp) * 0.54),
+    rgba(3, 8, 16, 0.48) calc(var(--osd-ramp) * 0.68),
+    rgba(3, 8, 16, 0.64) calc(var(--osd-ramp) * 0.84),
+    rgba(3, 8, 16, 0.69) calc(var(--osd-ramp) * 0.94),
+    rgba(3, 8, 16, 0.7) var(--osd-ramp),
+    rgba(3, 8, 16, 0.9));
+  --text-primary: #fff;
+  --text-secondary: #e5ebf2;
+  --text-muted: #ced6e2;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 8px 80px 20px;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.player-osd.osd-playback::before {
+  content: '';
+  position: absolute;
+  top: calc(-1 * var(--osd-rise));
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: -1;
+  background: var(--osd-fade);
+  pointer-events: none;
+}
+
+[data-overlay="frosted"] .player-osd.osd-playback {
+  --osd-ink: var(--osd-frosted-ink, var(--text-primary));
+  --osd-track: rgba(21, 37, 53, 0.22);
+  --osd-fade: linear-gradient(
+    rgba(244, 246, 249, 0) 0,
+    rgba(244, 246, 249, 0.02) calc(var(--osd-ramp) * 0.07),
+    rgba(244, 246, 249, 0.066) calc(var(--osd-ramp) * 0.16),
+    rgba(244, 246, 249, 0.14) calc(var(--osd-ramp) * 0.28),
+    rgba(244, 246, 249, 0.255) calc(var(--osd-ramp) * 0.4),
+    rgba(244, 246, 249, 0.41) calc(var(--osd-ramp) * 0.54),
+    rgba(244, 246, 249, 0.59) calc(var(--osd-ramp) * 0.68),
+    rgba(244, 246, 249, 0.77) calc(var(--osd-ramp) * 0.84),
+    rgba(244, 246, 249, 0.84) calc(var(--osd-ramp) * 0.94),
+    var(--overlay-frosted-bg) var(--osd-ramp),
+    rgba(244, 246, 249, 0.92));
+  --text-primary: #1f2430;
+  --text-secondary: #363e4d;
+  --text-muted: #3c4352;
+}
+
+@supports (backdrop-filter: blur(1px)) and (-webkit-mask-image: linear-gradient(transparent, black)) {
+  [data-overlay="frosted"] .osd-playback::before {
+    /* The mask supplies the same alpha as the fallback, including for the blur. */
+    background: rgb(244, 246, 249);
+    backdrop-filter: blur(16px);
+    /* stylelint-disable-next-line plugin/no-unsupported-browser-features -- guarded together with the blur */
+    -webkit-mask-image: var(--osd-fade);
+  }
+  [data-overlay-blur="off"] .osd-playback::before {
+    backdrop-filter: none;
+  }
+}
+
+/* Truncate the text inside its column, never the row or its focus ring. */
+.osd-channel-number,
+.osd-channel-name,
+.si-badge,
+.si-pill,
+.si-text,
+.osd-now-label,
+.osd-programme-title-text,
+.osd-programme-time > span,
+.osd-programme .program-translation-label.is-title,
+.osd-next-label,
+.osd-next-title,
+.osd-next-time,
+.osd-vod-detail,
+.osd-time-current,
+.osd-time-end,
+.osd-scrub-label,
+.osd-dvr-offset,
+.osd-dvr-live > span,
+.osd-tooltip,
+.osd-next-episode-label,
+.osd-next-episode-time,
+.osd-next-episode-actions button > span:last-child {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .osd-channel {
   display: flex;
   align-items: center;
@@ -125,9 +232,12 @@
   font-weight: 700;
   color: var(--accent);
   min-width: 60px;
+  max-width: 15%;
+  flex-shrink: 0;
 }
 
 .osd-channel-logo {
+  flex-shrink: 0;
   width: 48px;
   height: 48px;
   object-fit: contain;
@@ -139,8 +249,25 @@
   font-weight: 600;
 }
 
+.osd-playback .osd-channel {
+  margin-bottom: 0;
+  line-height: 1.2;
+}
+
+.osd-playback .osd-channel-number {
+  color: var(--osd-ink);
+}
+
+.osd-playback .osd-channel-name {
+  font-size: 40px;
+}
+
 .osd-stream-info {
   display: flex;
+  flex: 1 0 auto;
+  max-width: 63%;
+  min-width: 0;
+  white-space: nowrap;
   align-items: center;
   gap: 8px;
   padding-left: 16px;
@@ -148,7 +275,6 @@
 }
 
 .si-badge {
-  font-size: 18px;
   font-weight: 700;
   padding: 2px 10px;
   border-radius: calc(var(--radius) * 0.5);
@@ -160,10 +286,17 @@
 .si-badge--fhd { background: #2b7de9; }
 .si-badge--hd  { background: #1aa3a3; }
 .si-badge--sd  { background: #5a6472; }
-.si-badge--hdr { background: #c9971c; }
+.si-badge--hdr { background: #c9971c; color: #201705; }
 
+.si-badge,
 .si-pill {
   font-size: 18px;
+  flex-shrink: 0;
+  max-width: 112px;
+}
+
+.si-pill {
+  max-width: 156px;
   font-weight: 600;
   padding: 2px 10px;
   border-radius: calc(var(--radius) * 0.5);
@@ -171,28 +304,43 @@
   color: var(--text-primary);
 }
 
+/* Leave room for a longer audio format without letting it crowd out both tracks. */
+.si-pill:last-of-type {
+  max-width: 224px;
+}
+
 .si-text {
-  font-size: 18px;
+  min-width: 40px;
+  font-size: 20px;
   color: var(--text-secondary);
 }
 
+.osd-tracks {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  gap: 24px;
+}
+
+.osd-stream-info > * + .osd-tracks {
+  padding-left: 16px;
+}
+
 .osd-programme {
-  margin-top: 4px;
-}
-
-.osd-now-label {
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--accent);
-  text-transform: uppercase;
-  letter-spacing: 2px;
-  margin-bottom: 2px;
-}
-
-.osd-programme-detail {
   display: flex;
   align-items: flex-start;
   gap: 16px;
+  margin-top: 12px;
+}
+
+.osd-now-label,
+.osd-next-label {
+  display: block;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--osd-ink);
+  text-transform: uppercase;
+  letter-spacing: 2px;
 }
 
 .osd-programme-icon {
@@ -211,18 +359,11 @@
 .osd-programme-title {
   display: flex;
   align-items: center;
-  font-size: 30px;
+  min-width: 0;
+  font-size: 32px;
+  line-height: 1.2;
   font-weight: 500;
   margin-bottom: 2px;
-}
-
-/* The title gives way to the translate hint at the row's end, never the hint to it. */
-.osd-programme-title-text {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .osd-programme-time {
@@ -238,82 +379,59 @@
   font-size: 22px;
 }
 
-.osd-translate {
-  flex: none;
-  margin-left: auto;
-  padding-left: 24px;
-}
-
-/* The button's padding and border overhang the title line, so the row keeps its height. */
-.osd-programme-title .osd-translate {
-  margin-top: -8px;
-  margin-bottom: -8px;
-}
-
 .osd-programme-title .program-translation-label {
   margin-left: 16px;
-}
-
-.osd-translate .edit-hint {
-  font-size: 20px;
-}
-
-.osd-translate .edit-action:hover {
-  color: var(--text-primary);
-  background: var(--overlay-chip);
+  max-width: 50%;
 }
 
 .osd-progress-row {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 12px 0;
+  margin: 0 0 6px;
 }
 
 .osd-time-current,
 .osd-time-end {
-  font-size: 22px;
-  color: var(--text-secondary);
+  max-width: 20%;
+  font-size: 24px;
+  color: var(--text-primary);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.osd-time-current {
-  color: var(--accent);
-  font-weight: 600;
 }
 
 .osd-progress {
-  height: 6px;
-  background: var(--bg-tertiary);
-  border-radius: 3px;
-  overflow: hidden;
+  height: 56px;
+  padding: 23px 0;
+  background: var(--osd-track);
+  background-clip: content-box;
+  position: relative;
   flex: 1;
 }
 
 .osd-progress-bar {
   height: 100%;
   background: linear-gradient(90deg, var(--accent), var(--accent-dim));
-  border-radius: 3px;
+  border-radius: 5px;
   transition: width 1s linear;
 }
 
 .osd-progress[data-seekbar] {
   cursor: pointer;
-  height: 36px;
-  padding: 15px 0;
-  background-clip: content-box;
-  overflow: visible;
-  position: relative;
+  /* Extend the hit box mostly upward, clear of the buttons, without moving the track. */
+  height: 76px;
+  border-top: 16px solid transparent;
+  border-bottom: 4px solid transparent;
+  margin-top: -16px;
+  margin-bottom: -4px;
 }
 
 /* A catch-up of the program on air: how much of it has aired so far. */
 .osd-progress-aired {
   position: absolute;
-  top: 15px;
+  top: 23px;
   left: 0;
-  height: 6px;
-  border-radius: 3px;
+  height: 10px;
+  border-radius: 5px;
   background: var(--text-muted);
   opacity: 0.35;
 }
@@ -327,10 +445,10 @@
 .osd-progress[data-seekbar] .osd-progress-bar::after {
   content: '';
   position: absolute;
-  right: -9px;
+  right: -13px;
   top: 50%;
-  width: 18px;
-  height: 18px;
+  width: 26px;
+  height: 26px;
   transform: translateY(-50%);
   border-radius: 50%;
   background: var(--accent);
@@ -359,10 +477,10 @@
 .osd-scrub::before {
   content: '';
   position: absolute;
-  left: -11px;
-  top: -11px;
-  width: 22px;
-  height: 22px;
+  left: -13px;
+  top: -13px;
+  width: 26px;
+  height: 26px;
   box-sizing: border-box;
   border: 4px solid var(--accent);
   border-radius: 50%;
@@ -378,7 +496,7 @@
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) * 1.25);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
-  white-space: nowrap;
+  max-width: 640px;
 }
 
 .osd-scrub-thumb {
@@ -420,51 +538,107 @@
   color: var(--text-secondary);
 }
 
-/* Live DVR (timeshift) row: play/pause + "behind live" offset + Go-to-Live. The
-   play/pause button (.osd-dvr-btn) is also used in the catch-up progress row. */
-.osd-dvr-btn {
+.osd-controls,
+.osd-status,
+.osd-transport,
+.osd-tools {
+  display: flex;
+  align-items: center;
+}
+
+/* Equal side columns keep Pause centered as controls come and go. */
+.osd-status,
+.osd-tools {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.osd-tools {
+  gap: 16px;
+  justify-content: flex-end;
+}
+
+.osd-transport {
+  gap: 36px;
+}
+
+.osd-controls button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  flex: none;
+  position: relative;
+  width: 64px;
+  height: 64px;
   padding: 0;
-  border: none;
+  border: 2px solid transparent;
+  border-radius: var(--radius);
   background: none;
   color: var(--text-primary);
   cursor: pointer;
 }
 
-.osd-dvr-btn svg {
-  width: 28px;
-  height: 28px;
+.osd-controls svg {
+  width: 46px;
+  height: 46px;
   display: block;
 }
 
-/* Episode skips flank play/pause; at either end of the series one stays,
-   disabled, so play/pause doesn't move. */
-.osd-episode-btn:disabled {
+.osd-transport button {
+  width: 72px;
+}
+
+.osd-transport svg {
+  width: 54px;
+  height: 54px;
+}
+
+.osd-transport .osd-episode-btn svg,
+.osd-transport [data-playpause] svg {
+  width: 64px;
+  height: 64px;
+}
+
+.osd-transport [data-step="-1"] svg {
+  transform: scaleX(-1);
+}
+
+.osd-controls button:disabled {
   cursor: default;
   opacity: 0.38;
 }
 
-/* Resync A/V button — reuses the play/pause icon-button sizing. */
-.osd-resync-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--text-primary);
-  cursor: pointer;
+.osd-tools [data-osd-menu]:disabled {
+  display: none;
 }
 
-.osd-resync-btn svg {
-  width: 24px;
-  height: 24px;
+.osd-controls button.focused,
+.osd-translate[aria-pressed="true"] {
+  background: var(--overlay-chip);
+}
+
+.osd-tools .osd-translate {
+  width: 84px;
+}
+
+.osd-translate .edit-key {
+  margin-right: 6px;
+  border-radius: 50%;
+}
+
+.osd-tooltip {
+  display: none;
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  max-width: 800px;
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+  font-size: 22px;
+}
+
+.osd-translate.focused .osd-tooltip {
   display: block;
 }
 
@@ -473,51 +647,43 @@
   min-width: 72px;
 }
 
-/* Live without a DVR window keeps the DVR row's box, so its bar stays put
-   when a window fills in. */
-.osd-live-row .osd-progress {
-  height: 36px;
-  padding: 15px 0;
-  background-clip: content-box;
-}
-
-/* Beside the playhead's clock time on the program bar: how far behind live. */
 .osd-dvr-offset {
+  max-width: 35%;
+  margin-right: 16px;
   color: var(--text-muted);
   font-size: 22px;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .osd-dvr-offset:empty {
   display: none;
 }
 
-.osd-dvr-live {
+.osd-status .osd-dvr-live {
   display: inline-flex;
   align-items: center;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--text-muted);
+  width: auto;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 12px;
+  background: var(--overlay-chip);
+  color: var(--text-primary);
   font: inherit;
-  cursor: pointer;
-  will-change: transform;
 }
 
-/* A margin, not flex gap: webOS 4's gap fallback spaces child elements only,
-   and the dot is a pseudo-element beside a text node. */
 .osd-dvr-live::before {
   content: '';
+  flex-shrink: 0;
   width: 12px;
   height: 12px;
   margin-right: 8px;
   border-radius: 50%;
-  background: currentColor;
+  background: var(--danger);
 }
 
-.osd-dvr-live.is-live {
-  color: var(--danger);
+.osd-status .osd-dvr-live.is-live {
+  background: none;
 }
 
 .osd-dvr-live.is-live::before {
@@ -527,8 +693,14 @@
 .osd-description {
   font-size: 24px;
   color: var(--text-secondary);
-  margin-top: 4px;
+  margin: 8px 0 4px;
   line-height: 1.3;
+}
+
+.osd-description,
+.osd-message > span {
+  max-width: 100%;
+  overflow-wrap: break-word;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -537,28 +709,25 @@
 
 .osd-next {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 6px;
+  flex-direction: column;
+  width: 29%;
+  border-left: 2px solid var(--overlay-divider);
+  padding-left: 32px;
   font-size: 24px;
   color: var(--text-secondary);
 }
 
-.osd-next-label {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 2px;
-}
-
 .osd-next-title {
-  flex: 1;
+  display: block;
+  font-size: 26px;
+  margin-bottom: calc(2px + 2px * var(--font-scale));
+  font-weight: 500;
+  color: var(--text-primary);
 }
 
 .osd-next-time {
+  order: 1;
   color: var(--text-muted);
-  margin-left: 8px;
 }
 
 .osd-message {
@@ -600,13 +769,6 @@
   text-transform: uppercase;
 }
 
-.osd-next-episode-title,
-.osd-vod-detail {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .osd-next-episode-title {
   margin-top: 4px;
 }
@@ -618,7 +780,7 @@
 }
 
 .osd-channel + .osd-vod-detail {
-  margin: -6px 0 10px;
+  margin-top: 4px;
 }
 
 .osd-next-episode-time {
@@ -635,6 +797,8 @@
 
 .osd-next-episode-actions button {
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
   padding: 10px 20px;
@@ -650,6 +814,7 @@
 
 .osd-next-episode-icon {
   display: inline-flex;
+  flex-shrink: 0;
   width: calc(22px * var(--font-scale));
   height: calc(22px * var(--font-scale));
 }

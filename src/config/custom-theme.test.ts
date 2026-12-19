@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   BASE_VARS, FONT_FAMILIES, MAX_CUSTOM_THEMES, compileTheme, contrast, customThemeCss, ensureContrast,
-  sanitizeCustomThemes, seedsFromBase, type BaseVars, type ThemeSeeds,
+  frostedOsdInk, sanitizeCustomThemes, seedsFromBase, type BaseVars, type ThemeSeeds,
 } from './custom-theme';
 import { THEMES, isValidTheme } from './themes';
 
@@ -134,6 +134,17 @@ describe('compileTheme', () => {
     expect(vars['--font-family']).toMatch(/^Tinos, 'Droid Serif', /);
     // Miso has its own entry, so the condensed face never quietly becomes it.
     expect(FONT_FAMILIES['lg-condensed']).not.toContain('Miso');
+  });
+});
+
+describe('Frosted OSD ink', () => {
+  it('keeps each preset readable over black video, including at minimum overlay opacity', () => {
+    for (const theme of THEMES) {
+      const accent = baseVars(theme.id)['--accent'];
+      expect(contrast(frostedOsdInk(accent), '#cdcfd1'), theme.id).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(frostedOsdInk(accent, 60), '#abacae'), theme.id).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(frostedOsdInk('#271533')).toBe('#271533');
   });
 });
 

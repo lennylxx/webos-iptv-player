@@ -154,6 +154,8 @@ export const KeyHandler = {
         `target=${inText ? 'text_input' : 'app'}`);
     }, true);
 
+    // Undefined means the press began outside the player; null is playback without a focused button.
+    let heldPlayerControl: string | null | undefined;
     document.addEventListener('keydown', (e: KeyboardEvent) => {
       // Let input fields handle their own text-editing keys, but dedicated
       // remote-control buttons (Back, colored, channel, media) must still reach
@@ -177,6 +179,13 @@ export const KeyHandler = {
       cancelNumber();
       if (action) {
         e.preventDefault();
+        if (action === 'select') {
+          // A held OK must not activate playback on entry or follow focus off a seek button.
+          const owner = Focus.owner();
+          const control = owner?.id === 'view.player' ? owner.focusKey : undefined;
+          if (!e.repeat) heldPlayerControl = control;
+          else if (heldPlayerControl !== control || (control !== undefined && !control?.startsWith('step:'))) return;
+        }
         if (activeHandler) activeHandler(action);
       }
     });

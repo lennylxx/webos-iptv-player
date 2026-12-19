@@ -1,5 +1,5 @@
 import { DEFAULT_THEME, DEFAULT_OVERLAY, DEFAULT_TEXT_SIZE, isValidTheme, isValidOverlayStyle, isValidTextSize } from '../config/themes';
-import { BASE_VARS, customThemeCss, isCustomThemeId, type BaseVars, type CustomTheme } from '../config/custom-theme';
+import { BASE_VARS, customThemeCss, frostedOsdInk, isCustomThemeId, normalizeHex, type BaseVars, type CustomTheme } from '../config/custom-theme';
 import { StorageService } from './storage-service';
 
 // Theme switching is a single attribute write on <html>; the CSS variable
@@ -16,6 +16,7 @@ export function themeRevision(): number {
 }
 const DRAFT_RULES_ID = 'custom-theme-draft';
 export const DRAFT_THEME_ID = 'custom-draft';
+let frostedInkKey = '';
 
 function customTheme(id: string | null | undefined): CustomTheme | undefined {
   if (!isCustomThemeId(id)) return undefined;
@@ -95,7 +96,19 @@ export function previewTheme(id: string): void {
 /** Player overlay glass style → `data-overlay` on the document root; the light
  *  variants live in css/player.css. */
 export function applyOverlayStyle(style: string): void {
-  document.documentElement.dataset.overlay = isValidOverlayStyle(style) ? style : DEFAULT_OVERLAY;
+  const root = document.documentElement;
+  root.dataset.overlay = isValidOverlayStyle(style) ? style : DEFAULT_OVERLAY;
+  if (root.dataset.overlay !== 'frosted') return;
+  // View changes reapply the overlay. Read the palette only when it changes.
+  const key = `${root.dataset.theme}:${revision}`;
+  if (key === frostedInkKey) return;
+  const accent = normalizeHex(getComputedStyle(root).getPropertyValue('--accent'));
+  if (!accent) {
+    root.style.removeProperty('--osd-frosted-ink');
+    return;
+  }
+  root.style.setProperty('--osd-frosted-ink', frostedOsdInk(accent, customTheme(root.dataset.theme)?.seeds.overlayOpacity));
+  frostedInkKey = key;
 }
 
 /** App-wide text size → `data-text-size` on the document root; the

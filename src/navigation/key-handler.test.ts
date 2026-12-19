@@ -164,6 +164,67 @@ describe('KeyHandler', () => {
   });
 
   describe('remote key mapping', () => {
+    it('does not carry a held OK from movie details into playback', () => {
+      const details = Focus.register({ id: 'movies.catalog', mode: () => 'detail', root: document.body });
+      const player = Focus.register({ id: 'view.player', root: document.body, defaultKey: () => null });
+      try {
+        Focus.setBase(() => details);
+        press(K.ENTER);
+        Focus.setBase(() => player);
+        document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: K.ENTER, bubbles: true, repeat: true }));
+        expect(handler).toHaveBeenCalledTimes(1);
+        press(K.ENTER);
+        expect(handler).toHaveBeenCalledTimes(2);
+      } finally {
+        Focus.uninstall();
+      }
+    });
+
+    it('ignores held OK on the player without a control but preserves repeats on other views', () => {
+      const player = Focus.register({ id: 'view.player', root: document.body, defaultKey: () => null });
+      const repeat = () => document.dispatchEvent(new KeyboardEvent('keydown', {
+        keyCode: K.ENTER, bubbles: true, repeat: true,
+      }));
+      try {
+        Focus.setBase(() => player);
+        press(K.ENTER);
+        repeat();
+        expect(handler).toHaveBeenCalledTimes(1);
+        press(K.ENTER);
+        expect(handler).toHaveBeenCalledTimes(2);
+        Focus.setBase(() => null);
+        press(K.ENTER);
+        repeat();
+        expect(handler).toHaveBeenCalledTimes(4);
+      } finally {
+        Focus.uninstall();
+      }
+    });
+
+    it('repeats OK only on the original seek control, not Pause or a new target', () => {
+      const player = Focus.register({ id: 'view.player', root: document.body, defaultKey: () => null });
+      Focus.setBase(() => player);
+      const repeat = () => document.dispatchEvent(new KeyboardEvent('keydown', {
+        keyCode: K.ENTER, bubbles: true, repeat: true,
+      }));
+      try {
+        player.focus('step:-1', 'key');
+        press(K.ENTER);
+        repeat();
+        expect(handler).toHaveBeenCalledTimes(2);
+        player.focus('playpause', 'key');
+        repeat();
+        expect(handler).toHaveBeenCalledTimes(2);
+        press(K.ENTER);
+        repeat();
+        expect(handler).toHaveBeenCalledTimes(3);
+        press(K.ENTER);
+        expect(handler).toHaveBeenCalledTimes(4);
+      } finally {
+        Focus.uninstall();
+      }
+    });
+
     it.each([
       [K.UP, 'up'],
       [K.DOWN, 'down'],

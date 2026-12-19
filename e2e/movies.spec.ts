@@ -778,8 +778,101 @@ test('the pointer at the right edge opens the VOD player menu', async ({ page })
   await expect(page.locator('#player-menu')).toHaveClass(/visible/);
 });
 
-const [ENTER, RIGHT, BACK, YELLOW] = [13, 39, 461, 405];
+const [ENTER, LEFT, RIGHT, DOWN, BACK, YELLOW] = [13, 37, 39, 40, 461, 405];
 const SEEK_COMMIT_DELAY_MS = CONFIG.PLAYER.SEEK_COMMIT_DELAY;
+
+test('the VOD OSD keeps the seek bar and transport separate for remote and pointer', async ({ page }) => {
+  await startClock(page);
+  await startFakeVod(page);
+  await pressStepsAndReadPlayer(page, [[YELLOW]]);
+  const osd = page.locator('#player-osd');
+  const forward = osd.locator('[data-step="1"]');
+  await expect(osd.locator('[data-step="-1"]')).toBeDisabled();
+  await page.keyboard.press('ArrowDown');
+  await expect(osd.locator('[data-playpause]')).toHaveClass(/focused/);
+  await page.keyboard.press('ArrowRight');
+  await expect(forward).toHaveClass(/focused/);
+  await expect(osd.locator('[data-scrub]')).toHaveCount(0);
+  await page.keyboard.press('ArrowUp');
+  await expect(osd.locator('.focused')).toHaveCount(0);
+  const bar = osd.locator('[data-seekbar]');
+  const layout = await bar.evaluate(el => {
+    const hit = el.getBoundingClientRect();
+    const fill = el.querySelector('.osd-progress-bar')!;
+    const track = fill.getBoundingClientRect();
+    const buttons = document.querySelector('.osd-transport')!.getBoundingClientRect();
+    return { height: hit.height, thickness: track.height, clearance: buttons.top - hit.bottom,
+      gradient: getComputedStyle(fill).backgroundImage };
+  });
+  expect(layout.height).toBe(76);
+  expect(layout.thickness).toBe(10);
+  expect(layout.clearance).toBeGreaterThan(1);
+  expect(layout.gradient).toContain('linear-gradient');
+  await forward.click({ position: { x: 36, y: 4 } });
+  await expect(osd.locator('.osd-scrub-time')).toHaveText('0:10');
+  await runTimers(page, SEEK_COMMIT_DELAY_MS + 1);
+  expect(await page.locator('#video-player').evaluate((v: HTMLVideoElement) => v.currentTime)).toBe(10);
+  const hit = (await bar.boundingBox())!;
+  await page.mouse.click(hit.x + hit.width / 2, hit.y + 1);
+  expect(await page.locator('#video-player').evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(300, 0);
+  await osd.locator('[data-osd-menu="main"]').click();
+  await expect(page.locator('#player-menu')).toHaveClass(/visible/);
+});
+
+test('VOD transport keys discard a resting seek pointer before OK', async ({ page }) => {
+  await startFakeVod(page);
+  await pressStepsAndReadPlayer(page, [[YELLOW]]);
+  await seedPointer(page);
+  const bar = (await page.locator('#player-osd [data-seekbar]').boundingBox())!;
+  await page.mouse.move(bar.x + bar.width * 0.8, bar.y + bar.height / 2);
+  await expect(page.locator('.osd-scrub-time')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowUp');
+  const [result] = await pressStepsAndReadPlayer(page, [[ENTER]]);
+  expect(result).toMatchObject({ paused: true, currentTime: 0 });
+  await expect(page.locator('[data-scrub]')).toHaveCount(0);
+});
+
+test('VOD transport held OK does not activate Pause after rewind reaches zero', async ({ page }) => {
+  await startClock(page);
+  await startFakeVod(page);
+  await page.locator('#video-player').evaluate((v: HTMLVideoElement) => { v.currentTime = 5; });
+  await pressStepsAndReadPlayer(page, [[YELLOW, DOWN, LEFT]]);
+  await page.keyboard.down('Enter');
+  await expect(page.locator('[data-playpause]')).toHaveClass(/focused/);
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await runTimers(page, SEEK_COMMIT_DELAY_MS + 1);
+  const [afterHold, freshPress] = await pressStepsAndReadPlayer(page, [[], [ENTER]]);
+  expect(afterHold).toMatchObject({ paused: false, currentTime: 0 });
+  expect(freshPress.paused).toBe(true);
+});
+
+test('VOD transport Back cancels a pending step before leaving the row', async ({ page }) => {
+  await startClock(page);
+  await startFakeVod(page);
+  await pressStepsAndReadPlayer(page, [[YELLOW, DOWN, RIGHT, ENTER, BACK]]);
+  await runTimers(page, SEEK_COMMIT_DELAY_MS + 1);
+  expect(await page.locator('#video-player').evaluate((v: HTMLVideoElement) => v.currentTime)).toBe(0);
+  await expect(page.locator('#player-osd [data-step="1"]')).toHaveClass(/focused/);
+  await pressStepsAndReadPlayer(page, [[BACK]]);
+  await expect(page.locator('#player-osd .focused')).toHaveCount(0);
+  await expect(page.locator('#view-player')).toBeVisible();
+});
+
+test('VOD transport returns focus to play/pause when a step reaches the start', async ({ page }) => {
+  await startClock(page);
+  await startFakeVod(page);
+  await page.locator('#video-player').evaluate((v: HTMLVideoElement) => { v.currentTime = 5; });
+  await pressStepsAndReadPlayer(page, [[YELLOW, DOWN, LEFT, ENTER]]);
+  const osd = page.locator('#player-osd');
+  await expect(osd.locator('[data-step="-1"]')).toBeDisabled();
+  await expect(osd.locator('[data-playpause]')).toHaveClass(/focused/);
+  await page.keyboard.press('ArrowRight');
+  await expect(osd.locator('[data-step="1"]')).toHaveClass(/focused/);
+  await runTimers(page, SEEK_COMMIT_DELAY_MS + 1);
+  expect(await page.locator('#video-player').evaluate((v: HTMLVideoElement) => v.currentTime)).toBe(0);
+});
 
 test('VOD Back leaves playback even with the OSD up', async ({ page }) => {
   await startFakeVod(page);

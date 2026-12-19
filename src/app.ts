@@ -220,7 +220,7 @@ class App {
         if (!this.isCurrentView('player')) this.showView('player');
         action();
       },
-    ));
+    ), section => this.menu.show(section));
     this.epgGrid = new EpgGrid(
       this.views.epg,
       (idx, catchup, scope) => this.playChannel(idx, catchup, scope),
@@ -1612,7 +1612,11 @@ class App {
       series: this.series.focusScope,
       search: this.search.focusScope,
       reminders: this.reminderManager.focusScope,
-      player: Focus.register({ id: 'view.player', root: this.views.player, leaveFor: { up: 'tabbar' } }),
+      player: Focus.register({
+        id: 'view.player', root: this.views.player, defaultKey: () => null, leaveFor: { up: 'tabbar' },
+        // The same pointer move can dismiss a panel and land on an OSD control.
+        onAcquire: () => Focus.hoverPointerIn(views.player),
+      }),
     };
     Focus.setBase(() => views[current()] ?? null);
     Focus.install();
@@ -1643,6 +1647,7 @@ class App {
 
     // The scope that owns the keys (by tier, then latest push) takes them first.
     if (owner?.handle(action, event)) return;
+    if (currentView === 'player' && this.player.handleOsdKey(action)) return;
 
     // Direct channel entry: echo the digits while KeyHandler buffers them, in
     // the two views that act on them (the guide and prompts ignore numbers).

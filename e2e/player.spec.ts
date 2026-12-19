@@ -19,6 +19,7 @@ import {
   runTimers,
   holdClock,
 } from './helpers';
+import { contrast, normalizeHex, toHsl } from '../src/config/custom-theme';
 
 // The player view: playback start, sidebar, action menu, OSD, and live DVR.
 
@@ -941,6 +942,87 @@ test('the live subtitle sync adjuster keeps the channel panel shut at the screen
   await expect(owner).toHaveAttribute('data-focus-scope', 'player.subtitle_offset');
 });
 
+for (const { theme, background } of [
+  { theme: 'ember', background: '#cdcfd1' },
+  { theme: 'custom-a1', background: '#abacae' },
+]) {
+  test(`Frosted OSD labels keep the ${theme} hue and contrast over black video`, async ({ page }) => {
+    await page.addInitScript(id => {
+      localStorage.setItem('iptv_theme', JSON.stringify(id));
+      localStorage.setItem('iptv_overlay_style', JSON.stringify('frosted'));
+      localStorage.setItem('iptv_custom_themes', JSON.stringify([{
+        id: 'custom-a1', name: 'Alpha', base: 'midnight',
+        seeds: { accent: '#ffee22', overlayOpacity: 60 },
+        vars: { '--accent': '#ffee22', '--overlay-frosted-bg': 'rgba(244, 246, 249, 0.7)' },
+      }]));
+    }, theme);
+    await openPlayerWithGuide(page, 'Program');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    const osd = page.locator('#player-osd');
+    const accent = await osd.evaluate(el => getComputedStyle(el).getPropertyValue('--accent'));
+    const hue = toHsl(normalizeHex(accent)!).h;
+    for (const selector of ['.osd-channel-number', '.osd-now-label', '.osd-next-label']) {
+      const label = osd.locator(selector);
+      await expect(label).toBeVisible();
+      const color = normalizeHex(await label.evaluate(el => getComputedStyle(el).color))!;
+      expect(Math.abs(toHsl(color).h - hue), selector).toBeLessThan(1);
+      expect(contrast(color, background), selector).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+}
+
+test('the Frosted OSD fades in gently and screens dark video behind the text', async ({ page }) => {
+  await routePlaylist(page);
+  await routeLiveManifest(page);
+  await neuterVideo(page);
+  await seedPlaylist(page);
+  await page.addInitScript(() => localStorage.setItem('iptv_overlay_style', JSON.stringify('frosted')));
+  await page.goto('/');
+  await liveLoaded(page);
+  await page.keyboard.press('Enter');
+  const osd = page.locator('#player-osd.osd-playback');
+  await expect(osd).toBeVisible();
+  await page.addStyleTag({ content: '#view-player { background: black; }' });
+  const top = await osd.evaluate(el => Math.round(el.getBoundingClientRect().top));
+  const strip = await page.screenshot({ clip: { x: 32, y: top - 100, width: 8, height: 1080 - top + 100 } });
+  const [clear, onset, mid, nearText, text, controls, bottom] = await page.evaluate(async png => {
+    const image = new Image();
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = reject;
+      image.src = `data:image/png;base64,${png}`;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(image, 0, 0);
+    return [10, 40, 74, 108, 124, image.height - 60, image.height - 2]
+      .map(y => ctx.getImageData(4, y, 1, 1).data[0]);
+  }, strip.toString('base64'));
+  expect(clear).toBeLessThan(3);
+  expect(onset).toBeGreaterThan(clear);
+  expect(onset).toBeLessThan(40);
+  expect(mid).toBeGreaterThan(onset);
+  expect(nearText).toBeGreaterThan(mid);
+  expect(text - nearText).toBeLessThan(10);
+  expect(text).toBeGreaterThan(200);
+  expect(controls).toBeGreaterThan(text);
+  expect(bottom).toBeGreaterThan(controls);
+});
+
+test('moving from the channel sidebar directly onto an OSD control lights it', async ({ page }) => {
+  await routeLiveManifest(page);
+  await neuterVideo(page);
+  await gotoGroupedPlayer(page);
+  await seedPointer(page);
+  await page.keyboard.press('ArrowLeft');
+  await panelSettled(page.locator('#player-sidebar'));
+  const menu = page.locator('#player-osd [data-osd-menu="main"]');
+  await menu.hover();
+  await expect(page.locator('#player-sidebar')).not.toHaveClass(/\bvisible\b/);
+  await expect(menu).toHaveClass(/\bfocused\b/);
+});
+
 test('the OSD band keeps its edge controls ahead of pointer-triggered panels', async ({ page }) => {
   await routePlaylist(page);
   await routeLiveManifest(page);
@@ -1199,6 +1281,7 @@ test.describe('DVR', () => {
     const epg = '<?xml version="1.0" encoding="UTF-8"?><tv><channel id="ch1"><display-name>Channel 1</display-name></channel>'
       + '<programme channel="ch1" start="20240309110000 +0000" stop="20240309130000 +0000"><title>Programme 1</title></programme></tv>';
     await routePlaylist(page, m3u);
+    await routeFakeAi(page, () => ({}));
     await routeLiveManifest(page);
     await page.route('**/epg.xml', r => r.fulfill({ status: 200, contentType: 'application/xml', body: epg }));
     await pinClock(page);
@@ -1230,8 +1313,16 @@ test.describe('DVR', () => {
     expect(bar[1]).toBeCloseTo(100 / 12, 0); // to 11:40
     const box = (sel: string) => osd.locator(sel).boundingBox().then(b => b!);
     const [clock, offset, track] = await Promise.all(['.osd-dvr-behind', '.osd-dvr-offset', '.osd-progress'].map(box));
-    expect(offset.x).toBeGreaterThanOrEqual(clock.x + clock.width + 8);
-    expect(track.x).toBeGreaterThanOrEqual(offset.x + offset.width + 8);
+    expect(offset.y).toBeGreaterThanOrEqual(track.y + track.height);
+    expect(track.x).toBeGreaterThanOrEqual(clock.x + clock.width + 8);
+
+    await seedPointer(page);
+    await osd.locator('[data-osd-translate]').hover();
+    const tooltip = osd.locator('.osd-tooltip');
+    await expect(tooltip).toBeVisible();
+    await tooltip.click();
+    expect(await page.locator('#video-player').evaluate((v: HTMLVideoElement) => v.currentTime)).toBe(6000);
+    await expect(osd.locator('[data-scrub]')).toHaveCount(0);
   });
 
   test('keeps the live bar in place when a DVR window fills in after tune-in', async ({ page }) => {
@@ -1265,12 +1356,25 @@ test.describe('DVR', () => {
       return page.evaluate(() => {
         const box = (sel: string) => document.querySelector(`#player-osd ${sel}`)!.getBoundingClientRect();
         const bar = box('.osd-progress');
-        return { left: bar.left, width: bar.width, row: box('.osd-progress-row').height, osd: box('').height };
+        const pause = box('[data-playpause]');
+        return { left: bar.left, width: bar.width, row: box('.osd-progress-row').height, osd: box('').height,
+          center: pause.x + pause.width / 2, buttons: pause.y };
       });
     };
     const before = await layout(0);
+    await expect(page.locator('#player-osd [data-step]:disabled')).toHaveCount(2);
+    await expect(page.locator('#player-osd [data-step]:visible')).toHaveCount(2);
+    await expect(page.locator('#player-osd [data-step][data-focusable]')).toHaveCount(0);
+    await expect(page.locator('#player-osd [data-osd-menu="audio"]')).toBeHidden();
+    await expect(page.locator('#player-osd [data-osd-menu="subtitles"]')).toBeHidden();
+    await expect(page.locator('#player-osd [data-osd-menu="main"]')).toBeVisible();
     await expect(page.locator('#player-osd .osd-dvr-row')).toHaveCount(0);
     const after = await layout(7200);
+    await expect(page.locator('#player-osd [data-step="-1"]')).toBeEnabled();
+    await expect(page.locator('#player-osd [data-step="-1"]')).toHaveAttribute('data-focusable', '');
+    await expect(page.locator('#player-osd [data-step="1"]')).toBeDisabled();
+    expect(after.center).toBe(960);
+    expect(after.buttons).toBe(before.buttons);
     await expect(page.locator('#player-osd .osd-dvr-row')).toHaveCount(1);
     expect(after.left).toBeCloseTo(before.left, 0);
     expect(after.width).toBeCloseTo(before.width, 0);
@@ -1606,7 +1710,57 @@ test('the channel panel opened by pointer shows the far channel that is playing'
   await expect(sidebar.locator('.sidebar-ch-item.focused')).toHaveCount(1);
 });
 
-test('the info OSD puts its translate hint at the end of the title row, which truncates the title', async ({ page }) => {
+async function openPlayerWithGuide(page: Page, text: string): Promise<void> {
+  await neuterVideo(page);
+  await pinClock(page, new Date('2024-03-09T12:10:00Z'));
+  await routePlaylist(page, `#EXTM3U\n#EXTINF:-1 tvg-id="ch1",${text}\nhttp://host/a.m3u8`);
+  await routeLiveManifest(page);
+  await page.route('**/epg.xml', route => route.fulfill({ contentType: 'application/xml',
+    body: `<tv><channel id="ch1"/>
+      <programme channel="ch1" start="20240309120000 +0000" stop="20240309130000 +0000"><title>${text}</title><desc>${text}</desc></programme>
+      <programme channel="ch1" start="20240309130000 +0000" stop="20240309140000 +0000"><title>${text}</title></programme></tv>` }));
+  await seedPlaylist(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_manual_epg_sources', JSON.stringify([{ url: 'http://host/epg.xml', playlistIds: [] }]));
+  });
+  await page.goto('/');
+  await liveLoaded(page);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#player-osd .osd-next-title')).toBeVisible();
+}
+
+test('the OSD bounds long guide and stream text without moving the transport', async ({ page }) => {
+  const long = 'Programme'.repeat(100);
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_text_size', JSON.stringify('150'));
+    Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { configurable: true, get: () => 2160 });
+  });
+  await openPlayerWithGuide(page, long);
+  const osd = page.locator('#player-osd');
+  const layout = await osd.evaluate((root, value) => {
+    const get = (selector: string) => root.querySelector<HTMLElement>(selector)!;
+    // Stress the badge with the same unbroken string as an unusually long codec name.
+    get('.si-badge').textContent = value;
+    const single = ['.osd-channel-name', '.si-badge', '.osd-programme-title-text', '.osd-next-title'];
+    const description = get('.osd-description');
+    const pause = get('[data-playpause]').getBoundingClientRect();
+    return {
+      overflow: ['.osd-channel', '.osd-stream-info', '.osd-programme', '.osd-description']
+        .filter(sel => get(sel).scrollWidth > get(sel).clientWidth + 1),
+      notTruncated: single.filter(sel => {
+        const el = get(sel);
+        const style = getComputedStyle(el);
+        return !el.clientWidth || el.scrollWidth <= el.clientWidth || style.textOverflow !== 'ellipsis'
+          || style.whiteSpace !== 'nowrap' || style.overflow !== 'hidden';
+      }),
+      lines: Math.round(description.clientHeight / parseFloat(getComputedStyle(description).lineHeight)),
+      center: pause.left + pause.width / 2,
+    };
+  }, long);
+  expect(layout).toEqual({ overflow: [], notTruncated: [], lines: 2, center: 960 });
+});
+
+test('the info OSD keeps translation in the tools row while long titles truncate', async ({ page }) => {
   await neuterVideo(page);
   await routePlaylist(page, ['#EXTM3U', '#EXTINF:-1 tvg-id="ch1",Channel 1', 'http://host/a.m3u8'].join('\n'));
   const title = `Program 1 ${'with a very long title '.repeat(6)}`.trim();
@@ -1631,26 +1785,35 @@ test('the info OSD puts its translate hint at the end of the title row, which tr
   await liveLoaded(page);
   await page.keyboard.press('Enter');
   const row = page.locator('#player-osd .osd-programme-title');
-  const hint = row.locator('[data-osd-translate]');
+  const hint = page.locator('.osd-tools [data-osd-translate]');
   await expect(hint).toHaveText('Sendungsinfos mit KI übersetzen');
 
   const layout = () => row.evaluate((el) => {
     const text = el.querySelector<HTMLElement>('.osd-programme-title-text')!;
-    const box = el.getBoundingClientRect();
-    const hintBox = el.querySelector('.osd-translate')!.getBoundingClientRect();
-    const textBox = text.getBoundingClientRect();
+    const time = document.querySelector('.osd-programme-time')!.getBoundingClientRect();
+    const description = document.querySelector('.osd-description')!.getBoundingClientRect();
+    const button = document.querySelector('.osd-translate')!;
+    const hintBox = button.getBoundingClientRect();
+    const dot = button.querySelector('.edit-key')!.getBoundingClientRect();
+    const icon = button.querySelector('svg')!.getBoundingClientRect();
+    const play = document.querySelector('[data-playpause]')!.getBoundingClientRect();
     return {
-      hintAtEnd: Math.abs(box.right - hintBox.right) < 1,
-      // Centered on the title line, without making the row taller than the title.
-      hintOnRow: Math.abs((hintBox.top + hintBox.bottom) / 2 - (textBox.top + textBox.bottom) / 2) < 2
-        && Math.abs(box.height - textBox.height) < 1,
-      titleBeforeHint: textBox.right <= hintBox.left,
+      hintOnRow: hintBox.top === play.top && hintBox.left > play.right,
+      timeBelowTitle: time.top >= el.getBoundingClientRect().bottom && time.bottom <= description.top,
+      dotInside: dot.left > hintBox.left && dot.right < icon.left && icon.right < hintBox.right,
       titleTruncated: text.scrollWidth > text.clientWidth && getComputedStyle(text).textOverflow === 'ellipsis',
       rowFits: el.scrollWidth <= el.clientWidth,
     };
   });
-  const expected = { hintAtEnd: true, hintOnRow: true, titleBeforeHint: true, titleTruncated: true, rowFits: true };
+  const expected = { hintOnRow: true, timeBelowTitle: true, dotInside: true, titleTruncated: true, rowFits: true };
   expect(await layout()).toEqual(expected);
+
+  await seedPointer(page);
+  await hint.hover();
+  const tooltip = hint.locator('.osd-tooltip');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toBeInViewport({ ratio: 1 });
+  await page.mouse.move(960, 300);
 
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 404, bubbles: true })));
   await expect(row.locator('.osd-programme-title-text')).toHaveText('Programm 1');

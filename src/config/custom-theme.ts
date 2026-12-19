@@ -182,6 +182,16 @@ function mix(a: string, b: string, weight: number): string {
   return toHex(x.map((c, i) => c * (1 - weight) + y[i] * weight));
 }
 
+function frostedAlpha(opacity: OverlayOpacity): number {
+  return Math.min(1, (opacity + 10) / 100);
+}
+
+export function frostedOsdInk(accent: string, opacity: OverlayOpacity = 75): string {
+  // Black video gives the darkest glass. The fade reaches 84% just above the text.
+  const alpha = Math.min(0.84, frostedAlpha(opacity));
+  return ensureContrast(accent, mix('#000000', '#f4f6f9', alpha), 4.5);
+}
+
 const rgbTriplet = (hex: string) => rgbOf(hex).join(' ');
 const rgba = (hex: string, alpha: number) => `rgba(${rgbOf(hex).join(', ')}, ${alpha})`;
 
@@ -366,7 +376,7 @@ export function compileTheme(base: BaseVars, chosen: ThemeSeeds): CompiledTheme 
   vars['--font-weight-text'] = seeds.weight === 'light' ? '300' : '400';
   const alpha = seeds.overlayOpacity / 100;
   vars['--overlay-bg'] = `rgba(30, 30, 50, ${alpha})`;
-  vars['--overlay-frosted-bg'] = `rgba(244, 246, 249, ${Math.min(1, Math.round((alpha + 0.1) * 100) / 100)})`;
+  vars['--overlay-frosted-bg'] = `rgba(244, 246, 249, ${frostedAlpha(seeds.overlayOpacity)})`;
 
   // The build rewrites `rgb(var(--x-rgb) / a)` to `rgba(var(--x-rgb-legacy), a)`,
   // so every triplet needs its comma-separated companion.

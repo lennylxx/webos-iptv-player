@@ -1,11 +1,15 @@
-import type { CatchupInfo, Channel, Programme, VodQueueItem } from '../types';
+import type { Action, CatchupInfo, Channel, Programme, VodQueueItem } from '../types';
+import { Focus } from '../navigation/focus-scope';
 import { StorageService } from '../services/storage-service';
 import { $, hide, html, raw, type Safe, show } from '../utils/dom';
 import { type DvrState } from '../utils/dvr';
 import { morph } from '../utils/morph';
 import { formatDuration, formatPosition, formatTime, getProgress } from '../utils/time';
 import { t, tp } from '../i18n';
-import { NEXT_EPISODE_ICON, PAUSE_ICON, PLAY_ICON, PREVIOUS_EPISODE_ICON, RESYNC_ICON } from './icons';
+import {
+  AI_ICON, AUDIO_ICON, MORE_ICON, NEXT_EPISODE_ICON, PAUSE_ICON, PLAY_ICON, PREVIOUS_EPISODE_ICON,
+  RESYNC_ICON, SEEK_ICON, SUBTITLE_ICON,
+} from './icons';
 import type { SeekThumbnail } from '../services/seek-preview';
 import { CONFIG } from '../config';
 import { InputMode } from '../navigation/input-mode';
@@ -18,7 +22,6 @@ import {
   programTitleLabel,
   programView,
   type ProgramView,
-  translateHint,
 } from './program-translation';
 
 const THUMB_WIDTH = CONFIG.PLAYER.SEEK_PREVIEW_WIDTH;
@@ -63,6 +66,7 @@ export interface PlayerOsdSnapshot {
   upcoming: Programme | null;
   streamInfo: PlayerOsdStreamInfo | null;
   scrub: PlayerOsdScrub | null;
+  stepRange?: { min: number; max: number } | null;
 }
 
 /** A seek target that has not been applied yet: pending Left/Right presses,
@@ -133,6 +137,10 @@ export interface PlayerOsdOptions {
   onPlayNext: () => void;
   onCancelNext: () => void;
   onSkipEpisode: (step: 1 | -1) => void;
+  onMenu?: (section: 'main' | 'subtitles' | 'audio') => void;
+  hasAudio?: () => boolean;
+  hasSubtitles?: () => boolean;
+  onStep?: (dir: 1 | -1) => void;
   // The sidebar or menu has Green, for the favorite.
   colorKeysTaken?: () => boolean;
 }
@@ -199,6 +207,7 @@ export class PlayerOsd {
   // The start of the program the live OSD shows; a timeshift that crosses
   // into another program renders it again.
   private shownProgramme: number | null = null;
+  private shownUpcoming: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private message = false;
   private pointerX: number | null = null;
@@ -207,6 +216,9 @@ export class PlayerOsd {
   // re-requesting a broken image (which would thrash the OSD layout).
   private failedIcons = new Set<string>();
   private hoverFrame = 0;
+  private repeatTimer: ReturnType<typeof setInterval> | null = null;
+  private repeated = false;
+  private pointerFocus = false;
   private wantsTranslation = false;
 
   constructor(private container: HTMLElement, private callbacks: PlayerOsdOptions) {
@@ -231,6 +243,35 @@ export class PlayerOsd {
       else if (this.callbacks.canAutoReveal()) this.show();
     });
     container.addEventListener('click', (e: MouseEvent) => this.onPointerRelease(e.clientX, e.clientY));
+    container.addEventListener('mousedown', (e: MouseEvent) => {
+      this.stopRepeat();
+      this.repeated = false;
+      if (e.button !== 0 || !this.visible || !(e.target instanceof Element)) return;
+      const button = e.target.closest<HTMLButtonElement>('.osd-controls [data-step]');
+      if (!button || button.disabled) return;
+      const dir = button.dataset.step === '1' ? 1 : -1;
+      this.repeatTimer = setInterval(() => {
+        if (button.disabled || !container.contains(button) || !this.callbacks.canAutoReveal()) {
+          this.stopRepeat();
+          return;
+        }
+        this.repeated = true;
+        this.callbacks.onStep?.(dir);
+      }, CONFIG.PLAYER.SEEK_STEP_HOLD);
+    });
+    document.addEventListener('mouseup', () => this.stopRepeat());
+    window.addEventListener('blur', () => this.stopRepeat());
+    container.addEventListener('nav:hover', e => {
+      const button = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.osd-controls button') : null;
+      const owner = Focus.owner();
+      if (button && !button.disabled && owner?.id === 'view.player') {
+        this.pointerFocus = true;
+        owner.focus(button.dataset.key ?? null, 'pointer');
+      }
+    });
+    container.addEventListener('nav:unhover', e => {
+      if (this.pointerFocus && e.target instanceof Element && e.target.closest('.osd-controls')) this.releaseControls();
+    });
     InputMode.onPointerGone(() => this.clearPointer());
     // A broken programme icon: record its URL (capture — `error` doesn't bubble)
     // and re-render so morph drops it and never re-requests it.
@@ -266,6 +307,8 @@ export class PlayerOsd {
   }
 
   clearPointer(): void {
+    this.stopRepeat();
+    if (this.pointerFocus) this.releaseControls();
     this.cancelHoverFrame();
     if (this.pointerX !== null) this.callbacks.onHoverFraction(null);
     this.pointerX = null;
@@ -288,6 +331,8 @@ export class PlayerOsd {
 
   hide(): void {
     this.visible = false;
+    this.stopRepeat();
+    this.releaseControls();
     ProgramTranslation.release(this);
     this.cancelHoverFrame();
     this.callbacks.onHoverFraction(null);
@@ -298,10 +343,13 @@ export class PlayerOsd {
   }
 
   private renderMessage(osd: HTMLElement, message: string, state: PlayerOsdSnapshot | null): void {
+    this.stopRepeat();
+    this.releaseControls();
+    osd.classList.remove('osd-playback');
     const channel = state && state.vodTitle === null ? state.channel : null;
     morph(osd, html`
       ${channel ? this.channelHeader(channel, state!.channelNumber) : ''}
-      <div class="osd-message">${message}</div>
+      <div class="osd-message"><span>${message}</span></div>
     `);
     this.message = true;
   }
@@ -324,9 +372,20 @@ export class PlayerOsd {
     this.timer = setTimeout(() => this.hide(), StorageService.getPlayerOsdTimeoutMs());
   }
 
+  syncPlayback(paused: boolean): void {
+    const button = $('[data-playpause]', this.container);
+    const label = t(paused ? 'player.play' : 'player.pause');
+    if (button && button.getAttribute('aria-label') !== label) {
+      button.setAttribute('aria-label', label);
+      morph(button, html`${raw(paused ? PLAY_ICON : PAUSE_ICON)}`);
+    }
+    this.resetTimer();
+  }
+
   render(): void {
     this.wantsTranslation = false;
     this.renderOsd();
+    this.restoreControlFocus();
     // Info without a program to translate lets the last one go.
     if (!this.wantsTranslation) ProgramTranslation.release(this);
     this.placeBubble();
@@ -338,6 +397,8 @@ export class PlayerOsd {
     this.message = false;
     const state = this.callbacks.getSnapshot();
     this.shownProgramme = state.nowPlaying?.start.getTime() ?? null;
+    this.shownUpcoming = state.upcoming?.start.getTime() ?? null;
+    osd.classList.toggle('osd-playback', !state.failure && !(state.upNextSeconds > 0 && state.upNext));
     if (state.failure) {
       this.renderMessage(osd, state.failure, state);
       return;
@@ -354,109 +415,70 @@ export class PlayerOsd {
       ProgramTranslation.show(this, [{ source, text: current }, { source, text: next }]);
       this.wantsTranslation = true;
     }
-    const hint = this.translateHint(state);
-    let programmeHtml: string | Safe = '';
+    let progress: string | Safe = '';
+    const lag = state.liveLag ?? 0;
+    const shifted = state.dvr ? !state.dvr.atLiveEdge : !!lag;
+    const status = state.catchup && !state.catchupClock ? 'common.catchup'
+      : state.catchupClock || shifted ? 'player.timeshift' : 'player.now';
+    const programme = state.catchup ?? (state.movieFile ? null : state.nowPlaying);
+    const start = state.catchup ? new Date(state.catchup.start * 1000) : state.nowPlaying?.start;
+    const end = state.catchup ? new Date(state.catchup.end * 1000) : state.nowPlaying?.stop;
+    const view = programme ? programView(source, programme) : null;
     if (state.catchup) {
       // Catch-up playback: show the selected programme's info. The bar tracks the
       // video's playback position (a seekable VOD), not wall-clock time.
       const catchup = state.catchup;
-      const start = new Date(catchup.start * 1000);
-      const end = new Date(catchup.end * 1000);
       const playback = state.playback;
       const dur = playback && Number.isFinite(playback.duration) && playback.duration > 0
         ? playback.duration
         : catchup.end - catchup.start;
-      const pos = playback ? Math.min(playback.position, dur) : 0;
-      const view = programView(source, catchup);
-      programmeHtml = html`
-        <div class="osd-programme">
-          <div class="osd-now-label">${t('common.catchup')}</div>
-          <div class="osd-programme-detail">
-            ${this.programmeIcon(catchup.icon)}
-            <div class="osd-programme-info">
-              <div class="osd-programme-title">
-                <span class="osd-programme-title-text">${view.title}</span>${programTitleLabel(view)}
-                ${hint}
-              </div>
-              <div class="osd-programme-time">
-                <span>${formatTime(start)} - ${formatTime(end)}</span>
-                <span class="osd-remaining">${!state.catchupClock ? formatDuration(end.getTime() - start.getTime())
-                  : end.getTime() > Date.now()
-                    ? t('player.remaining', { duration: formatDuration(end.getTime() - Date.now()) }) : ''}</span>
-              </div>
-            </div>
-          </div>
-          ${this.positionRow(pos, dur, state.playback?.paused ?? false, state.scrub,
-            state.catchupOnAir ? airedFraction(catchup) : null, onAirClock(state), end)}
-          ${programDescription('osd-description', view)}
-        </div>
-      `;
+      progress = this.positionRow(Math.min(playback?.position ?? 0, dur), dur, state.scrub,
+        state.catchupOnAir ? airedFraction(catchup) : null, onAirClock(state), end);
     } else if (state.movieFile && state.playback) {
-      const { position, duration, paused } = state.playback;
-      programmeHtml = html`
-        <div class="osd-programme">
-          ${this.positionRow(Math.min(position, duration), duration, paused, state.scrub)}
-        </div>
-      `;
-    } else if (state.nowPlaying || state.dvr) {
-      // Live playback. Show EPG programme info, and a DVR timeshift bar when the
-      // stream exposes a usable seekable window.
-      const nowPlaying = state.nowPlaying;
-      const view = nowPlaying ? programView(source, nowPlaying) : null;
-      const detail = nowPlaying && view ? html`
-        <div class="osd-programme-detail">
-          ${this.programmeIcon(nowPlaying.icon)}
-          <div class="osd-programme-info">
-            <div class="osd-programme-title">
-              <span class="osd-programme-title-text">${view.title}</span>${programTitleLabel(view)}
-              ${hint}
-            </div>
-            <div class="osd-programme-time">
-              <span>${formatTime(nowPlaying.start)} - ${formatTime(nowPlaying.stop)}</span>
-              ${nowPlaying.stop.getTime() > Date.now() ? html`<span class="osd-remaining">${t('player.remaining', {
-                duration: formatDuration(nowPlaying.stop.getTime() - Date.now()),
-              })}</span>` : ''}
-            </div>
+      const { position, duration } = state.playback;
+      progress = this.positionRow(Math.min(position, duration), duration, state.scrub);
+    } else if (state.dvr) {
+      progress = this.dvrProgressRow(state.dvr, state.scrub, state.nowPlaying, state.liveEdgeAt);
+    } else if (state.nowPlaying) {
+      const plain = plainLiveRow(state.nowPlaying, lag);
+      progress = html`
+        <div class="osd-progress-row osd-live-row">
+          <span class="osd-time-current">${formatTime(plain.clock)}</span>
+          <div class="osd-progress" ${raw(state.startOver ? 'data-seekbar' : '')}>
+            <div class="osd-progress-bar" style="width: ${plain.fraction * 100}%"></div>
+            ${state.startOver ? this.scrubHost(state.scrub) : ''}
           </div>
-        </div>
-      ` : '';
-      const lag = state.liveLag ?? 0;
-      const plain = nowPlaying ? plainLiveRow(nowPlaying, lag) : null;
-      const progressRow = state.dvr
-        ? this.dvrProgressRow(state.dvr, state.playback?.paused ?? false, state.scrub, nowPlaying, state.liveEdgeAt)
-        : nowPlaying && plain ? html`
-          <div class="osd-progress-row osd-live-row">
-            ${state.playback ? this.playPauseButton(state.playback.paused) : ''}
-            <span class="osd-time-current">${formatTime(plain.clock)}</span>
-            <span class="osd-dvr-offset">${plain.offset}</span>
-            <div class="osd-progress" ${raw(state.startOver ? 'data-seekbar' : '')}>
-              <div class="osd-progress-bar" style="width: ${plain.fraction * 100}%"></div>
-              ${state.startOver ? this.scrubHost(state.scrub) : ''}
-            </div>
-            <span class="osd-time-end">${formatTime(nowPlaying.stop)}</span>
-            ${state.playback ? html`<button class="osd-dvr-live ${lag ? '' : 'is-live'}"
-              data-golive aria-label="${t('player.goLive')}">${t('common.live')}</button>` : ''}
-          </div>
-        ` : '';
-      programmeHtml = html`
-        <div class="osd-programme">
-          <div class="osd-now-label">${t((state.dvr && !state.dvr.atLiveEdge) || lag
-            ? 'player.timeshift'
-            : 'player.now')}</div>
-          ${detail}
-          ${progressRow}
-          ${view ? programDescription('osd-description', view) : ''}
+          <span class="osd-time-end">${formatTime(state.nowPlaying.stop)}</span>
         </div>
       `;
     }
 
+    const remaining = end ? end.getTime() - Date.now() : 0;
     morph(osd, html`
-      ${this.channelHeader(state.channel, state.channelNumber, html`
-        ${this.renderStreamInfo(state.streamInfo)}
-        ${current ? '' : hint}
-      `)}
-      ${programmeHtml}
-      ${next ? this.nextRow(next, programView(source, next), !ProgramTranslation.translatable(source, current)) : ''}
+      ${this.channelHeader(state.channel, state.channelNumber, this.renderStreamInfo(state.streamInfo))}
+      ${programme || next ? html`
+        <div class="osd-programme" data-key="programme">
+          ${programme ? this.programmeIcon(programme.icon) : ''}
+          <div class="osd-programme-info">
+            <div class="osd-programme-detail">
+              <span class="osd-now-label">${t(status)}</span>
+              ${view && start && end ? html`
+                <div class="osd-programme-title">
+                  <span class="osd-programme-title-text">${view.title}</span>${programTitleLabel(view)}
+                </div>
+                <div class="osd-programme-time">
+                  <span>${formatTime(start)} - ${formatTime(end)}</span>
+                  ${remaining > 0 || state.catchup ? html`<span class="osd-remaining">${state.catchup && !state.catchupClock
+                    ? formatDuration(end.getTime() - start.getTime())
+                    : remaining > 0 ? t('player.remaining', { duration: formatDuration(remaining) }) : ''}</span>` : ''}
+                </div>` : ''}
+            </div>
+            ${view ? programDescription('osd-description', view) : ''}
+          </div>
+          ${next ? this.nextRow(next, programView(source, next), !ProgramTranslation.translatable(source, current)) : ''}
+        </div>` : state.dvr ? html`<div class="osd-now-label">${t(status)}</div>` : ''}
+      ${progress}
+      ${this.controls(state)}
     `);
   }
 
@@ -490,6 +512,7 @@ export class PlayerOsd {
     const state = this.callbacks.getSnapshot();
     const playback = state.playback;
     if (!playback) return;
+    if (!this.message) this.updateSteps(state);
     if (state.vodTitle !== null) {
       const dur = Number.isFinite(playback.duration) ? playback.duration : 0;
       this.setProgress(dur > 0 ? Math.min(playback.position, dur) / dur : 0);
@@ -507,8 +530,9 @@ export class PlayerOsd {
     // DVR availability can flip after the OSD is already open (the seekable
     // window fills in a beat after tune-in). When the current layout no longer
     // matches, do a full render so the DVR bar appears/disappears on its own.
-    if (!!state.dvr !== hasDvrBar
-        || (!this.message && (state.nowPlaying?.start.getTime() ?? null) !== this.shownProgramme)) {
+    const guideChanged = (state.nowPlaying?.start.getTime() ?? null) !== this.shownProgramme
+      || (state.upcoming?.start.getTime() ?? null) !== this.shownUpcoming;
+    if (!!state.dvr !== hasDvrBar || (!this.message && guideChanged)) {
       this.render();
       return;
     }
@@ -540,9 +564,7 @@ export class PlayerOsd {
       if (behind) behind.textContent = formatTime(line.clock);
       const offset = $('.osd-dvr-offset', this.container);
       if (offset) offset.textContent = dvrOffset(state.dvr);
-      const live = $('.osd-dvr-live', this.container) as HTMLElement | null;
-      if (live) live.classList.toggle('is-live', state.dvr.atLiveEdge);
-      this.setNowLabel(!state.dvr.atLiveEdge);
+      this.setLiveEdge(state.dvr.atLiveEdge);
       this.updateScrub(state.scrub);
       return;
     }
@@ -554,9 +576,7 @@ export class PlayerOsd {
           ? t('common.live')
           : `-${formatPosition(state.dvr.behindLive)}`;
       }
-      const live = $('.osd-dvr-live', this.container) as HTMLElement | null;
-      if (live) live.classList.toggle('is-live', state.dvr.atLiveEdge);
-      this.setNowLabel(!state.dvr.atLiveEdge);
+      this.setLiveEdge(state.dvr.atLiveEdge);
       this.updateScrub(state.scrub);
       return;
     }
@@ -588,10 +608,10 @@ export class PlayerOsd {
     const bar = $('[data-seekbar]', this.container) as HTMLElement | null;
     if (!bar) return null;
     const rect = bar.getBoundingClientRect();
-    const margin = 20;
     const hit = rect.width > 0 && x >= rect.left && x <= rect.right &&
-      y >= rect.top - margin && y <= rect.bottom + margin;
-    return hit ? (x - rect.left) / rect.width : null;
+      y >= rect.top && y <= rect.bottom;
+    // The translation hint can cover the bar but is not part of its hit area.
+    return hit && !this.hitsControl('.osd-tooltip', x, y) ? (x - rect.left) / rect.width : null;
   }
 
   private scrubHost(scrub: PlayerOsdScrub | null): Safe {
@@ -682,7 +702,7 @@ export class PlayerOsd {
             <div class="osd-next-episode-time">${tp('player.playingIn', state.upNextSeconds)}</div>
             <div class="osd-next-episode-actions">
               <button data-next-play><span class="osd-next-episode-icon">${raw(PLAY_ICON)}</span><span>${t('player.playNow')}</span></button>
-              <button data-next-cancel>${t('common.cancel')}</button>
+              <button data-next-cancel><span>${t('common.cancel')}</span></button>
             </div>
           </div>
         </div>
@@ -696,21 +716,10 @@ export class PlayerOsd {
       <div class="osd-channel">
         <div class="osd-channel-name">${state.vodTitle ?? ''}</div>
         ${this.renderStreamInfo(state.streamInfo)}
-        ${this.translateHint(state)}
       </div>
       ${state.vodDetail ? html`<div class="osd-vod-detail">${state.vodDetail}</div>` : ''}
-      <div class="osd-progress-row">
-        ${state.episodeNav ? this.episodeButton(-1, state.episodeNav.previous) : ''}
-        ${this.playPauseButton(playback?.paused ?? false)}
-        ${state.episodeNav ? this.episodeButton(1, state.episodeNav.next) : ''}
-        <span class="osd-time-current">${formatPosition(pos)}</span>
-        <div class="osd-progress" data-seekbar>
-          <div class="osd-progress-bar" style="width: ${dur > 0 ? (pos / dur) * 100 : 0}%"></div>
-          ${this.scrubHost(state.scrub)}
-        </div>
-        <span class="osd-time-end">${dur > 0 ? formatPosition(dur) : ''}</span>
-        ${this.resyncButton()}
-      </div>
+      ${this.positionRow(pos, dur, state.scrub)}
+      ${this.controls(state)}
     `);
   }
 
@@ -722,11 +731,89 @@ export class PlayerOsd {
     return html`<img class="osd-programme-icon" data-key="prog-icon:${url}" src="${url}" alt="">`;
   }
 
-  /** The shared OSD play/pause button (live DVR and catch-up). Pointer-hit-tested
-   *  by onPointerRelease and toggled by OK from Player.handleAction. */
+  private controls(state: PlayerOsdSnapshot): Safe {
+    const live = state.vodTitle === null && !state.catchup && !state.movieFile;
+    const atEdge = live && (state.dvr?.atLiveEdge ?? !state.liveLag);
+    const offset = state.dvr ? dvrOffset(state.dvr)
+      : state.nowPlaying ? plainLiveRow(state.nowPlaying, state.liveLag ?? 0).offset : '';
+    const episodes = state.episodeNav;
+    const steps = this.stepAvailability(state);
+    const translation = ProgramTranslation.active ? t('ai.showOriginal') : t('ai.translateProgramInfo');
+    return html`
+      <div class="osd-controls" data-key="controls" data-nav-container data-nav-straight>
+        <div class="osd-status">
+          ${live && state.nowPlaying ? html`<span class="osd-dvr-offset">${offset}</span>` : ''}
+          ${state.catchupOnAir || (live && (state.dvr || state.nowPlaying || state.liveLag)) ? html`
+            <button class="osd-dvr-live ${atEdge ? 'is-live' : ''}" data-key="live" data-focusable data-golive
+              aria-label="${t('player.goLive')}"><span>${t(atEdge ? 'common.live' : 'player.goLive')}</span></button>`
+            : live ? html`<span class="osd-dvr-live is-live"><span>${t('common.live')}</span></span>` : ''}
+        </div>
+        <div class="osd-transport">
+          ${episodes ? this.episodeButton(-1, episodes.previous) : ''}
+          ${this.stepButton(-1, steps.back)}
+          ${this.playPauseButton(state.playback?.paused ?? false)}
+          ${this.stepButton(1, steps.forward)}
+          ${episodes ? this.episodeButton(1, episodes.next) : ''}
+        </div>
+        <div class="osd-tools">
+          ${this.canToggleTranslation(state) ? html`
+            <button class="osd-translate" data-key="osd-translate" data-focusable data-osd-translate
+              aria-pressed="${ProgramTranslation.active ? 'true' : 'false'}" aria-label="${translation}">
+              <span class="edit-key key-green"></span>${raw(AI_ICON)}<span class="osd-tooltip">${translation}</span>
+            </button>` : ''}
+          ${live ? '' : this.resyncButton()}
+          <button data-key="subtitles" data-osd-menu="subtitles"
+            ${raw(this.callbacks.hasSubtitles?.() ? 'data-focusable' : 'disabled')} aria-label="${t('player.subtitles')}">${raw(SUBTITLE_ICON)}</button>
+          <button data-key="audio" data-osd-menu="audio"
+            ${raw(this.callbacks.hasAudio?.() ? 'data-focusable' : 'disabled')} aria-label="${t('player.audioTrack')}">${raw(AUDIO_ICON)}</button>
+          <button data-key="menu" data-focusable data-osd-menu="main" aria-label="${t('player.menu')}">${raw(MORE_ICON)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  private stepAvailability(state: PlayerOsdSnapshot): { back: boolean; forward: boolean } {
+    const range = state.stepRange;
+    const pending = state.scrub && state.scrub.delta !== null ? state.scrub : null;
+    const position = pending?.target ?? state.playback?.position ?? 0;
+    return {
+      back: !!range && position > range.min,
+      forward: !!range && position < range.max && (!state.dvr?.atLiveEdge || !!pending),
+    };
+  }
+
+  private updateSteps(state: PlayerOsdSnapshot): void {
+    const steps = this.stepAvailability(state);
+    this.setStepEnabled(-1, steps.back);
+    this.setStepEnabled(1, steps.forward);
+    this.restoreControlFocus();
+  }
+
+  private setStepEnabled(dir: 1 | -1, enabled: boolean): void {
+    const button = this.container.querySelector<HTMLButtonElement>(`[data-step="${dir}"]`);
+    if (!button || button.disabled !== enabled) return;
+    button.disabled = !enabled;
+    if (enabled) button.setAttribute('data-focusable', '');
+    else button.removeAttribute('data-focusable');
+  }
+
+  private restoreControlFocus(): void {
+    const owner = Focus.owner();
+    if (owner?.id !== 'view.player' || !owner.focusKey) return;
+    if (this.container.querySelector(`.osd-controls button[data-key="${owner.focusKey}"]:enabled`)) return;
+    if (!this.container.querySelector('.osd-controls [data-playpause]')) return;
+    if (this.pointerFocus) this.releaseControls();
+    else owner.track('playpause');
+  }
+
+  private stepButton(dir: 1 | -1, enabled: boolean): Safe {
+    return html`<button data-key="step:${dir}" data-step="${dir}" ${raw(enabled ? 'data-focusable' : 'disabled')}
+      aria-label="${dir < 0 ? '-' : '+'}${formatPosition(CONFIG.PLAYER.SEEK_STEPS[0])}">${raw(SEEK_ICON)}</button>`;
+  }
+
   private playPauseButton(paused: boolean): Safe {
     return html`
-      <button class="osd-dvr-btn" data-playpause
+      <button class="osd-dvr-btn" data-key="playpause" data-focusable data-playpause
         aria-label="${t(paused ? 'player.play' : 'player.pause')}">
         ${paused ? raw(PLAY_ICON) : raw(PAUSE_ICON)}
       </button>
@@ -736,7 +823,7 @@ export class PlayerOsd {
   // Kept, disabled, at either end of the season list so play/pause never moves.
   private episodeButton(step: 1 | -1, enabled: boolean): Safe {
     return html`
-      <button class="osd-dvr-btn osd-episode-btn" data-skip-episode="${step}" ${raw(enabled ? '' : 'disabled')}
+      <button class="osd-episode-btn" data-key="episode:${step}" data-skip-episode="${step}" ${raw(enabled ? 'data-focusable' : 'disabled')}
         aria-label="${t(step > 0 ? 'player.nextEpisode' : 'player.previousEpisode')}">
         ${raw(step > 0 ? NEXT_EPISODE_ICON : PREVIOUS_EPISODE_ICON)}
       </button>
@@ -747,7 +834,7 @@ export class PlayerOsd {
    *  onPointerRelease; invokes Player.resyncAV() through the callback. */
   private resyncButton(): Safe {
     return html`
-      <button class="osd-resync-btn" data-resync aria-label="${t('player.resync')}">
+      <button class="osd-resync-btn" data-key="resync" data-focusable data-resync aria-label="${t('player.resync')}">
         ${raw(RESYNC_ICON)}
       </button>
     `;
@@ -757,37 +844,31 @@ export class PlayerOsd {
   // program is still on air, the bar marks how much of it has aired, and
   // LIVE follows.
   private positionRow(
-    pos: number, dur: number, paused: boolean, scrub: PlayerOsdScrub | null,
+    pos: number, dur: number, scrub: PlayerOsdScrub | null,
     aired: number | null = null, clockFrom: number | null = null, clockEnd: Date | null = null,
   ): Safe {
     return html`
       <div class="osd-progress-row">
-        ${this.playPauseButton(paused)}
         <span class="osd-time-current">${positionLabel(pos, clockFrom)}</span>
         <div class="osd-progress" data-seekbar>
           ${aired !== null ? html`<div class="osd-progress-aired" style="width: ${aired * 100}%"></div>` : ''}
           <div class="osd-progress-bar" style="width: ${dur > 0 ? pos / dur * 100 : 0}%"></div>
           ${this.scrubHost(scrub)}
         </div>
-        <span class="osd-time-end">${clockFrom === null ? formatPosition(dur) : formatTime(clockEnd ?? new Date((clockFrom + dur) * 1000))}</span>
-        ${aired !== null ? html`<button class="osd-dvr-live" data-golive
-          aria-label="${t('player.goLive')}">${t('common.live')}</button>` : ''}
-        ${this.resyncButton()}
+        <span class="osd-time-end">${clockFrom === null ? (dur > 0 ? formatPosition(dur) : '') : formatTime(clockEnd ?? new Date((clockFrom + dur) * 1000))}</span>
       </div>
     `;
   }
 
   private dvrProgressRow(
-    state: DvrState, paused: boolean, scrub: PlayerOsdScrub | null,
+    state: DvrState, scrub: PlayerOsdScrub | null,
     programme: Programme | null = null, edgeAt?: number,
   ): Safe {
     if (programme) {
       const line = dvrTimeline(state, programme, edgeAt);
       return html`
         <div class="osd-progress-row osd-dvr-row">
-          ${this.playPauseButton(paused)}
           <span class="osd-time-current osd-dvr-behind">${formatTime(line.clock)}</span>
-          <span class="osd-dvr-offset">${dvrOffset(state)}</span>
           <div class="osd-progress" data-seekbar>
             <div class="osd-progress-aired"
               style="left: ${line.from * 100}%; width: ${(line.now - line.from) * 100}%"></div>
@@ -796,14 +877,11 @@ export class PlayerOsd {
             ${this.scrubHost(scrub)}
           </div>
           <span class="osd-time-end">${formatTime(programme.stop)}</span>
-          <button class="osd-dvr-live ${state.atLiveEdge ? 'is-live' : ''}"
-            data-golive aria-label="${t('player.goLive')}">${t('common.live')}</button>
         </div>
       `;
     }
     return html`
       <div class="osd-progress-row osd-dvr-row">
-        ${this.playPauseButton(paused)}
         <span class="osd-time-current osd-dvr-behind">${state.atLiveEdge
           ? t('common.live')
           : `-${formatPosition(state.behindLive)}`}</span>
@@ -811,8 +889,7 @@ export class PlayerOsd {
           <div class="osd-progress-bar" style="width: ${state.fraction * 100}%"></div>
           ${this.scrubHost(scrub)}
         </div>
-        <button class="osd-time-end osd-dvr-live ${state.atLiveEdge ? 'is-live' : ''}"
-          data-golive aria-label="${t('player.goLive')}">${t('common.live')}</button>
+        <span class="osd-time-end">${t('common.live')}</span>
       </div>
     `;
   }
@@ -823,8 +900,8 @@ export class PlayerOsd {
     return html`
       <div class="osd-next">
         <span class="osd-next-label">${t('player.next')}</span>
+        <span class="osd-next-time">${formatTime(upcoming.start)}</span>
         <span class="osd-next-title">${programTitle(view, upcoming.title)}
-          <span class="osd-next-time">${formatTime(upcoming.start)}</span>
         </span>
         ${onlyTarget && !view.ai && view.label ? html`<span class="program-translation-label is-title">${view.label}</span>` : ''}
       </div>
@@ -847,30 +924,41 @@ export class PlayerOsd {
         ${info.fps ? html`<span class="si-pill">${info.fps}fps</span>` : ''}
         ${info.videoCodec ? html`<span class="si-pill">${info.videoCodec}</span>` : ''}
         ${info.audioCodec ? html`<span class="si-pill">${info.audioCodec}</span>` : ''}
-        ${info.audio ? html`<span class="si-text">${audioTrackText(info.audio)}</span>` : ''}
-        ${info.subtitle ? html`<span class="si-text">${t('player.subtitlesTrack', { name: info.subtitle })}</span>` : ''}
+        ${info.audio || info.subtitle ? html`<div class="osd-tracks">
+          ${info.audio ? html`<span class="si-text">${audioTrackText(info.audio)}</span>` : ''}
+          ${info.subtitle ? html`<span class="si-text">${t('player.subtitlesTrack', { name: info.subtitle })}</span>` : ''}
+        </div>` : ''}
       </div>
     `;
   }
 
   // A paused live stream without a DVR window falls behind as it waits.
   private updatePlainLive(state: PlayerOsdSnapshot): void {
-    if (!state.nowPlaying || state.dvr) return;
+    if (state.dvr || this.message) return;
     const lag = state.liveLag ?? 0;
+    if (!state.nowPlaying) {
+      // Without a guide the LIVE badge becomes a button only once playback falls behind.
+      if (!!lag !== !!$('[data-golive]', this.container)) this.render();
+      return;
+    }
     const row = plainLiveRow(state.nowPlaying, lag);
     this.setProgress(row.fraction);
     const current = $('.osd-time-current', this.container);
     if (current) current.textContent = formatTime(row.clock);
     const offset = $('.osd-dvr-offset', this.container);
     if (offset) offset.textContent = row.offset;
-    const live = $('.osd-dvr-live', this.container) as HTMLElement | null;
-    if (live) live.classList.toggle('is-live', !lag);
-    this.setNowLabel(!!lag);
+    this.setLiveEdge(!lag);
   }
 
-  private setNowLabel(behind: boolean): void {
+  private setLiveEdge(atEdge: boolean): void {
+    const live = $('.osd-dvr-live', this.container);
+    if (live && live.classList.contains('is-live') !== atEdge) {
+      live.classList.toggle('is-live', atEdge);
+      const label = $('span', live);
+      if (label) label.textContent = t(atEdge ? 'common.live' : 'player.goLive');
+    }
     const label = $('.osd-now-label', this.container);
-    if (label) label.textContent = t(behind ? 'player.timeshift' : 'player.now');
+    if (label) label.textContent = t(atEdge ? 'player.now' : 'player.timeshift');
   }
 
   private setProgress(fraction: number): void {
@@ -878,10 +966,64 @@ export class PlayerOsd {
     if (bar) bar.style.width = `${fraction * 100}%`;
   }
 
-  /** A pointer release: seek if it landed on the bar, else activate the play/pause,
-   *  Go-to-Live, or resync control under it. Coordinates are used because the OSD
-   *  controls sit over the video plane. */
+  private stopRepeat(): void {
+    if (this.repeatTimer !== null) clearInterval(this.repeatTimer);
+    this.repeatTimer = null;
+  }
+
+  private releaseControls(): void {
+    this.pointerFocus = false;
+    const owner = Focus.owner();
+    if (owner?.id === 'view.player' && owner.focusKey) owner.track(null);
+  }
+
+  handleControlKey(action: Action, enter: boolean): boolean {
+    const owner = Focus.owner();
+    if (!this.visible || this.message || owner?.id !== 'view.player') return false;
+    if (this.pointerFocus) this.releaseControls();
+    if (!owner.focusKey && !(enter && action === 'down')) return false;
+    if (action !== 'select') this.clearPointer();
+    const buttons = Array.from(this.container.querySelectorAll<HTMLButtonElement>('.osd-controls button:not(:disabled)'));
+    if (!buttons.length) return false;
+    const index = buttons.findIndex(b => b.dataset.key === owner.focusKey);
+    this.resetTimer();
+    if (index < 0) {
+      this.releaseControls();
+      if (!enter || action !== 'down') return false;
+      owner.focus('playpause', 'key');
+    } else if (action === 'up' || action === 'back') {
+      this.releaseControls();
+    } else if (action === 'select') {
+      this.activate(buttons[index]);
+    } else if (action === 'left' || action === 'right') {
+      const next = buttons[index + (action === 'left' ? -1 : 1)];
+      if (next) owner.focus(next.dataset.key ?? null, 'key');
+    } else if (action !== 'down') {
+      return false;
+    }
+    return true;
+  }
+
+  private activate(button: HTMLButtonElement): void {
+    if (button.disabled) return;
+    const data = button.dataset;
+    if (data.step) this.callbacks.onStep?.(data.step === '1' ? 1 : -1);
+    else if (data.playpause !== undefined) this.callbacks.onPauseToggle();
+    else if (data.skipEpisode) this.callbacks.onSkipEpisode(data.skipEpisode === '1' ? 1 : -1);
+    else if (data.golive !== undefined) this.callbacks.onGoLive();
+    else if (data.resync !== undefined) this.callbacks.onResync();
+    else if (data.osdTranslate !== undefined) this.toggleTranslation();
+    else if (data.osdMenu === 'main' || data.osdMenu === 'subtitles' || data.osdMenu === 'audio') {
+      this.releaseControls();
+      this.callbacks.onMenu?.(data.osdMenu);
+    }
+  }
+
   private onPointerRelease(x: number, y: number): void {
+    if (this.repeated) {
+      this.repeated = false;
+      return;
+    }
     const state = this.callbacks.getSnapshot();
     if (state.upNextSeconds > 0) {
       if (this.hitsControl('[data-next-play]', x, y)) this.callbacks.onPlayNext();
@@ -889,12 +1031,13 @@ export class PlayerOsd {
       return;
     }
     if (this.seekAtPointer(x, y)) return;
-    if (this.hitsControl('[data-playpause]', x, y)) this.callbacks.onPauseToggle();
-    else if (this.hitsControl('[data-skip-episode="-1"]:not([disabled])', x, y)) this.callbacks.onSkipEpisode(-1);
-    else if (this.hitsControl('[data-skip-episode="1"]:not([disabled])', x, y)) this.callbacks.onSkipEpisode(1);
-    else if (this.hitsControl('[data-golive]', x, y)) this.callbacks.onGoLive();
-    else if (this.hitsControl('[data-resync]', x, y)) this.callbacks.onResync();
-    else if (this.hitsControl('[data-osd-translate]', x, y)) this.toggleTranslation();
+    for (const button of Array.from(this.container.querySelectorAll<HTMLButtonElement>('.osd-controls button'))) {
+      const rect = button.getBoundingClientRect();
+      if (rect.width && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+        this.activate(button);
+        return;
+      }
+    }
   }
 
   private canToggleTranslation(state: PlayerOsdSnapshot): boolean {
@@ -910,11 +1053,6 @@ export class PlayerOsd {
     if (!this.visible || this.message || !this.canToggleTranslation(this.callbacks.getSnapshot())) return;
     ProgramTranslation.toggle();
     this.resetTimer();
-  }
-
-  private translateHint(state: PlayerOsdSnapshot): Safe | '' {
-    if (!this.canToggleTranslation(state)) return '';
-    return html`<span class="osd-translate">${translateHint('osd-translate', { 'data-osd-translate': '' })}</span>`;
   }
 
   private hitsControl(selector: string, x: number, y: number): boolean {
