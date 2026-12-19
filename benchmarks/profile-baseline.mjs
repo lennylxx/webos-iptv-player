@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { aggregateInteractiveRuns } from './interactive-suite.mjs';
 
 const memoryMetrics = ['combinedPeakMiB', 'combinedRetainedMiB', 'firstCandidateMs', 'allResultsMs'];
+// Cold opening and scrolling remain diagnostics in the raw report.
+const catalogMetrics = ['warmMiB', 'renewalTx'];
 const tvMemoryMetrics = ['peakRssMiB', 'retainedRssMiB', 'rendererHighWaterMiB',
   'heapPeakMiB', 'heapRetainedMiB', 'firstCandidateMs', 'allResultsMs'];
 const writeMetrics = [
@@ -13,6 +15,8 @@ const phases = ['cold', 'warm', 'unchanged', 'renewed', 'changed'];
 // Keep only the metrics, not the per-transaction trace or the heap timeline.
 export function profileBaseline(section, reports, target) {
   const growth = section === 'memoryGrowth';
+  const catalog = section === 'catalog';
+  const writes = section === 'cacheWrites';
   const tv = target === 'webos-tv';
   const profiles = reports[0].profiles;
   if (!profiles || !Object.keys(profiles).length) throw new Error('Incomplete report: missing workload profiles');
@@ -23,11 +27,11 @@ export function profileBaseline(section, reports, target) {
       throw new Error('Missing or inconsistent TV build revision');
     }
     if (!isDeepStrictEqual(report.profiles, profiles)) throw new Error('Workload profile mismatch between runs');
-    if (report.failures?.length || report.results?.length !== labels.length * (growth ? 1 : phases.length)) {
+    if (report.failures?.length || report.results?.length !== labels.length * (writes ? phases.length : 1)) {
       throw new Error(`Incomplete ${section} report`);
     }
   }
-  const metrics = !growth ? writeMetrics : tv ? tvMemoryMetrics : memoryMetrics;
+  const metrics = catalog ? catalogMetrics : writes ? writeMetrics : tv ? tvMemoryMetrics : memoryMetrics;
   const paths = [];
   const cases = {};
   for (const label of labels) {
@@ -54,12 +58,17 @@ export function profileBaseline(section, reports, target) {
       });
       if (diagnostics.some(Boolean)) result.diagnostics = diagnostics;
     }
-    for (const phase of growth ? [null] : phases) {
+    for (const phase of writes ? phases : [null]) {
       const name = phase ? `${label}.${phase}` : label;
       const samples = reports.map(report => {
         const row = report.results.find(r => r.label === label && (phase === null || r.phase === phase));
-        if (!row || metrics.some(key => !Number.isFinite(row[key]) || row[key] < 0)) {
+        // The page can retain less after GC than it did before reopening the grid.
+        if (!row || metrics.some(key => !Number.isFinite(row[key]) || (key !== 'warmMiB' && row[key] < 0))) {
           throw new Error(`Incomplete ${section} sample: ${name}`);
+        }
+        if (catalog && (!Number.isSafeInteger(row.renewalTx) || row.renewalTx < 1
+          || row.renewed !== profile.categories || !profile.categories || !profile.movies || !profile.browserVersion)) {
+          throw new Error(`Incomplete catalog sample: ${name}`);
         }
         if (growth) {
           if (!(row.cpuRate > 0) || row.programmesKept + row.dropped !== profile.programmeTotal) {
@@ -80,8 +89,11 @@ export function profileBaseline(section, reports, target) {
       });
       const summary = aggregateInteractiveRuns(samples);
       // One unexpected write must not disappear behind two zero-write runs.
-      const values = Object.fromEntries(metrics.map(key => [key, growth ? summary[key].p50 : summary[key].max]));
-      if (!growth) result[phase] = values;
+      const values = Object.fromEntries(metrics.map(key => [
+        key, writes || key === 'renewalTx' ? summary[key].max : summary[key].p50,
+      ]));
+      if (writes) result[phase] = values;
+      else if (catalog) Object.assign(result, values);
       else if (tv) Object.assign(result, values, {
         maxPeakRssMiB: summary.peakRssMiB.max, maxHighWaterMiB: summary.rendererHighWaterMiB.max,
       });

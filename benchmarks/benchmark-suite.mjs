@@ -16,10 +16,19 @@ export const FIXTURE_FORMATS = {
 // Browser functions run inside the app page via `fn.toString()`, so those
 // functions must stay self-contained and must not close over Node APIs.
 
+export async function measureFixtureSetup(options, io) {
+  await io.installParserBundle();
+  const started = Date.now();
+  await io.evaluate(installBenchmarkFixture, options);
+  return Date.now() - started;
+}
+
 export async function installBenchmarkFixture(options) {
     const { playlistKey, epgFormat } = options;
     if (!playlistKey || !epgFormat) throw new Error('Missing playlist or guide cache format');
     if (!Number.isSafeInteger(options.catalogFormat)) throw new Error('Missing catalog cache format');
+    const writer = window.__IPTV_BENCHMARK__?.putCatalogRecord;
+    if (!options.profilePlaylist && !writer) throw new Error('Missing benchmark catalog writer');
     const playlistRange = () => IDBKeyRange.bound(`${playlistKey}#`, `${playlistKey}#\uffff`);
     const openDb = () => new Promise((resolve, reject) => {
       const request = indexedDB.open('iptv');
@@ -466,13 +475,14 @@ export async function installBenchmarkFixture(options) {
       data: { ...playlistHead, chunkCount, channelCount: channels.length },
     });
     const catalog = fixtureTx.objectStore('catalog-cache');
-    const put = (suffix, data, state) => catalog.put(cacheRecord('catalog-cache', 'catalog', {
+    // The grid and Search both require the production layout above their respective thresholds.
+    const put = (suffix, data, state) => writer(catalog, cacheRecord('catalog-cache', 'catalog', {
       key: `${options.accountId}|${suffix}`,
       format: options.catalogFormat,
       timestamp: Date.now(),
       ...(state ? { state } : {}),
       data,
-    }));
+    }), IDBKeyRange);
     const complete = { complete: true, refreshAfter: Date.now() + 6 * 60 * 60 * 1000 };
     put('vod_categories', categories);
     put('vod_streams|13', movies);
@@ -785,15 +795,77 @@ export async function cleanupBenchmarkFixture(options) {
 
     const db = await openDb();
     try {
-      const readTx = db.transaction(['catalog-cache', 'user-meta'], 'readonly');
-      const backups = await Promise.all([
-        requestValue(readTx.objectStore('user-meta').get(options.backupKey)),
-        requestValue(readTx.objectStore('catalog-cache').get(options.backupKey)),
-      ]);
-      const backupEntry = backups[0] || backups[1];
-      // Without a backup the fixture never replaced the device's playlist,
-      // guide, or Search indexes, so they stay as they are.
-      const data = backupEntry && backupEntry.data ? backupEntry.data : null;
+      const hasStore = name => db.objectStoreNames.contains(name);
+      const backupStores = ['user-meta', 'catalog-cache'].filter(hasStore);
+      if (!backupStores.length) return { restored: false };
+      const readTx = db.transaction(backupStores, 'readonly');
+      const readBackup = name => hasStore(name) && requestValue(readTx.objectStore(name).get(options.backupKey));
+      const [current, legacy] = await Promise.all([readBackup('user-meta'), readBackup('catalog-cache')]);
+      // The fixture never writes before the backup commits. Matching keys alone prove nothing.
+      if (!current && !legacy) return { restored: false };
+      const check = (valid, field) => {
+        if (!valid) throw new Error(`Invalid benchmark backup: ${field}`);
+      };
+      const isObject = value => Object.prototype.toString.call(value) === '[object Object]';
+      const isKey = value => typeof value === 'string' && value.length > 0;
+      const userRecord = row => isObject(row) && isKey(row.key) && 'value' in row;
+      const records = (rows, valid = userRecord) => {
+        if (!Array.isArray(rows)) return false;
+        const keys = new Set();
+        for (const row of rows) {
+          if (!valid(row) || keys.has(row.key)) return false;
+          keys.add(row.key);
+        }
+        return true;
+      };
+
+      check(!(current && legacy), 'conflicting backups');
+      const raw = (current || legacy).data;
+      check(isObject(raw), 'data');
+      // Only the earliest catalog-cache backups were bare localStorage maps.
+      const settingsOnly = legacy && !('localStorage' in raw);
+      const data = settingsOnly ? { localStorage: raw } : raw;
+      const storage = data.localStorage;
+      check(isObject(storage) && (!settingsOnly || Object.keys(storage).length > 0)
+        && Object.keys(storage).every(key => typeof storage[key] === 'string'), 'localStorage');
+
+      const savedPlaylistKey = legacy && !('playlistChunks' in data) ? 'combined' : playlistKey;
+      if (!settingsOnly) {
+        const head = data.playlistCache;
+        check(head === null || (hasStore('playlist-cache') && isObject(head) && head.key === savedPlaylistKey
+          && (isObject(head.data) || Array.isArray(head.data))), 'playlistCache');
+        if (current || 'playlistChunks' in data) {
+          const chunks = data.playlistChunks;
+          const validChunk = chunk => {
+            if (!isObject(chunk) || !isKey(chunk.key) || chunk.key.indexOf(`${playlistKey}#`) !== 0) return false;
+            const block = chunk.channels;
+            return Array.isArray(block) || (isObject(block) && typeof block.source === 'string'
+              && Array.isArray(block.flat) && Number.isSafeInteger(block.count) && block.count > 0);
+          };
+          check(hasStore('playlist-cache') ? records(chunks, validChunk) : chunks === null, 'playlistChunks');
+          if (head && 'chunkCount' in head.data) check(head.data.chunkCount === chunks.length, 'chunkCount');
+        }
+        for (const [store, field] of [['recently-watched', 'recentlyWatched'], ['playback-progress', 'playbackProgress']]) {
+          check(data[field] === null ? legacy || !hasStore(store) : hasStore(store) && records(data[field]), field);
+        }
+      }
+      if (current || 'parentalConfig' in data) {
+        const config = data.parentalConfig;
+        check(config === null || (hasStore('parental-control') && userRecord(config) && config.key === 'config'),
+          'parentalConfig');
+      }
+      if (current || 'channelState' in data) {
+        const validState = entry => isObject(entry) && isKey(entry.key)
+          && (entry.record === null || (userRecord(entry.record) && entry.record.key === entry.key));
+        check(data.channelState === null || (hasStore('channel-state') && records(data.channelState, validState)),
+          'channelState');
+      }
+      if ('profile' in data) {
+        const profile = data.profile;
+        check(current && data.channelState === null && isObject(profile) && isKey(profile.accountId) && isKey(profile.epgUrl)
+          && hasStore('channel-state') && records(profile.states) && hasStore('reminders') && records(profile.reminders),
+          'profile');
+      }
 
       const cleanupStores = ['epg-cache', 'catalog-cache'];
       const optionalStores = [
@@ -807,39 +879,39 @@ export async function cleanupBenchmarkFixture(options) {
       for (const store of optionalStores) {
         if (db.objectStoreNames.contains(store)) cleanupStores.push(store);
       }
-      if (data && data.profile) cleanupStores.push('reminders');
+      if (data.profile) cleanupStores.push('reminders');
       const has = (store) => cleanupStores.indexOf(store) >= 0;
       const cleanupTx = db.transaction(cleanupStores, 'readwrite');
       const restored = transactionDone(cleanupTx);
       try {
-        const fixture = (data && data.profile) || options;
-        if (data) cleanupTx.objectStore('epg-cache').delete(fixture.epgUrl);
+        const fixture = data.profile || options;
+        cleanupTx.objectStore('epg-cache').delete(fixture.epgUrl);
         const catalog = cleanupTx.objectStore('catalog-cache');
         const prefix = fixture.accountId + '|';
         catalog.delete(IDBKeyRange.bound(prefix, prefix + '\uffff'));
         catalog.delete(IDBKeyRange.bound([prefix], [prefix + '\uffff']));
-        if (data && has('playlist-cache')) {
+        if (!settingsOnly && has('playlist-cache')) {
           const playlist = cleanupTx.objectStore('playlist-cache');
-          playlist.delete(IDBKeyRange.bound(`${playlistKey}#`, `${playlistKey}#\uffff`));
-          if (data.playlistCache) playlist.put(data.playlistCache);
-          else playlist.delete(playlistKey);
           if (Array.isArray(data.playlistChunks)) {
+            playlist.delete(IDBKeyRange.bound(`${playlistKey}#`, `${playlistKey}#\uffff`));
             for (const chunk of data.playlistChunks) playlist.put(chunk);
           }
+          if (data.playlistCache) playlist.put(data.playlistCache);
+          else playlist.delete(savedPlaylistKey);
         }
-        if (data && has('parental-control') && 'parentalConfig' in data) {
+        if (has('parental-control') && 'parentalConfig' in data) {
           const parental = cleanupTx.objectStore('parental-control');
           if (data.parentalConfig) parental.put(data.parentalConfig);
           else parental.delete('config');
         }
-        if (data && data.profile) {
+        if (data.profile) {
           const states = cleanupTx.objectStore('channel-state');
           states.clear();
           for (const record of data.profile.states) states.put(record);
           const reminders = cleanupTx.objectStore('reminders');
           reminders.clear();
           for (const record of data.profile.reminders) reminders.put(record);
-        } else if (data && has('channel-state') && Array.isArray(data.channelState)) {
+        } else if (has('channel-state') && Array.isArray(data.channelState)) {
           const states = cleanupTx.objectStore('channel-state');
           for (const entry of data.channelState) {
             if (entry.record) states.put(entry.record);
@@ -848,40 +920,16 @@ export async function cleanupBenchmarkFixture(options) {
         }
         // The app rebuilds its cache accounting from what is stored, Search
         // indexes dropped, once the entry index is gone.
-        if (data && has('cache-meta')) cleanupTx.objectStore('cache-meta').delete('entry-index');
-        const benchmarkChannelKeys = new Set();
-        const fnv1a = (value) => {
-          let hash = 0x811c9dc5;
-          for (let index = 0; index < value.length; index++) {
-            hash ^= value.charCodeAt(index);
-            hash = Math.imul(hash, 0x01000193);
-          }
-          return ('0000000' + (hash >>> 0).toString(16)).slice(-8);
-        };
-        for (let index = 0; index < 50; index++) {
-          benchmarkChannelKeys.add(fnv1a('http://host/' + String(index)));
-        }
-        if (has('recently-watched') && data && Array.isArray(data.recentlyWatched)) {
+        if (!settingsOnly && has('cache-meta')) cleanupTx.objectStore('cache-meta').delete('entry-index');
+        if (Array.isArray(data.recentlyWatched)) {
           const recent = cleanupTx.objectStore('recently-watched');
           recent.clear();
           for (const record of data.recentlyWatched) recent.put(record);
-        } else if (has('recently-watched')) {
-          const recent = cleanupTx.objectStore('recently-watched');
-          for (const key of benchmarkChannelKeys) recent.delete('live:' + key);
         }
-        if (has('playback-progress') && data && Array.isArray(data.playbackProgress)) {
+        if (Array.isArray(data.playbackProgress)) {
           const progress = cleanupTx.objectStore('playback-progress');
           progress.clear();
           for (const record of data.playbackProgress) progress.put(record);
-        } else if (has('playback-progress')) {
-          const progressCursor = cleanupTx.objectStore('playback-progress').openCursor();
-          progressCursor.onsuccess = () => {
-            const cursor = progressCursor.result;
-            if (!cursor) return;
-            const value = cursor.value && cursor.value.value;
-            if (value && benchmarkChannelKeys.has(value.channelKey)) cursor.delete();
-            cursor.continue();
-          };
         }
       } catch (error) {
         try {
@@ -894,22 +942,13 @@ export async function cleanupBenchmarkFixture(options) {
       }
       await restored;
 
-      if (data) {
-        const backupData = data.localStorage ? data.localStorage : data;
-        localStorage.clear();
-        for (const key of Object.keys(backupData)) {
-          const value = backupData[key];
-          if (value === null) localStorage.removeItem(key);
-          else localStorage.setItem(key, value);
-        }
-      }
-      if (backupEntry) {
-        const backupTx = db.transaction(['catalog-cache', 'user-meta'], 'readwrite');
-        backupTx.objectStore('user-meta').delete(options.backupKey);
-        backupTx.objectStore('catalog-cache').delete(options.backupKey);
-        await transactionDone(backupTx);
-      }
-      return { restored: Boolean(backupEntry) };
+      localStorage.clear();
+      for (const key of Object.keys(storage)) localStorage.setItem(key, storage[key]);
+      const backupStore = current ? 'user-meta' : 'catalog-cache';
+      const backupTx = db.transaction(backupStore, 'readwrite');
+      backupTx.objectStore(backupStore).delete(options.backupKey);
+      await transactionDone(backupTx);
+      return { restored: true };
     } finally {
       db.close();
     }

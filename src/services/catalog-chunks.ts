@@ -120,7 +120,7 @@ export function putCatalogRecord(
   ranges: typeof IDBKeyRange,
   replaceChunks = true,
 ): IDBRequest<IDBValidKey> {
-  const { key, data, timestamp } = record;
+  const { key, data, timestamp, format } = record;
   if (!chunkableCatalogKey(key)) return store.put(record);
   const split = chunkCatalog(key, data);
   if (replaceChunks || split) store.delete(catalogChunkRange(key, ranges));
@@ -132,7 +132,7 @@ export function putCatalogRecord(
   let chunkCount = 0;
   for (let i = 0; i < data.length; i += CATALOG_CHUNK_SIZE) {
     store.put({
-      key: [key, chunkCount++], format: CACHE_FORMAT.catalog, timestamp, writeId,
+      key: [key, chunkCount++], format, timestamp, writeId,
       ...packCatalogBlock(data.slice(i, i + CATALOG_CHUNK_SIZE), movieCatalogKey(key)),
     });
   }

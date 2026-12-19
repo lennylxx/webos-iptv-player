@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import './parser-entry.ts';
 import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {

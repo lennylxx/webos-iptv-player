@@ -4,6 +4,7 @@ import { fetchAndParseXMLTV } from '../src/parsers/xmltv-loader';
 import { appWorkerGeneration } from '../src/workers/app-worker-client';
 import { PlaylistService } from '../src/services/playlist-service';
 import { getCacheUsage } from '../src/services/idb-cache';
+import { putCatalogRecord } from '../src/services/catalog-chunks';
 
 interface BenchmarkParseResult {
   channels: number;
@@ -22,6 +23,7 @@ interface BenchmarkXMLTVOptions {
 }
 
 interface BenchmarkParserApi {
+  putCatalogRecord: typeof putCatalogRecord;
   parseM3U(text: string): BenchmarkParseResult;
   prepareDerivedIndexes(scale: number): BenchmarkParseResult;
   measureDerivedIndexes(): BenchmarkDerivedIndexSample;
@@ -71,6 +73,7 @@ declare global {
 }
 
 window.__IPTV_BENCHMARK__ = {
+  putCatalogRecord,
   workerRunning() {
     return appWorkerGeneration() !== null;
   },

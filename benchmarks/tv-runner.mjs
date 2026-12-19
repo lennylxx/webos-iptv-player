@@ -15,7 +15,7 @@ import {
 } from '../scripts/cdp-client.mjs';
 import {
   FIXTURE_FORMATS,
-  installBenchmarkFixture,
+  measureFixtureSetup,
   installColdLoadFixture,
   buildM3UFixture,
   cleanupBenchmarkFixture,
@@ -261,7 +261,6 @@ const SETTLED_TIMEOUT_MS = 420_000 + SETTLED_RUN_TIMEOUT_MS * (3 + 2 * (1 + QUER
 // benchmark bundle's copy of the app's storage code do it before the app
 // starts again, so no timed suite pays for it.
 async function rebuildCacheAccounting(client) {
-  await installParserBundle(client);
   return evaluate(client, rebuildBenchmarkCacheAccounting, undefined, INSTALL_TIMEOUT_MS);
 }
 
@@ -373,7 +372,7 @@ async function hasBenchmarkBackup({ backupKey }) {
 }
 
 async function installFixture(client, { keepBackup = false, profilePlaylist } = {}) {
-  return evaluate(client, installBenchmarkFixture, {
+  return measureFixtureSetup({
     scale: SCALE,
     ...FIXTURE_FORMATS,
     accountId: profilePlaylist ? profilePlaylist.id : ACCOUNT_ID,
@@ -383,7 +382,10 @@ async function installFixture(client, { keepBackup = false, profilePlaylist } = 
     profilePlaylist,
     channelStateKeys: [LARGE_PLAYLIST.accountId, LARGE_PLAYLIST_REFRESH_ACCOUNT_ID]
       .map(liveCategorySnapshotKey),
-  }, INSTALL_TIMEOUT_MS);
+  }, {
+    installParserBundle: () => installParserBundle(client),
+    evaluate: (fn, options) => evaluate(client, fn, options, INSTALL_TIMEOUT_MS),
+  });
 }
 
 // Stops the app's page first, so nothing it had running can write after
@@ -807,9 +809,7 @@ async function runTvBenchmark(profileRun) {
     let startupReadyMs = 0;
     await withAppStopped(client, (fn) => evaluate(client, fn), async () => {
       fixtureAttempted = true;
-      const fixtureStarted = Date.now();
-      await installFixture(client);
-      fixtureSetupMs = Date.now() - fixtureStarted;
+      fixtureSetupMs = await installFixture(client);
       await rebuildCacheAccounting(client);
     }, {
       action: 'fixture install',
@@ -1117,6 +1117,9 @@ async function runTvBenchmark(profileRun) {
 }
 
 const args = process.argv.slice(2);
+if (!cleanupOnly && process.env.BENCHMARK_CATALOG_ONLY === '1') {
+  throw new Error('BENCHMARK_CATALOG_ONLY is desktop-only; run npm run benchmark instead');
+}
 if (args[0] === '--render') {
   // Render runs use the installed library, never the ordinary fixture/cleanup flow.
   if (cleanupOnly || process.env.BENCHMARK_TV_SUITES !== undefined || LARGE_PLAYLIST_ONLY || AFTER_LEAVE_ONLY) {

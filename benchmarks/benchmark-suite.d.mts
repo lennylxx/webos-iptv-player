@@ -42,6 +42,14 @@ export interface BenchmarkSuites {
   [key: string]: unknown;
 }
 
+export function measureFixtureSetup(
+  options: BenchmarkFixtureOptions,
+  io: {
+    installParserBundle(): Promise<void>;
+    evaluate(fn: typeof installBenchmarkFixture, options: BenchmarkFixtureOptions): Promise<unknown>;
+  },
+): Promise<number>;
+
 export function installBenchmarkFixture(
   options: BenchmarkFixtureOptions,
 ): Promise<{ channels: number }>;

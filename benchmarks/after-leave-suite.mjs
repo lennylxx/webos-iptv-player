@@ -224,10 +224,16 @@ export async function staleSearchCatalogRecords(options) {
     const store = tx.objectStore('catalog-cache');
     for (const suffix of ['vod_all', 'series_all']) {
       const key = `${options.accountId}|${suffix}`;
-      const record = await requestValue(store.get(key));
-      if (!record || !Array.isArray(record.data)) throw new Error(`The fixture has no ${key} record`);
-      const timestamp = (record.timestamp || record.updatedAt) - 60_000;
-      await requestValue(store.put({ ...record, timestamp, updatedAt: timestamp }));
+      const flat = await requestValue(store.get(key));
+      const records = flat ? [flat] : await requestValue(store.getAll(IDBKeyRange.bound([key, -1], [key, Infinity])));
+      if (!records.length) throw new Error(`The fixture has no ${key} record`);
+      // Age the header and every block together without invalidating the snapshot.
+      const timestamp = records[0].timestamp - 60_000;
+      for (const record of records) {
+        record.timestamp = timestamp;
+        if ('updatedAt' in record) record.updatedAt = timestamp;
+        store.put(record);
+      }
     }
     await new Promise((resolve, reject) => {
       tx.oncomplete = () => resolve();

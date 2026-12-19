@@ -32,9 +32,11 @@ describe('offline TV runner orchestration', () => {
     [['--render', '--dry-run'], 'Explicit TV_DEVICE required'],
     [['--render', '--cleanup'], 'Cannot combine --render'],
     [['--install-pair', 'a.ipk', 'b.ipk'], 'Expected no arguments'],
-  ])('routes %j through the TV entry point without touching a device', async (args, message) => {
+    [[], 'BENCHMARK_CATALOG_ONLY is desktop-only', { BENCHMARK_CATALOG_ONLY: '1' }],
+    [['--cleanup'], 'TV device configuration failed', { BENCHMARK_CATALOG_ONLY: '1' }],
+  ])('routes %j through the TV entry point without touching a device', async (args, message, env) => {
     const runner = join(import.meta.dirname, 'tv-runner.mjs');
-    await expect(promisify(execFile)(process.execPath, [runner, ...args], { env: { PATH: '' } }))
+    await expect(promisify(execFile)(process.execPath, [runner, ...args], { env: { PATH: '', ...env } }))
       .rejects.toMatchObject({ stderr: expect.stringContaining(message) });
   });
 

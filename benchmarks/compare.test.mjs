@@ -19,7 +19,7 @@ it.each(['', 'tv-'])('keeps independent measurements on a full %sbaseline update
   await mkdir(path.join(dir, 'test-output', 'benchmarks'), { recursive: true });
   const file = path.join(dir, 'benchmarks', `${prefix}baseline.json`);
   const render = { scenes: { live: { totalCpuMsPerKey: 21 } } };
-  const independent = { render, memoryGrowth: { small: {} }, cacheWrites: { small: {} } };
+  const independent = { render, memoryGrowth: { small: {} }, cacheWrites: { small: {} }, catalog: { movies: {} } };
   const latest = { target: prefix ? 'webos-tv' : 'desktop-chromium', suites: { nodes: 50 } };
   await writeFile(file, JSON.stringify({ ...independent, suites: { nodes: 40 } }));
   await writeFile(path.join(dir, 'test-output', 'benchmarks', `${prefix}latest.json`), JSON.stringify(latest));
@@ -105,9 +105,53 @@ describe('profile baselines', () => {
       `test-output/benchmarks/${name}.json`))).rejects.toMatchObject({
       stdout: expect.stringMatching(/warm\.cacheTx.*REGRESSION/),
     });
+
     await save('cache-writes-latest.json', writes.slice(0, -1));
     await expect(run('--cache-writes', '--update')).rejects.toThrow(/Incomplete/);
     expect(await read()).toEqual(saved);
+  });
+
+  it('gates median category retention and the worst renewal count without replacing other profiles', async () => {
+    const { save, read, run } = await setup();
+    const sample = { label: 'small', coldMiB: 1, warmMiB: 1, jumpMiB: 2, renewalTx: 1, renewed: 2 };
+    const options = { profiles: { small: { movies: 10, categories: 2, browserVersion: '1' } } };
+    await save('catalog-latest.json', [sample], options);
+    await run('--catalog', '--update');
+    const before = await read();
+    expect(before.memoryGrowth).toEqual({ other: {} });
+    expect(before.catalog.small).toEqual({
+      profile: options.profiles.small, runs: 1, warmMiB: 1, renewalTx: 1,
+    });
+    await save('catalog-latest.json', [{ ...sample, renewed: 1 }], options);
+    await expect(run('--catalog', '--update')).rejects.toThrow(/Incomplete catalog/);
+    expect(await read()).toEqual(before);
+    await save('catalog-latest.json', [{ ...sample, warmMiB: 25 }], options);
+    await expect(run('--catalog')).rejects.toMatchObject({ stdout: expect.stringMatching(/warmMiB.*REGRESSION/) });
+    await save('catalog-fast.json', [sample], options);
+    await save('catalog-slow.json', [{ ...sample, renewalTx: 2 }], options);
+    const dir = 'test-output/benchmarks/';
+    await expect(run('--catalog', `${dir}catalog-fast.json`, `${dir}catalog-slow.json`))
+      .rejects.toMatchObject({ stdout: expect.stringMatching(/renewalTx.*REGRESSION/) });
+  });
+
+  it('keeps signed catalog heap deltas in the median without accepting invalid samples', async () => {
+    const { save, read, run } = await setup();
+    const sample = { label: 'small', renewalTx: 1, renewed: 2 };
+    const options = { profiles: { small: { movies: 10, categories: 2, browserVersion: '1' } } };
+    const files = [];
+    for (const warmMiB of [-0.25, -0.1, 0.78]) {
+      const name = `catalog-${warmMiB}.json`;
+      await save(name, [{ ...sample, warmMiB }], options);
+      files.push(`test-output/benchmarks/${name}`);
+    }
+    await run('--catalog', '--update', ...files);
+    expect((await read()).catalog.small.warmMiB).toBe(-0.1);
+    await save('catalog-latest.json', [{ ...sample, warmMiB: 0.1 }], options);
+    expect((await run('--catalog')).stdout).toMatch(/warmMiB.*\+200\.0%/);
+    for (const invalid of [{ warmMiB: null }, { warmMiB: -0.1, renewalTx: -1 }]) {
+      await save('catalog-latest.json', [{ ...sample, ...invalid }], options);
+      await expect(run('--catalog', '--update')).rejects.toThrow(/Incomplete/);
+    }
   });
 
   it('isolates TV profiles from desktop reports, other profiles and ordinary TV measurements', async () => {

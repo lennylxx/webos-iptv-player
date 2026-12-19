@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
+import './parser-entry.ts';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CACHE_FORMAT } from '../src/services/idb-schema.ts';
+import { CATALOG_CHUNK_SIZE, CATEGORY_PAGE_THRESHOLD, catalogChunkRange, joinCatalogRecord } from '../src/services/catalog-chunks.ts';
+import { staleSearchCatalogRecords } from './after-leave-suite.mjs';
 import {
   FIXTURE_FORMATS,
   cleanupBenchmarkFixture,
@@ -145,6 +148,26 @@ describe('TV profiles in the installed player', () => {
 });
 
 describe('settled Search fixture', () => {
+  it('seeds readable large categories and keeps the whole catalogs readable when aging them', async () => {
+    const scale = CATEGORY_PAGE_THRESHOLD + 1;
+    await installBenchmarkFixture({ ...FIXTURE, scale });
+    const read = async suffix => {
+      const key = `${FIXTURE.accountId}|${suffix}`;
+      const chunks = await withStore('catalog-cache', 'readonly', store =>
+        store.getAll(catalogChunkRange(key, IDBKeyRange)));
+      return joinCatalogRecord(key, undefined, chunks);
+    };
+    for (const suffix of ['vod_streams|13', 'series|13']) {
+      expect((await read(suffix))?.data.length).toBe(scale);
+    }
+    const before = (await read('vod_all')).timestamp;
+    await staleSearchCatalogRecords(FIXTURE);
+    expect((await read('vod_all')).timestamp).toBeLessThan(before);
+    expect((await read('series_all')).data.length).toBe(scale);
+    await cleanupBenchmarkFixture(FIXTURE);
+    expect(await withStore('catalog-cache', 'readonly', store => store.count())).toBe(0);
+  });
+
   it('keeps its guide needle on air for the run at any time of day, with the same programme count', async () => {
     const day = new Date();
     day.setHours(0, 0, 0, 0);
@@ -171,6 +194,14 @@ describe('settled Search fixture', () => {
       expect(list.map(programme => programme[0])).toEqual(list.map(programme => programme[0]).sort((a, b) => a - b));
     }
     expect([...counts]).toEqual([FIXTURE.scale + 4]);
+  });
+
+  it('uses the supplied catalog format for both the header and its chunks', async () => {
+    const catalogFormat = CACHE_FORMAT.catalog + 1;
+    await installBenchmarkFixture({ ...FIXTURE, catalogFormat, scale: CATALOG_CHUNK_SIZE + 1 });
+    const rows = await withStore('catalog-cache', 'readonly', store =>
+      store.getAll(catalogChunkRange(`${FIXTURE.accountId}|vod_all`, IDBKeyRange)));
+    expect(rows.map(row => row.format)).toEqual([catalogFormat, catalogFormat, catalogFormat]);
   });
 
   it('uses the supplied formats for fixture installation, settled Search and cleanup', async () => {
@@ -271,6 +302,84 @@ describe('settled Search fixture', () => {
     expect(await withStore('epg-cache', 'readonly', store => store.get(EPG_URL))).toBeDefined();
     expect(await withStore('search-index-cache', 'readonly', store => store.getAllKeys()))
       .toEqual([indexKey]);
+  });
+
+  it('rejects damaged snapshots before writing and restores after the backup is repaired', async () => {
+    localStorage.setItem('device', 'original');
+    await installBenchmarkFixture(FIXTURE);
+    const saved = await withStore('user-meta', 'readonly', store => store.get(FIXTURE.backupKey));
+    const records = {
+      'playlist-cache': { key: FIXTURE.playlistKey, data: ['ch1'] },
+      'recently-watched': { key: 'live:ch1', value: { channelKey: 'ch1' } },
+      'playback-progress': { key: 'catchup:ch1:1', value: { channelKey: 'ch1' } },
+    };
+    for (const [name, row] of Object.entries(records)) await withStore(name, 'readwrite', store => store.put(row));
+    const storage = { ...localStorage };
+    for (const data of [
+      null, {}, { device: 'not a legacy backup' }, { localStorage: {} },
+      { ...saved.data, localStorage: null },
+      { ...saved.data, localStorage: { device: 123 } },
+      { ...saved.data, playlistCache: { key: 'other' } },
+      { ...saved.data, playlistCache: { key: FIXTURE.playlistKey, data: { chunkCount: 1 } }, playlistChunks: [] },
+      { ...saved.data, playlistChunks: [{ key: 'other#000000' }] },
+      { ...saved.data, playlistChunks: [{ key: `${FIXTURE.playlistKey}#000000`, channels: {} }] },
+      { ...saved.data, recentlyWatched: null },
+      { ...saved.data, playbackProgress: [{}] },
+      { ...saved.data, parentalConfig: { key: 'other', value: {} } },
+      { ...saved.data, channelState: [{ key: 'ch1', record: { key: 'ch2', value: {} } }] },
+      { ...saved.data, profile: { accountId: 'p1', epgUrl: EPG_URL, states: [], reminders: 'bad' } },
+    ]) {
+      const broken = { ...saved, data };
+      await withStore('user-meta', 'readwrite', store => store.put(broken));
+      const transaction = vi.spyOn(IDBDatabase.prototype, 'transaction');
+      try {
+        await expect(cleanupBenchmarkFixture(FIXTURE)).rejects.toThrow(/Invalid benchmark backup/);
+        expect(transaction.mock.calls.some(([, mode]) => mode === 'readwrite')).toBe(false);
+      } finally {
+        transaction.mockRestore();
+      }
+      expect(await withStore('user-meta', 'readonly', store => store.get(saved.key))).toEqual(broken);
+      expect({ ...localStorage }).toEqual(storage);
+    }
+    for (const [name, row] of Object.entries(records)) {
+      expect(await withStore(name, 'readonly', store => store.get(row.key))).toEqual(row);
+    }
+    await withStore('user-meta', 'readwrite', store => store.put(saved));
+    expect(await cleanupBenchmarkFixture(FIXTURE)).toEqual({ restored: true });
+    expect({ ...localStorage }).toEqual({ device: 'original' });
+    expect(await withStore('user-meta', 'readonly', store => store.get(saved.key))).toBeUndefined();
+  });
+
+  it('restores a legacy settings-only backup without replacing the device playlist', async () => {
+    const backup = { key: FIXTURE.backupKey, timestamp: 1, data: { iptv_playlists: 'original' } };
+    const playlist = { key: FIXTURE.playlistKey, data: ['ch1'] };
+    await withStore('catalog-cache', 'readwrite', store => store.put(backup));
+    await withStore('playlist-cache', 'readwrite', store => store.put(playlist));
+    expect(await cleanupBenchmarkFixture(FIXTURE)).toEqual({ restored: true });
+    expect(localStorage.getItem('iptv_playlists')).toBe('original');
+    expect(await withStore('playlist-cache', 'readonly', store => store.get(playlist.key))).toEqual(playlist);
+    expect(await withStore('catalog-cache', 'readonly', store => store.get(backup.key))).toBeUndefined();
+  });
+
+  it('refuses conflicting backups and can retry with just the legacy snapshot', async () => {
+    const legacy = {
+      key: FIXTURE.backupKey, timestamp: 1,
+      data: {
+        localStorage: { device: 'original' }, playlistCache: { key: 'combined', data: { channels: [] } },
+        cacheMeta: [], recentlyWatched: [{ key: 'live:ch1', value: { channelKey: 'ch1' } }], playbackProgress: [],
+      },
+    };
+    await installBenchmarkFixture(FIXTURE);
+    const current = await withStore('user-meta', 'readonly', store => store.get(FIXTURE.backupKey));
+    await withStore('catalog-cache', 'readwrite', store => store.put(legacy));
+    await expect(cleanupBenchmarkFixture(FIXTURE)).rejects.toThrow(/conflicting backups/);
+    expect(await withStore('user-meta', 'readonly', store => store.get(legacy.key))).toEqual(current);
+    expect(await withStore('catalog-cache', 'readonly', store => store.get(legacy.key))).toEqual(legacy);
+    await withStore('user-meta', 'readwrite', store => store.delete(legacy.key));
+    await cleanupBenchmarkFixture(FIXTURE);
+    expect(localStorage.getItem('device')).toBe('original');
+    expect(await withStore('playlist-cache', 'readonly', store => store.get('combined'))).toEqual(legacy.data.playlistCache);
+    expect(await withStore('recently-watched', 'readonly', store => store.getAll())).toEqual(legacy.data.recentlyWatched);
   });
 
   it('commits nothing and keeps the backup when the restore fails partway', async () => {

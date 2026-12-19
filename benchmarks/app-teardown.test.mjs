@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
+import './parser-entry.ts';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { channelKey } from '../src/utils/channel-identity.ts';
 import {
   automaticCleanup, bounded, checkDebuggerSupport, navigateWithoutCache, stopAppPage, TEARDOWN_QUERY, waitForLoad,
   withAppStopped,
 } from './app-teardown.mjs';
-import { cleanupBenchmarkFixture, FIXTURE_FORMATS, installBenchmarkFixture } from './benchmark-suite.mjs';
+import { cleanupBenchmarkFixture, FIXTURE_FORMATS, installBenchmarkFixture, measureFixtureSetup } from './benchmark-suite.mjs';
 
 const APP_URL = 'http://host/app/index.html';
 const FIXTURE = {
@@ -181,7 +183,55 @@ describe('checkDebuggerSupport', () => {
   });
 });
 
+describe('fixture setup', () => {
+  it('times the fixture installation without charging for the parser bundle', async () => {
+    let now = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const elapsed = await measureFixtureSetup(FIXTURE, {
+        installParserBundle: async () => { now += 500; },
+        evaluate: async () => { now += 30; },
+      });
+      expect(elapsed).toBe(30);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
 describe('automatic cleanup after a run', () => {
+  it('reloads without deleting matching device records when bundle injection fails before backup', async () => {
+    const key = channelKey({ url: 'http://host/1' });
+    const records = {
+      'catalog-cache': { key: `${FIXTURE.accountId}|vod_all` },
+      'recently-watched': { key: `live:${key}` },
+      'playback-progress': { key: `catchup:${key}:1`, value: { channelKey: key } },
+    };
+    const db = await openDb();
+    const tx = db.transaction(Object.keys(records), 'readwrite');
+    for (const [store, record] of Object.entries(records)) tx.objectStore(store).put(record);
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+
+    const page = fakePage();
+    const reload = vi.fn();
+    const failure = new Error('bundle injection failed');
+    await expect(withAppStopped(page.client, page.evaluate, () => measureFixtureSetup(FIXTURE, {
+      installParserBundle: async () => { throw failure; },
+      evaluate: (fn, options) => fn(options),
+    }))).rejects.toBe(failure);
+    await automaticCleanup({
+      fixtureStarted: true, failure, backupExists: async () => false, retry: 'npm run benchmark:tv:cleanup',
+      cleanup: () => withAppStopped(page.client, page.evaluate, () => cleanupBenchmarkFixture(FIXTURE), { reload }),
+      log: () => {}, warn: () => {},
+    });
+    expect(reload).toHaveBeenCalledWith(APP_URL);
+    for (const [store, record] of Object.entries(records)) expect(await storeKeys(store)).toEqual([record.key]);
+  });
+
   it('passes a failed install on unchanged, for the runner to clean up', async () => {
     const page = fakePage();
     const reload = vi.fn(async () => {});

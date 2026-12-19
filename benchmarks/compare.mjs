@@ -14,10 +14,14 @@ const interactive = process.argv.includes('--interactive');
 const afterLeave = process.argv.includes('--after-leave');
 const growth = process.argv.includes('--growth') || !!process.env.BENCHMARK_MEMORY_GROWTH;
 const writes = process.argv.includes('--cache-writes') || !!process.env.BENCHMARK_CACHE_WRITES;
+const catalog = process.argv.includes('--catalog') || process.env.BENCHMARK_CATALOG_ONLY === '1';
+if (catalog && (tv || interactive || afterLeave || growth || writes)) {
+  throw new Error('Compare the desktop catalog benchmark separately');
+}
 if ((growth || writes) && (interactive || afterLeave || (growth && writes))) {
   throw new Error('Compare growth and cache writes separately from other suites');
 }
-const section = growth ? 'memoryGrowth' : writes ? 'cacheWrites' : null;
+const section = growth ? 'memoryGrowth' : writes ? 'cacheWrites' : catalog ? 'catalog' : null;
 if (afterLeave && (tv || interactive)) {
   throw new Error('--after-leave compares a desktop after-leave-only run');
 }
@@ -26,7 +30,7 @@ if (afterLeave && (tv || interactive)) {
 // run leaves that part alone.
 const profilePrefix = tv ? 'tv-' : '';
 const latestPrefix = growth ? `${profilePrefix}growth-` : writes ? `${profilePrefix}cache-writes-`
-  : interactive ? 'interactive-' : afterLeave ? 'after-leave-' : profilePrefix;
+  : catalog ? 'catalog-' : interactive ? 'interactive-' : afterLeave ? 'after-leave-' : profilePrefix;
 const latestPath = path.join(root, 'test-output', 'benchmarks', `${latestPrefix}latest.json`);
 const baselinePath = path.join(root, 'benchmarks', `${tv ? 'tv-' : ''}baseline.json`);
 const update = process.argv.includes('--update');
@@ -107,6 +111,7 @@ const isFrame = metricPath => !isInteractive(metricPath)
   && /\.frame\.|FrameMs$|FrameGapMs$/.test(metricPath);
 // Cold launches jitter by tens of milliseconds, so a 3ms floor would be noise.
 const allowance = metricPath => {
+  if (catalog) return metricPath.endsWith('MiB') ? heapAllowanceMiB : 0;
   if (growth) return metricPath.endsWith('MiB') ? heapAllowanceMiB : interactiveAbsoluteToleranceMs;
   if (writes) return 0;
   if (isCount(metricPath)) return countAllowance;
@@ -227,7 +232,7 @@ function metric(report, metricPath) {
 const readReport = async file => JSON.parse(await readFile(file, 'utf8'));
 const inputs = process.argv.slice(2).filter(arg => !arg.startsWith('--'));
 if (inputs.length && !section) {
-  throw new Error('Saved report paths require --growth or --cache-writes');
+  throw new Error('Saved report paths require --growth or --cache-writes or --catalog');
 }
 const profileTarget = tv ? 'webos-tv' : 'desktop-chromium';
 const profiles = section ? profileBaseline(section, await Promise.all(
@@ -296,6 +301,7 @@ if (update) {
     if (previous.render) report.render = previous.render;
     if (previous.memoryGrowth) report.memoryGrowth = previous.memoryGrowth;
     if (previous.cacheWrites) report.cacheWrites = previous.cacheWrites;
+    if (previous.catalog) report.catalog = previous.catalog;
   }
   await mkdir(path.dirname(baselinePath), { recursive: true });
   await writeFile(baselinePath, `${JSON.stringify(report, null, 2)}\n`);
@@ -432,8 +438,8 @@ for (const metricPath of metricPaths) {
     failed = true;
     continue;
   }
-  const change = before === 0 ? 0 : (after - before) / before;
-  const allowedIncrease = writes && !metricPath.endsWith('.logicalWriteBytes')
+  const change = before === 0 ? 0 : (after - before) / Math.abs(before);
+  const allowedIncrease = (writes && !metricPath.endsWith('.logicalWriteBytes')) || (catalog && metricPath.endsWith('.renewalTx'))
     ? 0 : Math.max(before * tolerance, allowance(metricPath));
   const regression = after - before > allowedIncrease;
   if (regression) failed = true;
@@ -450,7 +456,7 @@ for (const metricPath of metricPaths) {
 const budget = budgetRows(tv || interactive
   ? latest
   : { ...latest, suites: { ...latest.suites, interactive: undefined } });
-if (!writes) console.log(['', ...formatBudget(budget)].join('\n'));
+if (!writes && !catalog) console.log(['', ...formatBudget(budget)].join('\n'));
 if (budgetFails(budget)) failed = true;
 
 if (failed) process.exitCode = 1;

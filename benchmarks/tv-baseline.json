@@ -1227,6 +1227,10 @@
       },
       "runs": 1,
       "revision": "b2b70220f61c3bc44005ef3879a12a5f804b6cde",
+      "metricRevisions": {
+        "cold.logicalWriteBytes": "136a6cf87fd3bea886f66c60af2b178f187480ff111caaf60675571e4097b9dc",
+        "changed.logicalWriteBytes": "136a6cf87fd3bea886f66c60af2b178f187480ff111caaf60675571e4097b9dc"
+      },
       "cold": {
         "cacheTx": 4,
         "userTx": 1,
@@ -1235,7 +1239,7 @@
         "metadataPuts": 27,
         "bodyPuts": 11,
         "indexPuts": 4,
-        "logicalWriteBytes": 5544682,
+        "logicalWriteBytes": 3835921,
         "abortedTx": 0,
         "abortedRequests": 0
       },
@@ -1283,7 +1287,7 @@
         "metadataPuts": 11,
         "bodyPuts": 1,
         "indexPuts": 1,
-        "logicalWriteBytes": 2389421,
+        "logicalWriteBytes": 2115862,
         "abortedTx": 0,
         "abortedRequests": 0
       }
@@ -1310,6 +1314,10 @@
       },
       "runs": 1,
       "revision": "b2b70220f61c3bc44005ef3879a12a5f804b6cde",
+      "metricRevisions": {
+        "cold.logicalWriteBytes": "136a6cf87fd3bea886f66c60af2b178f187480ff111caaf60675571e4097b9dc",
+        "changed.logicalWriteBytes": "136a6cf87fd3bea886f66c60af2b178f187480ff111caaf60675571e4097b9dc"
+      },
       "cold": {
         "cacheTx": 4,
         "userTx": 1,
@@ -1318,7 +1326,7 @@
         "metadataPuts": 21,
         "bodyPuts": 43,
         "indexPuts": 2,
-        "logicalWriteBytes": 63192678,
+        "logicalWriteBytes": 35847591,
         "abortedTx": 0,
         "abortedRequests": 0
       },
@@ -1366,7 +1374,7 @@
         "metadataPuts": 8,
         "bodyPuts": 1,
         "indexPuts": 0,
-        "logicalWriteBytes": 14223855,
+        "logicalWriteBytes": 12326055,
         "abortedTx": 0,
         "abortedRequests": 0
       }

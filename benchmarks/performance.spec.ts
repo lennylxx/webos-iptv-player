@@ -18,7 +18,7 @@ import {
   buildM3UFixture,
   buildXMLTVPipelineFixture,
   cleanupBenchmarkFixture,
-  installBenchmarkFixture,
+  measureFixtureSetup,
   installColdLoadFixture,
   installGuideTimelineFixture,
   installM3USearchFixture,
@@ -207,6 +207,7 @@ const INTERACTIVE_PROBE: Omit<InteractiveProbeConfig, 'flow'> = {
   settleTimeoutMs: 180_000,
 };
 const INTERACTIVE_ONLY = process.env.BENCHMARK_INTERACTIVE_ONLY === '1';
+const CATALOG_ONLY = process.env.BENCHMARK_CATALOG_ONLY === '1';
 const MEMORY_GROWTH = process.env.BENCHMARK_MEMORY_GROWTH;
 const CACHE_WRITES = process.env.BENCHMARK_CACHE_WRITES;
 const AFTER_LEAVE_ONLY = process.env.BENCHMARK_AFTER_LEAVE_ONLY === '1';
@@ -220,6 +221,13 @@ test('records 50,000-item application benchmarks', async ({
   browserName,
 }) => {
   test.skip(browserName !== 'chromium', 'The benchmark uses Chromium heap metrics');
+  if (CATALOG_ONLY) {
+    if (MEMORY_GROWTH || CACHE_WRITES || INTERACTIVE_ONLY || AFTER_LEAVE_ONLY || LARGE_PLAYLIST_ONLY) {
+      throw new Error('Run catalog benchmarks separately');
+    }
+    await runCatalogBenchmark(browser);
+    return;
+  }
   if (CACHE_WRITES) {
     if (MEMORY_GROWTH) throw new Error('Run cache writes separately from memory growth');
     test.setTimeout(0);
@@ -331,32 +339,29 @@ test('records 50,000-item application benchmarks', async ({
   };
   const stopApp = () => stopAppPage(teardownClient, fn => page.evaluate(fn));
 
-  await page.goto('/benchmark-seed.html');
-  await page.evaluate(rebuildBenchmarkDatabase);
-  const fixtureStarted = Date.now();
-  await page.evaluate(installBenchmarkFixture, FIXTURE);
-  const fixtureSetupMs = Date.now() - fixtureStarted;
-  // The fixture leaves the app's cache accounting to be rebuilt; the
-  // bundle's copy of the app's storage code does it before the app starts,
-  // so no timed suite pays for it.
-  const rebuildCacheAccounting = async () => {
-    // Evaluated rather than added as a tag: the stopped app document has no
-    // element to hold one.
-    const bundle = await readFile('test-output/benchmarks/parser-bundle.js', 'utf8');
-    await page.evaluate((source) => { (0, eval)(source); }, bundle);
-    await page.evaluate(rebuildBenchmarkCacheAccounting);
+  const installFixture = async () => {
+    await page.evaluate(rebuildBenchmarkDatabase);
+    return measureFixtureSetup(FIXTURE, {
+      installParserBundle: async () => {
+        // The stopped app document has no element to hold a script tag.
+        const bundle = await readFile('test-output/benchmarks/parser-bundle.js', 'utf8');
+        await page.evaluate((source) => { (0, eval)(source); }, bundle);
+      },
+      evaluate: (fn, options) => page.evaluate(fn, options),
+    });
   };
-  await rebuildCacheAccounting();
+  await page.goto('/benchmark-seed.html');
+  const fixtureSetupMs = await installFixture();
+  await page.evaluate(rebuildBenchmarkCacheAccounting);
   // Installs the fixture again over the run's state, with `extra` fixture
   // work before the cache accounting is rebuilt.
   const reinstallFixture = async <T>(extra?: () => Promise<T>) => {
     const stopped = await stopApp();
     try {
       await page.evaluate(cleanupBenchmarkFixture, FIXTURE);
-      await page.evaluate(rebuildBenchmarkDatabase);
-      await page.evaluate(installBenchmarkFixture, FIXTURE);
+      await installFixture();
       const result = extra ? await extra() : undefined;
-      await rebuildCacheAccounting();
+      await page.evaluate(rebuildBenchmarkCacheAccounting);
       return result;
     } finally {
       await releaseAppPage(teardownClient, stopped);
@@ -777,11 +782,151 @@ async function seedInteractive(page: Page, server: InteractiveServer, flow: Inte
 
 async function prepareInteractivePage(page: Page, flow: InteractiveFlow, appOnly = false) {
   await page.addInitScript(installInteractiveProbe, { ...INTERACTIVE_PROBE, flow, appOnly });
+  await disablePlayback(page);
+}
+
+async function disablePlayback(page: Page) {
   await page.addInitScript(() => {
     const media = HTMLMediaElement.prototype;
     media.load = function () { /* no-op */ };
     media.play = function () { return Promise.resolve(); };
   });
+}
+
+const CATALOG_FIXTURE = {
+  liveEntries: 50, movies: 100_000, series: 50, m3uChannels: 1, epgProgrammes: 2,
+  exportMovies: 0, exportSeries: 0,
+};
+
+async function runCatalogBenchmark(browser: Browser) {
+  const categories = 100;
+  const measure = async <T>(count: number, run: (server: InteractiveServer) => Promise<T>) => {
+    const server = await startInteractiveBenchmarkServer({ ...CATALOG_FIXTURE, categories: count });
+    try {
+      return await run(server);
+    } finally {
+      await server.close();
+    }
+  };
+  const pages = await measure(1, server => measureCategoryPages(browser, server));
+  const renewals = await measure(categories, server => measureCategoryRenewals(browser, server));
+  const profile = { ...CATALOG_FIXTURE, categories, browserVersion: browser.version() };
+  const result = { label: 'movies', ...pages, ...renewals };
+  console.log(`Catalog: ${JSON.stringify(result)}`);
+  await writeBenchmarkReport('catalog-latest.json', { profiles: { movies: profile }, results: [result] });
+}
+
+async function measureCategoryPages(browser: Browser, server: InteractiveServer) {
+  const context = await interactiveContext(browser);
+  try {
+    const page = await context.newPage();
+    await seedInteractive(page, server, 'xtreamMovies');
+    await disablePlayback(page);
+    const cdp = await context.newCDPSession(page);
+    const retained = async () => {
+      await expect.poll(() => page.workers().length, { timeout: 30_000 }).toBe(0);
+      await cdp.send('HeapProfiler.collectGarbage');
+      const heap = await cdp.send('Runtime.getHeapUsage');
+      if (!Number.isFinite(heap.backingStorageSize)) throw new Error('Missing page backing store size');
+      return heap.usedSize + heap.backingStorageSize;
+    };
+    const grid = page.locator('#view-movies .catalog-grid');
+    const open = async () => {
+      await page.locator('.tab-bar-item[data-section="movies"]').click();
+      await page.locator('#view-movies .catalog-see-all').waitFor({ state: 'attached' });
+      await page.locator('#view-movies [data-rail-see-all]').click();
+      await grid.locator('[data-grid-index="0"]').waitFor();
+      await expect(page.locator('#view-movies .catalog-sidebar-item.active .catalog-sidebar-count'))
+        .toHaveText(String(CATALOG_FIXTURE.movies));
+    };
+    await page.goto('/');
+    const live = page.locator('#view-channels .channel-item').first();
+    await live.waitFor();
+    await page.evaluate(waitForStartupSettled, { timeoutMs: 60_000 });
+    const delta = (bytes: number) => Math.round(bytes / 1_048_576 * 100) / 100;
+    const first = await retained();
+    await open();
+    const coldMiB = delta(await retained() - first);
+    await page.locator('.tab-bar-item[data-section="live"]').click();
+    await live.waitFor();
+    const before = await retained();
+    await open();
+    const warmMiB = delta(await retained() - before);
+    for (const index of [CATALOG_FIXTURE.movies / 2, CATALOG_FIXTURE.movies - 1, 0]) {
+      await grid.evaluate((el, fraction) => { el.scrollTop = el.scrollHeight * fraction; },
+        index === 0 ? 0 : index === CATALOG_FIXTURE.movies - 1 ? 1 : 0.5);
+      await grid.locator(`[data-grid-index="${index}"]`).waitFor({ state: 'attached' });
+    }
+    const jumpMiB = delta(await retained() - before);
+    expect(server.stats.byRoute['get_vod_streams&category_id']).toBe(1);
+    return { coldMiB, warmMiB, jumpMiB };
+  } finally {
+    await context.close();
+  }
+}
+
+async function measureCategoryRenewals(browser: Browser, server: InteractiveServer) {
+  const context = await interactiveContext(browser);
+  try {
+    // A panel returning no unfiltered titles forces the production partition fallback.
+    await context.route(`${server.origin}/player_api.php*`, route => {
+      const params = new URL(route.request().url()).searchParams;
+      return params.get('action') === 'get_vod_streams' && !params.has('category_id')
+        ? route.fulfill({ json: [], headers: { 'access-control-allow-origin': '*' } }) : route.continue();
+    });
+    let renewalTx = 0;
+    const renewed = new Set<string>();
+    for (const cold of [true, false]) {
+      const page = await context.newPage();
+      if (cold) await seedInteractive(page, server, 'searchSteady');
+      server.setNetwork(INTERACTIVE_NETWORKS.unthrottled);
+      if (!cold) {
+        page.on('console', message => {
+          const prefix = 'benchmark:renewed:';
+          if (!message.text().startsWith(prefix)) return;
+          renewalTx++;
+          for (const key of JSON.parse(message.text().slice(prefix.length))) renewed.add(key);
+        });
+        await page.addInitScript(() => {
+          const now = Date.now;
+          Date.now = () => now() + 7 * 3600000;
+          const transactions = new WeakMap<IDBTransaction, string[]>();
+          const put = IDBObjectStore.prototype.put;
+          IDBObjectStore.prototype.put = function (value, key) {
+            const request = put.call(this, value, key);
+            if (this.name === 'cache-meta' && typeof value.key === 'string'
+              && value.key.includes('|vod_streams|') && value.state?.freshSince > value.timestamp) {
+              const tx = this.transaction;
+              let keys = transactions.get(tx);
+              if (!keys) {
+                keys = [];
+                transactions.set(tx, keys);
+                tx.addEventListener('complete', () => console.debug('benchmark:renewed:' + JSON.stringify(keys)));
+              }
+              keys.push(value.key);
+            }
+            return request;
+          };
+        });
+      }
+      await prepareInteractivePage(page, 'searchSteady');
+      await page.goto('/');
+      await expect.poll(async () => {
+        const state = await page.evaluate(readInteractiveProbeStatus);
+        if (state?.error) throw new Error(state.error);
+        return state?.done && !state.pending.length && (cold || renewed.size === server.fixture.categories);
+      }, { timeout: INTERACTIVE_RUN_TIMEOUT_MS }).toBe(true);
+      const raw = (await page.evaluate(readInteractiveProbe))!;
+      const run = summarizeInteractiveRun(raw);
+      assertInteractiveFlow('searchSteady', aggregateInteractiveRuns([run]), server.fixture);
+      expect(run.search.partialCatalogs).toBe(0);
+      expect(server.stats.byRoute['get_vod_streams&category_id']).toBe(server.fixture.categories);
+      await page.close();
+    }
+    return { renewalTx, renewed: renewed.size };
+  } finally {
+    await context.close();
+  }
 }
 
 // Include every requested case even in a checkpoint written mid-sweep.
