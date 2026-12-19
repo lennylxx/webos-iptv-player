@@ -763,6 +763,39 @@ describe('Series detail', () => {
     expect(toastMock.showToast).toHaveBeenLastCalledWith('Removed from Watchlist');
   });
 
+  it('loads stills only for visible episodes and keeps play icons for missing, shared or failed art', async () => {
+    const images = new Map<string, { onload: () => void; onerror: () => void }>();
+    vi.stubGlobal('Image', class {
+      onload = vi.fn();
+      onerror = vi.fn();
+      set src(url: string) { images.set(url, this); }
+      removeAttribute(): void {}
+    });
+    try {
+      const episodes = Array.from({ length: 20 }, (_, i) => ({
+        ...SERIES_INFO.episodesBySeason[1][0], id: `e${i}`, episode: i + 1,
+        poster: i === 1 ? SERIES_INFO.poster : i === 2 ? '' : `http://host/${i}.jpg`,
+      }));
+      catalogMock.loadSeriesInfo.mockResolvedValue({ ...SERIES_INFO, episodesBySeason: { 1: episodes } });
+      const { view } = await openWith();
+      await openDetail(view);
+      const row = (i: number) => container.querySelector(`[data-episode-index="${i}"]`)!;
+      expect(row(5)).not.toBeNull();
+      expect(images.has(episodes[5].poster)).toBe(false);
+      expect(row(0).querySelector('.episode-badge')).not.toBeNull();
+      images.get(SERIES_INFO.poster)!.onload();
+      images.get(episodes[3].poster)!.onerror();
+      images.get(episodes[0].poster)!.onload();
+      expect(row(0).querySelector('img')?.getAttribute('src')).toBe(episodes[0].poster);
+      for (const i of [1, 2, 3]) expect(row(i).querySelector('.episode-badge')).not.toBeNull();
+      row(0).querySelector('img')!.dispatchEvent(new Event('error'));
+      expect(row(0).querySelector('.episode-badge')).not.toBeNull();
+      expect(row(0).querySelector('img')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows a loaded poster card inside the page, so it scrolls away with the header', async () => {
     const images: Array<{ url: string; onload: (() => void) | null }> = [];
     vi.stubGlobal('Image', class {
@@ -1273,6 +1306,36 @@ describe('Series detail translation', () => {
       id, title: `Episode ${i + 1}`, season: 1, episode: i + 1, containerExtension: 'mp4', durationSecs: 1500, plot: `Plot ${i + 1}.`, poster: '',
     })) },
   };
+
+  it('keeps the offscreen still placeholder while translations remeasure the episode rows', async () => {
+    const still = new Image();
+    vi.stubGlobal('Image', class {
+      constructor() { return still; }
+    });
+    try {
+      const episodes = Array.from({ length: 12 }, (_, i) => ({
+        ...manyEpisodes.episodesBySeason[1][0], id: `e${i}`, title: `Episode ${i}`, episode: i + 1,
+        plot: '', poster: i === 0 ? 'http://host/still.jpg' : '',
+      }));
+      catalogMock.loadSeriesInfo.mockResolvedValue({ ...manyEpisodes, poster: '', episodesBySeason: { 1: episodes } });
+      const { view } = await openWith();
+      await openDetail(view);
+      still.dispatchEvent(new Event('load'));
+      const first = container.querySelector('[data-episode-id="e0"]')!;
+      expect(first.querySelector('img')).not.toBeNull();
+      const scroller = container.querySelector('.series-detail')!;
+      scroller.scrollTop = 200;
+      scroller.dispatchEvent(new Event('scroll'));
+      await vi.advanceTimersToNextFrame();
+      expect(first.querySelector('span.episode-still')).not.toBeNull();
+      ProgramTranslation.toggle();
+      await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
+      expect(container.querySelector('[data-episode-id="e1"] .episode-name')?.textContent).toBe('Episode 1 (de)');
+      expect(first.querySelector('span.episode-still')).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('translates the name of a series whose info failed to load', async () => {
     catalogMock.loadSeriesInfo.mockRejectedValue(new Error('offline'));

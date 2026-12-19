@@ -411,6 +411,106 @@ test('a series opened after another fits its own season columns', async ({ page 
   expect(second.some((b) => b.clipped)).toBe(false);
 });
 
+async function openWithStill(page: import('@playwright/test').Page, episode: number, ready?: Promise<void>) {
+  await seedSeries(page);
+  const episodes = Array.from({ length: 30 }, (_, i) => ({
+    id: i + 1, title: `Episode ${i + 1}`, season: 1, episode_num: i + 1, container_extension: 'mp4',
+    info: { duration_secs: 1500, movie_image: i + 1 === episode ? 'http://host/still.svg' : '' },
+  }));
+  await page.route('**/player_api.php*action=get_series_info*', route => route.fulfill({ json: { episodes: { 1: episodes } } }));
+  let requests = 0;
+  await page.route('http://host/still.svg', async route => {
+    requests++;
+    await ready;
+    await route.fulfill({
+      headers: { 'Cache-Control': 'no-store' },
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#468"/></svg>',
+    });
+  });
+  await page.goto('/');
+  await enterTab(page, 'series');
+  const view = page.locator('#view-series');
+  await view.locator('.catalog-tile[data-item-id="1"]').first().click();
+  await view.locator('[data-season="1"]').hover();
+  return { view, requests: () => requests };
+}
+
+test('a late still keeps the scroll position when the first episode still fits', async ({ page }) => {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  const { view } = await openWithStill(page, 1, ready);
+  const first = view.locator('.episode-row').first();
+  await keyTo(page, 'ArrowDown', first);
+  const scroller = view.locator('.series-detail');
+  await scroller.evaluate(el => { el.scrollTop = 240; el.dispatchEvent(new Event('scroll')); });
+  await expect(first).toBeInViewport({ ratio: 1 });
+  release();
+  await expect(first.locator('.episode-still')).toBeVisible();
+  await expect(scroller).toHaveJSProperty('scrollTop', 240);
+});
+
+test('a late still keeps a focused episode visible even when its trailing gap is clipped', async ({ page }) => {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  const { view } = await openWithStill(page, 6, ready);
+  const row = view.locator('[data-episode-id="6"]');
+  await row.evaluate(el => {
+    const scroller = el.closest('.series-detail')!;
+    scroller.scrollTop += el.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom + 8;
+    scroller.dispatchEvent(new Event('scroll'));
+  });
+  await settled(page);
+  await row.hover();
+  await expect(row).toHaveClass(/\bfocused\b/);
+  await expect(row).toBeInViewport({ ratio: 1 });
+  release();
+  await expect(row.locator('.episode-still')).toBeVisible();
+  await expect(row).toBeInViewport({ ratio: 1 });
+});
+
+test('remounting an episode outside the viewport preserves its height without fetching its still', async ({ page }) => {
+  const { view, requests } = await openWithStill(page, 1);
+  const first = view.locator('[data-episode-id="1"]');
+  await expect(first.locator('img')).toBeVisible();
+  const height = await first.evaluate(el => el.getBoundingClientRect().height);
+  const scroller = view.locator('.series-detail');
+  const scroll = async (offset: number) => {
+    await scroller.evaluate((el, y) => {
+      el.scrollTop = el.querySelector<HTMLElement>('.series-episodes')!.offsetTop + y;
+      el.dispatchEvent(new Event('scroll'));
+    }, offset);
+    await settled(page);
+  };
+  await scroll(1800);
+  await expect(first).not.toBeAttached();
+  const before = requests();
+  // Only the last 8px of the first row's trailing gap are still on screen.
+  await scroll(height + 8);
+  await expect(first).toBeAttached();
+  await expect(first).not.toBeInViewport();
+  expect(await first.evaluate(el => el.getBoundingClientRect().height)).toBe(height);
+  expect(await first.locator('img[src]').count()).toBe(0);
+  expect(requests()).toBe(before);
+  await scroll(0);
+  await expect(first.locator('img[src]')).toBeVisible();
+});
+
+test('episode stills load on scroll without overlapping the next row or losing focus', async ({ page }) => {
+  const { view, requests } = await openWithStill(page, 6);
+  const row = (n: number) => view.locator(`.episode-row[data-episode-id="${n}"]`);
+  await expect(row(6)).toBeAttached();
+  expect(requests()).toBe(0);
+  for (let n = 1; n <= 6; n++) await keyTo(page, 'ArrowDown', row(n));
+  await expect(row(6).locator('.episode-still')).toBeVisible();
+  await expect(row(6)).toHaveClass(/\bfocused\b/);
+  await expect(row(6)).toBeInViewport({ ratio: 1 });
+  const current = await row(6).boundingBox();
+  const next = await row(7).boundingBox();
+  expect(next!.y).toBeGreaterThan(current!.y + current!.height);
+  await keyTo(page, 'ArrowRight', view.locator('[data-episode-mark="6"]'));
+});
+
 test('Down from a season reaches the first episode even after the list scrolled it away', async ({ page }) => {
   await seedSeries(page);
   const episodes: Record<string, unknown[]> = {};

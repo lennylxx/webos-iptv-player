@@ -1,6 +1,6 @@
 import { syncTabBarOverArt } from './tab-bar';
 import type { Action, PlaylistEntry, SeriesCategory, SeriesItem, SeriesInfo, Episode, ResumeEntry, ResumeKind, SearchMeta, VodPlayback, VodQueueItem, WatchlistEntry } from '../types';
-import { html, raw, Safe } from '../utils/dom';
+import { cleanUrl, html, raw, Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { runtimeMinutes } from '../utils/time';
 import { StorageService } from '../services/storage-service';
@@ -13,7 +13,7 @@ import type { ProgramText } from '../services/epg-translation';
 import { CHECK_ICON, HIDE_ICON, PLAY_ICON, REMOVE_ICON, watchlistIcon } from './icons';
 import { showToast } from './toast';
 import { t, tp } from '../i18n';
-import { VirtualList } from '../utils/virtual-list';
+import { VirtualList, type VirtualRange } from '../utils/virtual-list';
 
 const EPISODE_GAP = 16;
 const SEASON_GAP = 16;
@@ -53,6 +53,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
   private watchedEpisodes = new Set<string>();
   private episodeList: { info: SeriesInfo; episodes: Episode[] } | null = null;
   private measuredEpisodes = new Set<number>();
+  private episodesWithStills = new Set<number>();
   private seasonFit = { key: '', width: 0, perLine: 0 };
   private detailController: AbortController | null = null;
   private episodeViewport = EPISODE_VIEWPORT_FALLBACK;
@@ -66,6 +67,12 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
 
   constructor(container: HTMLElement, handlers: CatalogHandlers) {
     super(container, handlers);
+    this.layer('detail').addEventListener('error', event => {
+      const img = event.target;
+      if (img instanceof HTMLImageElement && img.classList.contains('episode-still')) {
+        this.detailImageFailed(img.getAttribute('src') || '');
+      }
+    }, true);
   }
 
   protected loadCategories(
@@ -578,13 +585,40 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
     this.renderDetail(false);
   }
 
-  private episodeRow(accountId: string, ep: Episode, source: TranslationSource | null): Safe {
+  private episodeStill(ep: Episode): string {
+    const url = cleanUrl(ep.poster || '');
+    return url && url !== cleanUrl(this.currentInfo?.poster || '') && url !== cleanUrl(this.currentSeries?.poster || '')
+      ? url : '';
+  }
+
+  private visibleStills(count: number, listStart: number): VirtualRange {
+    const list = this.episodeVirtualizer;
+    const range = list.getVisibleRange(count, this.episodeViewport);
+    // The virtualizer counts each row's trailing gap as part of the row.
+    if (range.start < range.end && list.getItemOffset(range.start + 1) - EPISODE_GAP <= list.scrollOffset - listStart) {
+      range.start++;
+    }
+    return range;
+  }
+
+  private episodeArt(ep: Episode, index: number, visible: boolean): Safe {
+    if (!visible) {
+      // Preserve the measured layout without refetching uncached images in overscan.
+      if (this.episodesWithStills.has(index)) return html`<span class="episode-still"></span>`;
+    } else {
+      const still = this.episodeStill(ep);
+      if (still && this.cachedArt(still) === 'loaded') return html`<img class="episode-still" src="${still}" alt="">`;
+    }
+    return html`<span class="episode-badge">${raw(PLAY_ICON)}</span>`;
+  }
+
+  private episodeRow(accountId: string, ep: Episode, source: TranslationSource | null, art: Safe): Safe {
     const saved = StorageService.getResume(accountId, 'episode', ep.id);
     const view = programView(source, episodeText(ep));
     const mins = ep.durationSecs > 0 ? t('catalog.minutes', { count: runtimeMinutes(ep.durationSecs) }) : '';
     return html`
       <div class="episode-row" data-focusable data-key="ep:${ep.id}" data-episode-id="${ep.id}">
-        <span class="episode-badge">${raw(PLAY_ICON)}</span>
+        ${art}
         <div class="episode-body">
           <div class="episode-title">
             <span class="episode-num">E${ep.episode}</span>
@@ -634,6 +668,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
     if (episodes !== this.episodeSource) {
       this.episodeSource = episodes;
       this.measuredEpisodes.clear();
+      this.episodesWithStills.clear();
       this.episodeVirtualizer.setItemSizes(episodes.map(ep =>
         ep.plot ? EPISODE_PLOT_ESTIMATE : EPISODE_NO_PLOT_ESTIMATE));
     }
@@ -644,9 +679,8 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
     const resumedCode = resumed ? resumeEpisodeCode(resumed) : '';
     const previousScroller = this.layer('detail').querySelector<HTMLElement>('.series-detail');
     const previousEpisodes = this.layer('detail').querySelector<HTMLElement>('.series-episodes');
-    this.episodeVirtualizer.setLeadingSize(
-      this.episodeListStart(previousScroller, previousEpisodes),
-    );
+    const listStart = this.episodeListStart(previousScroller, previousEpisodes);
+    this.episodeVirtualizer.setLeadingSize(listStart);
     if (restoreFocus && previousScroller) {
       this.episodeVirtualizer.setScrollOffset(previousScroller.scrollTop);
     }
@@ -659,6 +693,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
       this.episodeVirtualizer.ensureVisible(this.episodeFocusIndex, episodeViewport);
     }
     const episodeRange = this.episodeVirtualizer.getRange(episodes.length, episodeViewport);
+    const visible = this.visibleStills(episodes.length, listStart);
 
     const art = this.detailArt(`${a.id}|${series.seriesId}`, poster,
       this.titleBackdrop(a.id, series.seriesId, info?.backdrop, series.backdrop), this.detailLoading);
@@ -730,12 +765,13 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
                      style="height:${this.episodeVirtualizer.getTotalSize(episodes.length)}px">
                   ${episodes.slice(episodeRange.start, episodeRange.end).map((ep, offset) => {
                     const index = episodeRange.start + offset;
+                    const still = this.episodeArt(ep, index, index >= visible.start && index < visible.end);
                     return html`
                       <div class="series-episode-cell"
                            data-key="episode-cell:${ep.id}"
                            data-episode-index="${index}"
                            style="top:${this.episodeVirtualizer.getItemOffset(index)}px">
-                        ${this.episodeRow(a.id, ep, source)}
+                        ${this.episodeRow(a.id, ep, source, still)}
                         ${this.episodeMark(ep)}
                       </div>
                     `;
@@ -753,23 +789,47 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
     ).map(cell => ({
       cell,
       index: parseInt(cell.dataset.episodeIndex || '-1', 10),
-    })).filter(item => item.index >= 0 && !this.measuredEpisodes.has(item.index))
+      hasStill: !!cell.querySelector('.episode-still'),
+    })).filter(item => item.index >= 0 && (!this.measuredEpisodes.has(item.index)
+      || this.episodesWithStills.has(item.index) !== item.hasStill))
       .map((item) => {
         this.measuredEpisodes.add(item.index);
+        if (item.hasStill) this.episodesWithStills.add(item.index);
+        else this.episodesWithStills.delete(item.index);
         const row = item.cell.querySelector<HTMLElement>('.episode-row');
         return {
           index: item.index,
           size: row ? row.getBoundingClientRect().height + EPISODE_GAP : 0,
         };
       }).filter(item => item.index >= 0 && item.size > EPISODE_GAP);
+    // A late still can grow a short row. Keep a fully visible focus in view,
+    // but never pull it back after the viewer scrolled away.
+    const top = this.episodeVirtualizer.scrollOffset - listStart;
+    const focusFits = () => this.episodeVirtualizer.getItemOffset(focusedEpisodeIndex) >= top
+      && this.episodeVirtualizer.getItemOffset(focusedEpisodeIndex + 1) - EPISODE_GAP <= top + episodeViewport;
+    const keepVisible = focusedEpisodeIndex >= 0 && measuredSizes.length > 0 && focusFits();
     if (this.episodeVirtualizer.updateItemSizes(measuredSizes)) {
+      if (keepVisible && !focusFits()) this.episodeVirtualizer.ensureVisible(focusedEpisodeIndex, episodeViewport);
       this.renderDetail(restoreFocus);
       return;
     }
     const episodeList = this.layer('detail').querySelector<HTMLElement>('.series-episodes');
     const scroller = this.layer('detail').querySelector<HTMLElement>('.series-detail');
     if (scroller) {
-      this.episodeVirtualizer.setLeadingSize(this.episodeListStart(scroller, episodeList));
+      const start = this.episodeListStart(scroller, episodeList);
+      this.episodeVirtualizer.setLeadingSize(start);
+      // A header resize can expose a cached still without a new image load event.
+      if (start !== listStart && episodes.length) {
+        const measured = this.visibleStills(episodes.length, start);
+        if (measured.start !== visible.start || measured.end !== visible.end) {
+          this.renderDetail(restoreFocus);
+          return;
+        }
+      }
+      for (let i = visible.start; i < visible.end; i++) {
+        const url = this.episodeStill(episodes[i]);
+        if (url) this.preloadDetailArt(url);
+      }
       this.scrollGuard.syncOffset(
         scroller,
         'vertical',

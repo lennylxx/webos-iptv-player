@@ -380,7 +380,8 @@ function playerApiJson(url) {
       const mkEps = (season, count) => Array.from({ length: count }, (_, k) => ({
         id: `${id}${season}${k + 1}`, title: `Chapter ${k + 1}: ${NOUN[(Number(id) + season + k) % NOUN.length]}`,
         season, episode_num: k + 1, container_extension: 'mp4',
-        info: { plot: PLOTS[(Number(id) + k) % PLOTS.length], duration_secs: 2400 + (k % 3) * 600, movie_image: poster(s.hue) },
+        info: { plot: PLOTS[(Number(id) + k) % PLOTS.length], duration_secs: 2400 + (k % 3) * 600,
+          movie_image: season === 1 && k === 0 ? LIVE_PREVIEW_POSTER : poster(s.hue) },
       }));
       return {
         info: {
@@ -1693,7 +1694,7 @@ try {
     await page.waitForTimeout(600); // let the section's async catalog load settle
     await seriesTile.evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
     await page.keyboard.press('Enter'); // open the focused series' detail
-    await page.locator('#view-series .series-detail .episode-row').first().waitFor({ state: 'visible', timeout: 15_000 });
+    await page.locator('#view-series .series-detail .episode-still').first().waitFor({ state: 'visible', timeout: 15_000 });
     await page.keyboard.press('ArrowRight'); // Watch trailer, its name slid out
     await page.locator('#view-series .detail-icon-btn[data-key="trailer"].focused').waitFor({ state: 'visible' });
     await page.waitForTimeout(600);

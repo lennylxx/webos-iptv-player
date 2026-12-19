@@ -2167,6 +2167,17 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       <div class="detail-poster-art" data-key="detail-poster"><img class="catalog-poster" src="${art.poster}" alt=""></div>` : '';
   }
 
+  protected preloadDetailArt(url: string): void {
+    this.detailArtUrls.push(url);
+    this.artState(url);
+  }
+
+  protected detailImageFailed(url: string): void {
+    if (this.art.get(url) !== 'loaded') return;
+    this.art.set(url, 'failed');
+    if (this.mode === 'detail') this.onArtSettled();
+  }
+
   // A preloaded image settled: show what changed without moving the page.
   protected onArtSettled(): void { this.renderDetail(); }
 
@@ -2227,7 +2238,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   }
 
   // A known image's state, marking it recently used without loading it.
-  private cachedArt(url: string): 'loading' | 'loaded' | 'failed' | undefined {
+  protected cachedArt(url: string): 'loading' | 'loaded' | 'failed' | undefined {
     const known = this.art.get(url);
     if (known) {
       this.art.delete(url);
