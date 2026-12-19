@@ -318,7 +318,10 @@ async function measure(client, env, expected) {
     if (name === 'sidebar') {
       await key('ok'); await sleep(300);
       if (!await has('#view-player:not(.hidden)') && await has(live)) await key('ok');
-      await wait(() => has('#view-player:not(.hidden)')); await key('left'); await wait(() => has(sidebar));
+      await wait(() => has('#view-player:not(.hidden)'));
+      await wait(() => has('#player-osd.hidden'), 15000);
+      await key('left');
+      await wait(() => has(sidebar));
     }
     if (name === 'guide') await section('epg', guide);
     const range = () => ev(name === 'settings'

@@ -1,4 +1,4 @@
-import { routeFakeAi, type Page } from '../helpers';
+import { dismissPlayerOsd, routeFakeAi, type Page } from '../helpers';
 import { hover, seedOsdPlayback } from '../navigation-helpers';
 import { TAB_BAR, type Surface, clickAt, clickStill, enterDetail, openTab, pressRemote, waitShown } from './shared';
 
@@ -182,8 +182,7 @@ async function openSubtitleMenu(page: Page): Promise<boolean> {
 async function openVodSubtitleMenu(page: Page): Promise<boolean> {
   if (await openSubtitleMenu(page)) return true;
   if (!await page.locator('#view-player').isVisible()) return false;
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
+  await leavePlayer(page);
   if (!await waitShown(page, '.tab-bar-item[data-section="movies"]')) return false;
   return openSubtitleMenu(page);
 }
@@ -249,6 +248,7 @@ export const playerFuzzSurfaces: Record<string, Surface> = {
     async enter(page) {
       if (!await playLive(page)) return;
       await closeOverlays(page);
+      await dismissPlayerOsd(page);
       await page.keyboard.press('ArrowLeft');
       await waitShown(page, `${SIDEBAR} .sidebar-ch-item`);
     },

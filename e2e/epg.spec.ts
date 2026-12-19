@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   test,
   expect,
@@ -877,6 +878,7 @@ test.describe('Guide pointer and keys', () => {
     await page.keyboard.press('5');
     await page.keyboard.press('0');
     await expect(page.locator('.osd-channel-name')).toHaveText('Channel 150');
+    await dismissPlayerOsd(page);
     await page.keyboard.press('Escape');
     await liveLoaded(page);
 

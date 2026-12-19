@@ -1,4 +1,4 @@
-import { test, expect, routePlaylist, seedPlaylist, type Page, liveLoaded } from './helpers';
+import { dismissPlayerOsd, test, expect, routePlaylist, seedPlaylist, type Page, liveLoaded } from './helpers';
 import { DASH_URL, DASH_M3U, DASH_MPD, installShakaStub, startDash, expectDrmPills } from './shaka-fixture';
 
 async function captureDiagnostics(page: Page) {
@@ -53,6 +53,7 @@ for (const mode of ['inline keys', 'HTTP license']) {
     await page.waitForFunction(() => typeof (window as unknown as {
       __shaka?: { Player?: unknown };
     }).__shaka?.Player === 'function');
+    await dismissPlayerOsd(page);
     await page.keyboard.press('Escape');
     await liveLoaded(page);
 
@@ -203,6 +204,7 @@ for (const drm of [
       expect(state.manifestHeaders).toEqual({});
       expect(licenses).toEqual(['v']);
       await expect(page.locator('#video-player source')).toHaveCount(0);
+      await dismissPlayerOsd(page);
       await page.keyboard.press('Escape');
       await liveLoaded(page);
       await page.waitForFunction(() => (window as unknown as {
@@ -267,6 +269,7 @@ for (const drm of [
     await page.waitForFunction(() => (window as unknown as {
       __shakaE2E: { loadedUrl: string };
     }).__shakaE2E.loadedUrl.length > 0);
+    await dismissPlayerOsd(page);
     await page.keyboard.press('Escape');
     await page.evaluate(() => (window as unknown as {
       __shakaE2EControl: { finishLoad(): void };
@@ -598,6 +601,7 @@ test.describe('PlayReady native webOS contract (no browser decryption)', () => {
         await page.evaluate(() =>
           document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 405, bubbles: true })));
         await expect(page.locator('#player-osd .osd-stream-info')).toContainText('PlayReady');
+        await dismissPlayerOsd(page);
         await page.keyboard.press('Escape');
         await liveLoaded(page);
         await expect.poll(async () => (await playReadyProbe(page)).cancelledRights).toBe(1);
@@ -624,6 +628,7 @@ test.describe('PlayReady native webOS contract (no browser decryption)', () => {
       expect(probe.calls.every(call => call.source === null)).toBe(true);
       expect(probe.cancelledRights).toBe(phase === 'load' ? 0 : 1);
       await expect(page.locator('#video-player source')).toHaveCount(0);
+      await dismissPlayerOsd(page);
       await page.keyboard.press('Escape');
       await liveLoaded(page);
       expect((await playReadyProbe(page)).calls.map(call => call.method)).toEqual(methods);
@@ -669,6 +674,7 @@ test.describe('PlayReady native webOS contract (no browser decryption)', () => {
       await startDash(page, customPlaylist, mpd);
       await expect.poll(async () => (await playReadyProbe(page)).pending).toBe(1);
       await expect(page.locator('#video-player source')).toHaveCount(0);
+      await dismissPlayerOsd(page);
       await page.keyboard.press('Escape');
       await liveLoaded(page);
       await finishPlayReadyRequest(page);

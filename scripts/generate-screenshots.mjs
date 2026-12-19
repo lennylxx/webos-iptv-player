@@ -909,6 +909,15 @@ async function remote(page, keyCode) {
     new KeyboardEvent('keydown', { keyCode: kc, bubbles: true })), keyCode);
 }
 
+// Check and dismiss in one task so auto-hide cannot turn Back into an exit.
+async function dismissPlayerOsd(page) {
+  await page.evaluate(back => {
+    if (document.querySelector('#player-osd.osd-playback:not(.hidden)')) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: back, bubbles: true }));
+    }
+  }, KEY.BACK);
+}
+
 const clearToasts = (page) =>
   page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
 
@@ -982,6 +991,7 @@ async function shoot(page, name) {
 }
 
 async function openPlayerMenuWhenReady(page, selector) {
+  await dismissPlayerOsd(page);
   for (let attempt = 0; attempt < 20; attempt++) {
     await page.keyboard.press('ArrowRight');
     await page.locator('#player-menu.visible').waitFor({ state: 'visible' });
@@ -1034,7 +1044,8 @@ try {
     await gotoChannels(page, base, { health: true });
     await page.keyboard.press('Enter');     // play the focused (first) channel...
     await page.locator('#player-osd .osd-programme-title').waitFor({ state: 'visible' });
-    await remote(page, 27);                 // ...then Back, so the list marks it playing (▶) — no OSD
+    await dismissPlayerOsd(page);
+    await remote(page, KEY.BACK);           // return to the list with the channel marked playing
     await page.locator('.channel-main [data-channel-index="0"].playing').waitFor({ state: 'visible' });
     await clearToasts(page);
     await page.waitForTimeout(400);

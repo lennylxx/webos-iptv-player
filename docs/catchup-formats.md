@@ -150,9 +150,10 @@ unknown, since it may only be still recording; the archive request then
 shows whether it holds it. The archive loads while it asks (and in live
 playback, when a seek may need it, or again once its listing expires), and
 Start over says the program is unavailable when the archive does not hold
-it. Live playback reaches it by seeking before the DVR window; without one,
-Left and Right keep the channel list and menu, and a pointer click on the
-program bar seeks instead, once the program has aired 30 seconds. Since an
+it. Live playback reaches it by seeking before the DVR window. Without one,
+once the program has aired more than 30 seconds, show the OSD and press Left
+or click an earlier point on the program bar. With the OSD hidden, Left
+and Right open the channel list and menu. Since an
 archive lags live, the archive starts at least 30 seconds behind now,
 however small the step back. Rewind and the phone remote's Start over start
 it from the beginning.

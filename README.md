@@ -303,10 +303,10 @@ Open with the **Blue** key or the **Settings** tab in the top bar. Sections:
 | Key | Player | Channel List | EPG |
 |-----|--------|-------------|-----|
 | Up/Down | Channel +/- | Navigate | Navigate within pane |
-| Left | Open sidebar, then groups; move the seek target back when available | Move toward groups | Previous pane or day |
-| Right | Open menu; move the seek target forward while the OSD shows on seekable playback (press OK to show it) | Move toward channels | Next pane, day, or Reminder Manager |
-| OK/Enter | Toggle OSD; pause/resume; activate overlay | Select channel | Play channel/program or open Reminder Manager |
-| Back | Back out of sidebar/menu, then hide a paused OSD; stop & return | Exit app (press twice) | Close guide |
+| Left | OSD hidden: open the channel list, then groups (not on VOD). OSD visible: rewind when available; hold for larger steps | Move toward groups | Previous pane or day |
+| Right | OSD hidden: open the menu. OSD visible: fast-forward when available; hold for larger steps | Move toward channels | Next pane, day, or Reminder Manager |
+| OK/Enter | Show the OSD, then pause/resume; confirm a seek or activate a focused control | Select channel | Play channel/program or open Reminder Manager |
+| Back | Step out of panels, cancel a seek or leave the controls; hide the OSD if visible, otherwise exit playback | Exit app (press twice) | Close guide |
 | Red | Open EPG | Open EPG | Back to now |
 | Blue | Open settings | Open settings | Open settings |
 | Yellow | Show OSD | Edit channel list | Search guide |
@@ -315,6 +315,8 @@ Open with the **Blue** key or the **Settings** tab in the top bar. Sections:
 | Rewind/Fast-Forward | To oldest / Go to live (live DVR) | — | — |
 | Ch +/- | Channel +/- | Previous/next channel | Jump 10 channels/programs |
 | 0-9 | Direct channel entry | Direct channel entry | — |
+
+When a panel and the OSD are both visible, each Left or Right press dismisses one layer before seeking: groups first, then the channel list, or the player menu. On movies and series, Down enters the controls, Left/Right move focus, and Up returns to the timeline. When the OSD appears automatically at tune-in, press Back to hide it, then Right to open the menu without waiting.
 
 In the Timeline layout, Up/Down change channels and keep the time, Left/Right step between programs and turn the page by half hours, Ch +/- page through channels, and Red — or the **Back to now** pill on the time ruler once you page away — jumps back to now. Yellow searches the guide as in the Channel schedule layout, filtering the timeline's channels by name.
 

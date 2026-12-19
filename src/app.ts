@@ -1694,15 +1694,22 @@ class App {
       return;
     }
 
+    if (currentView === 'player' && (this.sidebar.visible || this.menu.visible)
+        && (action === 'back' || ((action === 'left' || action === 'right') && this.player.playbackOsdVisible()))) {
+      // One key dismisses one layer, never also starting a seek underneath it.
+      if (this.sidebar.visible) {
+        if (!this.sidebar.handleBack()) this.sidebar.hide();
+      } else if (action !== 'back' || !this.menu.handleBack()) {
+        this.menu.hide();
+      }
+      this.player.onPanelDismissedByKey();
+      return;
+    }
+
     // Back handling
     if (action === 'back') {
       if (currentView === 'player') {
-        if (this.sidebar.visible) {
-          if (!this.sidebar.handleBack()) this.sidebar.hide();
-        } else if (this.menu.visible) {
-          // Let the menu step out of its audio sub-menu before closing.
-          if (!this.menu.handleBack()) this.menu.hide();
-        } else if (!this.player.cancelScrub() && !this.player.hideOsdForBack()
+        if (!this.player.cancelScrub() && !this.player.hideOsdForBack()
             && !this.livePreview.returnFromFullscreen(true)) {
           this.player.handleAction('back');
         }
@@ -1770,9 +1777,6 @@ class App {
         break;
       case 'player':
         if (this.player.isVod()) {
-          // An open VOD menu captures D-pad nav; Left or Right closes it. Right
-          // opens it unless the player can seek; with the OSD up (kept up while
-          // paused, until Back hides it), Left/Right seek and D-pad drives playback.
           if (this.menu.visible) {
             if (action === 'up' || action === 'down' || action === 'select') this.menu.handleAction(action);
             else if (action === 'left' || action === 'right') this.menu.hide();
@@ -1783,10 +1787,7 @@ class App {
           }
           break;
         }
-        // While the OSD is up on seekable catch-up, Left/Right seek instead of
-        // opening the sidebar/menu (which stay reachable once the OSD hides).
-        if ((action === 'left' || action === 'right')
-            && !this.sidebar.visible && !this.menu.visible && this.player.canSeek()) {
+        if ((action === 'left' || action === 'right') && this.player.playbackOsdVisible()) {
           this.player.handleAction(action, event);
           break;
         }
@@ -1882,7 +1883,8 @@ class App {
 
       // Bottom OSD info bar
       if (e.clientY > 900 && !this.sidebar.visible && !this.menu.visible) {
-        this.player.showOSD();
+        if (this.player.playbackOsdVisible()) this.player.resetOsdTimer();
+        else this.player.showOSD();
       }
     });
   }

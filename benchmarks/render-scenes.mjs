@@ -110,6 +110,7 @@ export async function openScene(page, scene, origin) {
   } else if (['sidebar', 'menu', 'aspect'].includes(scene)) {
     await press('Enter');
     await page.waitForFunction(() => document.querySelector('#video-player')?.readyState >= 3);
+    await page.locator('#player-osd').waitFor({ state: 'hidden' });
     await press(scene === 'sidebar' ? 'ArrowLeft' : 'ArrowRight');
     // Hover a non-row to hold the overlay open through idle traces, then
     // restore keyboard focus without moving the pointer back off the panel.

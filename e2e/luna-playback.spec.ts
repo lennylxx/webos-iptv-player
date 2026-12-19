@@ -1,4 +1,4 @@
-import { test, expect, routePlaylist, seedPlaylist, seedPointer, type Page, liveLoaded, afterQueuedTasks } from './helpers';
+import { dismissPlayerOsd, test, expect, routePlaylist, seedPlaylist, seedPointer, type Page, liveLoaded, afterQueuedTasks } from './helpers';
 
 // A channel that declares HTTP headers plays on webOS through
 // luna://com.webos.media/load, borrowing the placeholder <video>'s window.
@@ -363,6 +363,7 @@ test('Luna audio names come from the master and an audio pick switches the UMS t
   await waitForPlaying(page, 'lm-1');
 
   await seedPointer(page);
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   const menu = page.locator('#player-menu');
   await expect(menu).toBeVisible();
@@ -406,6 +407,7 @@ test('picking CC on Luna enables the compositor on the Luna mediaId and reads on
   });
 
   await seedPointer(page);
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   const menu = page.locator('#player-menu');
   const subsRow = menu.locator('[data-menu-action="__subs_open__"]');
@@ -466,6 +468,7 @@ test('Luna DASH lists only the first native subtitle AdaptationSet', async ({ pa
   });
 
   await seedPointer(page);
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   const menu = page.locator('#player-menu');
   await menu.locator('[data-menu-action="__subs_open__"]').click();

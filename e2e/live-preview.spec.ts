@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   test,
   expect,
@@ -189,6 +190,7 @@ test('default Off retains full-screen playback and stop-on-Back', async ({ page 
   expect(await page.evaluate(() => localStorage.getItem('iptv_live_preview'))).toBeNull();
   await page.locator(ROW).first().click();
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('Escape');
   await liveLoaded(page);
   await expect(page.locator(PANEL)).toBeHidden();
@@ -258,6 +260,7 @@ test('Back from full screen focuses the channel changed in the player', async ({
     'src',
     'http://host/ch2.m3u8',
   );
+  await dismissPlayerOsd(page);
   await page.keyboard.press('Escape');
 
   await expect(page.locator(PANEL)).toBeVisible();
@@ -626,6 +629,7 @@ test('expand restores audio while preserving video identity, source, time and lo
   )).toBe(1920);
   const expanded = await snapshot(page);
   expect(expanded).toEqual({ ...before, muted: false });
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await expect(page.locator('#player-sidebar')).toBeVisible();
   await page.keyboard.press('Escape');
@@ -660,6 +664,7 @@ test('real desktop MSE attachment survives expand and minimize without reload', 
   const before = await snapshot(page);
   await page.locator(FULLSCREEN).click();
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('Escape');
   await expect(page.locator(PANEL)).toBeVisible();
   await expectPreviewGeometry(page);
@@ -946,6 +951,7 @@ test('essential animation mode preserves geometry and continuity', async ({ page
   const before = await snapshot(page);
   await page.locator(FULLSCREEN).click();
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('Escape');
   await expect(page.locator(PANEL)).toBeVisible();
   await expectPreviewGeometry(page);

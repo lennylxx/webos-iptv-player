@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   test, expect, routeLiveManifest, SAMPLE_M3U, enterTab, fakeAiConfig, type Page, pressAndReadPlayer, liveLoaded,
   startClock, runTimers, afterQueuedTasks,
   holdClock,
@@ -188,7 +189,7 @@ test('Right over the overlay stays with it while the OSD is hidden', async ({ pa
   await startVodPlayback(page);
   const osd = page.locator('#player-osd');
   const menu = page.locator('#player-menu');
-  await page.keyboard.press('Enter'); // no duration, so OK hides the OSD
+  await dismissPlayerOsd(page);
   await expect(osd).toHaveClass(/hidden/);
   await page.keyboard.press('ArrowRight');
   await expect(menu).toBeVisible();

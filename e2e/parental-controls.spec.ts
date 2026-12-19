@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   test,
   expect,
@@ -259,6 +260,7 @@ test('a source added after turning on stays locked until the manager opens it', 
   await expect(prompt).toBeHidden();
   await channel('Channel One').click();
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('Escape');
 
   await enterTab(page, 'settings');
@@ -2509,6 +2511,7 @@ test('relocking on a detail Search opened shows the title locked back in Search'
   // Playback let the worker go, so the resumed Search rebuilds its index
   // and then posts its query once more.
   await expect.poll(() => ended.length).toBeGreaterThan(0);
+  await dismissPlayerOsd(page);
   await remoteKey(page, 461);
   await expect(play).toBeVisible();
   const before = (await workerTasks(page)).posted.length;

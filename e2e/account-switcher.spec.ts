@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   test, expect, routeLiveManifest, SAMPLE_M3U, enterTab, type Page, liveLoaded, afterQueuedTasks, ageCachedPlaylist,
   xmltvTime, holdVideoReady, trackWorkerTasks, holdSearchReplies, releaseSearchReplies, workerTasks,
 } from './helpers';
@@ -732,13 +733,14 @@ test('switching accounts on a detail opened from Search lets the app worker go',
   const play = page.locator('#view-movies .detail-btn-primary');
   await expect(play).toBeVisible();
 
-  // Playback closes the box; Back twice resumes Search over its results.
+  // After the OSD, Back leaves playback and then the detail to resume Search.
   await play.click();
   await expect(page.locator('#view-player')).toBeVisible();
   const back = () => page.evaluate(() => {
     const target = document.activeElement ?? document.body;
     target.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true }));
   });
+  await dismissPlayerOsd(page);
   await back();
   await expect(play).toBeVisible();
   await back();

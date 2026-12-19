@@ -69,7 +69,7 @@ vi.mock('../services/subtitle-search/subtitle-search-service', () => ({
 import { Player } from './player';
 import { formatDuration, formatTime } from '../utils/time';
 import { Focus } from '../navigation/focus-scope';
-import { setCursorHidden, setInputMode } from '../navigation/input-mode';
+import { setInputMode } from '../navigation/input-mode';
 import {
   containerMime,
   diagnosticStreamUrl,
@@ -517,6 +517,18 @@ describe('Player catch-up seeking', () => {
     expect(video.currentTime).toBe(30); // 0.25 * 120
   });
 
+  it('forgets the seek pointer when the OSD times out before two OK presses', () => {
+    stubBar();
+    container.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 750, clientY: 18 }));
+    vi.advanceTimersByTime(CONFIG.PLAYER.DEFAULT_PLAYER_OSD_TIMEOUT_MS);
+    expect(player.canSeek()).toBe(false);
+    player.handleAction('select');
+    stubBar();
+    player.handleAction('select');
+    expect(video.currentTime).toBe(0);
+    expect(video.paused).toBe(true);
+  });
+
   it('OK away from the bar pauses playback instead of seeking', () => {
     stubBar();
     container.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 250, clientY: 500 })); // off the bar
@@ -696,9 +708,8 @@ describe('Player catch-up pause/play', () => {
     expect(video.paused).toBe(false);
   });
 
-  it('lets Back hide the OSD only while paused', () => {
+  it('lets Back hide the OSD without resuming paused playback', () => {
     remoteKeys();
-    expect(player.hideOsdForBack()).toBe(false); // playing: Back stops
     player.handleAction('select'); // pauses
     expect(video.paused).toBe(true);
     expect(player.hideOsdForBack()).toBe(true);
@@ -708,7 +719,7 @@ describe('Player catch-up pause/play', () => {
     expect(container.querySelector('#player-osd')!.classList.contains('hidden')).toBe(true);
   });
 
-  it('lets Back stop once the pipeline resumed a user pause, even if it paused again', () => {
+  it('hides visible playback info even if the pipeline changed the pause state', () => {
     remoteKeys();
     player.handleAction('pause');
     video.play();
@@ -716,7 +727,7 @@ describe('Player catch-up pause/play', () => {
     video.pause();
     video.dispatchEvent(new Event('pause'));
     expect(container.querySelector('#player-osd')!.classList.contains('hidden')).toBe(false);
-    expect(player.hideOsdForBack()).toBe(false);
+    expect(player.hideOsdForBack()).toBe(true);
   });
 
   it('keeps a user re-pause when the resume\'s `play` event arrives after it', () => {
@@ -2074,10 +2085,37 @@ describe('Player playlist movie files', () => {
 });
 
 describe('Player live playback', () => {
-  it('lets Back stop playing live with the OSD up', () => {
+  it('shows, pauses and resumes plain live on OK, then hides manual info before leaving', () => {
+    remoteKeys();
+    player.play(0);
+    player.hideOSD();
+    player.handleAction('select');
+    expect(video.paused).toBe(false);
+    expect(player['osd'].isVisible()).toBe(true);
+    player.handleAction('select');
+    expect(video.paused).toBe(true);
+    player.handleAction('select');
+    expect(video.paused).toBe(false);
+    expect(player.hideOsdForBack()).toBe(true);
+    expect(player['osd'].isVisible()).toBe(false);
+    expect(player.hideOsdForBack()).toBe(false);
+    player.handleAction('select');
+    player.play(1);
+    expect(player.hideOsdForBack()).toBe(true);
+  });
+
+  it('does not seek a plain live stream just because it reports a finite duration', () => {
+    player.play(0);
+    player.handleAction('right');
+    commitSeek();
+    expect(video.currentTime).toBe(0);
+  });
+
+  it('hides automatic live info before Back can stop playback', () => {
     player.play(0);
     remoteKeys();
     expect(container.querySelector('#player-osd')!.classList.contains('hidden')).toBe(false);
+    expect(player.hideOsdForBack()).toBe(true);
     expect(player.hideOsdForBack()).toBe(false);
   });
 
@@ -3192,9 +3230,9 @@ describe('Player live playback', () => {
       expect(vodBack).toHaveBeenCalledOnce();
     });
 
-    it('reloads where a scrub during a paused wait landed', async () => {
+    it.each([600, 8])('reloads where a scrub from %i seconds during a paused wait landed', async start => {
       const v = await startVod();
-      at(v, 600);
+      at(v, start);
       played(v);
       Object.defineProperty(v, 'paused', { configurable: true, value: false });
       player.handleAction('pause');
@@ -3205,7 +3243,7 @@ describe('Player live playback', () => {
       vi.advanceTimersByTime(CONFIG.PLAYER.SEEK_COMMIT_DELAY);
       v.dispatchEvent(new Event('timeupdate'));
       const target = v.currentTime;
-      expect(target).toBeLessThan(600);
+      expect(target).toBe(Math.max(0, start - 10));
       player.handleAction('play');
       await flush();
       const reloaded = current();
@@ -3447,6 +3485,22 @@ describe('Player live playback', () => {
       expect(reloaded.currentTime).toBe(600);
     });
 
+    it('shows hidden paused info on OK before a second OK reconnects', async () => {
+      const v = await startVod();
+      played(v);
+      Object.defineProperty(v, 'paused', { configurable: true, value: false });
+      player.handleAction('pause');
+      Object.defineProperty(v, 'paused', { configurable: true, value: true });
+      expect(player.hideOsdForBack()).toBe(true);
+      v.dispatchEvent(new Event('error'));
+      player.handleAction('select');
+      expect(current()).toBe(v);
+      expect(player.playbackOsdVisible()).toBe(true);
+      player.handleAction('select');
+      await flush();
+      expect(current()).not.toBe(v);
+    });
+
     it('fails at once on a decode error, which recurs at the same spot', async () => {
       const v = await startVod();
       at(v, 600);
@@ -3466,15 +3520,35 @@ describe('Player live playback', () => {
       expect(StorageService.setCatalogMark).toHaveBeenCalledWith('acc1', 'vod', 'm1', { watched: true });
     });
 
-    it('reloads at a scrub made while it waits to reconnect', async () => {
+    it('reconnects instead of finishing when a pending rewind leaves the credits', async () => {
+      const v = await startVod();
+      at(v, 3575);
+      played(v);
+      vi.mocked(StorageService.setResume).mockClear();
+      player.handleAction('left');
+      v.dispatchEvent(new Event('error'));
+      expect(vodBack).not.toHaveBeenCalled();
+      expect(StorageService.setResume).toHaveBeenCalledWith(
+        expect.objectContaining({ position: 3565 }), expect.anything());
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      const reloaded = current();
+      expect(reloaded).not.toBe(v);
+      at(reloaded, 0);
+      reloaded.dispatchEvent(new Event('loadedmetadata'));
+      expect(reloaded.currentTime).toBe(3565);
+    });
+
+    it('keeps a pending scrub but ignores another step behind the reconnect message', async () => {
       const v = await startVod();
       at(v, 600);
       played(v);
+      player.handleAction('left');
       v.dispatchEvent(new Event('error'));
       player.handleAction('left');
       vi.advanceTimersByTime(CONFIG.PLAYER.SEEK_COMMIT_DELAY);
       const target = v.currentTime;
-      expect(target).toBeLessThan(600);
+      expect(target).toBe(590);
       vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
       await flush();
       const reloaded = current();
@@ -3482,6 +3556,48 @@ describe('Player live playback', () => {
       at(reloaded, 0);
       reloaded.dispatchEvent(new Event('loadedmetadata'));
       expect(reloaded.currentTime).toBe(target);
+    });
+
+    it('keeps the rewind target when a retry loses its duration before playing', async () => {
+      const v = await startVod();
+      played(v);
+      player.handleAction('left');
+      const retry = async (delay: number) => {
+        const failed = current();
+        failed.dispatchEvent(new Event('error'));
+        vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS * delay);
+        await flush();
+        const reloaded = current();
+        expect(reloaded).not.toBe(failed);
+        at(reloaded, 0);
+        reloaded.dispatchEvent(new Event('loadedmetadata'));
+        return reloaded;
+      };
+      const first = await retry(1);
+      expect(first.currentTime).toBe(590);
+      Object.defineProperty(first, 'duration', { configurable: true, value: NaN });
+      first.currentTime = 0;
+      const second = await retry(2);
+      expect(second.currentTime).toBe(590);
+      second.currentTime = 595;
+      played(second);
+      expect((await retry(4)).currentTime).toBe(595);
+    });
+
+    it('restores a pending scrub when the failed element loses its duration', async () => {
+      const v = await startVod();
+      played(v);
+      player.handleAction('left');
+      Object.defineProperty(v, 'duration', { configurable: true, value: NaN });
+      v.currentTime = 0;
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      const reloaded = current();
+      expect(reloaded).not.toBe(v);
+      at(reloaded, 0);
+      reloaded.dispatchEvent(new Event('loadedmetadata'));
+      expect(reloaded.currentTime).toBe(590);
     });
 
     it('keeps showing Reconnecting when OK is pressed during the wait', async () => {
@@ -3542,11 +3658,15 @@ describe('Player live playback', () => {
       const v = await startVod();
       at(v, 600);
       played(v);
+      player.handleAction('left');
       v.dispatchEvent(new Event('error'));
       player.setQualityOverride({ height: 720, bandwidth: 3000000 });
       await flush();
       const picked = current();
       expect(picked).not.toBe(v);
+      at(picked, 0);
+      picked.dispatchEvent(new Event('loadedmetadata'));
+      expect(picked.currentTime).toBe(590);
       vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
       await flush();
       expect(current()).toBe(picked);
@@ -4670,10 +4790,14 @@ describe('Player start over', () => {
       expect(container.querySelector('[data-scrub]')).toBeNull();
     });
 
-    it('leaves Left and Right to the channel list and menu', async () => {
+    it('allows a live rewind via the program archive while the OSD is open', async () => {
+      keepElement();
       player.play(0);
       await flush();
-      expect(player.canSeek()).toBe(false);
+      const load = loads();
+      player.handleAction('left');
+      expect(player.commitScrub()).toBe(true);
+      expect(params(load.mock.calls[0][0])).toEqual({ start: NOW - CONFIG.PLAYER.START_OVER_LIVE_GAP, end: NOW });
     });
 
     it('Rewind and the phone start the program over from its start', async () => {
@@ -5603,7 +5727,7 @@ describe('Player stall reconnect OSD', () => {
     expect(osd.textContent).not.toContain('Reconnecting');
   });
 
-  it('lets Back stop at once over a Reconnecting… message and while the reload starts', async () => {
+  it('lets Back stop over a Reconnecting… message but hides restored playback info', async () => {
     HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
     HTMLMediaElement.prototype.pause = vi.fn();
     HTMLMediaElement.prototype.load = vi.fn();
@@ -5619,10 +5743,10 @@ describe('Player stall reconnect OSD', () => {
     expect(player.hideOsdForBack()).toBe(false);
     container.querySelector('video')!.dispatchEvent(new Event('loadedmetadata'));
     expect(container.querySelector('#player-osd')!.classList.contains('hidden')).toBe(false);
-    expect(player.hideOsdForBack()).toBe(false); // recovered metadata, not yet playing
+    expect(player.hideOsdForBack()).toBe(true);
   });
 
-  it('lets Back stop a stream still starting with the OSD up', async () => {
+  it('hides playback info while a stream is still starting', async () => {
     HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
     HTMLMediaElement.prototype.pause = vi.fn();
     HTMLMediaElement.prototype.load = vi.fn();
@@ -5634,14 +5758,14 @@ describe('Player stall reconnect OSD', () => {
     remoteKeys();
     expect(v.paused).toBe(true); // the mocked play() never starts it
     expect(container.querySelector('#player-osd')!.classList.contains('hidden')).toBe(false);
-    expect(player.hideOsdForBack()).toBe(false);
+    expect(player.hideOsdForBack()).toBe(true);
     player.playVod({
       url: 'http://host/a.mp4', title: 'Movie One', poster: '', accountId: 'x1', itemId: '10',
       kind: 'vod', resumeSecs: 0, subtitles: [], onBack: vi.fn(),
     });
     await flush();
     expect(container.querySelector('video')!.paused).toBe(true);
-    expect(player.hideOsdForBack()).toBe(false);
+    expect(player.hideOsdForBack()).toBe(true);
   });
 });
 
@@ -5855,15 +5979,27 @@ describe('Player VOD mode', () => {
     expect(player.vodRightOpensMenu()).toBe(false);
   });
 
-  it('lets Right open the menu over the OSD until the duration is usable', () => {
+  it('keeps Right in the visible OSD even before the duration is usable', () => {
     const video = fakeVideo(NaN);
     player.init(video);
     player.playVod(req()); // the OSD shows before loadedmetadata
-    expect(player.vodRightOpensMenu()).toBe(true);
+    expect(player.vodRightOpensMenu()).toBe(false);
     (video as { duration: number }).duration = Infinity;
-    expect(player.vodRightOpensMenu()).toBe(true);
+    expect(player.vodRightOpensMenu()).toBe(false);
     (video as { duration: number }).duration = 3600;
     expect(player.vodRightOpensMenu()).toBe(false);
+  });
+
+  it('ignores Left on bare VOD instead of starting a seek', () => {
+    const video = fakeVideo(3600);
+    player.init(video);
+    player.playVod(req());
+    video.currentTime = 60;
+    player.hideOSD();
+    player.handleAction('left');
+    commitSeek();
+    expect(video.currentTime).toBe(60);
+    expect(player['osd'].isVisible()).toBe(false);
   });
 
   it('is seekable while the OSD is up (finite duration)', () => {
@@ -5878,7 +6014,6 @@ describe('Player VOD mode', () => {
     player.init(video);
     player.playVod(req());
     remoteKeys();
-    expect(player.hideOsdForBack()).toBe(false); // playing: Back stops
     player.handleAction('select'); // pause
     expect(player.vodRightOpensMenu()).toBe(false);
     const internals = player as unknown as {
@@ -5896,18 +6031,28 @@ describe('Player VOD mode', () => {
     expect(player.vodRightOpensMenu()).toBe(true);
   });
 
-  // A cursor on screen re-reveals the OSD, so hiding it would trap Back.
-  it('lets Back stop a paused VOD when the pointer drove it last, unless webOS hid the cursor', () => {
+  it('hides paused VOD info on the first Back after pointer movement', () => {
     const video = fakeVideo(3600);
     player.init(video);
     player.playVod(req());
     player.handleAction('select'); // pause
     setInputMode('pointer');
     setInputMode('keys'); // Back is the first key after the pointer
+    expect(player.hideOsdForBack()).toBe(true);
+    expect(video.paused).toBe(true);
     expect(player.hideOsdForBack()).toBe(false);
-    setInputMode('pointer');
-    setCursorHidden(true);
-    setInputMode('keys');
+  });
+
+  it('lets Back hide explicitly reopened info and the next pause after a dismissal', () => {
+    const video = fakeVideo(3600);
+    player.init(video);
+    player.playVod(req());
+    player.handleAction('pause');
+    expect(player.hideOsdForBack()).toBe(true);
+    player.handleAction('select');
+    expect(player.hideOsdForBack()).toBe(true);
+    player.handleAction('play');
+    player.handleAction('pause');
     expect(player.hideOsdForBack()).toBe(true);
   });
 
@@ -5995,6 +6140,18 @@ describe('Player VOD mode', () => {
     player.playVod(req());
     video.currentTime = 900;
     player.resyncAV();
+    expect(video.currentTime).toBe(900 - CONFIG.PLAYER.RESYNC_SEEK_BACK);
+  });
+
+  it('does not queue a hidden rewind behind the VOD resync message', () => {
+    const video = fakeVideo(3600);
+    player.init(video);
+    player.playVod(req());
+    video.currentTime = 900;
+    player.resyncAV();
+    expect(player.vodRightOpensMenu()).toBe(true);
+    player.handleAction('left');
+    commitSeek();
     expect(video.currentTime).toBe(900 - CONFIG.PLAYER.RESYNC_SEEK_BACK);
   });
 

@@ -1,4 +1,4 @@
-import { expect, liveLoaded, routeFakeAi, type Page } from '../helpers';
+import { dismissPlayerOsd, expect, liveLoaded, routeFakeAi, type Page } from '../helpers';
 import { hover, seedOsdPlayback } from '../navigation-helpers';
 import { type Screen, openTab } from './shared';
 
@@ -149,7 +149,10 @@ const SIDEBAR: Omit<Screen, 'name' | 'open'> = {
 async function openSidebar(page: Page): Promise<void> {
   await playLive(page);
   const sidebar = page.locator('#player-sidebar');
-  if (!await sidebar.evaluate((el) => el.classList.contains('visible'))) await page.keyboard.press('ArrowLeft');
+  if (!await sidebar.evaluate((el) => el.classList.contains('visible'))) {
+    await dismissPlayerOsd(page);
+    await page.keyboard.press('ArrowLeft');
+  }
   await expect(sidebar).toHaveClass(/\bvisible\b/);
   await expect(sidebar.locator('.sidebar-ch-item').first()).toBeVisible();
 }

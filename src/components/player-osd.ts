@@ -228,6 +228,8 @@ export class PlayerOsd {
     container.setAttribute('data-self-activate', '');
     // eslint-disable-next-line focus/no-raw-pointer-listener -- OSD auto-hide is an activity signal, not focus
     container.addEventListener('mousemove', (e: MouseEvent) => {
+      // A pointer over a panel must not target the hidden seek bar.
+      if (!this.visible && !this.callbacks.canAutoReveal()) return;
       this.pointerX = e.clientX;
       this.pointerY = e.clientY;
       // One hit-test and repaint per frame, however fast the pointer moves.
@@ -240,7 +242,7 @@ export class PlayerOsd {
       // An active cursor reveals the OSD (and its controls) so there's
       // something to aim at; keep it up while the cursor keeps moving.
       if (this.visible) this.resetTimer();
-      else if (this.callbacks.canAutoReveal()) this.show();
+      else this.show();
     });
     container.addEventListener('click', (e: MouseEvent) => this.onPointerRelease(e.clientX, e.clientY));
     container.addEventListener('mousedown', (e: MouseEvent) => {
@@ -331,11 +333,9 @@ export class PlayerOsd {
 
   hide(): void {
     this.visible = false;
-    this.stopRepeat();
+    this.clearPointer();
     this.releaseControls();
     ProgramTranslation.release(this);
-    this.cancelHoverFrame();
-    this.callbacks.onHoverFraction(null);
     const osd = $('#player-osd', this.container);
     if (osd) hide(osd);
     if (this.timer) clearTimeout(this.timer);
@@ -357,10 +357,6 @@ export class PlayerOsd {
   private cancelHoverFrame(): void {
     if (this.hoverFrame) cancelAnimationFrame(this.hoverFrame);
     this.hoverFrame = 0;
-  }
-
-  toggle(): void {
-    if (this.visible) this.hide(); else this.show();
   }
 
   resetTimer(): void {

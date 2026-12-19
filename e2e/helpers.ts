@@ -356,6 +356,16 @@ export async function pressStepsAndReadPlayer(page: Page, steps: number[][]): Pr
   }, steps);
 }
 
+export async function dismissPlayerOsd(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    if (document.querySelector('#player-osd.osd-playback:not(.hidden)')) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true }));
+    }
+  });
+  await expect(page.locator('#view-player')).toBeVisible();
+  await expect(page.locator('#player-osd.osd-playback')).toBeHidden();
+}
+
 // KeyHandler takes the first mousemove as a seed, not a move.
 export async function seedPointer(page: Page): Promise<void> {
   await page.mouse.move(960, 300);

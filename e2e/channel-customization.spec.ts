@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   test,
   expect,
@@ -867,6 +868,7 @@ test('playback follows a channel reordered while it is playing', async ({ page }
   await focusChannel(page, 0);
   await key(page, ENTER);
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await key(page, BACK);
   await liveLoaded(page);
 

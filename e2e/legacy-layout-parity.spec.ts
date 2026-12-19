@@ -1,4 +1,4 @@
-import { endHoldingUpNext, enterTab, test, expect, isChromium53, neuterVideo, routeLiveManifest, routePlaylist, routeFakeAi, type FakeAiServer, type Page, liveLoaded, settled, pinClock, holdClock, NOW, HOUR_MS, xmltvTime } from './helpers';
+import { dismissPlayerOsd, endHoldingUpNext, enterTab, test, expect, isChromium53, neuterVideo, routeLiveManifest, routePlaylist, routeFakeAi, type FakeAiServer, type Page, liveLoaded, settled, pinClock, holdClock, NOW, HOUR_MS, xmltvTime } from './helpers';
 import { type Browser } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { findGappedLooseText, measureLooseText, newLegacyPage, pixelDiff } from './pixel-parity';
@@ -419,6 +419,7 @@ const M3U_SCREENS: Screen[] = [
     budget: 0.0012,
     go: async (p) => {
       await releaseClock(p);
+      await dismissPlayerOsd(p);
       await p.keyboard.press('ArrowRight');
       await expect(p.locator('#player-menu')).toBeVisible();
       await holdWhileSampled(p);
@@ -1355,6 +1356,7 @@ const AI_M3U_SCREENS: Screen[] = [
     name: 'parental-find-ai',
     budget: 0,
     go: async (p) => {
+      await dismissPlayerOsd(p);
       await p.keyboard.press('Escape');
       await expect(p.locator('#view-channels')).toBeVisible();
       await openSettingsPane(p, 'general');

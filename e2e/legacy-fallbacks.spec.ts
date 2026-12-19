@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   auditWorkers, liveLoaded,
   enterTab, test, expect, isChromium53, neuterVideo, routeLiveManifest, routePlaylist,
   seedPlaylist, type Page,
@@ -326,6 +327,7 @@ test('no flex-gap container separates an element from loose text', async ({ page
   await expect(page.locator('#player-osd')).toBeVisible();
   await collect();
 
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('#player-menu')).toBeVisible();
   await collect();

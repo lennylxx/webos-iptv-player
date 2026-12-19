@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   expect,
   enterTab,
@@ -153,6 +154,7 @@ test('a phone turning off the playing source stops playback and closes its panel
     return video.hasAttribute('src') || !!video.querySelector('source');
   });
   await expect.poll(loaded).toBe(true);
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await expect(page.locator('#player-sidebar')).toBeVisible();
   // Inside the sidebar's auto-hide, which would otherwise close it.

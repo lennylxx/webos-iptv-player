@@ -1,4 +1,4 @@
-import { test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, settled, CONFIG } from './helpers';
+import { dismissPlayerOsd, test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, settled, CONFIG } from './helpers';
 import { seedXtream } from './fixtures/xtream';
 
 const FOCUS_REPEAT_WINDOW_MS = CONFIG.NAVIGATION.FOCUS_REPEAT_WINDOW_MS;
@@ -436,6 +436,7 @@ test('browse Movies, open a detail, and start playback', async ({ page }) => {
     .evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   // Back key (CONFIG.KEYS.BACK = 461). press('Escape') is swallowed by Chromium
   // in this combo, so dispatch a raw keydown like the other specs do.
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
@@ -704,9 +705,7 @@ test('VOD Right opens the menu while the OSD is hidden and seeks while it shows'
   const osd = page.locator('#player-osd');
   await expect(osd.locator('.osd-channel-name')).toBeVisible();
 
-  // With no duration yet canSeek() is false, so OK toggles the (paused, so
-  // persistent) OSD off instead of pausing.
-  await page.keyboard.press('Enter');
+  await dismissPlayerOsd(page);
   await expect(osd).toHaveClass(/hidden/);
   await page.locator('#video-player').evaluate((video) => {
     const seeks: number[] = [];
@@ -729,10 +728,7 @@ test('VOD Right opens the menu while the OSD is hidden and seeks while it shows'
   await expect(menu).toBeHidden();
   expect(await seeks()).toEqual([]);
 
-  // OK with the OSD hidden reveals it: canSeek() is false while the OSD is
-  // hidden, so OK runs osd.toggle() rather than pausing. With the OSD up,
-  // Right marks a seek target, leaves the menu shut, and seeks once the
-  // presses settle.
+  // OK reveals the OSD. Right marks a seek target instead of opening the menu.
   await page.keyboard.press('Enter');
   await expect(osd).not.toHaveClass(/hidden/);
   await page.keyboard.press('ArrowRight');
@@ -819,6 +815,17 @@ test('the VOD OSD keeps the seek bar and transport separate for remote and point
   await expect(page.locator('#player-menu')).toHaveClass(/visible/);
 });
 
+test('clicking the video after hovering the seek bar pauses without seeking', async ({ page }) => {
+  await startFakeVod(page);
+  await pressStepsAndReadPlayer(page, [[YELLOW]]);
+  await page.locator('#player-osd [data-seekbar]').hover();
+  await expect(page.locator('.osd-scrub-time')).toBeVisible();
+  await page.mouse.click(960, 540);
+  const [state] = await pressStepsAndReadPlayer(page, [[]]);
+  expect(state).toMatchObject({ paused: true, currentTime: 0 });
+  await expect(page.locator('[data-scrub]')).toHaveCount(0);
+});
+
 test('VOD transport keys discard a resting seek pointer before OK', async ({ page }) => {
   await startFakeVod(page);
   await pressStepsAndReadPlayer(page, [[YELLOW]]);
@@ -874,12 +881,52 @@ test('VOD transport returns focus to play/pause when a step reaches the start', 
   expect(await page.locator('#video-player').evaluate((v: HTMLVideoElement) => v.currentTime)).toBe(0);
 });
 
-test('VOD Back leaves playback even with the OSD up', async ({ page }) => {
+test('VOD Back hides automatic tune-in info before leaving playback', async ({ page }) => {
   await startFakeVod(page);
-  const [shown, left] = await pressStepsAndReadPlayer(page, [[YELLOW], [BACK]]);
+  const [shown, hidden, left] = await pressStepsAndReadPlayer(page, [[], [BACK], [BACK]]);
   expect(shown).toMatchObject({ osd: true, paused: false });
-  expect(left).toMatchObject({ osdBefore: true, player: false });
+  expect(hidden).toMatchObject({ player: true, osd: false, paused: false });
+  expect(left).toMatchObject({ osdBefore: false, player: false });
   await expect(page.locator('#view-movies')).toBeVisible();
+});
+
+test('VOD closes an overlapping menu without seeking and Back dismisses requested info', async ({ page }) => {
+  await startFakeVod(page);
+  await dismissPlayerOsd(page);
+  const [bare, opened, closed, hidden] = await pressStepsAndReadPlayer(page, [
+    [LEFT], [RIGHT, YELLOW], [RIGHT], [BACK],
+  ]);
+  expect(bare).toMatchObject({ osd: false, menu: false });
+  expect(opened).toMatchObject({ osd: true, menu: true });
+  expect(closed).toMatchObject({ osd: true, menu: false });
+  expect(hidden).toMatchObject({ osd: false, player: true, currentTime: 0 });
+});
+
+test('closing the VOD menu by key discards the seek pointer before OK', async ({ page }) => {
+  await startFakeVod(page);
+  await seedPointer(page);
+  await dismissPlayerOsd(page);
+  await pressStepsAndReadPlayer(page, [[RIGHT, YELLOW]]);
+  const menu = page.locator('#player-menu.visible');
+  const bar = (await page.locator('#player-osd [data-seekbar]').boundingBox())!;
+  await menu.hover({ position: { x: 40, y: bar.y + bar.height / 2 } });
+  const [closed, paused] = await pressStepsAndReadPlayer(page, [[LEFT], [ENTER]]);
+  expect(closed).toMatchObject({ menu: false, osd: true });
+  expect(paused).toMatchObject({ paused: true, currentTime: 0 });
+  await expect(page.locator('[data-scrub]')).toHaveCount(0);
+});
+
+test('a pointer over the menu with the OSD hidden cannot seek on the next two OK presses', async ({ page }) => {
+  await startFakeVod(page);
+  await seedPointer(page);
+  await pressStepsAndReadPlayer(page, [[YELLOW]]);
+  const bar = (await page.locator('#player-osd [data-seekbar]').boundingBox())!;
+  await pressStepsAndReadPlayer(page, [[BACK, RIGHT]]);
+  await page.locator('#player-menu.visible').hover({ position: { x: 40, y: bar.y + bar.height / 2 } });
+  const [closed, shown, paused] = await pressStepsAndReadPlayer(page, [[LEFT], [ENTER], [ENTER]]);
+  expect(closed).toMatchObject({ menu: false, osd: false });
+  expect(shown).toMatchObject({ osd: true, paused: false });
+  expect(paused).toMatchObject({ paused: true, currentTime: 0 });
 });
 
 test('VOD Back drops a pending seek and keeps playing in place', async ({ page }) => {
@@ -892,6 +939,17 @@ test('VOD Back drops a pending seek and keeps playing in place', async ({ page }
   await expect(osd.locator('.osd-scrub')).toHaveCount(0);
   await runTimers(page, SEEK_COMMIT_DELAY_MS * 2); // well past the commit delay
   expect(await page.locator('#video-player').evaluate((v: HTMLVideoElement) => v.currentTime)).toBe(0);
+});
+
+test('Back hides paused VOD info revealed by the pointer before exiting', async ({ page }) => {
+  await startFakeVod(page);
+  await seedPointer(page);
+  const [hidden] = await pressStepsAndReadPlayer(page, [[ENTER, BACK]]);
+  expect(hidden).toMatchObject({ osd: false, paused: true, player: true });
+  await page.mouse.move(960, 1070);
+  const [dismissed, left] = await pressStepsAndReadPlayer(page, [[BACK], [BACK]]);
+  expect(dismissed).toMatchObject({ osdBefore: true, osd: false, player: true, paused: true });
+  expect(left).toMatchObject({ osdBefore: false, player: false });
 });
 
 test('VOD Back hides a paused OSD, so Right reaches the menu, then leaves', async ({ page }) => {

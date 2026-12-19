@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   holdVideoReady,
   trackWorkerTasks,
   workerTasks,
@@ -439,6 +440,7 @@ test('Back from a movie played from Search returns to its results and focus', as
   await workerEnded(lifecycle, held);
 
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await pressKey(page, 461);
   await expect(page.locator('#view-movies .detail-plot')).toBeVisible();
   await pressKey(page, 461);
@@ -475,6 +477,7 @@ test('Back from a Search-opened detail after its box closed empty returns to Liv
   // and closing it shows the detail again.
   await page.locator('#view-movies .detail-btn-primary').click();
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await pressKey(page, 461);
   await expect(plot).toBeVisible();
   await enterSearch(page);
@@ -651,6 +654,7 @@ async function detailUnderBar(
   await expect(plot).toContainText('Movie plot.');
   await page.locator('#view-movies .detail-btn-primary').click();
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await pressKey(page, 461);
   await expect(plot).toBeVisible();
   await expect(page.locator('.tab-bar-search.expanded')).toHaveCount(0);
@@ -762,6 +766,7 @@ test('emptying the box over a second Search-opened detail shows the Movies brows
   await open('10');
   await page.locator('#view-movies .detail-btn-primary').click();
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await pressKey(page, 461);
   await expect(page.locator('#view-movies .detail-plot')).toBeVisible();
 

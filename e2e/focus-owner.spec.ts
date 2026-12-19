@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   test,
   expect,
@@ -161,6 +162,7 @@ test('closing a reminder gives the ring back to the player sidebar', async ({ pa
   await page.clock.runFor(28000);
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   const sidebarRing = page.locator('#player-sidebar .sidebar-ch-item.focused');
   await expect(sidebarRing).toHaveCount(1);

@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   test,
   expect,
   routeLiveManifest,
@@ -195,6 +196,7 @@ test('shows Resume on return, keeps playback actions aligned, and offers progres
     Object.defineProperty(video, 'duration', { configurable: true, get: () => 120 });
     Object.defineProperty(video, 'currentTime', { configurable: true, get: () => 20 });
   });
+  await dismissPlayerOsd(page);
   await page.evaluate(() =>
     document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
 

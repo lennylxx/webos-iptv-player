@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   test,
   expect,
@@ -160,6 +161,7 @@ test('adds a live channel only after confirmed playback', async ({ page }) => {
   await runTimers(page, 1);
   await expect.poll(async () => (await readUserDataStore(page, 'recently-watched')).length).toBe(1);
 
+  await dismissPlayerOsd(page);
   await page.keyboard.press('Escape');
   await page.locator('[data-group="builtin:recently-watched"]').click();
   await expect(page.locator('.recent-live')).toContainText('Channel Bravo');
@@ -174,6 +176,7 @@ test('starts live and resumes Catch-up directly from Recently Watched', async ({
   await expect(page.locator('#view-player')).toBeVisible();
   await liveRequest;
 
+  await dismissPlayerOsd(page);
   await page.keyboard.press('Escape');
   await liveLoaded(page);
   const catchupRequest = page.waitForRequest(request =>

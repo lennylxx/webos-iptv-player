@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   afterQueuedTasks,
   enterTab,
@@ -348,6 +349,7 @@ async function openSidebarWithUpload(page: Page): Promise<void> {
   await replaceUpload(page, 1, '#EXTINF:-1 group-title="Zone",Charlie\nhttp://host/c');
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await expect(page.locator('.sidebar-ch-item.focused')).toContainText('Channel One');
 }
@@ -579,6 +581,7 @@ test('relocking a replaced upload preserves the browsed sidebar channel', async 
   await enterTab(page, 'live');
   await page.locator('.channel-main .channel-item').first().click();
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowDown');
   const focused = page.locator('#player-sidebar .sidebar-ch-item.focused');
@@ -594,6 +597,7 @@ test('an upload preserves the browsed sidebar channel instead of selecting the p
   await startWithUploads(page);
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowDown');
   const focused = page.locator('#player-sidebar .sidebar-ch-item.focused');
@@ -708,6 +712,7 @@ test('uploaded-only startup enters channels and deleting the last upload keeps p
   await reloaded;
   await expect(player).toBeVisible();
   await expect(video).toHaveJSProperty('src', stream);
+  await dismissPlayerOsd(page);
   await page.keyboard.press('Escape');
   await expect(page.locator('#view-channels')).toBeVisible();
   await expect(page.locator('.channel-item')).toHaveCount(0);

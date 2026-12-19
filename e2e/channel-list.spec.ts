@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   test,
   expect,
@@ -145,6 +146,7 @@ test('the list follows the playing channel however it was tuned', async ({ page 
   await expect(page.locator('.osd-channel-number')).toHaveText('4');
 
   // The sidebar opens on what is playing.
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   const sidebarFocused = page.locator('#player-sidebar .sidebar-ch-item.focused');
   await expect(sidebarFocused).toContainText('Channel 4');
@@ -220,6 +222,7 @@ test('player sidebar reaches sources, groups, and channels by the shortest D-pad
 
   await page.keyboard.press('1');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await expect(page.locator('#player-sidebar .sidebar-ch-item.focused')).toContainText('Ch 1');
 
@@ -284,6 +287,7 @@ test('direct channel entry scrolls the list to the tuned channel and keeps it on
   await expect(page.locator('.osd-channel-number')).toHaveText('215');
 
   // Back to the list: the tuned row is focused, marked playing, and on screen.
+  await dismissPlayerOsd(page);
   await page.evaluate(() =>
     document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
   await liveLoaded(page);
@@ -317,6 +321,7 @@ test('returning to a far playing channel keeps it focused under full animation',
   await page.keyboard.press('5');
   await expect(page.locator('.osd-channel-number')).toHaveText('215');
 
+  await dismissPlayerOsd(page);
   await page.evaluate(() =>
     document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
   await liveLoaded(page);
@@ -1349,6 +1354,7 @@ test('the Live tab clicked from another section shows the far channel that is pl
   await page.keyboard.press('5');
   await page.keyboard.press('0');
   await expect(page.locator('.osd-channel-number')).toHaveText('150');
+  await dismissPlayerOsd(page);
   await page.evaluate(() =>
     document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
   await liveLoaded(page);

@@ -255,11 +255,12 @@ async function startFakeCatchup(page: Page): Promise<void> {
 
 const [ENTER, RIGHT, BACK, YELLOW] = [13, 39, 461, 405];
 
-test('catch-up Back leaves playback even with the OSD up', async ({ page }) => {
+test('catch-up Back hides automatic tune-in info before leaving playback', async ({ page }) => {
   await startFakeCatchup(page);
-  const [shown, left] = await pressStepsAndReadPlayer(page, [[YELLOW], [BACK]]);
+  const [shown, hidden, left] = await pressStepsAndReadPlayer(page, [[], [BACK], [BACK]]);
   expect(shown).toMatchObject({ osd: true, paused: false });
-  expect(left).toMatchObject({ osdBefore: true, player: false });
+  expect(hidden).toMatchObject({ player: true, osd: false, paused: false });
+  expect(left).toMatchObject({ osdBefore: false, player: false });
   await liveLoaded(page);
 });
 

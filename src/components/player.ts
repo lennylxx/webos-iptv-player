@@ -68,7 +68,7 @@ import { extFromUrl, diagnosticStreamUrl, isMovieFileUrl, streamUrlMime } from '
 import { isWebOS } from '../utils/platform';
 import { VodReconnect, type VodOutage } from './vod-reconnect';
 import { reconnectDelayMs } from './reconnect-backoff';
-import { InputMode } from '../navigation/input-mode';
+import { Focus } from '../navigation/focus-scope';
 import { KeyHandler } from '../navigation/key-handler';
 import { probeMedia } from '../services/media-probe';
 import { ChannelHealthService } from '../services/channel-health';
@@ -472,6 +472,15 @@ export class Player {
     const syncPlayback = () => {
       if (this.osd.isVisible()) this.osd.syncPlayback(el.paused);
     };
+    // Magic Remote OK can click the video, a sibling of the OSD container.
+    onCurrent('click', () => {
+      if (Focus.owner()?.id !== 'view.player') return;
+      if (!this.osd.isVisible()) this.showOSD();
+      else if (this.playbackOsdVisible()) {
+        this.osd.clearPointer();
+        this.selectPlayback();
+      }
+    });
     onCurrent('pause', () => {
       update('paused');
       syncPlayback();
@@ -893,7 +902,7 @@ export class Player {
   private reauthorizeVod(
     v: VodPlayback, el: HTMLVideoElement, skipped = false, outage: VodOutage | null = null,
   ): void {
-    const resumeSecs = this.pendingSeekTarget ?? (el.currentTime || this.pendingResumeSecs || v.resumeSecs);
+    const resumeSecs = this.pendingSeekTarget ?? outage?.target ?? (el.currentTime || this.pendingResumeSecs || v.resumeSecs);
     const resumed: VodPlayback = { ...v, resumeSecs };
     if (this.authorizeVod(resumed, () => {
       if (skipped || this.vod !== v) this.playVodResolved(resumed, outage);
@@ -1313,24 +1322,17 @@ export class Player {
     };
   }
 
-  // Right opens the VOD menu unless it can seek (OSD up with a usable
-  // duration), or the subtitle search overlay or up-next countdown owns the key.
+  playbackOsdVisible(): boolean {
+    return this.osd.isVisible() && !this.osd.showsMessage() && !this.upNext.isRunning();
+  }
+
   vodRightOpensMenu(): boolean {
-    return !this.canSeek() && !this.tracks.isSubtitleSearchOpen() && !this.upNext.isRunning()
+    return !this.playbackOsdVisible() && !this.tracks.isSubtitleSearchOpen() && !this.upNext.isRunning()
       && !this.episodeSkip.isSettling();
   }
 
-  // Back hides the OSD of a stream the user paused before it stops playback:
-  // that OSD never auto-hides, and with it hidden Right reaches the menu. A
-  // playing or still-starting stream's OSD hides by itself, a reconnect or
-  // error message would only re-show, and a cursor still on screen re-reveals
-  // it, so Back stops right away then.
   hideOsdForBack(): boolean {
-    if (!this.userPaused || !this.videoEl?.paused || !this.osd.isVisible()
-        || this.osd.showsMessage() || this.tracks.isSubtitleSearchOpen()
-        || this.upNext.isRunning() || InputMode.keyAfterPointer) return false;
-    // Back skips handleAction, which drops a stale pointer before OK seeks to it.
-    this.osd.clearPointer();
+    if (!this.playbackOsdVisible() || this.tracks.isSubtitleSearchOpen()) return false;
     this.osd.hide();
     return true;
   }
@@ -1409,13 +1411,13 @@ export class Player {
 
   // `advance: false` (stepping back) keeps an episode left in its credits from
   // moving the series' place on.
-  private saveVodResume({ advance = true } = {}): void {
+  private saveVodResume({ advance = true, target = this.pendingSeekTarget } = {}): void {
     const v = this.vod;
     const el = this.videoEl;
     if (!v || !el) return;
     const dur = Number.isFinite(el.duration) ? el.duration : 0;
     if (dur <= 0) return; // metadata not loaded yet — currentTime is 0/unknown; don't clobber the stored point
-    const position = this.pendingSeekTarget ?? (el.currentTime || 0);
+    const position = target ?? (el.currentTime || 0);
     // Leaving in the credits finishes the episode as `ended` would.
     if (advance && v.kind === 'episode' && v.watchlistOwner
         && position >= dur - CONFIG.XTREAM.RESUME_FINISH_PAD) {
@@ -1505,20 +1507,11 @@ export class Player {
         break;
       }
       case 'select':
-        if (this.commitScrub()) break;
-        {
-          const pointer = this.osd.pointerPosition();
-          if (this.osd.seekAtPointer(pointer.x, pointer.y)) break;
-        }
-        if (this.holdVodReconnect()) break;
-        if (this.canSeek()) this.pauseToggle();
-        else this.osd.toggle();
+        this.selectPlayback();
         break;
       case 'left':
-        this.scrubBy(-1);
-        break;
       case 'right':
-        this.scrubBy(1);
+        this.stepPlayback(action);
         break;
       case 'play':
         if (this.holdVodReconnect()) break;
@@ -2190,6 +2183,35 @@ export class Player {
     this.osd.show();
   }
 
+  resetOsdTimer(): void {
+    if (this.playbackOsdVisible()) this.osd.resetTimer();
+  }
+
+  onPanelDismissedByKey(): void {
+    // The next OK must not seek to a position behind the dismissed panel.
+    this.osd.clearPointer();
+    this.resetOsdTimer();
+  }
+
+  private selectPlayback(): void {
+    if (this.commitScrub()) return;
+    const pointer = this.osd.pointerPosition();
+    if (this.osd.seekAtPointer(pointer.x, pointer.y)) return;
+    if (this.vod && this.vodRetry.waitsForPlay && !this.osd.isVisible()) {
+      this.showOSD();
+      return;
+    }
+    if (this.vod && this.holdVodReconnect()) return;
+    if (this.movieEnded || this.playbackOsdVisible()) this.pauseToggle();
+    else this.showOSD();
+  }
+
+  private stepPlayback(action: 'left' | 'right'): void {
+    if (!this.playbackOsdVisible()) return;
+    if (this.seekable() || this.liveSeek()) this.scrubBy(action === 'left' ? -1 : 1);
+    else this.osd.resetTimer();
+  }
+
   handleOsdKey(action: Action): boolean {
     // Let the player's Back path cancel the target before leaving the controls.
     if (action === 'back' && this.scrub) return false;
@@ -2347,8 +2369,7 @@ export class Player {
     return this.osd.isVisible() && this.seekable();
   }
 
-  // Without a DVR window, Left and Right keep the channel list and menu.
-  // The program bar and transport buttons can still use the archive.
+  // An archive can back the program bar even without a DVR window.
   private canPointerSeek(): boolean {
     return this.canSeek() || (this.osd.isVisible() && !!this.liveSeek());
   }
@@ -2680,6 +2701,10 @@ export class Player {
     }
     const landed = this.seekTo(target, showControls);
     if (landed !== null) this.logSeek('commit', via, before, landed);
+    else if (this.vod && (this.vodRetry.pending || this.vodRetry.waitsForPlay)) {
+      // The failed element lost its duration. Keep the target for its replacement.
+      this.pendingSeekTarget = target;
+    }
     return true;
   }
 
@@ -2869,6 +2894,9 @@ export class Player {
   private reconcilePendingSeek(el: HTMLVideoElement, retry = false): void {
     if (el !== this.videoEl || this.pendingSeekTarget === null) return;
     if (Math.abs(el.currentTime - this.pendingSeekTarget) <= 1) {
+      if (this.vod && (this.vodRetry.pending || this.vodRetry.waitsForPlay)) {
+        this.vodRetry.target = this.pendingSeekTarget;
+      }
       this.pendingSeekTarget = null;
     } else if (retry) {
       // webOS may discard currentTime assignments made while an earlier seek is
@@ -3520,6 +3548,10 @@ export class Player {
   private reloadVod(v: VodPlayback, retry = false): void {
     // A quality pick mid-reconnect replaces the pending retry and stays one.
     const reload = retry || this.vodRetry.inOutage || this.vodRetry.waitsForPlay;
+    if (reload && typeof this.scrub?.target === 'number') {
+      this.pendingSeekTarget = this.scrub.target;
+      this.dropScrub();
+    }
     this.vodRetry.noteLoad(reload);
     if (reload) this.holdVodPosition();
     else {
@@ -3542,14 +3574,15 @@ export class Player {
     // An aborted fetch or a decode error fails again at the same spot.
     const code = el.error?.code;
     if (code === 1 || code === 3) return false;
+    const target = this.scrubTarget(null) ?? this.pendingSeekTarget ?? this.vodRetry.target;
     if (this.userPaused && el.paused) {
-      this.holdVodRetry();
+      this.holdVodRetry(target);
       this.vodRetry.waitForPlay();
       log.warn('VOD reconnect waits for play', 'event=playback.vod.reconnect', this.playbackLabel(),
         `kind=${v.kind}`, 'paused=1', `atS=${secondsBucket(this.pendingResumeSecs)}`);
       return true;
     }
-    const at = this.pendingSeekTarget ?? el.currentTime;
+    const at = target ?? el.currentTime;
     // A server that closes at the end of the file instead of ending it.
     if (Number.isFinite(el.duration) && el.duration > 0
         && at >= el.duration - CONFIG.XTREAM.RESUME_FINISH_PAD) {
@@ -3561,7 +3594,7 @@ export class Player {
         this.playbackLabel(), `attempts=${String(this.vodRetry.attempts)}`);
       return false;
     }
-    this.holdVodRetry();
+    this.holdVodRetry(target);
     if (this.vodRetry.attempts === 0) {
       log.warn('Reconnecting VOD', 'event=playback.vod.reconnect', this.playbackLabel(),
         `kind=${v.kind}`, `atS=${secondsBucket(this.pendingResumeSecs)}`);
@@ -3581,16 +3614,17 @@ export class Player {
 
   // The failed load is the retry's to replace: its startup watchdog would
   // only report the source the error already removed.
-  private holdVodRetry(): void {
+  private holdVodRetry(target: number | null): void {
     this.startupWatchdog.stop();
     this.holdVodPosition();
-    this.saveVodResume();
+    this.saveVodResume({ target });
   }
 
-  // A scrub made while it reconnects wins, then where the element is; one
+  // A pending seek wins, then where the element is; one
   // that cannot say keeps the position held so far, or the last one played.
   private holdVodPosition(): void {
-    const seek = this.pendingSeekTarget;
+    if (this.pendingSeekTarget !== null) this.vodRetry.target = this.pendingSeekTarget;
+    const seek = this.vodRetry.target;
     const el = this.videoEl;
     if (seek !== null) this.pendingResumeSecs = seek;
     else if (el && el.currentTime > 0 && Number.isFinite(el.duration) && el.duration > 0) {
@@ -3662,27 +3696,11 @@ export class Player {
         break;
       case 'select':
         if (this.liveFailure) { this.retryLive(); break; }
-        if (this.commitScrub()) break;
-        {
-          const pointer = this.osd.pointerPosition();
-          if (this.osd.seekAtPointer(pointer.x, pointer.y)) break;
-        }
-        // OSD up on a pausable stream (live DVR or catch-up): OK pauses/resumes.
-        // Paused live without one resumes too, as the frozen picture would
-        // otherwise lose its OSD. A movie file that ended plays again, even
-        // one with no length to seek in.
-        if (this.movieEnded || this.canSeek()
-            || ((this.liveDvr.isPaused() || this.demotedTs) && this.videoEl?.paused)) {
-          this.pauseToggle();
-        } else {
-          this.osd.toggle();
-        }
+        this.selectPlayback();
         break;
       case 'left':
-        this.scrubBy(-1);
-        break;
       case 'right':
-        this.scrubBy(1);
+        this.stepPlayback(action);
         break;
       case 'up':
       case 'channel_up':

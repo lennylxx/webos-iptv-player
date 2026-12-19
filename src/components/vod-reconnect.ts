@@ -5,6 +5,7 @@ import { playedSteadily, reconnectDelayMs } from './reconnect-backoff';
 export interface VodOutage {
   attempts: number;
   position: number;
+  target: number | null;
 }
 
 // A VOD's reconnect state, apart from live recovery's: the outage window,
@@ -15,6 +16,8 @@ export class VodReconnect {
   private playingSince: number | null = null;
   private lastTime = -1;
   private lastPosition = 0;
+  // A reconnect can fail again before playback advances. Zero is a real seek.
+  target: number | null = null;
   attempts = 0;
   // The picture moved forward, not just showed a first frame, which a file
   // the TV then rejects also does.
@@ -38,7 +41,10 @@ export class VodReconnect {
     const step = time - this.lastTime;
     if (this.lastTime >= 0 && step > 0 && step <= 5) this.advanced = true;
     this.lastTime = time;
-    if (time > 0) this.lastPosition = time;
+    if (time > 0) {
+      this.lastPosition = time;
+      this.target = null;
+    }
     if (this.since !== null && playedSteadily(this.playingSince, now)) this.endOutage();
   }
 
@@ -93,7 +99,7 @@ export class VodReconnect {
   // null without one.
   outage(): VodOutage | null {
     if (!this.waitsForResume && !this.pending && !this.waitsForPlay && !this.reloading) return null;
-    return { attempts: this.attempts, position: this.lastPosition };
+    return { attempts: this.attempts, position: this.lastPosition, target: this.target };
   }
 
   // Whether the backoff ran out while hidden, so resume reloads now.
@@ -109,6 +115,7 @@ export class VodReconnect {
     this.since = now;
     this.attempts = outage.attempts;
     this.lastPosition = outage.position;
+    this.target = outage.target;
     this.advanced = true;
     this.reloading = true;
   }
@@ -124,6 +131,7 @@ export class VodReconnect {
     this.playingSince = null;
     this.lastTime = -1;
     this.lastPosition = 0;
+    this.target = null;
     this.advanced = false;
     this.waitsForPlay = false;
     this.waitsForResume = false;

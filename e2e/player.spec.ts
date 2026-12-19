@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   test,
   expect,
@@ -32,6 +33,7 @@ async function gotoGroupedPlayer(page: Page): Promise<void> {
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter'); // Beta News
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
 }
 
 async function pressRemoteBack(page: Page): Promise<void> {
@@ -39,7 +41,37 @@ async function pressRemoteBack(page: Page): Promise<void> {
     document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
 }
 
-const [ENTER, RIGHT, BACK, YELLOW] = [13, 39, 461, 405];
+const [ENTER, LEFT, RIGHT, BACK, YELLOW] = [13, 37, 39, 461, 405];
+
+test('Back hides automatic tune-in info so Right immediately opens the menu', async ({ page }) => {
+  await gotoLivePlayer(page);
+  const [hidden, menu] = await pressStepsAndReadPlayer(page, [[BACK], [RIGHT]]);
+  expect(hidden).toMatchObject({ osdBefore: true, osd: false, player: true });
+  expect(menu).toMatchObject({ menu: true, player: true });
+});
+
+async function startPlayingLive(page: Page): Promise<void> {
+  await gotoLivePlayer(page);
+  await page.locator('#video-player').evaluate((video: HTMLVideoElement) => {
+    let paused = false;
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+    video.play = () => { paused = false; return Promise.resolve(); };
+    video.pause = () => { paused = true; };
+  });
+  await dismissPlayerOsd(page);
+}
+
+test('plain live reserves the visible OSD for playback and OK pauses without DVR', async ({ page }) => {
+  await startPlayingLive(page);
+  const [shown, pause, resume, hidden] = await pressStepsAndReadPlayer(page, [
+    [ENTER], [LEFT, RIGHT, ENTER], [ENTER], [BACK],
+  ]);
+  expect(shown).toMatchObject({ osd: true, paused: false });
+  expect(pause).toMatchObject({ osd: true, paused: true, menu: false });
+  expect(resume).toMatchObject({ osd: true, paused: false });
+  expect(hidden).toMatchObject({ osd: false, player: true });
+  await expect(page.locator('#player-sidebar')).not.toHaveClass(/visible/);
+});
 
 test('remote arrow keys move focus and Enter starts playback', async ({ page }) => {
   await routePlaylist(page);
@@ -109,6 +141,7 @@ test('player sidebar focuses the playing channel; search still filters', async (
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
 
   const sidebar = page.locator('#player-sidebar');
@@ -219,6 +252,7 @@ test('large sidebar decodes visible logos before revealing one per frame', async
   await liveLoaded(page);
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
 
   const sidebar = page.locator('#player-sidebar');
@@ -289,6 +323,7 @@ test('player sidebar channel rows fit both text lines in their fixed box', async
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
 
   const fit = await measureRowTextFit(
@@ -312,6 +347,7 @@ test('dark player overlay keeps sidebar scrollbar dark on a light theme', async 
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
 
   const list = page.locator('#player-sidebar .sidebar-channel-list');
@@ -334,6 +370,7 @@ test('player sidebar expands groups and retains a selected group after tuning', 
   await page.keyboard.press('Enter'); // Beta News
   await expect(page.locator('#view-player')).toBeVisible();
 
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowLeft');
   const sidebar = page.locator('#player-sidebar');
@@ -364,6 +401,7 @@ test('player sidebar expands groups and retains a selected group after tuning', 
   await page.keyboard.press('Enter'); // Alpha News
   await expect(sidebar).not.toBeVisible();
 
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await expect(sidebar.locator('.sidebar-channel-title')).toHaveText('News');
   await expect(sidebar.locator('.sidebar-ch-item.focused')).toContainText('Alpha News');
@@ -410,6 +448,7 @@ test('player sidebar falls back to All after playback leaves the retained group'
   // of the channel-cycle-mode setting — the reliable way to leave News here.
   await page.keyboard.press('3'); // Tune Alpha Movies outside News.
   await expect(page.locator('.osd-channel-name')).toHaveText('Alpha Movies');
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await expect(sidebar.locator('.sidebar-channel-title')).toHaveText('All');
   await expect(sidebar.locator('.sidebar-ch-item')).toHaveCount(4);
@@ -496,6 +535,7 @@ async function gotoLongSidebar(page: Page): Promise<void> {
   await expect(page.locator('#view-player')).toBeVisible();
   // The pointer rests over the video before the keys take over.
   await page.mouse.move(1500, 900);
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await expect(page.locator('#player-sidebar .sidebar-ch-item.focused')).toHaveCount(1);
   // Aim only once the panel has slid in.
@@ -613,6 +653,7 @@ test('the right-edge player menu opens and lists its color actions', async ({ pa
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
 
   const menu = page.locator('#player-menu');
@@ -659,6 +700,18 @@ async function moveOnto(page: Page, row: ReturnType<Page['locator']>, dx = 0): P
   await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2);
 }
 
+test('Magic Remote OK on the video reveals the OSD, pauses, then resumes', async ({ page }) => {
+  await startPlayingLive(page);
+  const video = page.locator('#video-player');
+  await page.mouse.click(960, 540);
+  await expect(page.locator('#player-osd')).toBeVisible();
+  await expect(video).toHaveJSProperty('paused', false);
+  await page.mouse.click(960, 540);
+  await expect(video).toHaveJSProperty('paused', true);
+  await page.mouse.click(960, 540);
+  await expect(video).toHaveJSProperty('paused', false);
+});
+
 // Chromium 53 fires no pointer events: the edge panels must open from mousemove.
 test('the pointer at the right edge opens the live player menu', async ({ page }) => {
   await gotoLivePlayer(page);
@@ -678,6 +731,7 @@ test('the player menu reopens with one ring, on its first row', async ({ page })
   await gotoLivePlayer(page);
   const menu = page.locator('#player-menu');
   const rows = menu.locator('.menu-item');
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   await expect(menu).toHaveClass(/visible/);
   await page.keyboard.press('ArrowDown');
@@ -708,6 +762,7 @@ test('the player menu band frames the focused choice across modes and snaps in e
     })).toBeLessThanOrEqual(1);
     await expect(menu.locator('.focused')).toHaveCSS('box-shadow', 'none');
   }
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowDown');
   await expectAligned();
@@ -772,6 +827,7 @@ test('the player menu lights the row it slides out under', async ({ page }) => {
   const menu = page.locator('#player-menu');
   const rows = menu.locator('.menu-item');
   await page.mouse.move(960, 300);
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   await expect.poll(() => menu.evaluate((el) => el.getBoundingClientRect().right)).toBe(1920);
   const box = await rows.nth(2).boundingBox();
@@ -809,6 +865,7 @@ test('the channel panel lights the channel it slides out under', async ({ page }
   const sidebar = page.locator('#player-sidebar');
   const target = sidebar.locator('.sidebar-ch-item[data-sidebar-index="3"]');
   await page.mouse.move(960, 300);
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   await expect(sidebar.locator('.sidebar-ch-item.focused')).toContainText('Channel 0');
   await panelSettled(sidebar);
@@ -1017,10 +1074,22 @@ test('moving from the channel sidebar directly onto an OSD control lights it', a
   await seedPointer(page);
   await page.keyboard.press('ArrowLeft');
   await panelSettled(page.locator('#player-sidebar'));
+  await pressStepsAndReadPlayer(page, [[YELLOW]]);
   const menu = page.locator('#player-osd [data-osd-menu="main"]');
   await menu.hover();
   await expect(page.locator('#player-sidebar')).not.toHaveClass(/\bvisible\b/);
   await expect(menu).toHaveClass(/\bfocused\b/);
+});
+
+test('Back still hides a requested OSD after the pointer moves to the bottom', async ({ page }) => {
+  await gotoLivePlayer(page);
+  await seedPointer(page);
+  await dismissPlayerOsd(page);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#player-osd')).toBeVisible();
+  await page.mouse.move(960, 1070);
+  const [hidden] = await pressStepsAndReadPlayer(page, [[BACK]]);
+  expect(hidden).toMatchObject({ osdBefore: true, osd: false, player: true });
 });
 
 test('the OSD band keeps its edge controls ahead of pointer-triggered panels', async ({ page }) => {
@@ -1056,7 +1125,7 @@ test('pointer-opened player panels do not reveal or hide the OSD', async ({ page
   const osd = page.locator('#player-osd');
   await expect(osd).toBeVisible();
   await page.mouse.move(1890, 1000);
-  await page.keyboard.press('Enter');
+  await dismissPlayerOsd(page);
   await expect(osd).not.toBeVisible();
 
   await page.mouse.move(1891, 1000);
@@ -1071,7 +1140,7 @@ test('pointer-opened player panels do not reveal or hide the OSD', async ({ page
   await page.keyboard.press('ArrowRight');
 
   await page.mouse.move(30, 1000);
-  await page.keyboard.press('Enter');
+  await dismissPlayerOsd(page);
   await expect(osd).not.toBeVisible();
   await page.mouse.move(29, 1000);
   const sidebar = page.locator('#player-sidebar');
@@ -1094,6 +1163,7 @@ test('keeps pseudo-localized player menu labels within the panel', async ({ page
   await liveLoaded(page);
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
 
   const search = page.locator('.sidebar-search-input');
@@ -1136,6 +1206,7 @@ test('a long player-menu list scrolls with the Magic-Remote wheel, not the chann
   await expect(page.locator('#view-player')).toBeVisible();
   await expect(page.locator('.osd-channel-number')).toHaveText('1');
 
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   const menu = page.locator('#player-menu');
   await expect(menu).toBeVisible();
@@ -1382,11 +1453,31 @@ test.describe('DVR', () => {
     expect(after.osd).toBeCloseTo(before.osd, 0);
   });
 
-  test('Back leaves a playing DVR stream even with the OSD up', async ({ page }) => {
+  for (const key of [LEFT, RIGHT]) {
+    test(`OSD key ${key} closes groups, then channels, before a DVR seek`, async ({ page }) => {
+      await gotoDvrPlayer(page);
+      await dismissPlayerOsd(page);
+      const sidebar = page.locator('#player-sidebar');
+      await pressStepsAndReadPlayer(page, [[LEFT, LEFT, YELLOW]]);
+      await expect(sidebar).toHaveClass(/groups-expanded/);
+      await pressStepsAndReadPlayer(page, [[key]]);
+      await expect(sidebar).toHaveClass(/channels-only/);
+      await expect(sidebar).toHaveClass(/\bvisible\b/);
+      const [closed] = await pressStepsAndReadPlayer(page, [[key]]);
+      await expect(sidebar).not.toHaveClass(/\bvisible\b/);
+      expect(closed).toMatchObject({ osd: true, menu: false, currentTime: 0 });
+      await expect(page.locator('[data-scrub]')).toHaveCount(0);
+      await pressStepsAndReadPlayer(page, [[RIGHT]]);
+      await expect(page.locator('[data-scrub]')).toHaveCount(1);
+    });
+  }
+
+  test('Back hides requested DVR info before leaving playback', async ({ page }) => {
     await gotoDvrPlayer(page);
-    const [shown, left] = await pressStepsAndReadPlayer(page, [[YELLOW], [BACK]]);
+    const [shown, hidden, left] = await pressStepsAndReadPlayer(page, [[YELLOW], [BACK], [BACK]]);
     expect(shown).toMatchObject({ osd: true, paused: false });
-    expect(left).toMatchObject({ osdBefore: true, player: false });
+    expect(hidden).toMatchObject({ osd: false, player: true });
+    expect(left).toMatchObject({ osdBefore: false, player: false });
     await liveLoaded(page);
   });
 
@@ -1432,6 +1523,7 @@ test('the player menu sets the aspect ratio and each channel remembers its own',
   const fit = () => video.evaluate(element => getComputedStyle(element).objectFit);
   await expect.poll(fit).toBe('contain');
 
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   const menu = page.locator('#player-menu');
   await expect(menu).toHaveClass(/visible/);
@@ -1495,6 +1587,7 @@ test('the player menu pins a video quality and reloads the channel with its bitr
     element => decodeURIComponent(element.getAttribute('type') ?? ''));
   await expect.poll(sourceType).toBe('application/vnd.apple.mpegurl');
 
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   const menu = page.locator('#player-menu');
   await expect(menu).toHaveClass(/visible/);
@@ -1648,6 +1741,7 @@ test('a press swallowed by the search box is still logged, without its code',
     const keyLogs = captureKeyLogs(page);
     await playFirstChannel(page, SEARCH_M3U);
 
+    await dismissPlayerOsd(page);
     await pressRemoteBack(page);
     await liveLoaded(page);
     await enterTab(page, 'search');
@@ -1684,6 +1778,7 @@ async function expectInList(row: ReturnType<Page['locator']>, list: ReturnType<P
 
 test('the channel panel opened by key shows the far channel that is playing', async ({ page }) => {
   await playFarChannel(page);
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   const sidebar = page.locator('#player-sidebar');
   await panelSettled(sidebar);

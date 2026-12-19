@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   test,
   expect,
@@ -73,6 +74,7 @@ test('the player menu shows the phone remote QR code and returns on Back', async
   await expect(page.locator('#view-player')).toBeVisible();
 
   const menu = page.locator('#player-menu');
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   await expect(menu).toHaveClass(/visible/);
   const row = menu.locator('.menu-item[data-menu-action="__phone_open__"]');
@@ -117,6 +119,7 @@ test('the pairing code stays on screen in the longest locale at text size 150', 
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
   const menu = page.locator('#player-menu');
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowRight');
   await expect(menu).toHaveClass(/visible/);
   await menu.locator('.menu-item[data-menu-action="__phone_open__"]').click();

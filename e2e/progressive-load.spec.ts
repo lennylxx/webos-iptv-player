@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   PLAYLIST_URL, test, expect, enterTab, routeLiveManifest, routePlaylist, seedPlaylist, type Page,
   afterQueuedTasks, settled, routeFakeAi,
   pinClock, runTimers, startClock,
@@ -149,6 +150,7 @@ async function playChannelFive(page: Page, playlist: HeldPlaylist): Promise<void
   playlist.releaseRequest(0);
   await expect(page.locator('.tab-bar-progress.active')).toHaveCount(0);
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('Escape');
   for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowDown');
   await expect(page.locator('.channel-main .channel-item.focused')).toContainText('Channel 5');
@@ -241,6 +243,7 @@ test('a list that starts over under an early auto-play marks nothing as playing'
 
     playlist.failRequest(1);
     await expect.poll(() => next.requests()).toBe(1);
+    await dismissPlayerOsd(page);
     await page.keyboard.press('Escape');
     await expect(page.locator('.channel-main .channel-item').first()).toContainText('Other 0');
     // Channel 5 is gone; Other 5, now at its index, must not show as playing.
@@ -516,6 +519,7 @@ test('a player sidebar opened while the channels arrive lists them all once they
     await headShown(page);
     await page.keyboard.press('Enter');
     await expect(page.locator('#view-player')).toBeVisible();
+    await dismissPlayerOsd(page);
     await page.keyboard.press('ArrowLeft');
     const spacer = page.locator('#player-sidebar .sidebar-channel-spacer');
     await expect(spacer).toBeVisible();

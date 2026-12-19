@@ -1,4 +1,5 @@
 import {
+  dismissPlayerOsd,
   liveLoaded,
   test,
   expect,
@@ -586,6 +587,7 @@ test('player sidebar tabs scroll without switching playlists and stop when the p
   await expect(page.locator('#view-channels .channel-item.focused')).toHaveCount(1);
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
   const sidebar = page.locator('#player-sidebar');
   await expect(sidebar).toBeVisible();

@@ -1,4 +1,4 @@
-import { test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, liveLoaded, endHoldingUpNext, expectSelectionVisibleInEveryTheme, startClock, runTimers } from './helpers';
+import { dismissPlayerOsd, test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, liveLoaded, endHoldingUpNext, expectSelectionVisibleInEveryTheme, startClock, runTimers } from './helpers';
 import { seedXtream } from './fixtures/xtream';
 import { THEMES } from '../src/config/themes';
 
@@ -476,6 +476,7 @@ test('a Continue Watching series opens its detail on Resume, and Back returns th
   await expect(resume).toContainText('S1 E1');
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
   await expect(view.locator('.series-detail')).toBeVisible();
   await expect(resume).toHaveClass(/focused/);
@@ -674,6 +675,7 @@ test('browse Series, open a detail, and play an episode', async ({ page }) => {
     .evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
   // Back key (CONFIG.KEYS.BACK = 461; Backspace is unmapped); dispatch a raw
   // keydown like the other specs do.
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
