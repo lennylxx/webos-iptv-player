@@ -1,6 +1,6 @@
 import {
   prepareNameSearchItems,
-  prepareSearchItem,
+  prepareSearchDocuments,
   rankPreparedNamesTopK,
   rankPreparedTopK,
   type PreparedNameSearchIndex,
@@ -54,8 +54,7 @@ export class ScopedSearchIndex {
     const index: ListIndex = request.mode === 'fields'
       ? {
           mode: 'fields',
-          index: request.documents.map((fields, itemIndex) =>
-            prepareSearchItem(itemIndex, () => fields)),
+          index: prepareSearchDocuments(request.documents, 'raw'),
         }
       : {
           mode: 'names',

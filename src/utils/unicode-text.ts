@@ -163,8 +163,13 @@ export function foldNonAsciiSearchText(value: string): string {
   return unifyArabicLetters(value).normalize('NFD').replace(SEARCH_MARKS_RE, '').toLowerCase();
 }
 
+// May include empty parts at the edges; index builders skip them while copying.
+export function splitLetterNumberParts(value: string): string[] {
+  return value.split(LETTER_NUMBER_SEPARATOR_RE);
+}
+
 export function splitLetterNumberTokens(value: string): string[] {
-  return value.split(LETTER_NUMBER_SEPARATOR_RE).filter(Boolean);
+  return splitLetterNumberParts(value).filter(Boolean);
 }
 
 export function splitLetterNumberPlusTokens(value: string): string[] {

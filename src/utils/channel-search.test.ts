@@ -200,6 +200,32 @@ describe('rankChannels', () => {
 });
 
 describe('rankByFields', () => {
+  it('keeps distinct fuzzy matches when equal-length tokens share both ends', () => {
+    const items = prepareSearchItems(['Alpha', 'Arena', 'Alpha'], name => [name]);
+    expect(rankPrepared(items, 'arnea')).toEqual(['Arena']);
+    expect(rankPrepared(items, 'alhpa')).toEqual(['Alpha', 'Alpha']);
+  });
+
+  it('shares equal token boundaries without mixing fields or retaining empty values', () => {
+    const rows = [
+      ['Alpha Beta', '', 'Gamma'],
+      ['Alpha', 'Beta Gamma'],
+      ['', 'Delta Echo', 'Foxtrot'],
+      ['---', 'Alpha', ''],
+      ['', ''],
+    ];
+    const [first, other, same, punctuation, empty] = prepareSearchItems(rows, row => row);
+    expect(first.values).toEqual(['alpha beta', 'gamma']);
+    expect(first.fieldTokenOffsets).toEqual([0, 2, 3]);
+    expect(other.fieldTokenOffsets).toEqual([0, 1, 3]);
+    expect(same.fieldTokenOffsets).toBe(first.fieldTokenOffsets);
+    expect(same.fieldTokens).toEqual(['delta', 'echo', 'foxtrot']);
+    expect(punctuation.fieldTokenOffsets).toEqual([0, 0, 1]);
+    expect(empty.values).toEqual([]);
+    expect(empty.fieldTokenOffsets).toEqual([0]);
+    expect(rankPrepared([other, first], 'btea')).toEqual([rows[0], rows[1]]);
+  });
+
   it('searches secondary metadata while preferring direct name matches', () => {
     const items = [
       { title: 'Alpha', category: 'Drama' },

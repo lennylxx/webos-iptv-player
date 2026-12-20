@@ -284,6 +284,9 @@ export const CONFIG = {
     CATALOG_READ_TIMEOUT_MS: 60_000,
     // Documents per index message when the page posts a source itself, one per frame.
     INDEX_CHUNK_SIZE: 2000,
+    // Per index build; unique names and stream numbers must not grow the pools indefinitely.
+    SHARED_TOKENS: 4096,
+    SHARED_TOKEN_LAYOUTS: 64,
     // Largest share of the free cache room one stored index may take.
     INDEX_BUDGET_SHARE: 0.1,
     INDEX_WRITE_TIMEOUT_MS: 5000,

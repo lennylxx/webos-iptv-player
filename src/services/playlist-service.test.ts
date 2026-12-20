@@ -2818,6 +2818,26 @@ describe('PlaylistService progressive load', () => {
     vi.restoreAllMocks();
   });
 
+  it('releases both stale search indexes before publishing a larger batch', async () => {
+    streamInBatches(3);
+    const sizes: number[][] = [];
+    const matches: string[][] = [];
+    await PlaylistService.refresh(undefined, {
+      onChannels: () => {
+        if (!PlaylistService.channels.length) return;
+        sizes.push([
+          PlaylistService['channelSearchIndex'].length,
+          PlaylistService['channelSearchByPlaylist'].size,
+        ]);
+        matches.push(PlaylistService.searchLocalRanked('ch1', 10, 'p1', 0).items.map(ch => ch.name));
+      },
+    });
+    expect(matches[0]).toEqual(['ch1']);
+    expect(matches[matches.length - 1]).toEqual(['ch1', 'ch10']);
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(sizes.every(([global, playlists]) => !global && !playlists)).toBe(true);
+  });
+
   it('lists every source tab from the first batch', async () => {
     storageMock.getPlaylists.mockReturnValue([
       { id: 'p1', name: 'P1', url: 'http://host1/p1.m3u' },

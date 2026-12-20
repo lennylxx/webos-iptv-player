@@ -7,7 +7,7 @@ import {
   namesHaveScript,
   packedNamesHaveScript,
   preparedHaveScript,
-  prepareFoldedSearchItem,
+  prepareSearchDocuments,
   rankExpanded,
   rankPreparedTopK,
   type PreparedNameSearchIndex,
@@ -979,7 +979,7 @@ function newItems<T>(indices: number[], items: T[], sent: Set<number>): Array<[n
 }
 
 function prepareFolded(documents: string[][]): PreparedSearchItem<number>[] {
-  return documents.map((fields, index) => prepareFoldedSearchItem(index, fields));
+  return prepareSearchDocuments(documents, 'folded');
 }
 
 function rankedFields(

@@ -30,7 +30,7 @@ import { createXtreamLiveStreamIdResolver } from '../utils/xtream-live-match';
 import type { SearchScript } from '../utils/transliterate';
 import {
   preparedHaveScript,
-  prepareSearchItem,
+  prepareSearchItems,
   rankPreparedTopK,
   type PreparedSearchItem,
   type RankedSearchResult,
@@ -382,12 +382,9 @@ class PlaylistServiceImpl {
     this.groupsByPlaylist = new Map();
     this.groupKeyByDisplay = new Map();
     this.channelsByKey = null;
-    this.channelSearchIndex = [];
-    this.channelSearchByPlaylist = new Map();
+    this.resetLocalSearchIndexes();
     this.indexedChannels = null;
     this.indexedChannelCount = -1;
-    this.searchIndexedChannels = null;
-    this.searchIndexedChannelCount = -1;
   }
 
   async load(
@@ -1186,6 +1183,10 @@ class PlaylistServiceImpl {
       indices[length++] = base + batchIndices[i];
     }
     this.channelSourceIndices = indices.subarray(0, length);
+    // A search from the next batch must not build alongside the previous index.
+    if (this.searchIndexedChannels && (length !== from || this.searchIndexedChannels !== this.channels)) {
+      this.resetLocalSearchIndexes();
+    }
     if (this.channelsByKey) {
       for (let i = from; i < length; i++) {
         this.appendIndexed(this.channelsByKey, channelKey(this.channels[i]), this.channels[i]);
@@ -1217,10 +1218,7 @@ class PlaylistServiceImpl {
     this.channels = shared ? this.unconcealedChannels : this.channels.slice();
     this.channelSourceIndices = this.channelSourceIndices.slice();
     if (this.derivedSole) this.channelsByPlaylist.set(this.derivedSole, this.channels);
-    this.channelSearchIndex = [];
-    this.channelSearchByPlaylist = new Map();
-    this.searchIndexedChannels = null;
-    this.searchIndexedChannelCount = -1;
+    this.resetLocalSearchIndexes();
     this.indexedChannels = this.channels;
     this.indexedChannelCount = this.channels.length;
     this.groupsRevision++;
@@ -1320,6 +1318,10 @@ class PlaylistServiceImpl {
     this.derivedSole = undefined;
     this.derivedGroupsSize = -1;
     this.channelsByKey = null;
+    this.resetLocalSearchIndexes();
+  }
+
+  private resetLocalSearchIndexes(): void {
     this.channelSearchIndex = [];
     this.channelSearchByPlaylist = new Map();
     this.searchIndexedChannels = null;
@@ -1438,15 +1440,11 @@ class PlaylistServiceImpl {
     this.ensureDerivedIndexes();
     if (this.searchIndexedChannels === this.channels
         && this.searchIndexedChannelCount === this.channels.length) return;
-    this.channelSearchIndex = [];
-    this.channelSearchByPlaylist = new Map();
-    for (const channel of this.channels) {
-      const searchItem = prepareSearchItem(
-        channel,
-        item => [item.name, item.group, item.sourceName ?? ''],
-      );
-      this.channelSearchIndex.push(searchItem);
-      for (const playlistId of channel.playlistIds) {
+    this.channelSearchIndex = prepareSearchItems(
+      this.channels, item => [item.name, item.group, item.sourceName ?? ''],
+    );
+    for (const searchItem of this.channelSearchIndex) {
+      for (const playlistId of searchItem.item.playlistIds) {
         this.appendIndexed(this.channelSearchByPlaylist, playlistId, searchItem);
       }
     }

@@ -1,9 +1,11 @@
 import {
   foldNonAsciiSearchText,
   isLetterOrNumber,
+  splitLetterNumberParts,
   splitLetterNumberTokens,
 } from './unicode-text';
 import { hasScript, transliterateQuery, type SearchScript } from './transliterate';
+import { CONFIG } from '../config';
 
 // Genre words in English and the UI languages; folded once at load. Only a
 // settled query tries the translations, which multiply each fuzzy pass's cost.
@@ -290,7 +292,7 @@ export interface PreparedSearchItem<T> {
   item: T;
   values: string[];
   fieldTokens: string[];
-  fieldTokenOffsets: number[];
+  fieldTokenOffsets: readonly number[];
 }
 
 export interface PreparedNameSearchIndex<T> {
@@ -323,30 +325,60 @@ interface ScoredNameItem<T> {
 
 export { fold as foldSearchText };
 
-export function prepareSearchItem<T>(
-  item: T,
-  fields: (item: T) => string[],
-): PreparedSearchItem<T> {
-  return prepareFoldedSearchItem(item, fields(item).map(fold));
+// Only the finished items survive a build, not the lookup tables.
+function searchItemBuilder(size: number) {
+  const words = new Array<string>(Math.min(size, CONFIG.SEARCH.SHARED_TOKENS));
+  const layouts = new Map<string, readonly number[]>();
+  let previous: readonly number[] = [];
+  const boundaries = [0];
+  function layout(count: number): readonly number[] {
+    boundaries.length = count + 1;
+    if (previous.length === boundaries.length && boundaries.every((end, i) => end === previous[i])) {
+      return previous;
+    }
+    const key = boundaries.join(',');
+    const known = layouts.get(key);
+    previous = known ?? boundaries.slice();
+    if (!known && layouts.size < CONFIG.SEARCH.SHARED_TOKEN_LAYOUTS) layouts.set(key, previous);
+    return previous;
+  }
+
+  return <T>(item: T, folded: string[]): PreparedSearchItem<T> => {
+    // filter() and push() leave spare capacity that a large index pays for per row.
+    let count = 0;
+    for (const value of folded) if (value) count++;
+    const values = new Array<string>(count);
+    const tokens: string[] = [];
+    let field = 0;
+    for (const value of folded) {
+      if (!value) continue;
+      values[field++] = value;
+      for (const token of splitLetterNumberParts(value)) {
+        if (!token) continue;
+        // Avoid hashing every unique stream number. Collisions only evict a word.
+        const slot = ((token.length * 31 + token.charCodeAt(0)) * 31
+          + token.charCodeAt(token.length - 1)) % words.length;
+        const known = words[slot];
+        if (known === token) tokens.push(known);
+        else {
+          words[slot] = token;
+          tokens.push(token);
+        }
+      }
+      boundaries[field] = tokens.length;
+    }
+    return { item, values, fieldTokens: tokens.slice(), fieldTokenOffsets: layout(count) };
+  };
 }
 
-/** Like `prepareSearchItem`, for field values already passed through `foldSearchText`. */
-export function prepareFoldedSearchItem<T>(item: T, folded: string[]): PreparedSearchItem<T> {
-  const values = folded.filter(Boolean);
-  const fieldTokens: string[] = [];
-  const fieldTokenOffsets = [0];
-  for (const value of values) {
-    const tokens = splitFolded(value);
-    for (const token of tokens) fieldTokens.push(token);
-    fieldTokenOffsets.push(fieldTokens.length);
-  }
-  // slice() copies to exact length; push() leaves spare capacity that a
-  // large index pays for on every item.
-  return { item, values, fieldTokens: fieldTokens.slice(), fieldTokenOffsets: fieldTokenOffsets.slice() };
+export function prepareSearchDocuments(documents: string[][], format: 'raw' | 'folded'): PreparedSearchItem<number>[] {
+  const prepare = searchItemBuilder(documents.length);
+  return documents.map((fields, index) => prepare(index, format === 'folded' ? fields : fields.map(fold)));
 }
 
 export function prepareSearchItems<T>(items: T[], fields: (item: T) => string[]): PreparedSearchItem<T>[] {
-  return items.map(item => prepareSearchItem(item, fields));
+  const prepare = searchItemBuilder(items.length);
+  return items.map(item => prepare(item, fields(item).map(fold)));
 }
 
 export function prepareNameSearchItems<T extends { name: string }>(
