@@ -586,13 +586,13 @@ const CHANNEL_STRING_KEYS = [
 const CATCHUP_STRING_KEYS = ['catchup', 'catchupSource'] as const;
 // Every name hasOwnCatchupMarker reads contains one of these.
 const OWN_CATCHUP_NAME = /catchup|tvg-rec|timeshift/i;
+// The account ID and time zone come from the account, not the M3U buffer.
+// Detaching those would copy shared strings for every archived channel.
 const OPTIONAL_CHANNEL_STRING_KEYS = [
   'sourceName',
   'sourceGroup',
   'groupKey',
-  'catchupAccountId',
   'catchupStreamId',
-  'catchupTimeZone',
   'urlSuffix',
   'seekPreview',
 ] as const;

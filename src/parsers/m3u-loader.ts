@@ -27,6 +27,7 @@ import {
   type XtreamServerClockResult,
 } from '../services/xtream-client';
 import { xtreamCatchupSource } from '../utils/xtream-url';
+import { catchupStringSharer } from '../utils/catchup-strings';
 import { catchupYieldsToArchive, clearDerivedCatchup, revokeInheritedCatchup } from '../utils/catchup-url';
 import { CONFIG } from '../config';
 import { holdBatches } from '../workers/held-values';
@@ -693,33 +694,14 @@ export function decodedResponseLength(headers: Headers | undefined): number {
   return Number.isFinite(length) && length > 0 ? Math.floor(length) : 0;
 }
 
-const SHARED_CATCHUP_STRINGS = 64;
-
-function stringPool(): (value: string) => string {
-  const pool = new Map<string, string>();
-  let last = '';
-  return (value) => {
-    if (value === last) return last;
-    const known = pool.get(value);
-    if (known !== undefined) return last = known;
-    if (pool.size < SHARED_CATCHUP_STRINGS) pool.set(value, value);
-    return last = value;
-  };
-}
-
 // Structured clone preserves shared arrays within a message, not across batches.
 function channelFieldSharer(playlistId?: string): (channels: Channel[]) => void {
   const playlistIds = playlistId === undefined ? null : [playlistId];
-  const types = stringPool();
-  const sources = stringPool();
+  const shareCatchup = catchupStringSharer();
   return (channels) => {
     for (const channel of channels) {
       if (playlistIds) channel.playlistIds = playlistIds;
-      if (channel.catchup) channel.catchup = types(channel.catchup);
-      // A template that only names its own channel (Xtream) is never shared.
-      if (channel.catchupSource && channel.catchup !== 'xtream') {
-        channel.catchupSource = sources(channel.catchupSource);
-      }
+      shareCatchup(channel);
     }
   };
 }

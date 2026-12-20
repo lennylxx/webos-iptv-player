@@ -142,7 +142,7 @@ describe('fetchAndParseM3UInWorker', () => {
     expect(charlie).toMatchObject({ catchup: 'append', catchupSource: '?utc={utc}', catchupDays: 2 });
   });
 
-  it('passes archived Live catalog streams to the worker for catch-up', async () => {
+  it('keeps the archive account and clock separate from playlist membership', async () => {
     stubCatchupFetch();
     const stream = (streamId: string, archive: boolean) => ({
       streamId,
@@ -163,12 +163,18 @@ describe('fetchAndParseM3UInWorker', () => {
       'http://host',
       undefined,
       undefined,
-      undefined,
+      'p1',
       false,
       catchup,
     );
 
     expect(result.data.channels.map(channel => channel.catchupDays)).toEqual([4, 0]);
+    const [archived, live] = result.data.channels;
+    expect(archived).toMatchObject({
+      playlistIds: ['p1'], catchupAccountId: 'a1', catchupTimeZone: 'Etc/GMT-2', catchupStreamId: '101',
+    });
+    expect(live).not.toHaveProperty('catchupAccountId');
+    expect(live).not.toHaveProperty('catchupTimeZone');
     expect(result.metrics.catchup?.archived).toBe(1);
   });
 

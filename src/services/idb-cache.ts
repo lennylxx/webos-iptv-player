@@ -5,6 +5,7 @@ import {
   categoryKey, chunkableCatalogKey, chunkCatalog, movieCatalogKey, storedCatalogChunkBytes, wholeCatalogKey,
 } from './catalog-chunks';
 import { catalogGenres } from '../utils/catalog-genres';
+import { catchupStringSharer } from '../utils/catchup-strings';
 import type { Channel, EpgSource, ParsedEpg } from '../types';
 import { createLogger } from '../utils/logger';
 import type { SearchIndexCandidate } from '../workers/tasks';
@@ -2150,6 +2151,7 @@ export async function openCachedPlaylist(
     readChannels: async (onChunk) => {
       const channels: Channel[] = [];
       const singleSources = new Map<string, readonly string[]>();
+      const shareCatchup = catchupStringSharer();
       let next = readPlaylistChunk(0, raw.timestamp);
       for (let index = 0; index < info.chunkCount; index++) {
         const chunk = await next;
@@ -2160,6 +2162,7 @@ export async function openCachedPlaylist(
           return null;
         }
         for (const channel of chunk) {
+          shareCatchup(channel);
           const ids = channel.playlistIds;
           if (ids.length === 1) {
             const shared = singleSources.get(ids[0]);
