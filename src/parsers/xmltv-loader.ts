@@ -1,10 +1,5 @@
 import { Gunzip } from 'fflate';
-import {
-  ProgrammeLists,
-  XMLTVStreamParser,
-  type XMLTVParseOptions,
-  type XMLTVRecordSink,
-} from './xmltv-parser';
+import { XMLTVStreamParser, type XMLTVParseOptions, type XMLTVStreamOptions } from './xmltv-parser';
 import { runAppWorkerTask } from '../workers/app-worker-client';
 import { holdEpg } from '../workers/held-values';
 import { packEpg, unpackEpgSliced } from '../services/epg-cache-codec';
@@ -16,7 +11,7 @@ import type {
   XMLTVWorkerRequest,
   XMLTVWorkerResponse,
 } from '../workers/tasks';
-import type { EpgChannel, ParsedEpg, Programme } from '../types';
+import type { ParsedEpg } from '../types';
 import { CONFIG } from '../config';
 import { createLogger } from '../utils/logger';
 import { FetchSession, FetchStopError, progressTimeouts } from '../utils/fetch-session';
@@ -348,7 +343,6 @@ function sendBlocks(
 }
 
 interface PassResult {
-  data: XMLTVWorkerResponse['data'];
   guide: ParsedEpg;
   parser: XMLTVStreamParser;
   encoding: 'gzip' | 'plain';
@@ -360,7 +354,7 @@ interface PassResult {
 async function parsePass(
   url: string,
   timeout: number,
-  options: XMLTVParseOptions,
+  options: XMLTVStreamOptions,
   pass: 'initial' | 'retry',
   retried: boolean,
   emitChunk: (chunk: XMLTVWorkerChunk) => void,
@@ -379,8 +373,7 @@ async function parsePass(
     const response = await session.open();
     if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     stage = 'read';
-    const accumulator = new XMLTVAccumulator();
-    const parser = new XMLTVStreamParser(options, accumulator);
+    const parser = new XMLTVStreamParser(options);
     if (!session.streaming) {
       transport = 'array_buffer';
       stage = 'decode_parse';
@@ -441,10 +434,8 @@ async function parsePass(
       if (tail) parser.write(tail);
     }
     stage = 'finish';
-    const data = parser.finish();
     return {
-      data,
-      guide: accumulator.complete(data),
+      guide: parser.finish(),
       parser,
       encoding,
       transport,
@@ -488,49 +479,6 @@ async function parsePass(
   }
 }
 
-class XMLTVAccumulator implements XMLTVRecordSink {
-    private channels: Record<string, EpgChannel> = {};
-    private readonly programmes = new ProgrammeLists();
-    private unsortedChannels = new Set<string>();
-    private lastStart = new Map<string, number>();
-
-    channel(id: string, channel: EpgChannel): void {
-      this.channels[id] = channel;
-    }
-
-    programme(id: string, programme: Programme): void {
-      const start = programme.start.getTime();
-      const previous = this.lastStart.get(id);
-      if (previous !== undefined && start < previous) this.unsortedChannels.add(id);
-      this.lastStart.set(id, start);
-      this.programmes.add(id, programme);
-    }
-
-    evict(id: string, position: number): void {
-      this.programmes.remove(id, position);
-    }
-
-    complete(metadata: ParsedEpg): ParsedEpg {
-      const programmes = this.programmes.finish();
-      for (const id of this.unsortedChannels) {
-        const list = programmes[id];
-        if (!list) continue;
-        const ordered = list.map((programme, index) => ({ programme, index }));
-        ordered.sort((left, right) =>
-          left.programme.start.getTime() - right.programme.start.getTime()
-          || left.index - right.index);
-        for (let index = 0; index < ordered.length; index++) {
-          list[index] = ordered[index].programme;
-        }
-      }
-      return {
-        ...metadata,
-        channels: this.channels,
-        programmes,
-      };
-    }
-}
-
 function consumeBytes(
   bytes: Uint8Array,
   gzip: boolean,
@@ -565,17 +513,11 @@ function writeDecoded(
   if (text) parser.write(text);
 }
 
-function deserializeOptions(request: XMLTVWorkerRequest): XMLTVParseOptions {
+function deserializeOptions(request: XMLTVWorkerRequest): XMLTVStreamOptions {
   return {
     ...request.options,
-    channelIds: request.options.channelIds
-      ? new Set(request.options.channelIds)
-      : undefined,
     channelNames: request.options.channelNames
       ? new Set(request.options.channelNames)
-      : undefined,
-    catchupIdChannelIds: request.options.catchupIdChannelIds
-      ? new Set(request.options.catchupIdChannelIds)
       : undefined,
     catchupIdChannelNames: request.options.catchupIdChannelNames
       ? new Set(request.options.catchupIdChannelNames)
@@ -600,7 +542,8 @@ function createResponse(
   elapsed: number,
 ): XMLTVWorkerResponse {
   return {
-    data: pass.data,
+    // The page receives these two collections only through the packed blocks.
+    data: { ...pass.guide, channels: {}, programmes: {} },
     stats: pass.parser.stats,
     metrics: {
       transport: pass.transport,

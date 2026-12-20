@@ -4,15 +4,16 @@ import { createLogger } from '../utils/logger';
 const log = createLogger('XMLTV');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BUFFER_COMPACT_THRESHOLD = 256 * 1024;
-const TARGET_TAGS = new Set(['channel', 'programme']);
 const MAX_RETAINED_DISPLAY_NAMES = 4;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-export interface XMLTVParseOptions {
+// Worker messages already carry arrays. Build the parser's mutable ID sets
+// directly from them instead of making an intermediate set for each one.
+export interface XMLTVStreamOptions {
   nowMs?: number;
   /** Keep only these XMLTV channel ids (plus any matched by `channelNames`). */
-  channelIds?: ReadonlySet<string>;
+  channelIds?: ReadonlySet<string> | readonly string[];
   /** Lowercased display names that also select a channel, for id-less playlists. */
   channelNames?: ReadonlySet<string>;
   /** Retain lightweight channel metadata while still filtering programme arrays. */
@@ -24,8 +25,13 @@ export interface XMLTVParseOptions {
   pastWeight?: number;
   /** Keep program catch-up ids only for these channels (ids, and lowercased
    *  display names as in `channelNames`); every channel's when both are absent. */
-  catchupIdChannelIds?: ReadonlySet<string>;
+  catchupIdChannelIds?: ReadonlySet<string> | readonly string[];
   catchupIdChannelNames?: ReadonlySet<string>;
+}
+
+export interface XMLTVParseOptions extends XMLTVStreamOptions {
+  channelIds?: ReadonlySet<string>;
+  catchupIdChannelIds?: ReadonlySet<string>;
 }
 
 export interface XMLTVRecordSink {
@@ -98,12 +104,15 @@ export interface XMLTVParseStats {
 }
 
 interface ElementRange {
-  name: 'channel' | 'programme';
   tagStart: number;
   tagEnd: number;
   bodyStart: number;
   bodyEnd: number;
   elementEnd: number;
+}
+
+function emptyRange(): ElementRange {
+  return { tagStart: 0, tagEnd: 0, bodyStart: 0, bodyEnd: 0, elementEnd: 0 };
 }
 
 interface ParsedTimestamp {
@@ -135,6 +144,9 @@ export class XMLTVStreamParser {
 
   private buffer = '';
   private cursor = 0;
+  private readonly element = emptyRange();
+  private readonly child = emptyRange();
+  private readonly displayNames: string[] = [];
   private ended = false;
   private rootClosed = false;
   private readonly channels: Record<string, EpgChannel> = {};
@@ -142,7 +154,7 @@ export class XMLTVStreamParser {
   private programmes: Record<string, Programme[]> = {};
   private readonly lastStartByChannel = new Map<string, number>();
   private readonly unsortedChannels = new Set<string>();
-  private readonly declaredIds = new Set<string>();
+  private readonly rejectedIds = new Set<string>();
   private readonly programmesBeforeDeclaration = new Set<string>();
   // One copy of each kept channel id: a sliced id would pin the XML buffer
   // it came from for as long as any of its programmes is kept.
@@ -175,7 +187,7 @@ export class XMLTVStreamParser {
   private sourceName: string | undefined;
 
   constructor(
-    private readonly options: XMLTVParseOptions = {},
+    private readonly options: XMLTVStreamOptions = {},
     private readonly sink?: XMLTVRecordSink,
   ) {
     const now = options.nowMs ?? Date.now();
@@ -185,13 +197,13 @@ export class XMLTVStreamParser {
     this.maxProgrammes = options.maxProgrammes ?? Number.POSITIVE_INFINITY;
     this.pastWeight = options.pastWeight ?? 1;
     const { channelIds, channelNames } = options;
-    const filtering = (channelIds?.size ?? 0) > 0 || (channelNames?.size ?? 0) > 0;
-    this.acceptedIds = filtering ? new Set(channelIds ?? []) : null;
+    const ids = new Set(channelIds ?? []);
+    this.acceptedIds = ids.size || channelNames?.size ? ids : null;
     const { catchupIdChannelIds, catchupIdChannelNames } = options;
     const limited = !!catchupIdChannelIds || !!catchupIdChannelNames;
     this.catchupIdChannels = limited ? new Set(catchupIdChannelIds ?? []) : null;
     this.readsCatchupIds = !limited
-      || (catchupIdChannelIds?.size ?? 0) > 0
+      || (this.catchupIdChannels?.size ?? 0) > 0
       || (catchupIdChannelNames?.size ?? 0) > 0;
   }
 
@@ -244,30 +256,32 @@ export class XMLTVStreamParser {
 
   /** The options an order retry parses with: the channels found by name,
    *  for programmes and for catch-up ids, known up front. */
-  retryOptions(options: XMLTVParseOptions): XMLTVParseOptions {
+  retryOptions(options: XMLTVStreamOptions): XMLTVParseOptions {
     return {
       ...options,
       channelIds: this.acceptedChannelIds(),
-      ...(this.catchupIdChannels ? { catchupIdChannelIds: this.catchupIdChannels } : {}),
+      catchupIdChannelIds: this.catchupIdChannels ?? undefined,
     };
   }
 
   private drain(final: boolean): void {
     while (true) {
-      const element = this.findNextElement(final);
-      if (!element) break;
-      if (element.name === 'channel') this.handleChannel(element);
-      else this.handleProgramme(element);
-      this.cursor = element.elementEnd;
+      const name = this.findNextElement(final);
+      if (!name) break;
+      if (name === 'channel') this.handleChannel(this.element);
+      else this.handleProgramme(this.element);
+      this.cursor = this.element.elementEnd;
       if (this.cursor >= BUFFER_COMPACT_THRESHOLD) this.compact();
     }
+    // A display name may still be a slice of the previous input block.
+    this.displayNames.length = 0;
     if (this.cursor > 0 && (final || this.cursor >= BUFFER_COMPACT_THRESHOLD)) {
       this.compact();
     }
     if (final && this.buffer.trim()) this.stats.malformed++;
   }
 
-  private findNextElement(final: boolean): ElementRange | null {
+  private findNextElement(final: boolean): 'channel' | 'programme' | null {
     while (true) {
       const tagStart = this.buffer.indexOf('<', this.cursor);
       if (tagStart === -1) {
@@ -298,7 +312,7 @@ export class XMLTVStreamParser {
       const tagEnd = findTagEnd(this.buffer, tagStart + 1);
       if (tagEnd === -1) return this.incomplete(final);
       const name = readTagName(this.buffer, tagStart + 1, tagEnd);
-      if (!TARGET_TAGS.has(name)) {
+      if (name !== 'channel' && name !== 'programme') {
         // A closing </tv>, or an empty guide's self-closing <tv/>, ends the feed.
         if (name === 'tv' && (this.buffer.charCodeAt(tagStart + 1) === 47
           || isSelfClosing(this.buffer, tagStart, tagEnd))) this.rootClosed = true;
@@ -319,28 +333,8 @@ export class XMLTVStreamParser {
         continue;
       }
 
-      const target = name as 'channel' | 'programme';
-      if (isSelfClosing(this.buffer, tagStart, tagEnd)) {
-        return {
-          name: target,
-          tagStart,
-          tagEnd,
-          bodyStart: tagEnd,
-          bodyEnd: tagEnd,
-          elementEnd: tagEnd + 1,
-        };
-      }
-
-      const closing = findClosingTag(this.buffer, target, tagEnd + 1);
-      if (!closing) return this.incomplete(final);
-      return {
-        name: target,
-        tagStart,
-        tagEnd,
-        bodyStart: tagEnd + 1,
-        bodyEnd: closing.start,
-        elementEnd: closing.end + 1,
-      };
+      return readElementRange(this.buffer, name, tagStart, tagEnd, this.element)
+        ? name : this.incomplete(final);
     }
   }
 
@@ -365,12 +359,21 @@ export class XMLTVStreamParser {
       return;
     }
     const id = copyString(rawId);
-    this.declaredIds.add(id);
     const body = this.buffer.slice(element.bodyStart, element.bodyEnd);
-    const displayNames = readElementTexts(body, 'display-name');
+    const displayNames = this.displayNames;
+    let count = 0;
+    let cursor = 0;
+    while (cursor < body.length && findChildElement(body, 'display-name', cursor, this.child)) {
+      const text = readRangeText(body, this.child);
+      if (text) displayNames[count++] = text;
+      cursor = this.child.elementEnd;
+    }
+    if (displayNames.length !== count) displayNames.length = count;
     if (this.acceptedIds && !this.acceptedIds.has(id)) {
       const names = this.options.channelNames;
       if (!names?.size || !displayNames.some((value) => names.has(value.toLowerCase()))) {
+        // Only rejected IDs can be skipped later and mistaken for out-of-order programmes.
+        if (names?.size) this.rejectedIds.add(id);
         this.stats.skippedFilter++;
         if (!this.options.retainChannelCatalog) return;
       } else {
@@ -382,14 +385,15 @@ export class XMLTVStreamParser {
       && displayNames.some((value) => catchupNames.has(value.toLowerCase()))) {
       this.catchupIdChannels.add(id);
     }
-    const retainedNames = retainDisplayNames(displayNames, this.options.channelNames);
-    const names = copyStrings(retainedNames.length ? retainedNames : [id]);
-    const icon = copyString(readElementAttribute(body, 'icon', 'src') ?? '');
-    const channel: EpgChannel = {
-      name: names[0],
-      icon,
-      ...(names.length > 1 ? { aliases: names.slice(1) } : {}),
-    };
+    const icon = copyString(readElementAttribute(body, 'icon', 'src', this.child) ?? '');
+    const channel: EpgChannel = { name: id, icon };
+    if (displayNames.length === 1) {
+      channel.name = detachedText(displayNames[0]);
+    } else if (displayNames.length > 1) {
+      const names = copyStrings(retainDisplayNames(displayNames, this.options.channelNames));
+      channel.name = names[0];
+      channel.aliases = names.slice(1);
+    }
     if (this.sink) this.sink.channel(id, channel);
     else this.channels[id] = channel;
     this.stats.channelsKept++;
@@ -420,7 +424,8 @@ export class XMLTVStreamParser {
       return;
     }
     if (this.acceptedIds && !this.acceptedIds.has(channelId)) {
-      if (!this.declaredIds.has(channelId) && !this.programmesBeforeDeclaration.has(channelId)) {
+      if (this.options.channelNames?.size && !this.rejectedIds.has(channelId)
+          && !this.programmesBeforeDeclaration.has(channelId)) {
         this.programmesBeforeDeclaration.add(copyString(channelId));
       }
       this.stats.skippedFilter++;
@@ -605,7 +610,7 @@ export class XMLTVStreamParser {
   }
 
   private logStats(): void {
-    log.info(`Parsed ${String(Object.keys(this.channels).length)} channels, `
+    log.info(`Parsed ${String(this.stats.channelsKept)} channel elements, `
       + `${String(this.stats.programmesSeen)} programme elements`);
     if (this.stats.skippedDate) {
       log.warn(`Skipped ${String(this.stats.skippedDate)} programmes with unparseable dates`);
@@ -659,13 +664,18 @@ function retainDisplayNames(
   return retained;
 }
 
-function readTagName(value: string, start: number, end: number): string {
+function readTagName(value: string, start: number, end: number): 'channel' | 'programme' | 'tv' | null {
   let cursor = start;
   if (value[cursor] === '/') cursor++;
   while (cursor < end && isSpace(value.charCodeAt(cursor))) cursor++;
   const nameStart = cursor;
   while (cursor < end && isNameChar(value.charCodeAt(cursor))) cursor++;
-  return value.slice(nameStart, cursor);
+  switch (cursor - nameStart) {
+    case 7: return nameMatches(value, nameStart, 'channel') ? 'channel' : null;
+    case 9: return nameMatches(value, nameStart, 'programme') ? 'programme' : null;
+    case 2: return nameMatches(value, nameStart, 'tv') ? 'tv' : null;
+    default: return null;
+  }
 }
 
 function findTagEnd(value: string, start: number): number {
@@ -703,13 +713,25 @@ function findDeclarationEnd(value: string, start: number): number {
   return -1;
 }
 
-function findClosingTag(
+// Both the outer scanner and the child scanner can reuse the same bounds
+// across records; no closing-tag object needs to survive the scan.
+function readElementRange(
   value: string,
-  name: 'channel' | 'programme',
-  start: number,
-): { start: number; end: number } | null {
-  const needle = `</${name}`;
-  let cursor = start;
+  name: string,
+  tagStart: number,
+  tagEnd: number,
+  range: ElementRange,
+): ElementRange | null {
+  range.tagStart = tagStart;
+  range.tagEnd = tagEnd;
+  if (isSelfClosing(value, tagStart, tagEnd)) {
+    range.bodyStart = range.bodyEnd = tagEnd;
+    range.elementEnd = tagEnd + 1;
+    return range;
+  }
+  const needle = name === 'channel' ? '</channel' : name === 'programme' ? '</programme'
+    : name === 'display-name' ? '</display-name' : `</${name}`;
+  let cursor = tagEnd + 1;
   while (true) {
     const closeStart = value.indexOf(needle, cursor);
     if (closeStart === -1) return null;
@@ -717,7 +739,11 @@ function findClosingTag(
     const code = value.charCodeAt(afterName);
     if (code === 62 || isSpace(code)) {
       const closeEnd = findTagEnd(value, afterName);
-      return closeEnd === -1 ? null : { start: closeStart, end: closeEnd };
+      if (closeEnd === -1) return null;
+      range.bodyStart = tagEnd + 1;
+      range.bodyEnd = closeStart;
+      range.elementEnd = closeEnd + 1;
+      return range;
     }
     cursor = afterName;
   }
@@ -744,7 +770,7 @@ function readAttribute(
       cursor++;
       continue;
     }
-    const name = value.slice(nameStart, cursor);
+    const matches = cursor - nameStart === target.length && nameMatches(value, nameStart, target);
     while (cursor < end && isSpace(value.charCodeAt(cursor))) cursor++;
     if (value.charCodeAt(cursor) !== 61) continue;
     cursor++;
@@ -753,7 +779,7 @@ function readAttribute(
     if (quote !== 34 && quote !== 39) continue;
     const valueStart = ++cursor;
     while (cursor < end && value.charCodeAt(cursor) !== quote) cursor++;
-    if (name === target) {
+    if (matches) {
       return decodeEntities(value.slice(valueStart, cursor));
     }
     cursor++;
@@ -845,20 +871,6 @@ function readElementText(body: string, target: string): string {
   return readRangeText(body, range);
 }
 
-/** Every `<target>` text in document order, optionally capped at `limit` entries. */
-function readElementTexts(body: string, target: string, limit?: number): string[] {
-  const result: string[] = [];
-  let cursor = 0;
-  while (limit === undefined || result.length < limit) {
-    const range = findChildElement(body, target, cursor);
-    if (!range) break;
-    const text = readRangeText(body, range);
-    if (text) result.push(text);
-    cursor = range.elementEnd;
-  }
-  return result;
-}
-
 function readRangeText(body: string, range: ElementRange): string {
   let cursor = range.bodyStart;
   let plainStart = cursor;
@@ -897,13 +909,14 @@ function readElementAttribute(
   body: string,
   target: string,
   attribute: string,
+  range?: ElementRange,
 ): string | undefined {
-  const range = findChildElement(body, target);
-  if (!range) return undefined;
-  return readAttribute(body, attribute, range.tagStart + 1, range.tagEnd + 1);
+  const child = findChildElement(body, target, 0, range);
+  if (!child) return undefined;
+  return readAttribute(body, attribute, child.tagStart + 1, child.tagEnd + 1);
 }
 
-function findChildElement(body: string, target: string, from = 0): ElementRange | null {
+function findChildElement(body: string, target: string, from = 0, range?: ElementRange): ElementRange | null {
   const needle = `<${target}`;
   let cursor = from;
   while (true) {
@@ -917,46 +930,7 @@ function findChildElement(body: string, target: string, from = 0): ElementRange 
     }
     const tagEnd = findTagEnd(body, afterName);
     if (tagEnd === -1) return null;
-    if (isSelfClosing(body, tagStart, tagEnd)) {
-      return {
-        name: 'channel',
-        tagStart,
-        tagEnd,
-        bodyStart: tagEnd,
-        bodyEnd: tagEnd,
-        elementEnd: tagEnd + 1,
-      };
-    }
-    const closing = findGenericClosingTag(body, target, tagEnd + 1);
-    if (!closing) return null;
-    return {
-      name: 'channel',
-      tagStart,
-      tagEnd,
-      bodyStart: tagEnd + 1,
-      bodyEnd: closing.start,
-      elementEnd: closing.end + 1,
-    };
-  }
-}
-
-function findGenericClosingTag(
-  body: string,
-  target: string,
-  start: number,
-): { start: number; end: number } | null {
-  const needle = `</${target}`;
-  let cursor = start;
-  while (true) {
-    const closeStart = body.indexOf(needle, cursor);
-    if (closeStart === -1) return null;
-    const afterName = closeStart + needle.length;
-    const code = body.charCodeAt(afterName);
-    if (code === 62 || isSpace(code)) {
-      const closeEnd = findTagEnd(body, afterName);
-      return closeEnd === -1 ? null : { start: closeStart, end: closeEnd };
-    }
-    cursor = afterName;
+    return readElementRange(body, target, tagStart, tagEnd, range ?? emptyRange());
   }
 }
 
@@ -1010,8 +984,12 @@ function elementContent(body: string, target: string): string {
   return range ? body.slice(range.bodyStart, range.bodyEnd) : '';
 }
 
+function detachedText(value: string): string {
+  return [value, ''].join(' ').slice(0, value.length);
+}
+
 function rawProgrammeText(body: string): string | RawProgrammeText {
-  if (body.length <= WHOLE_BODY_CHARS) return [body, ''].join(' ').slice(0, body.length);
+  if (body.length <= WHOLE_BODY_CHARS) return detachedText(body);
   const title = elementContent(body, 'title');
   const desc = elementContent(body, 'desc');
   const category = elementContent(body, 'category');
@@ -1034,7 +1012,7 @@ function buildProgrammeFromRaw(
   const { text, titleEnd, descEnd, categoryEnd } = raw;
   const content = (from: number, to: number): string => (from === to
     ? ''
-    : readRangeText(text, { name: 'programme', tagStart: from, tagEnd: from, bodyStart: from, bodyEnd: to, elementEnd: to }));
+    : readRangeText(text, { tagStart: from, tagEnd: from, bodyStart: from, bodyEnd: to, elementEnd: to }));
   const texts = [
     content(0, titleEnd),
     content(titleEnd, descEnd),

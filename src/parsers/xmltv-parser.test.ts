@@ -320,6 +320,30 @@ describe('parseXMLTV channel filter', () => {
     expect(parser.stats.skippedFilter).toBeGreaterThan(0);
   });
 
+  it('filters streamed channels and catch-up IDs directly from worker arrays', () => {
+    const parser = new XMLTVStreamParser({ channelIds: ['c1', 'c3'], catchupIdChannelIds: ['c3'] });
+    parser.write(feed.replace(/<programme /g, '<programme catchup-id="p1" '));
+    const result = parser.finish();
+    expect(Object.keys(result.channels)).toEqual(['c1', 'c3']);
+    expect(Object.keys(result.programmes)).toEqual(['c1', 'c3']);
+    expect(result.programmes.c1[0].catchupId).toBeUndefined();
+    expect(result.programmes.c3[0].catchupId).toBe('p1');
+    expect(parser.needsOrderRetry()).toBe(false);
+  });
+
+  it('keeps names, aliases and icons local to each channel across split and skipped elements', () => {
+    const parser = new XMLTVStreamParser({ channelIds: ['c1', 'c2', 'c3'] });
+    parser.write('<tv><channel id="c1"><display-name>Alpha</display-name><display-name>One</display-name>'
+      + '<icon src="http://host/a"/></channel><channel id="other"><display-name>Skip</display-name></channel>'
+      + '<channel id="c2"/><channel id="c3"><display-name/><display-name>Bravo &amp; Char');
+    parser.write('lie</display-name></channel></tv>');
+    expect(parser.finish().channels).toEqual({
+      c1: { name: 'Alpha', icon: 'http://host/a', aliases: ['One'] },
+      c2: { name: 'c2', icon: '' },
+      c3: { name: 'Bravo & Charlie', icon: '' },
+    });
+  });
+
   it('admits a channel matched by any display name, including its programmes', () => {
     const result = parseXMLTVWithStats(
       feed,

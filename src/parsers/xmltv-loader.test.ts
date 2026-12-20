@@ -201,6 +201,7 @@ describe('fetchAndParseXMLTV', () => {
     }, chunk => chunks.push(chunk));
 
     expect(result.metrics.attempts).toBe(2);
+    expect(result.data.channels).toEqual({});
     expect(result.data.programmes).toEqual({});
     expect(chunks.every(chunk => chunk.kind === 'guide')).toBe(true);
     const guide = unpackEpg(packedFrom(chunks));
