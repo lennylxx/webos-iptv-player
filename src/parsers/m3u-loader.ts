@@ -265,7 +265,7 @@ export async function fetchAndParseM3UInWorker(
   // Kept here so the UI thread can merge a single playlist without hashing it.
   const uniqueStreams = (channels: Channel[]): Channel[] => {
     if (!seen || !playlistIds) return channels;
-    const kept: Channel[] = [];
+    let kept = 0;
     for (const ch of channels) {
       const identity = channelExactStreamIdentity(ch);
       if (seen.has(identity)) {
@@ -275,9 +275,10 @@ export async function fetchAndParseM3UInWorker(
       }
       seen.add(identity);
       ch.playlistIds = playlistIds;
-      kept.push(ch);
+      channels[kept++] = ch;
     }
-    return kept;
+    channels.length = kept;
+    return channels;
   };
   let inputBytes = 0;
   let totalBytes = 0;
@@ -522,7 +523,7 @@ export function createXtreamM3ULiveFilters(
     references,
     baseUrl,
   );
-  const stampCatchup = catchup ? createXtreamCatchupStamper(references, catchup) : null;
+  const stampCatchup = catchup ? createXtreamCatchupStamper(references, liveMatcher.liveIds, catchup) : null;
   return {
     mode: 'live_catalog',
     streamLocationPrefilter: location => {
@@ -549,6 +550,7 @@ export function createXtreamM3ULiveFilters(
 
 function createXtreamCatchupStamper(
   references: readonly XtreamLiveReference[],
+  knownIds: ReadonlySet<string>,
   catchup: XtreamCatchupStamp,
 ): {
   stamp(channel: Channel, streamId: string): void;
@@ -568,12 +570,9 @@ function createXtreamCatchupStamper(
   };
   // Counted once de-duplication keeps them, as the page's matching did.
   const enabled = new WeakSet<Channel>();
-  const knownIds = archived.size
-    ? new Set(references.map(reference => reference.streamId))
-    : null;
   return {
     stamp(channel, resolvedId) {
-      if (!knownIds) {
+      if (!archived.size) {
         clearDerivedCatchup(channel);
         return;
       }
@@ -611,7 +610,7 @@ function createXtreamCatchupStamper(
     counts(settled) {
       if (catchup.clock) return { ...counts, clock: 'ok' };
       if (settled?.clock) return { ...counts, clock: 'late', lateClock: settled.clock };
-      if (!knownIds) return { ...counts };
+      if (!archived.size) return { ...counts };
       return { ...counts, clockFailure: settled ? settled.failure ?? 'no_server_info' : 'wait' };
     },
   };

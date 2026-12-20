@@ -14,6 +14,7 @@ export interface XtreamLiveReference {
 }
 
 export interface XtreamLiveMatcher {
+  readonly liveIds: ReadonlySet<string>;
   resolveStreamId: (url: string) => string;
   streamLocationPrefilter: (location: string) => boolean;
 }
@@ -27,9 +28,12 @@ export function createXtreamLiveMatcher(
 ): XtreamLiveMatcher {
   const resolveDirectSourceStreamId =
     createDirectSourceStreamIdResolver(references);
+  const liveIds = new Set<string>();
+  for (const reference of references) liveIds.add(reference.streamId);
   return {
+    liveIds,
     resolveStreamId: createLiveStreamIdResolver(
-      references,
+      liveIds,
       baseUrl,
       resolveDirectSourceStreamId,
     ),
@@ -44,11 +48,7 @@ export function createXtreamLiveStreamIdResolver(
   references: readonly XtreamLiveReference[],
   baseUrl = '',
 ): (url: string) => string {
-  return createLiveStreamIdResolver(
-    references,
-    baseUrl,
-    createDirectSourceStreamIdResolver(references),
-  );
+  return createXtreamLiveMatcher(references, baseUrl).resolveStreamId;
 }
 
 export function createXtreamStreamLocationPrefilter(
@@ -61,18 +61,21 @@ export function createXtreamStreamLocationPrefilter(
   );
 }
 
+const STANDARD_LIVE_PATH = /^\/live\/[^/]+\/[^/]+\/(\d+)(?:\.ts|\.m3u8)?$/i;
+
 function createLiveStreamIdResolver(
-  references: readonly XtreamLiveReference[],
+  liveIds: ReadonlySet<string>,
   baseUrl: string,
   resolveDirectSourceStreamId: DirectSourceStreamIdResolver,
 ): (url: string) => string {
-  const liveIds = new Set<string>();
-  for (const reference of references) liveIds.add(reference.streamId);
-
   return url => {
     const direct = resolveDirectSourceStreamId(url);
     if (direct !== undefined) return direct || '';
-    if (isExplicitXtreamNonLiveUrl(url)) return '';
+    // The common path needs only the ID, not a second parse and a credentials object.
+    const path = simpleUrlPathname(url);
+    const live = path && STANDARD_LIVE_PATH.exec(path);
+    if (live) return liveIds.has(live[1]) ? live[1] : '';
+    if (isExplicitXtreamNonLiveUrl(url, path)) return '';
     const inferred = xtreamCredentialsFromLiveUrl(url)
       || (baseUrl ? xtreamCredentialsFromLiveUrl(url, baseUrl) : null);
     if (inferred && liveIds.has(inferred.streamId)) return inferred.streamId;
@@ -156,8 +159,7 @@ function fourthLastSegment(path: string): string {
   return '';
 }
 
-function isExplicitXtreamNonLiveUrl(value: string): boolean {
-  let path = simpleUrlPathname(value);
+function isExplicitXtreamNonLiveUrl(value: string, path: string | undefined): boolean {
   if (path === undefined) {
     try {
       path = new URL(value).pathname;

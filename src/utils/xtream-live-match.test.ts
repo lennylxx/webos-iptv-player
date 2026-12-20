@@ -19,6 +19,19 @@ describe('createXtreamLiveStreamIdResolver', () => {
     expect(resolveStreamId('https://host/token/c?token=new&x=1')).toBe('103');
   });
 
+  it('keeps direct-source priority and exact IDs on standard live paths', () => {
+    const directSource = 'http://host/live/u/p/101.ts';
+    const resolve = createXtreamLiveStreamIdResolver([
+      { streamId: '101', directSource: '' },
+      { streamId: '002', directSource },
+    ]);
+    expect(resolve(directSource)).toBe('002');
+    expect(resolve('https://host/LIVE/u/p/002.M3U8')).toBe('002');
+    expect(resolve('http://host/live/u/p/2.ts')).toBe('');
+    expect(resolve('http://host/live/u/p/2.ts?stream_id=101')).toBe('101');
+    expect(resolve('http://host/live/u/p/101.ts/extra')).toBe('');
+  });
+
   it('does not infer identity from arbitrary paths or generic id parameters', () => {
     expect(resolveStreamId('http://host/vod/u1/p1/101.mkv')).toBe('');
     expect(resolveStreamId('http://host/proxy/live/101.ts')).toBe('');

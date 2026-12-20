@@ -111,6 +111,7 @@ export function channelHttpHeaders(ch: Channel): Record<string, string> {
 }
 
 function streamIdentity(ch: Channel, url: string): string {
+  if (!ch.httpHeaders && !ch.extras) return url;
   const headers = channelHttpHeaders(ch);
   const fields = Object.keys(headers)
     .map(name => `header:${name.toLowerCase()}:${headers[name]}`);

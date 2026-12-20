@@ -676,17 +676,17 @@ function detachChannelStrings(channels: readonly Channel[], defaults: CatchupDef
   }
 }
 
-function copyRetainedStrings(values: readonly string[]): string[] {
-  if (!values.length) return [];
+// The input is scratch space; replace each slice without a second batch array.
+function copyRetainedStrings(values: string[]): string[] {
+  if (!values.length) return values;
   const joined = `\0${values.join('\0')}\0`;
-  const copies = new Array<string>(values.length);
   let offset = 1;
   for (let index = 0; index < values.length; index++) {
     const value = values[index];
-    copies[index] = joined.slice(offset, offset + value.length);
+    values[index] = joined.slice(offset, offset + value.length);
     offset += value.length + 1;
   }
-  return copies;
+  return values;
 }
 
 export function parseM3UBytes(
