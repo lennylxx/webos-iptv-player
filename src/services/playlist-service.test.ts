@@ -1795,6 +1795,7 @@ describe('PlaylistService.load', () => {
       expect(PlaylistService.channels.map(c => c.name))
         .toEqual(['Alpha', 'Shared', 'u2-201', 'u2-202']);
       expect(PlaylistService.channels[1].playlistIds).toEqual(['m']);
+      expect(PlaylistService.channels[1].playlistIds).toBe(PlaylistService.channels[0].playlistIds);
       expect(PlaylistService.playlistTabs.map(tab => tab.id)).toEqual(['m', 'x2']);
       expect(PlaylistService.epgSources.map(source => source.playlistIds))
         .toEqual([['m'], ['x2']]);
@@ -1850,9 +1851,11 @@ describe('PlaylistService.load', () => {
     });
 
     it('merges a stream the newly selected account shares with a cached source', async () => {
+      const playlistIds = ['m'];
       cacheMock.getCachedPlaylist.mockResolvedValue({
         channels: [
-          channel({ name: 'Alpha', url: 'http://host:8080/live/u2/p/201.ts', playlistIds: ['m'] }),
+          channel({ name: 'Alpha', url: 'http://host:8080/live/u2/p/201.ts', playlistIds }),
+          channel({ name: 'Bravo', url: 'http://stream/u1', playlistIds }),
         ],
         epgSources: [],
         timestamp: 1000,
@@ -1861,8 +1864,9 @@ describe('PlaylistService.load', () => {
 
       await PlaylistService.load();
 
-      expect(PlaylistService.channels.map(c => c.name)).toEqual(['Alpha', 'u2-202']);
-      expect(PlaylistService.channels[0].playlistIds).toEqual(['m', 'x2']);
+      expect(PlaylistService.channels.map(c => [c.name, c.playlistIds])).toEqual([
+        ['Alpha', ['m', 'x2']], ['Bravo', ['m']], ['u2-202', ['x2']],
+      ]);
     });
 
     it('keeps the cached sources shown when the newly selected account fails', async () => {

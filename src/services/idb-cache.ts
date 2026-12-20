@@ -2149,6 +2149,7 @@ export async function openCachedPlaylist(
     channelCount: info.channelCount,
     readChannels: async (onChunk) => {
       const channels: Channel[] = [];
+      const singleSources = new Map<string, readonly string[]>();
       let next = readPlaylistChunk(0, raw.timestamp);
       for (let index = 0; index < info.chunkCount; index++) {
         const chunk = await next;
@@ -2158,7 +2159,15 @@ export async function openCachedPlaylist(
           logChunkMissing(generation === playlistGeneration ? 'chunk_missing' : 'cleared', index, info.chunkCount);
           return null;
         }
-        for (const channel of chunk) channels.push(channel);
+        for (const channel of chunk) {
+          const ids = channel.playlistIds;
+          if (ids.length === 1) {
+            const shared = singleSources.get(ids[0]);
+            if (shared) channel.playlistIds = shared;
+            else singleSources.set(ids[0], ids);
+          }
+          channels.push(channel);
+        }
         if (onChunk?.(chunk) === false) return null;
       }
       if (channels.length !== info.channelCount) {
@@ -2179,7 +2188,7 @@ async function readPlaylistChunk(index: number, timestamp: unknown): Promise<Cha
     const chunk = await requestResult(
       tx.objectStore(PLAYLIST_STORE).get(playlistChunkKey(PLAYLIST_CACHE_KEY, index)),
     );
-    return playlistChunkChannels(chunk, timestamp) as Channel[] | null;
+    return playlistChunkChannels(chunk, timestamp);
   } catch {
     return null;
   }

@@ -53,6 +53,26 @@ function headerPlaylist(inherited: number, tail: string[]): string {
 }
 
 describe('fetchAndParseM3U header catch-up', () => {
+  it('shares source ids across separately cloned worker batches and the final response', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => streamResponse(headerPlaylist(3, []))));
+    workerTask.mockImplementationOnce(async (_task, request, onChunk) => {
+      const result = await fetchAndParseM3UInWorker(request as M3UWorkerRequest);
+      for (const channel of result.data.channels.splice(0, 2)) {
+        onChunk(structuredClone({ kind: 'channels', channels: [channel] }));
+      }
+      return structuredClone(result);
+    });
+    const received: Channel[][] = [];
+    await fetchAndParseM3U(
+      'http://host/p.m3u', 5000, undefined, '', undefined, undefined, 'p1', false, undefined,
+      channels => received.push(channels),
+    );
+    expect(received.map(batch => batch.length)).toEqual([1, 1, 1]);
+    const ids = received[0][0].playlistIds;
+    expect(ids).toEqual(['p1']);
+    expect(received.every(batch => batch.every(channel => channel.playlistIds === ids))).toBe(true);
+  });
+
   it('streams batches under header catch-up and clears them on the page once revoked', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => streamResponse(headerPlaylist(1200, [
       '#EXTINF:-1 catchup-days="2",Own',

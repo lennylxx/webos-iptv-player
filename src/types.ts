@@ -42,8 +42,9 @@ export interface Channel {
    *  the displayed `group` differ from the key user data is stored under. */
   groupKey?: string;
   /** The stable `id` of every configured playlist this channel appears in (dedup
-   *  keeps one channel object, but it can belong to several overlapping playlists). */
-  playlistIds: string[];
+   *  keeps one channel object, but it can belong to several overlapping playlists).
+   *  Single-source channels share the array; replace it when merging. */
+  playlistIds: readonly string[];
   catchup: string;
   catchupSource: string;
   /** Xtream account and stream identity used for program-level archive checks. */

@@ -123,17 +123,21 @@ interface CachedSources {
 }
 
 // Only the given sources' share; the list itself when every channel is theirs.
-function channelsOfSources(channels: Channel[], ids: Set<string>): Channel[] {
+type EnabledSources = ReadonlyMap<string, readonly string[]>;
+
+function channelsOfSources(channels: Channel[], ids: EnabledSources): Channel[] {
   if (!channels.some(channel => channel.playlistIds.some(id => !ids.has(id)))) return channels;
-  return channels
-    .map(channel => ({
-      ...channel,
-      playlistIds: channel.playlistIds.filter(id => ids.has(id)),
-    }))
-    .filter(channel => channel.playlistIds.length > 0);
+  const kept: Channel[] = [];
+  for (const channel of channels) {
+    const sources = channel.playlistIds;
+    const filtered = sources.length === 1 ? sources : sources.filter(id => ids.has(id));
+    const playlistIds = filtered.length === 1 ? ids.get(filtered[0]) : filtered;
+    if (playlistIds?.length) kept.push({ ...channel, playlistIds });
+  }
+  return kept;
 }
 
-function epgSourcesOf(sources: EpgSource[], ids: Set<string>): EpgSource[] {
+function epgSourcesOf(sources: EpgSource[], ids: EnabledSources): EpgSource[] {
   if (!sources.some(source => source.playlistIds.some(id => !ids.has(id)))) return sources;
   return sources
     .map(source => ({
@@ -414,7 +418,7 @@ class PlaylistServiceImpl {
     const enabledSources = StorageService.getLoadedPlaylists();
     // Only webOS 26 TS needs an account's connection limit (see PlayerPipeline).
     if (isWebOS26OrLater()) requestXtreamConnectionLimits(enabledSources);
-    const enabledIds = new Set(enabledSources.map(source => source.id));
+    const enabledIds = new Map(enabledSources.map(source => [source.id, [source.id]] as const));
     if (!enabledIds.size) {
       this.reset();
       this.logLoadCompleted('none', 0, 0);
@@ -460,7 +464,7 @@ class PlaylistServiceImpl {
 
   private async readCachedSources(
     cached: CachedPlaylist,
-    enabledIds: Set<string>,
+    enabledIds: EnabledSources,
   ): Promise<CachedSources | null> {
     const channels = await cached.readChannels();
     if (!channels) return null;
@@ -477,7 +481,7 @@ class PlaylistServiceImpl {
   // chunk was unreadable; the cache then counts as missing.
   private async loadCached(
     cached: CachedPlaylist,
-    enabledIds: Set<string>,
+    enabledIds: EnabledSources,
     onProgress: ((progress: PlaylistLoadProgress) => void) | undefined,
     options: PlaylistLoadOptions,
     signal: AbortSignal,
@@ -604,16 +608,16 @@ class PlaylistServiceImpl {
       }
       return byUrl;
     };
-    const mergeChannel = (ch: Channel, id: string): boolean => {
+    const mergeChannel = (ch: Channel, source: readonly [string]): boolean => {
       const identity = channelExactStreamIdentity(ch);
       const index = streamIndex();
       const existing = index.get(identity);
       if (existing) {
         // One row in All, but still visible in each source's own tab.
-        if (!existing.playlistIds.includes(id)) existing.playlistIds.push(id);
+        if (!existing.playlistIds.includes(source[0])) existing.playlistIds = existing.playlistIds.concat(source);
         return false;
       }
-      ch.playlistIds = [id];
+      ch.playlistIds = source;
       index.set(identity, ch);
       allChannels.push(ch);
       return true;
@@ -655,6 +659,7 @@ class PlaylistServiceImpl {
       // two playlists sharing a name/URL stay distinct and deleting/reordering
       // one never re-points another's channels.
       const plKey = pl.id;
+      const playlistIds = [plKey] as const;
       // Use the Player API catalog to identify Live entries, but keep get.php as
       // the channel source so provider ordering, headers, URLs, and metadata survive.
       let fetchUrl = pl.url;
@@ -890,7 +895,7 @@ class PlaylistServiceImpl {
           releaseHeldRecord(allChannels);
           releaseHeldRecord(parsed.channels);
           for (const ch of parsed.channels) {
-            if (mergeChannel(ch, plKey)) added++;
+            if (mergeChannel(ch, playlistIds)) added++;
             else dupes++;
           }
         }
@@ -940,7 +945,7 @@ class PlaylistServiceImpl {
           // Copy only this source's share: a sibling may have been removed.
           releaseHeldRecord(allChannels);
           for (const ch of this.allChannels) {
-            if (ch.playlistIds.includes(plKey)) mergeChannel({ ...ch }, plKey);
+            if (ch.playlistIds.includes(plKey)) mergeChannel({ ...ch }, playlistIds);
           }
           for (const epg of this.epgSources) {
             if (epg.playlistIds.includes(plKey)) addEpgSource(epg.url, plKey, epg.kind);

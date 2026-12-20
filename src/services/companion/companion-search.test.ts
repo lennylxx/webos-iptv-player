@@ -224,7 +224,8 @@ const account = { id: 'a1', name: 'Alpha', url: 'http://host', source: 'xtream' 
 
 const channel = (id: string, name: string, group: string): Channel => ({
   id, name, logo: '', group, url: `http://host/${id}`, extras: null, playlistIds: ['l1'],
-} as Channel);
+  catchup: '', catchupSource: '', catchupDays: 0,
+});
 const programme = (title: string, start: number, stop: number, category = ''): Programme => ({
   title, category, description: '', icon: '', start: new Date(start), stop: new Date(stop),
 });

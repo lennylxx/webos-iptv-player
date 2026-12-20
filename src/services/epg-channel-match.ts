@@ -8,7 +8,7 @@ export interface GuideMatchChannel {
   id?: string;
   name: string;
   sourceName?: string;
-  playlistIds: string[];
+  playlistIds: readonly string[];
 }
 
 export interface GuideMatchLookup {
@@ -52,7 +52,7 @@ export function indexGuideChannelName(index: Map<string, string[]>, name: string
 
 export function sourceAppliesToChannel(
   source: EpgSource,
-  channel: { playlistIds: string[] },
+  channel: { playlistIds: readonly string[] },
 ): boolean {
   return (source.kind === 'manual' && source.playlistIds.length === 0)
     || source.playlistIds.some((id) => channel.playlistIds.indexOf(id) >= 0);

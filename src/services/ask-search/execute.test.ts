@@ -5,7 +5,8 @@ import { askChannels, askPrograms, interleave, matchPrograms, namesByCount, prog
 
 const channel = (id: string, group: string): Channel => ({
   id, name: id, logo: '', group, url: `http://host/${id}`, extras: null, playlistIds: ['l1'],
-} as Channel);
+  catchup: '', catchupSource: '', catchupDays: 0,
+});
 
 const programme = (title: string, category: string, start: number, stop: number): Programme => ({
   title, category, description: '', icon: '', start: new Date(start), stop: new Date(stop),

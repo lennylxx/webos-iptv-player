@@ -184,7 +184,8 @@ const HOUR = 60 * 60 * 1000;
 
 const channel = (id: string, name = id): Channel => ({
   id, name, logo: '', group: 'Group A', url: `http://host/${id}`, extras: null, playlistIds: ['l1'],
-} as Channel);
+  catchup: '', catchupSource: '', catchupDays: 0,
+});
 
 const programme = (title: string, start: number, stop: number): Programme => ({
   title, category: '', description: '', icon: '', start: new Date(start), stop: new Date(stop),

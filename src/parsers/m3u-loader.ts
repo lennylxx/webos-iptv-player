@@ -109,7 +109,7 @@ export async function fetchAndParseM3U(
     else runAppWorkerTask('m3u.load.cancel', { token }).catch(() => undefined);
   };
   const channelBatches: Channel[] = [];
-  const shareCatchup = catchupStringSharer();
+  const shareFields = channelFieldSharer(playlistId);
   let revokedBefore = 0;
   // In place, so every surface shows it on its next render; the next batch's
   // arrival renders the lists. Repeats are harmless.
@@ -124,7 +124,7 @@ export async function fetchAndParseM3U(
       return;
     }
     if (chunk.kind === 'channels') {
-      shareCatchup(chunk.channels);
+      shareFields(chunk.channels);
       // No spread: a large chunk would overflow the call stack.
       for (const channel of chunk.channels) channelBatches.push(channel);
       onChannels?.(chunk.channels);
@@ -173,7 +173,7 @@ export async function fetchAndParseM3U(
     signal?.removeEventListener('abort', cancel);
   }
   if (result.catchupRevokedBefore) revokeArrived(result.catchupRevokedBefore);
-  shareCatchup(result.data.channels);
+  shareFields(result.data.channels);
   onChannels?.(result.data.channels);
   if (channelBatches.length) {
     result.data.channels = channelBatches.concat(result.data.channels);
@@ -254,8 +254,8 @@ export async function fetchAndParseM3UInWorker(
   let emittedChannels = 0;
   let keptEmitted = 0;
   let catchupRevokedBefore = 0;
-  const playlistId = request.playlistId;
-  const seen = playlistId !== undefined ? new Set<string>() : null;
+  const playlistIds = request.playlistId === undefined ? null : [request.playlistId];
+  const seen = playlistIds ? new Set<string>() : null;
   let duplicates = 0;
   const held: Channel[][] | null = request.holdChannels ? [] : null;
   const holdBatch = (channels: Channel[]): void => {
@@ -263,7 +263,7 @@ export async function fetchAndParseM3UInWorker(
   };
   // Kept here so the UI thread can merge a single playlist without hashing it.
   const uniqueStreams = (channels: Channel[]): Channel[] => {
-    if (!seen || playlistId === undefined) return channels;
+    if (!seen || !playlistIds) return channels;
     const kept: Channel[] = [];
     for (const ch of channels) {
       const identity = channelExactStreamIdentity(ch);
@@ -273,7 +273,7 @@ export async function fetchAndParseM3UInWorker(
         continue;
       }
       seen.add(identity);
-      ch.playlistIds = [playlistId];
+      ch.playlistIds = playlistIds;
       kept.push(ch);
     }
     return kept;
@@ -707,13 +707,14 @@ function stringPool(): (value: string) => string {
   };
 }
 
-// A structured clone gives every channel its own copy of a catch-up type or
-// template many channels repeat (a header default); share one per load.
-export function catchupStringSharer(): (channels: Channel[]) => void {
+// Structured clone preserves shared arrays within a message, not across batches.
+function channelFieldSharer(playlistId?: string): (channels: Channel[]) => void {
+  const playlistIds = playlistId === undefined ? null : [playlistId];
   const types = stringPool();
   const sources = stringPool();
   return (channels) => {
     for (const channel of channels) {
+      if (playlistIds) channel.playlistIds = playlistIds;
       if (channel.catchup) channel.catchup = types(channel.catchup);
       // A template that only names its own channel (Xtream) is never shared.
       if (channel.catchupSource && channel.catchup !== 'xtream') {

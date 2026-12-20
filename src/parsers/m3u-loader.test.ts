@@ -534,6 +534,7 @@ describe('fetchAndParseM3UInWorker', () => {
       'agent',
     ]);
     expect(channels.every(ch => ch.playlistIds.join() === 'pl1')).toBe(true);
+    expect(new Set(channels.map(ch => ch.playlistIds)).size).toBe(1);
     expect(result.metrics.duplicates).toBe(50);
   });
 

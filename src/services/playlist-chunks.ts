@@ -85,6 +85,7 @@ function unpackChannelBlock(value: Record<string, unknown>): Channel[] | null {
     || !Number.isSafeInteger(count) || count <= 0 || count > PLAYLIST_CHUNK_SIZE) return null;
   const fields: unknown[] = flat;
   const rows = new Array<Channel>(count);
+  const playlistIds = [source];
   let at = 0;
   for (let i = 0; i < count; i++) {
     const id = fields[at++];
@@ -97,7 +98,7 @@ function unpackChannelBlock(value: Record<string, unknown>): Channel[] | null {
     if (typeof id !== 'string' || typeof name !== 'string' || typeof logo !== 'string'
       || typeof group !== 'string' || typeof url !== 'string') return null;
     const channel: Channel = {
-      id, name, logo, group, url, extras: null, playlistIds: [source], catchup: '', catchupSource: '', catchupDays: 0,
+      id, name, logo, group, url, extras: null, playlistIds, catchup: '', catchupSource: '', catchupDays: 0,
     };
     if (typeof tail === 'number') {
       const stream = fields[at++], archive = fields[at++], zone = fields[at++];
@@ -171,11 +172,11 @@ export function splitPlaylistRecord(
 }
 
 /** A chunk's channels, or null when it is missing or from another write. */
-export function playlistChunkChannels(chunk: unknown, timestamp: unknown): unknown[] | null {
+export function playlistChunkChannels(chunk: unknown, timestamp: unknown): Channel[] | null {
   if (!chunk || typeof chunk !== 'object') return null;
   const { channels, timestamp: chunkTimestamp } = chunk as Record<string, unknown>;
   if (chunkTimestamp !== timestamp) return null;
-  if (Array.isArray(channels)) return channels;
+  if (Array.isArray(channels)) return channels.every(isChannel) ? channels : null;
   return channels && typeof channels === 'object' ? unpackChannelBlock(channels as Record<string, unknown>) : null;
 }
 

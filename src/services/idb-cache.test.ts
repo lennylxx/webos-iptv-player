@@ -646,6 +646,7 @@ describe('idb-cache', () => {
       const read = await cached!.readChannels((chunk) => { sizes.push(chunk.length); });
       expect(sizes).toEqual([PLAYLIST_FIRST_CHUNK_SIZE, PLAYLIST_CHUNK_SIZE, 5]);
       expect(read).toEqual(channels);
+      expect(new Set(read!.map(ch => ch.playlistIds)).size).toBe(1);
       expect(cacheRecordRef(read!)).toEqual({ store: 'playlist-cache', key: 'combined-v6', timestamp: 1000 });
     });
 
@@ -661,7 +662,7 @@ describe('idb-cache', () => {
       archived.catchupTimeZone = 'z1';
       channels[offset + 1].catchupStreamId = 's2';
       channels[offset + 2].httpHeaders = { h1: 'v1' };
-      channels[offset + 3].playlistIds.push('p2');
+      channels[offset + 3].playlistIds = ['p1', 'p2'];
       channels[offset + 4].sourceGroups = ['g1', 'g2'];
       channels[offset + 5].sourceName = 'Before';
       await setCachedPlaylist(channels, [], 1000, null);
@@ -671,7 +672,8 @@ describe('idb-cache', () => {
       expect(serializedBytes(later)).toBeLessThan(serializedBytes(channels.slice(offset)) / 2);
       const restored = (await getCachedPlaylist(null))!.channels;
       expect(restored).toStrictEqual(channels);
-      expect(restored[offset].playlistIds).not.toBe(restored[offset + 1].playlistIds);
+      expect(restored[offset].playlistIds).toBe(restored[offset + 1].playlistIds);
+      expect(restored[offset].playlistIds).not.toBe(restored[offset + 3].playlistIds);
       const reader = new IdbSearchCacheReader(indexedDB);
       expect((await reader.read({ store: 'playlist-cache', key: 'combined-v6' }, 5000))?.data)
         .toMatchObject({ channels });
@@ -680,6 +682,19 @@ describe('idb-cache', () => {
       channels[offset].catchupDays++;
       await setCachedPlaylist(channels, [], 3000, null);
       expect((await playlistRecord('combined-v6'))?.timestamp).toBe(3000);
+    });
+
+    it('rejects a plain chunk with missing source ids before publishing its channels', async () => {
+      await setCachedPlaylist(many(2), [], 1000, null);
+      const chunk = (await playlistRecord(playlistChunkKey('combined-v6', 0)))!;
+      delete (chunk.channels as Partial<Channel>[])[1].playlistIds;
+      await editPlaylistStore(store => store.put(chunk));
+      const publish = vi.fn();
+      const cached = await openCachedPlaylist(null);
+      expect(await cached!.readChannels(publish)).toBeNull();
+      expect(publish).not.toHaveBeenCalled();
+      const reader = new IdbSearchCacheReader(indexedDB);
+      expect(await reader.read({ store: 'playlist-cache', key: 'combined-v6' }, 5000)).toBeNull();
     });
 
     it('rejects a truncated packed channel in the page and worker instead of returning a partial list', async () => {
