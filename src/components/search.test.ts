@@ -192,6 +192,7 @@ import type { AskFilter, AskReply } from '../services/ask-search/ask-query';
 import { setLocale } from '../i18n';
 import { ProgramTranslation, resetProgramTranslationForTests, TRANSLATION_DWELL_MS } from './program-translation';
 import { retains } from '../test/retains';
+import * as artwork from '../utils/artwork';
 
 const account: PlaylistEntry = {
   id: 'x1', name: 'X', url: 'http://host:8080', source: 'xtream', xtream: { username: 'u', password: 'p' },
@@ -1822,6 +1823,23 @@ describe('Search', () => {
     expect(container.querySelector('.catalog-tile[data-channel-index="0"]')?.textContent).toContain('Channel One');
     expect(container.querySelector('.catalog-tile[data-stream-id="10"]')?.textContent).toContain('Movie One');
     expect(container.querySelector('.catalog-tile[data-series-id="s1"]')?.textContent).toContain('Series One');
+  });
+
+  it('uses thumbnails for movie and series results but leaves channel logos alone', async () => {
+    const poster = 'http://host/p.jpg';
+    const thumb = 'http://host/t.jpg';
+    const resize = vi.spyOn(artwork, 'posterThumbnailUrl').mockReturnValue(thumb);
+    onTestFinished(() => { resize.mockRestore(); });
+    playlistMock.channels = [{ ...chan('Channel One'), logo: poster }];
+    const { view } = await openWith({
+      vod: [{ ...vod('10', 'Movie One'), poster }],
+      series: [{ ...ser('s1', 'Series One'), poster }],
+    });
+    await view.setQuery('one');
+    const src = (key: string) => container.querySelector(`[${key}] img.catalog-poster`)?.getAttribute('src');
+    expect(src('data-channel-index')).toBe(poster);
+    expect(src('data-stream-id')).toBe(thumb);
+    expect(src('data-series-id')).toBe(thumb);
   });
 
   it('caps each group at its first results and asks for no more at the rail end', async () => {

@@ -5,6 +5,7 @@ import { InputMode } from '../navigation/input-mode';
 import { fontScale, html, inShownView, raw, type Safe } from '../utils/dom';
 import { liveSource, ProgramTranslation, programTitle, programView } from './program-translation';
 import { channelLockBadge, seriesLockBadge, vodLockBadge } from './parental-badge';
+import { PosterTiles } from './poster-tiles';
 import { morph } from '../utils/morph';
 import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
@@ -166,8 +167,10 @@ export class Search {
   private askController: AbortController | null = null;
   // The query the AI last searched, whose action stays offered.
   private askUsedFor: string | null = null;
+  private readonly posters: PosterTiles;
 
   constructor(private container: HTMLElement, private handlers: SearchHandlers) {
+    this.posters = new PosterTiles(container);
     ProgramTranslation.subscribe(() => {
       if (this.active && inShownView(this.container)) this.render();
     });
@@ -727,12 +730,6 @@ export class Search {
     return !!engine.pendingIndex?.channels || engine.channelsArriving();
   }
 
-  private posterCell(name: string, poster: string): ReturnType<typeof html> {
-    return poster
-      ? html`<img class="catalog-poster" src="${poster}" alt="" loading="lazy" onerror="this.style.display='none'">`
-      : html`<div class="catalog-poster catalog-poster-empty">${name.charAt(0)}</div>`;
-  }
-
   private virtualRail<T>(
     title: string,
     key: string,
@@ -813,7 +810,7 @@ export class Search {
       <div class="catalog-tile search-channel-tile" data-focusable data-key="ch:${String(idx)}"
            data-focus-id="${channelFocusId(ch)}"
            data-channel-index="${String(idx)}">
-        <div class="catalog-poster-wrap">${this.posterCell(ch.name, ch.logo)}${
+        <div class="catalog-poster-wrap">${this.posters.cell(ch.name, ch.logo, 'logo')}${
           raw(channelLockBadge(ch))}</div>
         <div class="catalog-tile-name">${ch.name}</div>
       </div>
@@ -824,7 +821,7 @@ export class Search {
     return html`
       <div class="catalog-tile" data-focusable data-key="v:${v.streamId}" data-stream-id="${v.streamId}"
            data-focus-id="${vodFocusId(v)}">
-        <div class="catalog-poster-wrap">${this.posterCell(v.name, v.poster)}${
+        <div class="catalog-poster-wrap">${this.posters.cell(v.name, v.poster)}${
           raw(vodLockBadge(v))}</div>
         <div class="catalog-tile-name">${v.name}</div>
       </div>
@@ -835,7 +832,7 @@ export class Search {
     return html`
       <div class="catalog-tile" data-focusable data-key="s:${s.seriesId}" data-series-id="${s.seriesId}"
            data-focus-id="${seriesFocusId(s)}">
-        <div class="catalog-poster-wrap">${this.posterCell(s.name, s.poster)}${
+        <div class="catalog-poster-wrap">${this.posters.cell(s.name, s.poster)}${
           raw(seriesLockBadge(s))}</div>
         <div class="catalog-tile-name">${s.name}</div>
       </div>

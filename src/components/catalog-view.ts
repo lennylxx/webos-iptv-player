@@ -14,6 +14,7 @@ import { InputMode } from '../navigation/input-mode';
 import { cleanUrl, cssUrl, fontScale, html, inShownView, raw, Safe, withInstantScroll } from '../utils/dom';
 import { syncTabBarOverArt } from './tab-bar';
 import { backdropUrl } from '../utils/artwork';
+import { PosterTiles } from './poster-tiles';
 import { categoryLockBadge, lockBadge } from './parental-badge';
 import { AI_ICON, TRAILER_ICON, CATEGORIES_ICON, CHEVRON_RIGHT_ICON, SORT_ASCENDING_ICON, SORT_DESCENDING_ICON, SEE_ALL_ICON, REMOVE_ICON, CHECK_ICON, TRASH_ICON, PENCIL_ICON, SEARCH_ICON } from './icons';
 import { catalogSource, ProgramTranslation, programTitleLabel, translateLabel, type ProgramView, type TranslationSource } from './program-translation';
@@ -253,6 +254,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   private readonly artRequests = new Map<string, { img: HTMLImageElement; timers: Array<ReturnType<typeof setTimeout>> }>();
   // The art behind the browse hero, so a backdrop that loads later swaps in.
   private heroArt: HeroArt | null = null;
+  private readonly posters: PosterTiles;
   private heroTimer: ReturnType<typeof setTimeout> | null = null;
   private heroTimerUrl = '';
   private heldHero: { name: string; background: string; art: HeroArt | null } | null = null;
@@ -322,6 +324,11 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       return el;
     };
     this.layers = { browse: layer('browse'), grid: layer('grid'), detail: layer('detail') };
+    this.posters = new PosterTiles(container, poster => {
+      if (this.mode === 'browse' && this.heroArt?.poster === poster && inShownView(container)) {
+        this.refreshHeroArt();
+      }
+    });
     this.nav = new SpatialNav(container, (el) => this.onFocusChanged(el), { follow: false });
     this.nav.setRestrict(this.layers.browse);
     this.clearPrompt = new ConfirmationPrompt(`prompt.${this.scopeName()}.collection` as const);
@@ -1741,7 +1748,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
         }, HERO_ART_DELAY_MS);
       }
     }
-    return cssUrl(url && this.cachedArt(url) === 'loaded' ? url : art.poster);
+    return cssUrl(url && this.cachedArt(url) === 'loaded' ? url : this.posters.url(art.poster));
   }
 
   // The hero always takes the compact 1280px backdrop.
@@ -2279,9 +2286,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   }
 
   protected posterCell(name: string, poster: string): Safe {
-    return poster
-      ? html`<img class="catalog-poster" src="${poster}" alt="" loading="lazy" onerror="this.style.display='none'">`
-      : html`<div class="catalog-poster catalog-poster-empty">${name.charAt(0)}</div>`;
+    return this.posters.cell(name, poster);
   }
 
   protected itemLockBadge(categoryId: string, id: string): Safe {

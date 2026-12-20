@@ -580,6 +580,7 @@ describe('Movies browse + grid', () => {
   });
 
   describe('hero backdrop', () => {
+    const tmdb = 'https://image.tmdb.org/t/p/original/b.jpg';
     const images: Array<{ url: string; onload: (() => void) | null; onerror: (() => void) | null }> = [];
     const image = (url: string) => images.find((img) => img.url === url);
     beforeEach(() => {
@@ -655,9 +656,51 @@ describe('Movies browse + grid', () => {
       expect(images.map((img) => img.url)).toEqual(['http://host/b2.jpg']);
     });
 
+    it('reuses the tile thumbnail in the hero but loads the original poster for details', async () => {
+      catalogMock.loadVodInfo.mockResolvedValue(null);
+      const { view } = await openWith(undefined, [{ ...vod('10', 'Alpha'), poster: tmdb }]);
+      hover('10');
+      const thumbnail = tmdb.replace('/original/', '/w342/');
+      expect(container.querySelector('.catalog-tile img')?.getAttribute('src')).toBe(thumbnail);
+      expect(container.querySelector<HTMLElement>('.catalog-hero')!.style.backgroundImage).toContain(thumbnail);
+      pressKey(view, 'select');
+      await microtasks();
+      image(tmdb)!.onload!();
+      expect(container.querySelector('.detail-poster-art img')?.getAttribute('src')).toBe(tmdb);
+    });
+
+    it('tries the original poster once when the thumbnail fails, including the focused hero', async () => {
+      await openWith(undefined, [{ ...vod('10', 'Alpha'), poster: tmdb }]);
+      hover('10');
+      const tile = container.querySelector<HTMLImageElement>('.catalog-tile img')!;
+      tile.dispatchEvent(new Event('error'));
+      expect(tile.getAttribute('src')).toBe(tmdb);
+      expect(tile.style.display).not.toBe('none');
+      expect(container.querySelector<HTMLElement>('.catalog-hero')!.style.backgroundImage).toContain(tmdb);
+      tile.dispatchEvent(new Event('error'));
+      expect(tile.style.display).toBe('none');
+    });
+
+    it('keeps mounted poster fallbacks across a render even when they exceed the art cache limit', async () => {
+      const limits = CONFIG.XTREAM as { ART_CACHE_MAX_ITEMS: number };
+      const cap = limits.ART_CACHE_MAX_ITEMS;
+      limits.ART_CACHE_MAX_ITEMS = 1;
+      try {
+        const posters = [tmdb, tmdb.replace('b.jpg', 'c.jpg')];
+        const { view } = await openWith(undefined, posters.map((poster, i) => ({
+          ...vod(String(i), `Movie ${String(i)}`), poster,
+        })));
+        const tiles = () => Array.from(container.querySelectorAll<HTMLImageElement>('.catalog-tile img'));
+        for (const img of tiles()) img.dispatchEvent(new Event('error'));
+        view.refreshPlaybackState();
+        expect(tiles().map(img => img.src)).toEqual(posters);
+      } finally {
+        limits.ART_CACHE_MAX_ITEMS = cap;
+      }
+    });
+
     it('opens a detail on the hero\'s compact backdrop while the original loads', async () => {
       catalogMock.loadVodInfo.mockReturnValue(new Promise(() => {}));
-      const tmdb = 'https://image.tmdb.org/t/p/original/b.jpg';
       vi.useFakeTimers();
       const { view } = await openWith([{ id: '1', name: 'Cat A' }], [m1(), { ...m2(), backdrop: tmdb }]);
       hover('11');
@@ -672,7 +715,6 @@ describe('Movies browse + grid', () => {
 
     it('keeps the compact backdrop when the original fails', async () => {
       catalogMock.loadVodInfo.mockResolvedValue(null);
-      const tmdb = 'https://image.tmdb.org/t/p/original/b.jpg';
       vi.useFakeTimers();
       const { view } = await openWith([{ id: '1', name: 'Cat A' }],
         [m1(), { ...m2(), poster: 'http://host/p2.jpg', backdrop: tmdb }]);
@@ -689,11 +731,13 @@ describe('Movies browse + grid', () => {
 
     it('starts no hero backdrop download once a detail has opened', async () => {
       catalogMock.loadVodInfo.mockReturnValue(new Promise(() => {}));
-      const tmdb = 'https://image.tmdb.org/t/p/original/b.jpg';
       vi.useFakeTimers();
-      const { view } = await openWith([{ id: '1', name: 'Cat A' }], [m1(), { ...m2(), backdrop: tmdb }]);
+      const { view } = await openWith(undefined, [m1(), {
+        ...m2(), poster: tmdb.replace('b.jpg', 'p.jpg'), backdrop: tmdb,
+      }]);
       hover('11');
       pressKey(view, 'select');
+      container.querySelector('[data-item-id="11"] img')!.dispatchEvent(new Event('error'));
       vi.advanceTimersByTime(400);
       expect(images.map((img) => img.url)).not.toContain('https://image.tmdb.org/t/p/w1280/b.jpg');
     });
