@@ -1,4 +1,7 @@
 import {
+  CONFIG,
+  startClock,
+  runTimers,
   dismissPlayerOsd,
   liveLoaded,
   test,
@@ -14,6 +17,7 @@ import {
   scrollAndRender,
 } from './helpers';
 import { seedXtream } from './fixtures/xtream';
+import { channelPlaylist } from './fixtures/live';
 
 // The channel list: rendering safety (XSS), group filtering, and the fact that
 // search + settings now live in the docked tab bar (not the sidebar).
@@ -891,6 +895,54 @@ function repairedIn(events: string[], list: 'channel' | 'group', target: 'neares
 function rowInView(row: { y: number; height: number }, view: { y: number; height: number }): boolean {
   return row.y >= view.y - 1 && row.y + row.height <= view.y + view.height + 1;
 }
+
+test('group navigation scrolls once to the nearest edge and crosses virtual windows', async ({ page }) => {
+  await routePlaylist(page, channelPlaylist(200, { group: i => `Group ${i}` }));
+  await seedPlaylist(page);
+  await page.goto('/');
+  await focusFirstChannelRow(page);
+  await page.keyboard.press('ArrowLeft');
+  const groups = page.locator('#view-channels .group-list');
+  const row = groups.locator('.group-item.focused');
+  await expect(row).toHaveAttribute('data-group-position', '0');
+  for (const [key, position] of [['ArrowDown', 30], ['ArrowDown', 72], ['ArrowUp', 0]] as const) {
+    const from = Number(await row.getAttribute('data-group-position'));
+    for (let i = 0; i < Math.abs(position - from); i++) await page.keyboard.press(key);
+    await settleVirtualScroll(page);
+    await expect(row).toHaveAttribute('data-group-position', String(position));
+    const [item, view] = await Promise.all([row.boundingBox(), groups.boundingBox()]);
+    expect(item && view && rowInView(item, view)).toBe(true);
+    if (position === 30 && item && view) {
+      expect(Math.abs(item.y + item.height - view.y - view.height)).toBeLessThanOrEqual(1);
+    }
+  }
+});
+
+test('two Down keys in one frame advance two groups while a smooth scroll starts', async ({ page }) => {
+  await startClock(page);
+  await routePlaylist(page, channelPlaylist(200, { group: i => `Group ${i}` }));
+  await seedPlaylist(page);
+  await page.goto('/');
+  await focusFirstChannelRow(page);
+  await page.keyboard.press('ArrowLeft');
+  const groups = page.locator('#view-channels .group-list');
+  const row = groups.locator('.group-item.focused');
+  for (let i = 0; i < 30; i++) await page.keyboard.press('ArrowDown');
+  await expect(row).toHaveAttribute('data-group-position', '30');
+  await page.evaluate(() => { document.documentElement.dataset.animation = 'full'; });
+  await runTimers(page, CONFIG.NAVIGATION.FOCUS_REPEAT_WINDOW_MS * 2);
+  await groups.evaluate(list => {
+    const next = list.querySelector('[data-group-position="31"]')!;
+    if (next.getBoundingClientRect().top < list.getBoundingClientRect().bottom) {
+      throw new Error('Expected the next group below the viewport');
+    }
+    for (let i = 0; i < 2; i++) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 40, bubbles: true }));
+    }
+  });
+  await expect(row).toHaveAttribute('data-group-position', '32');
+  await expect(row).toBeInViewport({ ratio: 1 });
+});
 
 test('Down after the focused group scrolls out of view stays in the group list', async ({ page }) => {
   const events: string[] = [];

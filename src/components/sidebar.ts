@@ -25,7 +25,7 @@ import { playlistLanguage } from '../utils/group-genre';
 import { CHEVRON_LEFT_ICON } from './icons';
 import { channelLockBadge, liveGroupLockBadge } from './parental-badge';
 import { showToast } from './toast';
-import { VirtualList } from '../utils/virtual-list';
+import { VirtualList, type VirtualRange } from '../utils/virtual-list';
 import { VirtualScrollGuard } from '../utils/virtual-scroll';
 import { WorkerListSearch } from '../workers/list-search-client';
 import { isIndexRetryPending } from '../workers/index-retry';
@@ -97,6 +97,7 @@ export class Sidebar {
     overscan: CHANNEL_OVERSCAN,
     fallbackViewportSize: FALLBACK_LIST_HEIGHT,
   });
+  private mountedChannels = { start: 0, end: 0 };
   private readonly groupVirtualizer = new VirtualList({
     itemSize: GROUP_ROW_STRIDE,
     overscan: CHANNEL_OVERSCAN,
@@ -136,7 +137,8 @@ export class Sidebar {
   private decodedLogos = new Set<string>();
   private logoDecodePromises = new Map<string, Promise<boolean>>();
   private logoLoadGeneration = 0;
-  private logoRevealQueue: string[] = [];
+  private logoRevealQueue: HTMLElement[] = [];
+  private marqueeMeasurePending = false;
   private logoRevealFrame: number | null = null;
 
   constructor(
@@ -627,11 +629,10 @@ export class Sidebar {
   // not virtual, so it takes the geometric reveal.
   private reveal(key: string): boolean {
     if (key !== this.stateKey() || this.activePane === 'sources') return false;
-    const moved = this.activePane === 'groups'
-      ? this.ensureGroupFocusVisible()
-      : this.ensureFocusVisible();
-    if (moved) this.render();
-    return moved;
+    if (this.activePane !== 'groups') return this.ensureFocusVisible();
+    if (!this.ensureGroupFocusVisible()) return false;
+    this.render();
+    return true;
   }
 
   private getSourceIds(): string[] {
@@ -684,10 +685,42 @@ export class Sidebar {
   private ensureFocusVisible(): boolean {
     if (this.channelFocusIdx < 0 || !this.el) return false;
     const list = this.el.querySelector<HTMLElement>('.sidebar-channel-list');
-    const viewportHeight = list?.clientHeight || FALLBACK_LIST_HEIGHT;
+    const viewportHeight = this.channelViewport(list);
+    const count = this.getChannelCount();
+    const previous = this.channelVirtualizer.getVisibleRange(count, viewportHeight);
     if (!this.channelVirtualizer.ensureVisible(this.channelFocusIdx, viewportHeight)) return false;
     this.applyChannelScrollOffset();
+    if (!this.channelVirtualizer.coversViewport(this.mountedChannels, count, viewportHeight)) {
+      this.render();
+    } else {
+      this.refreshEnteringPrograms(previous, this.channelVirtualizer.getVisibleRange(count, viewportHeight));
+      if (this.marqueeMeasurePending && !this.opening) this.measureMarquees();
+      this.scheduleVisibleLogoLoads();
+    }
+
     return true;
+  }
+
+  private refreshEnteringPrograms(previous: VirtualRange, visible: VirtualRange): void {
+    const source = this.getChannelSource();
+    for (let i = visible.start; i < visible.end; i++) {
+      // The focused row may already have been partly visible.
+      if (i !== this.channelFocusIdx && i >= previous.start && i < previous.end) continue;
+      if (source.kind === 'recent' && source.items[i].kind === 'catchup') continue;
+      const ch = source.kind === 'channels' ? source.channels[i] : source.items[i].channel;
+      const info = this.el?.querySelector<HTMLElement>(`[data-sidebar-pos="${i}"] .ch-info`);
+      if (!info) continue;
+      const title = this.currentProgram(ch);
+      if ((info.querySelector('.ch-now-text')?.textContent || '') === title) continue;
+      morph(info, this.channelInfo(ch, ch.name, title));
+      if (!this.marqueeMeasurePending && !this.opening) this.measureMarquees(info);
+    }
+  }
+
+  private channelViewport(list: HTMLElement | null): number {
+    if (!list) return FALLBACK_LIST_HEIGHT;
+    this.channelVirtualizer.setLeadingSize(parseFloat(getComputedStyle(list).paddingTop) || 0);
+    return list.clientHeight || FALLBACK_LIST_HEIGHT;
   }
 
   private setChannelScrollTop(scrollTop: number): void {
@@ -806,8 +839,7 @@ export class Sidebar {
       position = this.findChannelPosition(currentIdx);
     }
     this.channelFocusIdx = position >= 0 ? position : (this.getChannelCount() ? 0 : -1);
-    const viewportHeight = this.el?.querySelector<HTMLElement>('.sidebar-channel-list')?.clientHeight
-      || FALLBACK_LIST_HEIGHT;
+    const viewportHeight = this.channelViewport(this.el?.querySelector<HTMLElement>('.sidebar-channel-list') ?? null);
     this.channelVirtualizer.centerOn(this.channelFocusIdx, viewportHeight);
     this.applyChannelScrollOffset();
   }
@@ -922,7 +954,7 @@ export class Sidebar {
     const previousGroupList = el.querySelector<HTMLElement>('.sidebar-group-list');
     if (previousList) this.channelVirtualizer.setScrollOffset(previousList.scrollTop);
     if (previousGroupList) this.groupVirtualizer.setScrollOffset(previousGroupList.scrollTop);
-    const viewportHeight = previousList?.clientHeight || FALLBACK_LIST_HEIGHT;
+    const viewportHeight = this.channelViewport(previousList);
     const groupViewportHeight = previousGroupList?.clientHeight || FALLBACK_LIST_HEIGHT;
     // The old DOM would clamp offsets beyond its scroll range. Position the
     // new windows here and apply their offsets only after morph grows them.
@@ -933,6 +965,7 @@ export class Sidebar {
     }
     const groupRange = this.groupVirtualizer.getRange(groups.length, groupViewportHeight);
     const range = this.channelVirtualizer.getRange(entryCount, viewportHeight);
+    this.mountedChannels = range;
     const visibleEntries: SidebarEntry[] = [];
     for (let i = range.start; i < range.end; i++) {
       const entry = this.getChannelEntry(i);
@@ -946,6 +979,14 @@ export class Sidebar {
     const searchPlaceholder = currentTab
       ? t('search.sidebarPlaylist', { name: currentTab.name })
       : t('search.sidebarAll');
+    // A decoded URL may still be waiting for its turn on another row.
+    const shownLogos = new Map<string, string>();
+    if (!this.opening && this.decodedLogos.size) {
+      el.querySelectorAll<HTMLImageElement>('.sidebar-ch-item .ch-logo[src]').forEach(image => {
+        const key = image.closest<HTMLElement>('.sidebar-ch-item')?.dataset.key;
+        if (key) shownLogos.set(key, image.getAttribute('src')!);
+      });
+    }
 
     morph(el, html`
       <div class="sidebar-group-panel" data-key="group-panel">
@@ -1004,9 +1045,8 @@ export class Sidebar {
                style="height:${this.channelVirtualizer.getTotalSize(entryCount)}px">
           ${visibleEntries.map((entry, offset) => {
             const { ch, globalIdx, recent } = entry;
+            const key = this.entryKey(entry);
             const i = range.start + offset;
-            const epgId = EpgService.findChannelId(ch);
-            const nowPlaying = epgId ? EpgService.getNowPlaying(epgId) : null;
             const catchup = recent?.kind === 'catchup' ? recent : null;
             const isPlaying = globalIdx === currentIdx && (catchup
               ? catchup.progress.progStart === currentCatchupStart
@@ -1017,19 +1057,16 @@ export class Sidebar {
                   channel: ch.name,
                   position: formatPosition(catchup.progress.position),
                 })
-              : nowPlaying?.title;
+              : this.currentProgram(ch);
             return html`
               <div class="sidebar-ch-item ${isPlaying ? 'playing' : ''}"
-                   data-key="${this.entryKey(entry)}" data-channel-key="${catchup
+                   data-key="${key}" data-channel-key="${catchup
                      ? `${channelKey(ch)}:${catchup.progress.progStart}` : channelKey(ch)}"
                    data-focusable data-sidebar-index="${globalIdx}" data-sidebar-pos="${i}"
                    style="top:${this.channelVirtualizer.getItemOffset(i)}px">
                 <span class="ch-num">${globalIdx + 1}</span>
-                ${this.renderLogo(ch)}
-                <div class="ch-info">
-                  <span class="ch-name">${raw(channelLockBadge(ch))}<span class="ch-name-text">${title}</span></span>
-                  ${subtitle ? html`<span class="ch-now"><span class="ch-now-text">${subtitle}</span></span>` : ''}
-                </div>
+                ${this.renderLogo(ch, shownLogos.get(key))}
+                <div class="ch-info">${this.channelInfo(ch, title, subtitle)}</div>
                 ${catchup
                   ? html`<span class="sidebar-recent-kind">${t('common.catchup')}</span>`
                   : this.renderHealthDot(ch)}
@@ -1053,6 +1090,7 @@ export class Sidebar {
       span.style.setProperty('--scroll-dist', dist);
       span.classList.add('scrolling');
     });
+    this.marqueeMeasurePending = !measureMarquees;
     if (!this.opening) {
       if (measureMarquees) this.measureMarquees();
       this.scheduleVisibleLogoLoads();
@@ -1065,7 +1103,19 @@ export class Sidebar {
     return score;
   }
 
-  private renderLogo(ch: Channel): Safe {
+  private currentProgram(ch: Channel): string {
+    const id = EpgService.findChannelId(ch);
+    return id ? EpgService.getNowPlaying(id)?.title ?? '' : '';
+  }
+
+  private channelInfo(ch: Channel, title: string, subtitle: string): Safe {
+    return html`
+      <span class="ch-name">${raw(channelLockBadge(ch))}<span class="ch-name-text">${title}</span></span>
+      ${subtitle ? html`<span class="ch-now"><span class="ch-now-text">${subtitle}</span></span>` : ''}
+    `;
+  }
+
+  private renderLogo(ch: Channel, shown: string | undefined): Safe {
     if (!ch.logo) {
       return html`
         <div class="ch-logo-wrap">
@@ -1075,7 +1125,7 @@ export class Sidebar {
     }
 
     if (this.failedLogos.has(ch.logo)) return html`<div class="ch-logo-wrap"></div>`;
-    if (this.decodedLogos.has(ch.logo) && !this.opening) {
+    if (shown === ch.logo) {
       return html`
         <div class="ch-logo-wrap">
           <img class="ch-logo" src="${ch.logo}" alt="">
@@ -1138,21 +1188,25 @@ export class Sidebar {
       this.logoRevealFrame = null;
     }
 
-    const viewportStart = list.scrollTop;
+    const viewportStart = list.scrollTop - (parseFloat(getComputedStyle(list).paddingTop) || 0);
     const viewportEnd = viewportStart + (list.clientHeight || FALLBACK_LIST_HEIGHT);
-    const sources = new Set<string>();
+    const sources = new Map<string, HTMLElement[]>();
     list.querySelectorAll<HTMLElement>('.ch-logo-wrap[data-logo-src]').forEach((spacer) => {
       const item = spacer.closest<HTMLElement>('.sidebar-ch-item');
       const position = item?.dataset.sidebarPos ? parseInt(item.dataset.sidebarPos, 10) : -1;
       if (position < 0) return;
       const rowStart = this.channelVirtualizer.getItemOffset(position);
-      if (rowStart + CHANNEL_ROW_STRIDE <= viewportStart || rowStart >= viewportEnd) return;
+      if (rowStart + CHANNEL_ROW_STRIDE - CHANNEL_ROW_GAP <= viewportStart || rowStart >= viewportEnd) return;
       const src = spacer.dataset.logoSrc;
-      if (src) sources.add(src);
+      if (!src) return;
+      const targets = sources.get(src);
+      if (targets) targets.push(spacer);
+      else sources.set(src, [spacer]);
     });
 
-    sources.forEach((src) => {
-      void this.preloadLogo(src).then((decoded) => {
+    sources.forEach((targets, src) => {
+      const ready = this.decodedLogos.has(src) ? Promise.resolve(true) : this.preloadLogo(src);
+      void ready.then((decoded) => {
         if (generation !== this.logoLoadGeneration || !this.isVisible) return;
         if (!decoded) {
           this.failedLogos.add(src);
@@ -1161,7 +1215,8 @@ export class Sidebar {
           });
           return;
         }
-        this.logoRevealQueue.push(src);
+        this.decodedLogos.add(src);
+        this.logoRevealQueue.push(...targets);
         this.scheduleLogoReveal(generation);
       });
     });
@@ -1172,14 +1227,9 @@ export class Sidebar {
     this.logoRevealFrame = requestAnimationFrame(() => {
       this.logoRevealFrame = null;
       if (generation !== this.logoLoadGeneration || !this.isVisible) return;
-      const src = this.logoRevealQueue.shift();
-      if (!src) return;
-      const spacers = this.el?.querySelectorAll<HTMLElement>('.ch-logo-wrap[data-logo-src]');
-      const target = spacers
-        ? Array.from(spacers).find(spacer => spacer.dataset.logoSrc === src)
-        : undefined;
-      if (target) {
-        this.decodedLogos.add(src);
+      const target = this.logoRevealQueue.shift();
+      const src = target?.dataset.logoSrc;
+      if (target && src && this.el?.contains(target)) {
         target.removeAttribute('data-logo-src');
         const image = document.createElement('img');
         image.className = 'ch-logo';
@@ -1193,6 +1243,7 @@ export class Sidebar {
 
   private cancelLogoLoads(): void {
     this.logoLoadGeneration++;
+    this.decodedLogos.clear();
     this.logoRevealQueue = [];
     if (this.logoRevealFrame !== null) {
       cancelAnimationFrame(this.logoRevealFrame);
@@ -1200,9 +1251,9 @@ export class Sidebar {
     }
   }
 
-  private measureMarquees(): void {
-    const el = this.el;
+  private measureMarquees(el = this.el): void {
     if (!el) return;
+    if (el === this.el) this.marqueeMeasurePending = false;
     requestAnimationFrame(() => {
       el.querySelectorAll<HTMLElement>('.ch-name, .ch-now').forEach(container => {
         const span = container.querySelector<HTMLElement>('.ch-name-text, .ch-now-text');

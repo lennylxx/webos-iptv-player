@@ -120,6 +120,7 @@ export class ChannelList {
     overscan: CHANNEL_OVERSCAN,
     fallbackViewportSize: CHANNEL_VIEWPORT_FALLBACK,
   }), GROUP_LIST_PADDING);
+  private mountedGroups = { start: 0, end: 0 };
   private scrollFrame: number | null = null;
   private readonly scrolledLists = new Set<RowList>();
   private pendingRow: { list: RowList; position: number; key: string } | null = null;
@@ -285,6 +286,9 @@ export class ChannelList {
         const offset = this.scrollGuard.readUserOffset(target, 'vertical');
         if (offset === null) return;
         this.groupVirtualizer.setScrollOffset(offset);
+        const height = target.clientHeight;
+        if (height && !this.editor.isEditing
+            && this.groupVirtualizer.coversViewport(this.mountedGroups, this.groupEntries.length, height)) return;
         this.scheduleScrollRender('group');
         return;
       }
@@ -427,6 +431,7 @@ export class ChannelList {
       this.groupVirtualizer.ensureVisible(focusedGroupPosition, groupViewportHeight);
     }
     const groupRange = this.groupVirtualizer.getRange(groups.length, groupViewportHeight);
+    this.mountedGroups = groupRange;
 
     morph(this.container, html`
       <div class="channel-view ${editing && !managingFavorites ? 'editing' : ''} ${
@@ -1494,7 +1499,15 @@ export class ChannelList {
   private moveToVirtualRow(list: RowList, position: number): boolean {
     const selector = list === 'group' ? `[data-group-position="${position}"]` : `[data-list-position="${position}"]`;
     const target = this.container.querySelector<HTMLElement>(selector);
-    const needsRender = !target || this.scrollFrame !== null || this.rowVisibility(target, list) !== 'full';
+    // A repeat can beat smooth scrolling and mistake the pending row for
+    // one the user scrolled away from. Instant moves only need the window edge.
+    const instantGroup = list === 'group' && !this.editor.isEditing
+      && document.documentElement.dataset.animation !== 'full';
+    const needsRender = !target || this.scrollFrame !== null
+      || (instantGroup
+        ? (position === this.mountedGroups.start && position > 0)
+          || (position === this.mountedGroups.end - 1 && this.mountedGroups.end < this.groupEntries.length)
+        : this.rowVisibility(target, list) !== 'full');
     let key = target?.dataset.key;
     if (!key) {
       if (list === 'group') {

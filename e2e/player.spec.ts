@@ -549,6 +549,22 @@ async function gotoLongSidebar(page: Page): Promise<void> {
   }, { intervals: [100] }).toBe(true);
 }
 
+test('sidebar keeps the focused channel inside the viewport across virtual windows', async ({ page }) => {
+  await gotoLongSidebar(page);
+  const list = page.locator('#player-sidebar .sidebar-channel-list');
+  for (const key of ['ArrowDown', 'ArrowUp']) {
+    for (let i = 0; i < 37; i++) await page.keyboard.press(key);
+    const row = list.locator('.sidebar-ch-item.focused');
+    await expect(row).toHaveAttribute('data-sidebar-pos', key === 'ArrowDown' ? '37' : '0');
+    await expect(row).toBeInViewport({ ratio: 1 });
+    expect(await list.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      const focused = element.querySelector('.focused')!.getBoundingClientRect();
+      return focused.top >= box.top && focused.bottom <= box.bottom;
+    })).toBe(true);
+  }
+});
+
 test('the first pointer move after a key lights a half-hidden row without scrolling', async ({ page }) => {
   await gotoLongSidebar(page);
   const list = page.locator('#player-sidebar .sidebar-channel-list');

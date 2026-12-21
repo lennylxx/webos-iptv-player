@@ -1495,6 +1495,120 @@ describe('Sidebar', () => {
       }
     });
 
+    it('refreshes a partly visible program on entry and measures only the changed row', () => {
+      epgMock.nowPlaying = { title: 'Program 1' };
+      sidebar.show();
+      finishOpening();
+      vi.advanceTimersByTime(40);
+      const list = el.querySelector<HTMLElement>('.sidebar-channel-list')!;
+      Object.defineProperty(list, 'clientHeight', { value: 220 });
+      const row = items()[2];
+      const title = row.querySelector<HTMLElement>('.ch-now-text')!;
+      Object.defineProperty(title.parentElement!, 'offsetWidth', { value: 100 });
+      Object.defineProperty(title, 'offsetWidth', { value: 170 });
+      const other = items()[1].querySelector<HTMLElement>('.ch-now-text')!;
+      const width = vi.fn(() => 160);
+      Object.defineProperty(other, 'offsetWidth', { get: width });
+      sidebar.handleAction('down');
+      epgMock.nowPlaying = { title: '<b>Program 2</b>' };
+      sidebar.handleAction('down');
+      vi.advanceTimersByTime(20);
+      expect(ringed()[0]).toBe(row);
+      expect(title.textContent).toBe('<b>Program 2</b>');
+      expect(title.querySelector('b')).toBeNull();
+      expect(title.style.getPropertyValue('--scroll-dist')).toBe('-70px');
+      expect(width).not.toHaveBeenCalled();
+    });
+
+    it('adds and removes a program line as mounted rows scroll into view in both directions', () => {
+      sidebar.show();
+      finishOpening();
+      const list = el.querySelector<HTMLElement>('.sidebar-channel-list')!;
+      Object.defineProperty(list, 'clientHeight', { value: 176 });
+      const row = items()[2];
+      epgMock.nowPlaying = { title: 'Program 1' };
+      sidebar.handleAction('down');
+      sidebar.handleAction('down');
+      expect(row.querySelector('.ch-now-text')?.textContent).toBe('Program 1');
+      sidebar.handleAction('down');
+      sidebar.handleAction('down');
+      epgMock.nowPlaying = null;
+      sidebar.handleAction('up');
+      sidebar.handleAction('up');
+      expect(ringed()[0]).toBe(row);
+      expect(row.querySelector('.ch-now')).toBeNull();
+    });
+
+    it('measures new marquee text once when keys take over a wheel-rendered window', () => {
+      epgMock.nowPlaying = { title: 'Program 1' };
+      sidebar.show();
+      finishOpening();
+      vi.advanceTimersByTime(40);
+      const list = el.querySelector<HTMLElement>('.sidebar-channel-list')!;
+      Object.defineProperty(list, 'clientHeight', { value: 440 });
+      list.scrollTop = 88 * 50;
+      list.dispatchEvent(new Event('scroll'));
+      vi.advanceTimersByTime(20);
+      const row = el.querySelector<HTMLElement>('[data-sidebar-pos="55"]')!;
+      const texts = ['.ch-name-text', '.ch-now-text'].map(selector => row.querySelector<HTMLElement>(selector)!);
+      const width = vi.fn(() => 170);
+      for (const text of texts) {
+        Object.defineProperty(text.parentElement!, 'offsetWidth', { value: 100 });
+        Object.defineProperty(text, 'offsetWidth', { get: width });
+      }
+      hover(el.querySelector('[data-sidebar-pos="54"]')!);
+      sidebar.handleAction('down');
+      vi.advanceTimersByTime(20);
+      for (const text of texts) expect(text.style.getPropertyValue('--scroll-dist')).toBe('-70px');
+      width.mockClear();
+      sidebar.handleAction('down');
+      vi.advanceTimersByTime(20);
+      expect(width).not.toHaveBeenCalled();
+    });
+
+    it('decodes a shared logo once and reveals only visible rows, one per frame', async () => {
+      for (const ch of channels.slice(0, 5)) ch.logo = 'http://host/a.png';
+      const target = sidebar as unknown as { preloadLogo(src: string): Promise<boolean> };
+      const preload = vi.spyOn(target, 'preloadLogo').mockResolvedValue(true);
+      sidebar.show();
+      const list = el.querySelector<HTMLElement>('.sidebar-channel-list')!;
+      Object.defineProperty(list, 'clientHeight', { value: 3 * 88 });
+      finishOpening();
+      await Promise.resolve();
+      for (let i = 1; i <= 3; i++) {
+        vi.advanceTimersToNextFrame();
+        expect(list.querySelectorAll('.ch-logo[src]')).toHaveLength(i);
+        if (i === 1) {
+          sidebar.refresh(true);
+          await Promise.resolve();
+          expect(list.querySelectorAll('.ch-logo[src]')).toHaveLength(1);
+        }
+      }
+      for (let i = 0; i < 3; i++) sidebar.handleAction('down');
+      await Promise.resolve();
+      vi.advanceTimersToNextFrame();
+      expect(items()[3].querySelector('.ch-logo[src]')).not.toBeNull();
+      expect(items()[4].querySelector('.ch-logo[src]')).toBeNull();
+      expect(preload).toHaveBeenCalledTimes(1);
+    });
+
+    it('scrolls through the overscan before refreshing the channel window', () => {
+      sidebar.show();
+      const list = el.querySelector<HTMLElement>('.sidebar-channel-list')!;
+      Object.defineProperty(list, 'clientHeight', { value: 440 });
+      const render = vi.spyOn(sidebar as unknown as { render(): void }, 'render');
+      for (let i = 0; i < 12; i++) sidebar.handleAction('down');
+      expect(list.scrollTop).toBe(8 * 88);
+      expect(ringed()[0].getAttribute('data-sidebar-pos')).toBe('12');
+      expect(render).not.toHaveBeenCalled();
+      for (let i = 13; i <= 46; i++) {
+        sidebar.handleAction('down');
+        expect(ringed()[0].getAttribute('data-sidebar-pos')).toBe(String(i));
+        expect(list.scrollTop).toBe((i - 4) * 88);
+      }
+      expect(render.mock.calls.length).toBeLessThan(5);
+    });
+
     it('keeps remote focus and selection on global channel positions', () => {
       sidebar.show();
       for (let i = 0; i < 30; i++) sidebar.handleAction('down');

@@ -117,6 +117,13 @@ export class VirtualList {
     return { start: this.itemAtOffset(top, count), end: this.firstOffsetAtOrAfter(bottom, count) };
   }
 
+  // Keep a spare row on each side so the next key still has a mounted target.
+  coversViewport(range: VirtualRange, itemCount: number, viewportSize: number): boolean {
+    const visible = this.getVisibleRange(itemCount, viewportSize);
+    return range.start <= Math.max(0, visible.start - 1)
+      && range.end >= Math.min(itemCount, visible.end + 1);
+  }
+
   getItemOffset(index: number): number {
     if (this.itemSize !== null) return Math.max(0, index) * this.itemSize;
     return this.offsets[Math.min(Math.max(0, index), this.offsets.length - 1)];

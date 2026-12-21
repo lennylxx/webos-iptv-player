@@ -1110,6 +1110,42 @@ describe('ChannelList interaction', () => {
     expect(render).not.toHaveBeenCalled();
   });
 
+  it('keeps the native scroll offset for a mounted group without rebuilding the view', () => {
+    const original = playlistMock.getGroupsForPlaylist;
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => frames.push(cb));
+    playlistMock.getGroupsForPlaylist = () => Array.from({ length: 100 }, (_, i) => `Group ${i}`);
+    playlistMock.groupsRevision++;
+    try {
+      list.render();
+      const scroller = container.querySelector<HTMLElement>('.group-list')!;
+      Object.defineProperty(scroller, 'clientHeight', { value: 144 });
+      vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 144));
+      const row = (i: number) => scroller.querySelector<HTMLElement>(`[data-group-position="${i}"]`)!;
+      hover(row(1));
+      vi.spyOn(row(1), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 80, 100, 60));
+      vi.spyOn(row(2), 'getBoundingClientRect').mockImplementation(() =>
+        new DOMRect(0, 148 - scroller.scrollTop, 100, 60));
+      row(2).scrollIntoView = () => { scroller.scrollTop = 64; };
+      const render = vi.spyOn(list, 'render');
+      list.handleAction('down');
+      scroller.dispatchEvent(new Event('scroll'));
+      frames.splice(0).forEach(cb => cb(0));
+      expect(scroller.scrollTop).toBe(64);
+      expect(ringed(row(2))).toBe(true);
+      expect(render).not.toHaveBeenCalled();
+      scroller.scrollTop = 68 * 60;
+      scroller.dispatchEvent(new Event('scroll'));
+      frames.splice(0).forEach(cb => cb(0));
+      expect(render).toHaveBeenCalledOnce();
+      expect(row(60)).not.toBeNull();
+    } finally {
+      raf.mockRestore();
+      playlistMock.getGroupsForPlaylist = original;
+      playlistMock.groupsRevision++;
+    }
+  });
+
   it.each(['channel', 'group'] as const)('coalesces repeated %s moves past the mounted window', (kind) => {
     const original = data.raw.slice();
     const frames: FrameRequestCallback[] = [];
