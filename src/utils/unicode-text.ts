@@ -66,6 +66,13 @@ const LETTER_NUMBER_SEPARATOR_RE = createUnicodeRegExp(
   'u',
 );
 
+// The complement of LETTER_NUMBER_SEPARATOR_RE: the tokens a split leaves.
+const LETTER_NUMBER_RUN_RE = createUnicodeRegExp(
+  '[\\p{L}\\p{N}]+',
+  `[0-9${LETTER_RANGES}]+`,
+  'gu',
+);
+
 const LETTER_NUMBER_PLUS_SEPARATOR_RE = createUnicodeRegExp(
   '[^\\p{L}\\p{N}+]+',
   `[^+0-9${LETTER_RANGES}]+`,
@@ -170,6 +177,34 @@ export function splitLetterNumberParts(value: string): string[] {
 
 export function splitLetterNumberTokens(value: string): string[] {
   return splitLetterNumberParts(value).filter(Boolean);
+}
+
+/**
+ * Calls `token` with the position and length of each token that
+ * splitLetterNumberTokens(value) returns for every value of `text`, the
+ * values joined, where `ends[i]` is the end of value i.
+ */
+export function forEachLetterNumberToken(
+  text: string,
+  ends: ArrayLike<number>,
+  token: (value: number, pos: number, length: number) => void,
+): void {
+  const re = LETTER_NUMBER_RUN_RE;
+  re.lastIndex = 0;
+  let value = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    let pos = match.index;
+    const stop = pos + match[0].length;
+    // A run crossing into the next value is a token of each.
+    while (pos < stop) {
+      while (value < ends.length && ends[value] <= pos) value++;
+      if (value === ends.length) return;
+      const end = Math.min(stop, ends[value]);
+      token(value, pos, end - pos);
+      pos = end;
+    }
+  }
 }
 
 export function splitLetterNumberPlusTokens(value: string): string[] {

@@ -220,6 +220,11 @@ const LATIN_CLASS = 1;
 const CYRILLIC_CLASS = 2;
 const UKRAINIAN_CLASS = 4;
 const ALL_CLASSES = LATIN_CLASS | CYRILLIC_CLASS | UKRAINIAN_CLASS;
+const SCRIPT_CLASS: Record<SearchScript, number> = {
+  latin: LATIN_CLASS,
+  cyrillic: CYRILLIC_CLASS,
+  ukrainian: UKRAINIAN_CLASS,
+};
 
 // The scripts `hasScript` tells apart, one bit each.
 function classesOf(value: string): number {
@@ -370,6 +375,21 @@ function searchItemBuilder(size: number) {
     return { item, values, fieldTokens: tokens.slice(), fieldTokenOffsets: layout(count) };
   };
 }
+
+// The scoring rules, shared with the worker's programme index.
+export {
+  ALL_CLASSES,
+  BoundedHeap,
+  classesOf,
+  compareScored,
+  directScore,
+  fuzzyTerm,
+  SCRIPT_CLASS,
+  scriptNeeds,
+  tokenScore,
+  type FuzzyTerm,
+  type ScoredSearchItem,
+};
 
 export function prepareSearchDocuments(documents: string[][], format: 'raw' | 'folded'): PreparedSearchItem<number>[] {
   const prepare = searchItemBuilder(documents.length);
