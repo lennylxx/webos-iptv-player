@@ -119,6 +119,8 @@ test('Green translates every program the schedule shows in one request and shows
   await expect(hint).toHaveText('Translate program info with AI');
   const row = page.locator('#epg-programmes .epg-programme-item.focused');
 
+  // The translation label can push a partially visible last row out of view.
+  const requested = await shownScheduleRows(page);
   await key(page, GREEN);
   await expect(hint).toHaveText('Show original');
   await expect(row.locator('.epg-prog-title')).toContainText('Programm 12');
@@ -128,7 +130,7 @@ test('Green translates every program the schedule shows in one request and shows
   expect(shown.length).toBeGreaterThan(2);
   for (const one of shown) expect(one.title).toMatch(/Programm \d+/);
   expect(sent).toHaveLength(1);
-  expect(sentPrograms(sent[0])).toEqual(shown.map(one => Number(/(\d+)/.exec(one.title)![1])));
+  expect(sentPrograms(sent[0])).toEqual(requested.map(one => Number(/(\d+)/.exec(one.title)![1])));
   expect(sent[0]).toContain('[T1] Program ');
   expect(sent[0]).toContain('[D1] Episode ');
 
@@ -144,6 +146,19 @@ test('Green translates every program the schedule shows in one request and shows
   await expect(next.locator('.epg-prog-desc')).toHaveText('Episode 13.');
   await expect(page.locator('#epg-programmes .program-translation-label')).toHaveCount(0);
   await expect(page.locator('#view-epg .focused')).toHaveCount(1);
+});
+
+test('scrolling within mounted schedule rows translates the newly visible programs', async ({ page }) => {
+  const sent = await setup(page);
+  await openSchedule(page);
+  await key(page, GREEN);
+  await expect.poll(async () => (await shownScheduleRows(page)).every(row => /Programm/.test(row.title))).toBe(true);
+  const initial = sentPrograms(sent[0]);
+  const last = initial[initial.length - 1];
+  for (let i = 12; i <= last; i++) await page.keyboard.press('ArrowDown');
+  const focused = page.locator('#epg-programmes .epg-programme-item.focused');
+  await expect(focused).toContainText(`Programm ${last + 1}`);
+  expect(sent.slice(1).flatMap(sentPrograms)).toContain(last + 1);
 });
 
 test('translated schedule rows keep their own room when a translation runs longer', async ({ page }) => {

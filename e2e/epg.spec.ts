@@ -14,8 +14,10 @@ import {
   NOW,
   xmltvTime,
   startClock,
+  holdClock,
   runTimers,
 } from './helpers';
+import { channelPlaylist } from './fixtures/live';
 
 // EPG guide: the LIVE badge and the day/time-zone handling, on a pinned clock.
 
@@ -557,6 +559,70 @@ test.describe('Guide pointer and keys', () => {
     }).toBe(true);
   }
 
+  test('Schedule reuses channel rows while scrolling across virtual windows in both directions', async ({ page }) => {
+    await startClock(page);
+    await routePlaylist(page, channelPlaylist(100));
+    await seedPlaylist(page);
+    const guide = [1, 41].map(i => `<channel id="c${i}"/>
+      <programme channel="c${i}" start="20240309110000 +0000" stop="20240309130000 +0000">
+        <title>Show ${i}</title>
+      </programme>`).join('');
+    await page.route('**/epg.xml', r => r.fulfill({ contentType: 'application/xml', body: `<tv>${guide}</tv>` }));
+    await page.addInitScript(() => {
+      localStorage.setItem('iptv_manual_epg_sources', JSON.stringify([{ url: 'http://host/epg.xml', playlistIds: [] }]));
+    });
+    await page.goto('/');
+    await expect(page.locator('#view-channels .channel-item').first()).toHaveClass(/\bfocused\b/);
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowDown');
+    const list = page.locator('#epg-channels');
+    const title = page.locator('#epg-programmes .epg-prog-title');
+    await expect(list.locator('.selected.focused')).toHaveAttribute('data-channel-pos', '0');
+    await expect(title).toContainText('Show 1');
+    await holdClock(page);
+    for (const step of [1, -1]) {
+      const shifts = await list.evaluate((el, direction) => {
+        const first = () => el.querySelector('.epg-channel-item');
+        let changes = 0;
+        for (let i = 1; i <= 40; i++) {
+          const before = first();
+          document.dispatchEvent(new KeyboardEvent('keydown', {
+            key: direction > 0 ? 'ArrowDown' : 'ArrowUp', keyCode: direction > 0 ? 40 : 38, bubbles: true,
+          }));
+          if (first() !== before) changes++;
+          const pos = direction > 0 ? i : 40 - i;
+          const row = el.querySelector(`.selected.focused[data-channel-pos="${pos}"]`);
+          const box = row?.getBoundingClientRect();
+          const view = el.getBoundingClientRect();
+          if (!box || box.top < view.top - 1 || box.bottom > view.bottom + 1) {
+            throw new Error(`Channel ${pos} lost focus or left the viewport`);
+          }
+        }
+        return changes;
+      }, step);
+      expect(shifts).toBeGreaterThan(0);
+      expect(shifts).toBeLessThan(10);
+      await expect(title).toContainText(step > 0 ? 'Show 1' : 'Show 41');
+      if (step < 0) {
+        // Enter the new schedule before the pending channel change settles.
+        await page.keyboard.press('ArrowRight');
+        await expect(page.locator('#epg-programmes .focused')).toContainText('Show 1');
+      }
+      await runTimers(page, 500);
+      await expect(page.locator('#view-epg .focused')).toHaveCount(1);
+      await expect(list.locator('.selected')).toHaveAttribute('data-channel-pos', step > 0 ? '40' : '0');
+      await expect(list.locator('.selected')).toBeInViewport({ ratio: 1 });
+      await expect(title).toContainText(step > 0 ? 'Show 41' : 'Show 1');
+      if (step > 0) await expect(list.locator('.selected')).toHaveClass(/\bfocused\b/);
+      else await expect(page.locator('#epg-programmes .focused')).toContainText('Show 1');
+    }
+    await list.locator('[data-channel-pos="1"]').click();
+    await expect(list.locator('.selected')).toHaveAttribute('data-channel-pos', '1');
+    await page.keyboard.press('ArrowUp');
+    await expect(list.locator('.selected.focused')).toHaveAttribute('data-channel-pos', '0');
+  });
+
   test('the Schedule channel band slides one row and snaps on re-entry and in essential mode', async ({ page }) => {
     await openGuide(page);
     const band = page.locator('#epg-channels .row-focus-band');
@@ -799,6 +865,38 @@ test.describe('Guide pointer and keys', () => {
       return r.y + r.height <= listBox.y + listBox.height + 1;
     }).toBe(true);
     await expect(last).toHaveClass(/\bfocused\b/);
+  });
+
+  test('Schedule reuses variable-height rows and keeps the focused programme in view', async ({ page }) => {
+    await openGuide(page, i => i % 2 ? 'Long description. '.repeat(20) : 'Short.');
+    await page.keyboard.press('ArrowRight');
+    const list = page.locator('#epg-programmes');
+    const focused = list.locator('.epg-programme-item.focused');
+    await programmesSettled(page);
+    for (const direction of [1, -1]) {
+      const shifts = await list.evaluate((el, step) => {
+        let changes = 0;
+        for (let i = 1; i <= 30; i++) {
+          const first = el.querySelector('.epg-programme-item');
+          document.dispatchEvent(new KeyboardEvent('keydown', {
+            key: step > 0 ? 'ArrowDown' : 'ArrowUp', keyCode: step > 0 ? 40 : 38, bubbles: true,
+          }));
+          if (first !== el.querySelector('.epg-programme-item')) changes++;
+          const index = step > 0 ? i : 30 - i;
+          if (!el.querySelector(`[data-prog-idx="${index}"].focused`)) throw new Error(`Lost programme ${index}`);
+        }
+        return changes;
+      }, direction);
+      expect(shifts).toBeGreaterThan(0);
+      expect(shifts).toBeLessThan(10);
+      await programmesSettled(page);
+      await expect(focused).toHaveAttribute('data-prog-idx', direction > 0 ? '30' : '0');
+      const [view, row] = await Promise.all([list.boundingBox(), focused.boundingBox()]);
+      expect(view && row && row.y >= view.y - 1 && row.y + row.height <= view.y + view.height + 1).toBe(true);
+      const rects = await list.locator('.epg-programme-item').evaluateAll(items =>
+        items.map(item => item.getBoundingClientRect()).map(r => ({ top: r.top, bottom: r.bottom })));
+      expect(rects.every((r, i) => !i || Math.abs(r.top - rects[i - 1].bottom) < 1)).toBe(true);
+    }
   });
 
   test('a page jump keeps the programme in view once its neighbors are measured', async ({ page }) => {

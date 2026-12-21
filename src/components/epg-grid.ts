@@ -159,6 +159,8 @@ export class EpgGrid {
   private archiveLoading = new Set<string>();
   private archiveTimer: ReturnType<typeof setTimeout> | null = null;
   private loadingChannels = false;
+  private mountedChannels = { start: 0, end: 0 };
+  private mountedProgrammes = { start: 0, end: 0 };
   private readonly channelVirtualizer = new VirtualList({
     itemSize: CHANNEL_ROW_SIZE,
     overscan: VIRTUAL_OVERSCAN,
@@ -781,7 +783,9 @@ export class EpgGrid {
       visibleChannels.length,
       channelViewport,
     );
+    this.mountedChannels = channelRange;
     const programmeRange = this.programmeVirtualizer.getRange(programmes.length, programmeViewport);
+    this.mountedProgrammes = programmeRange;
     this.showScheduleTranslations(channel, programmes, programmeViewport);
     const groupViewport = previousGroupList?.clientHeight || 400;
     if (this.groupOpen && placeFocus) {
@@ -2172,7 +2176,14 @@ export class EpgGrid {
     if (!delta) return moved || null;
     this.scrollGuard.syncOffset(list, 'vertical', list.scrollTop + delta);
     virtualizer.setScrollOffset(list.scrollTop);
-    this.render();
+    const covered = virtualizer === this.channelVirtualizer
+      ? virtualizer.coversViewport(this.mountedChannels, this.getVisibleChannels().length, list.clientHeight)
+      : virtualizer === this.programmeVirtualizer
+        && virtualizer.coversViewport(this.mountedProgrammes, this.programmeCount, list.clientHeight);
+    if (!covered) this.render();
+    else if (virtualizer === this.programmeVirtualizer && ProgramTranslation.active) {
+      this.showScheduleTranslations(PlaylistService.channels[this.paneChannel()], this.getCurrentProgrammes(), list.clientHeight);
+    }
     return true;
   }
 

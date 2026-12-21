@@ -399,6 +399,7 @@ describe('EpgGrid.render', () => {
   });
 
   it('renders a bounded group menu for 50,000 groups', () => {
+    state.programmes = {};
     const originalGroups = playlistMock.getGroupsForPlaylist;
     const originalCount = playlistMock.getGroupCount;
     playlistMock.getGroupsForPlaylist = () =>
@@ -411,6 +412,16 @@ describe('EpgGrid.render', () => {
       expect(container.querySelectorAll('.epg-group-option').length).toBeLessThan(60);
       expect(container.querySelector('.epg-group-options-spacer')?.getAttribute('style'))
         .toBe('height:2200088px');
+
+      // Revealing a group must refill its own window even with no programs.
+      const list = container.querySelector<HTMLElement>('.epg-group-options')!;
+      Object.defineProperty(list, 'clientHeight', { value: 440 });
+      const row = list.querySelector<HTMLElement>('[data-group-index="18"]')!;
+      row.getBoundingClientRect = () => ({ top: 792 - list.scrollTop, bottom: 836 - list.scrollTop } as DOMRect);
+      for (let i = 0; i < 18; i++) grid.handleAction('down');
+      Focus.flush();
+      expect(list.querySelector('[data-group-index="18"].focused')).not.toBeNull();
+      expect(list.querySelector('[data-group-index="26"]')).not.toBeNull();
     } finally {
       playlistMock.getGroupsForPlaylist = originalGroups;
       playlistMock.getGroupCount = originalCount;
