@@ -166,6 +166,8 @@ export class XMLTVStreamParser {
   private slotChecks = 0;
   private slotHits = 0;
   private slotBackoff = false;
+  private previousStopText: string | undefined;
+  private previousStop: ParsedTimestamp | null = null;
   /** Ids the filter accepts: the configured ids plus name-matched channels. */
   private readonly acceptedIds: Set<string> | null;
   private readonly minTime: number;
@@ -279,8 +281,10 @@ export class XMLTVStreamParser {
       this.cursor = this.element.elementEnd;
       if (this.cursor >= BUFFER_COMPACT_THRESHOLD) this.compact();
     }
-    // A display name may still be a slice of the previous input block.
+    // Neither a display name nor a timestamp slice should pin the input block.
     this.displayNames.length = 0;
+    this.previousStopText = undefined;
+    this.previousStop = null;
     if (this.cursor > 0 && (final || this.cursor >= BUFFER_COMPACT_THRESHOLD)) {
       this.compact();
     }
@@ -409,7 +413,8 @@ export class XMLTVStreamParser {
     if (!value || value.length > 32) return parseTimestamp(value);
     if (this.slotBackoff && this.slotChecks < TIMESTAMP_WINDOW) {
       this.slotChecks++;
-      return parseTimestamp(value);
+      // A long schedule still shares adjacent boundaries between cache probes.
+      return value === this.previousStopText ? this.previousStop : parseTimestamp(value);
     }
     const known = this.slots.get(value);
     if (this.slots.size < MAX_CACHED_TIMESTAMPS) {
@@ -455,6 +460,8 @@ export class XMLTVStreamParser {
 
     const start = this.timestamp(attributes.start);
     const stop = this.timestamp(attributes.stop);
+    this.previousStopText = attributes.stop;
+    this.previousStop = stop;
     if (!start || !stop) {
       this.stats.skippedDate++;
       return;
@@ -699,13 +706,11 @@ function readTagName(value: string, start: number, end: number): 'channel' | 'pr
 }
 
 function findTagEnd(value: string, start: number): number {
-  let quote = 0;
   for (let i = start; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (quote) {
-      if (code === quote) quote = 0;
-    } else if (code === 34 || code === 39) {
-      quote = code;
+    if (code === 34 || code === 39) {
+      i = value.indexOf(code === 34 ? '"' : "'", i + 1);
+      if (i === -1) return -1;
     } else if (code === 62) {
       return i;
     }
@@ -862,7 +867,8 @@ function readProgrammeAttributes(
     const quote = value.charCodeAt(cursor);
     if (quote !== 34 && quote !== 39) continue;
     const valueStart = ++cursor;
-    while (cursor < end && value.charCodeAt(cursor) !== quote) cursor++;
+    cursor = value.indexOf(quote === 34 ? '"' : "'", valueStart);
+    if (cursor < 0 || cursor > end) cursor = end;
     if (kind) {
       const attributeValue = decodeEntities(value.slice(valueStart, cursor));
       if (kind === ATTRIBUTE_CHANNEL) {

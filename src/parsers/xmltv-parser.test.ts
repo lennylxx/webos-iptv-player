@@ -34,6 +34,26 @@ describe('parseXMLTV', () => {
     }
   });
 
+  it('reuses adjacent boundaries after a long schedule outgrows the shared slots', () => {
+    const nowMs = Date.UTC(2024, 5, 1, 12);
+    const parser = new XMLTVStreamParser({ nowMs });
+    const at = (index: number) => xmltvDate(new Date(nowMs + index * 20_000));
+    const entry = (index: number) =>
+      `<programme start="${at(index)}" stop="${at(index + 1)}" channel="ch1"/>`;
+    parser.write('<tv>' + Array.from({ length: 600 }, (_, i) => entry(i)).join(''));
+    const utc = vi.spyOn(Date, 'UTC');
+    try {
+      parser.write(Array.from({ length: 200 }, (_, i) => entry(600 + i)).join('') + '</tv>');
+      const { ch1 } = parser.finish().programmes;
+      expect(utc.mock.calls.length).toBeLessThan(230);
+      expect(ch1[601].start).toEqual(ch1[600].stop);
+      expect(ch1[601].start).not.toBe(ch1[600].stop);
+      expect(ch1[799].stop.getTime()).toBe(nowMs + 800 * 20_000);
+    } finally {
+      utc.mockRestore();
+    }
+  });
+
   it.each([0, 1])('backs off with %i hits per 64 timestamps and resumes on shared schedules', hits => {
     const nowMs = Date.UTC(2024, 5, 1, 12);
     const parser = new XMLTVStreamParser({ nowMs });
@@ -239,11 +259,12 @@ describe('parseXMLTV', () => {
     const xml = `<?xml version="1.0"?><!DOCTYPE tv [<!ELEMENT tv ANY>]><tv>
       <!-- <programme channel="ignored"> -->
       <channel id="c1"><display-name>Alpha</display-name><icon src="http://host/a"/></channel>
-      <programme channel="c1" start="${xmltvDate(start)}" stop="${xmltvDate(stop)}">
+      <programme note='a > "b"' channel="c1" start="${xmltvDate(start)}" stop="${xmltvDate(stop)}">
         <title>First &amp; Best</title><desc>Long enough description</desc>
       </programme>
     </tv>`;
     const expected = parseXMLTVWithStats(xml).data;
+    expect(expected.programmes.c1[0].title).toBe('First & Best');
     for (let split = 1; split < xml.length; split++) {
       const parser = new XMLTVStreamParser();
       parser.write(xml.slice(0, split));
