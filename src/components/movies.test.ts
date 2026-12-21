@@ -1969,11 +1969,17 @@ describe('Movies browse + grid', () => {
       expect(container.querySelector('[data-sidebar-key="side:continue"]')).not.toBeNull();
     });
 
-    it('scrolls the sidebar window without reading the collections again', async () => {
+    it('reuses mounted sidebar rows without reading the collections again', async () => {
       const { view } = await openCategory(60, '1', [vod('11', 'Movie 1', '1')]);
       pressKey(view, 'left');
       const reads = storageMock.getWatchlist.mock.calls.length;
-      for (let i = 0; i < 30; i++) pressKey(view, 'down');
+      let shifts = 0;
+      for (let i = 0; i < 30; i++) {
+        const first = container.querySelector('.catalog-sidebar-slot');
+        pressKey(view, 'down');
+        if (first !== container.querySelector('.catalog-sidebar-slot')) shifts++;
+      }
+      expect(shifts).toBeLessThan(8);
       expect(container.querySelector('.catalog-sidebar-item.focused')?.getAttribute('data-sidebar-key')).toBe('side:c:31');
       expect(storageMock.getWatchlist.mock.calls.length).toBe(reads);
     });

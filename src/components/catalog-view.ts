@@ -38,7 +38,7 @@ import {
 import { CONFIG } from '../config';
 import { getLocale, t } from '../i18n';
 import { VirtualGrid } from '../utils/virtual-grid';
-import { VirtualList } from '../utils/virtual-list';
+import { VirtualList, type VirtualRange } from '../utils/virtual-list';
 import { VirtualScrollGuard } from '../utils/virtual-scroll';
 import { createLogger } from '../utils/logger';
 import {
@@ -238,7 +238,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   private sidebarKinds: CollectionKind[] = [];
   private sidebarCounts: Record<CollectionKind, number> = { continue: 0, watchlist: 0 };
   private sidebarCategoryIndex = new Map<string, number>();
-  private sidebarWindow = '';
+  private sidebarWindow: VirtualRange | null = null;
   // The collection grid shown came from its sidebar row, not from browse.
   private collectionFromSidebar = false;
   // A row the sidebar placed before its list was there to measure.
@@ -2304,7 +2304,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   refreshLocks(): void {
     if (!this.layer().querySelector('.catalog-view')) return;
     // The sidebar's rows carry lock badges too; only the shown window repaints.
-    this.sidebarWindow = '';
+    this.sidebarWindow = null;
     if (this.mode === 'browse') this.renderBrowse(false);
     else if (this.mode === 'grid') this.renderGrid(false);
   }
@@ -2881,14 +2881,15 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     if (!this.account) return;
     const changed = entries || !this.sidebarLayout ? this.syncSidebarEntries() : false;
     const count = this.sidebarCount();
-    const range = this.sidebarRows.getRange(count, this.sidebarViewport());
-    const window = `${String(range.start)}:${String(range.end)}`;
+    const viewport = this.sidebarViewport();
     // A step within the rendered window moves only the scroll, not the rows.
-    if (!changed && window === this.sidebarWindow && nav.firstElementChild) {
+    if (!changed && nav.firstElementChild && this.sidebarWindow
+        && this.sidebarRows.coversViewport(this.sidebarWindow, count, viewport)) {
       this.syncSidebarScroll(nav, instant);
       return;
     }
-    this.sidebarWindow = window;
+    const range = this.sidebarRows.getRange(count, viewport);
+    this.sidebarWindow = range;
     const divided = this.sidebarKinds.length && this.categories.length ? this.sidebarKinds.length : -1;
     const slots: Safe[] = [];
     for (let index = range.start; index < range.end; index++) {
