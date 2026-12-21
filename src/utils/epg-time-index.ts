@@ -34,13 +34,33 @@ function sortProgrammes(programmes: Programme[]): Programme[] {
   return programmes;
 }
 
+// Some feeds write each programme once per channel variant (SD/HD/FHD) under one
+// shared channel id; a row repeating an earlier one's start and title is dropped.
+function uniqueProgrammes(programmes: Programme[]): Programme[] {
+  let kept: Programme[] | null = null;
+  for (let i = 1; i < programmes.length; i++) {
+    const start = programmes[i].start.getTime();
+    const list: Programme[] = kept ?? programmes;
+    let repeated = false;
+    for (let j = (kept ? kept.length : i) - 1; j >= 0 && list[j].start.getTime() === start; j--) {
+      if (list[j].title === programmes[i].title) { repeated = true; break; }
+    }
+    if (repeated) {
+      if (!kept) kept = programmes.slice(0, i);
+    } else if (kept) {
+      kept.push(programmes[i]);
+    }
+  }
+  return kept ?? programmes;
+}
+
 export class EpgTimeIndex {
   readonly programmes: Programme[];
   private readonly starts: number[];
   private readonly maxStops: number[];
 
   constructor(programmes: Programme[]) {
-    this.programmes = sortProgrammes(programmes);
+    this.programmes = uniqueProgrammes(sortProgrammes(programmes));
     this.starts = new Array<number>(this.programmes.length);
     this.maxStops = new Array<number>(this.programmes.length);
     let maxStop = -Infinity;

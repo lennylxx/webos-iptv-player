@@ -14,6 +14,21 @@ function programme(start: number, stop: number, title = `${String(start)}-${Stri
 }
 
 describe('EpgTimeIndex', () => {
+  it('drops rows repeating an earlier start and title', () => {
+    const a = programme(10, 20, 'A');
+    const b = programme(10, 20, 'B');
+    const c = programme(20, 30, 'C');
+    const index = new EpgTimeIndex([a, b, programme(10, 20, 'A'), c, programme(20, 30, 'C')]);
+    expect(index.programmes).toEqual([a, b, c]);
+    expect(index.programmes[0]).toBe(a);
+    expect(index.startingInRange(0, 40)).toHaveLength(3);
+  });
+
+  it('keeps the input list when nothing repeats', () => {
+    const list = [programme(10, 20, 'A'), programme(10, 20, 'B'), programme(20, 30, 'A')];
+    expect(new EpgTimeIndex(list).programmes).toBe(list);
+  });
+
   it('handles empty and single-programme schedules at exact boundaries', () => {
     const empty = new EpgTimeIndex([]);
     expect(empty.currentAt(10)).toBeNull();
