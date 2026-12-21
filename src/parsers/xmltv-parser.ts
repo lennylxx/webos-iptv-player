@@ -5,6 +5,9 @@ const log = createLogger('XMLTV');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BUFFER_COMPACT_THRESHOLD = 256 * 1024;
 const MAX_RETAINED_DISPLAY_NAMES = 4;
+const MAX_CACHED_TIMESTAMPS = 512;
+const TIMESTAMP_WINDOW = 64;
+const TIMESTAMP_PROBES = 5;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -160,6 +163,9 @@ export class XMLTVStreamParser {
   // it came from for as long as any of its programmes is kept.
   private readonly channelIdCopies = new Map<string, string>();
   private readonly slots = new Map<string, ParsedTimestamp>();
+  private slotChecks = 0;
+  private slotHits = 0;
+  private slotBackoff = false;
   /** Ids the filter accepts: the configured ids plus name-matched channels. */
   private readonly acceptedIds: Set<string> | null;
   private readonly minTime: number;
@@ -400,13 +406,27 @@ export class XMLTVStreamParser {
   }
 
   private timestamp(value: string | undefined): ParsedTimestamp | null {
-    if (!value) return null;
+    if (!value || value.length > 32) return parseTimestamp(value);
+    if (this.slotBackoff && this.slotChecks < TIMESTAMP_WINDOW) {
+      this.slotChecks++;
+      return parseTimestamp(value);
+    }
     const known = this.slots.get(value);
-    if (known) return known;
-    const parsed = parseTimestamp(value);
-    // Channels share time slots. Bound the table and never pin the input block.
-    if (parsed && value.length <= 32 && this.slots.size < 512) this.slots.set(copyString(value), parsed);
-    return parsed;
+    if (this.slots.size < MAX_CACHED_TIMESTAMPS) {
+      if (known) return known;
+      const parsed = parseTimestamp(value);
+      if (parsed) this.slots.set(copyString(value), parsed);
+      return parsed;
+    }
+    // Skip a window, then probe an odd number of slots to vary the sample
+    // position across repeating schedules. Resume at a 25% hit rate.
+    if (known) this.slotHits++;
+    if (++this.slotChecks === TIMESTAMP_WINDOW + (this.slotBackoff ? TIMESTAMP_PROBES : 0)) {
+      this.slotBackoff = this.slotHits * 4 < (this.slotBackoff ? TIMESTAMP_PROBES : TIMESTAMP_WINDOW);
+      this.slotChecks = 0;
+      this.slotHits = 0;
+    }
+    return known ?? parseTimestamp(value);
   }
 
   private handleProgramme(element: ElementRange): void {

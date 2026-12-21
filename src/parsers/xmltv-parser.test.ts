@@ -34,6 +34,34 @@ describe('parseXMLTV', () => {
     }
   });
 
+  it.each([0, 1])('backs off with %i hits per 64 timestamps and resumes on shared schedules', hits => {
+    const nowMs = Date.UTC(2024, 5, 1, 12);
+    const parser = new XMLTVStreamParser({ nowMs });
+    const schedule = (channel: string, first: number, count: number) =>
+      Array.from({ length: count }, (_, index) => {
+        const start = nowMs + (first + index) * 60_000;
+        const repeated = hits && channel === 'ch1' && (first + index) % 32 === 0;
+        return `<programme channel="${channel}" start="${xmltvDate(new Date(repeated ? nowMs : start))}"`
+          + ` stop="${xmltvDate(new Date(start + 60_000))}"><title>Program</title></programme>`;
+      }).join('');
+    parser.write('<tv>' + schedule('ch1', 0, 1000));
+    const lookups = vi.spyOn(parser['slots'], 'get');
+    try {
+      parser.write(schedule('ch1', 1000, 500));
+      expect(lookups.mock.calls.length).toBeLessThan(100);
+      parser.write(schedule('ch2', 0, 100));
+      lookups.mockClear();
+      parser.write(schedule('ch3', 0, 100) + '</tv>');
+      expect(lookups.mock.calls.length).toBe(200);
+      const { programmes } = parser.finish();
+      expect(programmes.ch1).toHaveLength(1500);
+      expect(programmes.ch1[1499].stop.getTime()).toBe(nowMs + 1500 * 60_000);
+      expect(programmes.ch3).toEqual(programmes.ch2);
+    } finally {
+      lookups.mockRestore();
+    }
+  });
+
   it('takes an empty guide that closes itself as complete', () => {
     expect(parseXMLTVWithStats('<?xml version="1.0"?><tv generator-info-name="g"/>').stats.incomplete).toBe(false);
   });
