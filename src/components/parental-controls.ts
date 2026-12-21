@@ -1799,9 +1799,14 @@ export class ParentalControls {
 
   private focusRow(kind: ListKind, index: number): void {
     this.virtualizer(kind).ensureVisible(index, this.listViewport(kind));
-    this.render();
-    const attribute = kind === 'group' ? 'data-parental-group' : 'data-parental-item';
-    const row = this.container.querySelector<HTMLElement>(`[${attribute}="${index}"]`);
+    const selector = `[data-parental-${kind}="${index}"]`;
+    // Focusing a different group already renders the new selection and scroll offset.
+    let row = kind === 'group' && index !== this.groupIndex
+      ? this.container.querySelector<HTMLElement>(selector) : null;
+    if (!row) {
+      this.render();
+      row = this.container.querySelector<HTMLElement>(selector);
+    }
     if (row) this.nav.focus(row);
   }
 
