@@ -58,10 +58,14 @@ export function memoryGrowthCases(): Array<InteractiveFixtureOptions & { label: 
   return cases;
 }
 
+export const liveColumnCases = ['live-l', 'live-xl', 'live-xxl', 'live-mixed'];
+
 export function selectedGrowthCases(selection: string) {
   const cases = memoryGrowthCases();
   // Count series as shows, not episodes. Keep the original scale sweep comparable.
   if (selection !== 'all') {
+    const large = cases.find(point => point.label === 'live-xxl')!;
+    cases.push({ ...large, label: 'live-mixed', mixedLive: true });
     for (const [size, liveEntries, movies, series, programmeTotal] of [
       ['s', 5000, 20000, 5000, 50000],
       ['m', 20000, 50000, 10000, 100000],

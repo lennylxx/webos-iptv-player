@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { selectedGrowthCases } from '../fixtures/profiles.ts';
+import { liveColumnCases, selectedGrowthCases } from '../fixtures/profiles.ts';
 import { suites, suiteName, fullRun, type Action, type Platform, type Suite } from './registry.ts';
 import { selectedPhases } from '../shared/phases.ts';
 import { networkNames, sceneNames, selectionList } from './scenes.ts';
@@ -57,8 +57,11 @@ export function parseConfig(args: string[]): Config[] {
       }
     }
     const defaults = (name === 'all' || action !== 'compare') && !values.input;
-    const selection = values.case ?? ('cases' in options ? scene ?? (defaults ? options.cases : undefined) : undefined);
     const selected = scene?.split(',') ?? [];
+    const cases = selected.includes('live-columns')
+      ? Array.from(new Set(selected.flatMap(s => s === 'live-columns' ? liveColumnCases : [s]))).join(',')
+      : scene;
+    const selection = values.case ?? ('cases' in options ? cases ?? (defaults ? options.cases : undefined) : undefined);
     if (selected.includes('pointer') && action !== 'run') throw new Error('The pointer scene only supports run');
     if (selected.includes('parental') && selected.some(s => s.startsWith('parental.'))) {
       throw new Error('Select parental or its individual sources, not both');

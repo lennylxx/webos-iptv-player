@@ -12,7 +12,7 @@ const profiles = Array.from(new Set([
 export const sceneNames: Record<Suite, readonly string[]> = {
   core: [...phases.filter(name => name !== 'core'), 'parental.live', 'parental.vod'],
   footprint: ['heap', 'm3u', 'xmltv', 'poster'],
-  'memory-growth': profiles,
+  'memory-growth': [...profiles, 'live-columns'],
   'cache-writes': profiles,
   interactive: INTERACTIVE_FLOWS,
   catalog: ['pages', 'renewals'],

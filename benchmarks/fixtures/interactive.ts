@@ -33,7 +33,7 @@ export interface InteractiveFixtureOptions {
   exportMovies?: number;
   exportSeries?: number;
   compactLive?: boolean;
-  /** Separate wide names from header-bearing channels in the streaming column experiment. */
+  /** Put wide names and per-channel headers on different Live rows. */
   mixedLive?: boolean;
   /** Extra `#EXTM3U` header attributes, e.g. playlist-wide catch-up. */
   m3uHeader?: string;

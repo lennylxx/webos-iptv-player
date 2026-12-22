@@ -100,6 +100,19 @@ async function launch(flow: InteractiveProbeConfig['flow'], missing = '', phase:
   return { probe, worker, prewarm, flush: () => queued!({ didTimeout: false, timeRemaining: () => 50 }) };
 }
 
+it('counts compact rows separately from plain batches and inline exceptions', async () => {
+  const { worker, probe } = await launch('m3uWarm');
+  worker.postMessage({ kind: 'request', task: 'm3u.load', id: 2 });
+  const emit = (chunk: object) => worker.dispatchEvent(new MessageEvent('message', {
+    data: { kind: 'progress', id: 2, chunk },
+  }));
+  emit({ kind: 'channels', channels: [{}, {}] });
+  emit({ kind: 'channelBlock', block: {
+    days: new Uint8Array(4), ends: new Uint16Array(28), exceptions: new Map([[0, {}]]),
+  } });
+  expect(probe.liveDelivery).toEqual({ blocks: 1, compactRows: 3, plainRows: 3, exceptionRows: 1, bufferBytes: 60 });
+});
+
 it.each(['m3uWarm', 'xtreamMoviesWarm', 'searchSteadyWarm'] as const)(
   'ends %s early only after the queued prewarm has drained', async flow => {
     const { probe, prewarm, flush } = await launch(flow);

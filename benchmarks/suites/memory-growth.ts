@@ -2,7 +2,7 @@ import { INTERACTIVE_NETWORKS, type InteractiveServer } from '../fixtures/intera
 import { type InteractiveProbeRaw } from '../probes/interactive.ts';
 import { growthHeap, type HeapUsage, unsupportedMetrics } from '../metrics/memory.ts';
 import { readGrowthStorage } from '../probes/storage.ts';
-import { selectedGrowthCases } from '../fixtures/profiles.ts';
+import { liveColumnCases, selectedGrowthCases } from '../fixtures/profiles.ts';
 import { withFixtureServer } from '../fixtures/server.ts';
 import { summarizeInteractiveRun } from '../metrics/interactive.ts';
 import { assertInteractiveFlow, checkedSearch, waitForHeapProbe } from './interactive.ts';
@@ -36,12 +36,40 @@ function growthFields(raw: InteractiveProbeRaw, search: ReturnType<typeof checke
   if (raw.programmes === null || raw.dropped === null) throw new Error('Incomplete programme counts');
   return {
     programmesKept: raw.programmes, dropped: raw.dropped, cpuRate,
+    liveVisibleMs: Math.round(raw.marks.liveVisible * 10) / 10,
+    playlistLoadedMs: raw.events['playlist.load.completed']
+      ? Math.round(raw.events['playlist.load.completed'].first * 10) / 10 : null,
+    liveDelivery: raw.liveDelivery,
     firstCandidateMs: search.firstCandidateMs, allResultsMs: search.allResultsMs,
     firstCandidateTiming: firstCandidateTiming(raw.marks),
   };
 }
 
 export type StartCache = { bytes: number; entries: number };
+
+export function assertLiveDelivery(point: GrowthCase, row: Pick<ReturnType<typeof growthFields>,
+  'liveDelivery' | 'liveVisibleMs' | 'playlistLoadedMs'>) {
+  const { liveDelivery: delivery, liveVisibleMs, playlistLoadedMs } = row;
+  if (!Number.isFinite(liveVisibleMs) || liveVisibleMs <= 0 || playlistLoadedMs === null
+      || !Number.isFinite(playlistLoadedMs) || playlistLoadedMs <= 0) {
+    throw new Error(`Missing Live timing for ${point.label}`);
+  }
+  if (!delivery || !Number.isSafeInteger(delivery.blocks) || delivery.blocks <= 0
+      || !Number.isSafeInteger(delivery.bufferBytes) || delivery.bufferBytes <= 0
+      || !Number.isSafeInteger(delivery.compactRows) || delivery.compactRows <= 0
+      || delivery.plainRows < 0 || delivery.plainRows + delivery.compactRows !== point.liveEntries
+      || !Number.isSafeInteger(delivery.exceptionRows) || delivery.exceptionRows < 0
+      || delivery.exceptionRows > delivery.plainRows || (point.mixedLive && !delivery.exceptionRows)) {
+    throw new Error(`Incomplete Live column delivery for ${point.label}`);
+  }
+}
+
+function checkDelivery(point: GrowthCase, row: ReturnType<typeof growthFields>) {
+  if (process.env.BENCHMARK_SCENE?.split(',').includes('live-columns') && liveColumnCases.includes(point.label)) {
+    assertLiveDelivery(point, row);
+  }
+}
+
 interface RendererGrowthIo {
   prepare(server: InteractiveServer, index: number): Promise<StartCache>;
   measure(server: InteractiveServer): ReturnType<typeof measureRendererGrowth>;
@@ -53,6 +81,7 @@ export async function runRendererGrowth(points: GrowthCase[], network: ProfileNe
     const startCache = await io.prepare(server, index);
     server.setNetwork(INTERACTIVE_NETWORKS.unthrottled);
     const row = await io.measure(server);
+    checkDelivery(point, row);
     results.push({ ...point, ...row, startCache });
     console.log(`TV ${point.label}/growth: ${row.peakRssMiB} MiB RSS peak, `
       + `${row.retainedRssMiB} MiB retained RSS, ${row.allResultsMs} ms Search`);
@@ -138,6 +167,7 @@ export async function runMemoryGrowth(selection: string, { cpuRate, measure, wri
         ...point, ...growthFields(raw, run.search, cpuRate), ...raw.heap, ...growthMemory(growth, rss),
         browser: userAgent, fixture: server.fixture, storage,
       };
+      checkDelivery(point, result);
       results.push(result);
       console.log(`Growth ${point.label}: ${growth.heapPeakMiB} MiB JS peak, ${growth.heapRetainedMiB} MiB JS retained`);
     } catch (error) {

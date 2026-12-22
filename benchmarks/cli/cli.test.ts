@@ -17,6 +17,13 @@ describe('benchmark selection', () => {
     });
     expect(selected('render', 'live,sidebar')).toMatchObject({ RENDER_SCENES: 'live,sidebar' });
     expect(selected('after-leave', 'guide')).toMatchObject({ BENCHMARK_AFTER_LEAVE_SCENARIOS: 'guide' });
+    for (const action of ['run', 'check', 'compare']) {
+      const live = steps(action, 'memory-growth', '--scene', 'live-columns', ...target);
+      expect(live[live.length - 1].env).toMatchObject({
+        BENCHMARK_SCENE: 'live-columns', BENCHMARK_CASE: 'live-l,live-xl,live-xxl,live-mixed',
+      });
+    }
+    expect(steps('run', 'memory-growth', ...target).slice(-1)[0].env.BENCHMARK_CASE).not.toContain('live-mixed');
     for (const suite of ['memory-growth', 'cache-writes']) {
       expect(selected(suite, 'account-m').BENCHMARK_CASE).toBe('account-m');
     }
@@ -43,6 +50,7 @@ describe('benchmark selection', () => {
       ['run', 'core', '--scene', 'groups', '--phases', 'hover'],
       ['run', 'core', '--scene', 'parental,parental.vod'],
       ['check', 'core', '--scene', 'pointer'],
+      ['update', 'memory-growth', '--scene', 'live-columns'],
       ['run', 'cache-writes', '--case', 'account-l', '--scene', 'account-m'],
       ['update', 'interactive', '--scene', 'searchCold'],
     ]) expect(() => steps(...args), args.join(' ')).toThrow();

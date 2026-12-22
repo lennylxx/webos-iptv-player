@@ -37,6 +37,7 @@ export interface InteractiveProbeRaw {
   idb: { reads: number; commits: number } | null;
   /** Null when the run ended away from the Live view. */
   channels: number | null;
+  liveDelivery?: { blocks: number; compactRows: number; plainRows: number; exceptionRows: number; bufferBytes: number };
   /** Main-thread JS heap, added by the runner. */
   heap?: {
     peakMiB: number;
@@ -55,7 +56,8 @@ type PendingTask = [task: string, start: number];
 type ProbeState = Pick<InteractiveProbeRaw, 'flow' | 'phase' | 'keyLatencies' | 'marks' | 'events'
   | 'gaps' | 'longTasks' | 'longTaskSupported' | 'workerTasks' | 'done' | 'error'>
   & Partial<Pick<InteractiveProbeRaw, 'seeded' | 'seedCoverage' | 'programmes' | 'indexedProgrammes' | 'dropped' | 'hits'>>
-  & { pendingTasks: Set<PendingTask>; workers: number; loadedChannels: number | null; result: null };
+  & { pendingTasks: Set<PendingTask>; workers: number; loadedChannels: number | null; result: null;
+      liveDelivery?: InteractiveProbeRaw['liveDelivery'] };
 
 declare global {
   interface Window {
@@ -190,6 +192,18 @@ export function installInteractiveProbe(config: InteractiveProbeConfig) {
       const worker = new NativeWorker(url, options);
       worker.addEventListener('message', (event) => {
         const data = event.data;
+        if (data?.kind === 'progress' && open.get(worker)?.get(data.id)?.[0] === 'm3u.load') {
+          const chunk = data.chunk;
+          const stats = probe.liveDelivery ??= { blocks: 0, compactRows: 0, plainRows: 0, exceptionRows: 0, bufferBytes: 0 };
+          if (chunk.kind === 'channelBlock') {
+            const { days, ends, exceptions } = chunk.block;
+            stats.blocks++;
+            stats.compactRows += days.length - exceptions.size;
+            stats.plainRows += exceptions.size;
+            stats.exceptionRows += exceptions.size;
+            stats.bufferBytes += ends.byteLength + days.byteLength;
+          } else if (chunk.kind === 'channels') stats.plainRows += chunk.channels.length;
+        }
         if (data && (data.kind === 'success' || data.kind === 'failure')) {
           close(worker, data.id, data.kind === 'success' ? 1 : 0);
         }
@@ -696,6 +710,7 @@ export function readInteractiveProbe(): InteractiveProbeRaw | null {
     longTasks: probe.longTasks,
     longTaskSupported: probe.longTaskSupported,
     workerTasks: probe.workerTasks,
+    liveDelivery: probe.liveDelivery,
     hits: probe.hits || null,
     programmes: probe.programmes ?? null,
     indexedProgrammes: probe.indexedProgrammes ?? null,

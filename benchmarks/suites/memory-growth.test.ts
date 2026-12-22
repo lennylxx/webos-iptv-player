@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { generateInteractiveFixture } from '../fixtures/interactive.ts';
 import { footprintHeap, growthHeap, growthPeaks, searchHeapTimeline } from '../metrics/memory.ts';
-import { memoryGrowthCases } from '../fixtures/profiles.ts';
-import { firstCandidateTiming, growthMemory, runMemoryGrowth, type GrowthOptions } from './memory-growth.ts';
+import { memoryGrowthCases, selectedGrowthCases } from '../fixtures/profiles.ts';
+import { assertLiveDelivery, firstCandidateTiming, growthMemory, runMemoryGrowth, type GrowthOptions } from './memory-growth.ts';
 import { footprintMedian } from './footprint.ts';
 import { startGrowthRss } from '../driver/memory.ts';
 
@@ -52,6 +52,32 @@ it('samples renderer RSS independently until GC and reads retained RSS separatel
 });
 
 describe('memory growth fixtures', () => {
+  it('rejects an object-only or incomplete Live run, missing exceptions, and missing timings', () => {
+    const [mixed] = selectedGrowthCases('live-mixed');
+    const delivery = { blocks: 390, compactRows: 179540, plainRows: 20460, exceptionRows: 19948, bufferBytes: 2992320 };
+    const valid = { liveDelivery: delivery, liveVisibleMs: 100, playlistLoadedMs: 200 };
+    assertLiveDelivery(mixed, valid);
+    for (const liveDelivery of [undefined, { ...delivery, blocks: 0, compactRows: 0, plainRows: mixed.liveEntries },
+      { ...delivery, plainRows: 0 }, { ...delivery, exceptionRows: 0 }, { ...delivery, bufferBytes: 0 }]) {
+      expect(() => assertLiveDelivery(mixed, { ...valid, liveDelivery })).toThrow(/delivery/);
+    }
+    expect(() => assertLiveDelivery(mixed, { ...valid, liveVisibleMs: NaN })).toThrow(/timing/);
+    expect(() => assertLiveDelivery(mixed, { ...valid, playlistLoadedMs: null })).toThrow(/timing/);
+  });
+
+  it('keeps the large Live workload but puts headers and wide names on distinct rows', () => {
+    const [large, mixed] = selectedGrowthCases('live-xxl,live-mixed');
+    expect(mixed).toEqual({ ...large, label: 'live-mixed', mixedLive: true });
+    const text = generateInteractiveFixture('http://host', {
+      ...mixed, liveEntries: 20, programmeTotal: 20, movies: 1, series: 1, exportMovies: 0, exportSeries: 0,
+    }).xtreamPlaylist.toString();
+    const rows = text.split('#EXTINF:').slice(1);
+    const wide = rows.filter(row => /[^\x00-\x7f]/.test(row));
+    expect(wide).toHaveLength(2);
+    expect(rows.filter(row => row.includes('#EXTVLCOPT:'))).toHaveLength(2);
+    expect(wide.every(row => !row.includes('#EXTVLCOPT:'))).toBe(true);
+  });
+
   it('rejects CPU profiling before measuring or publishing a growth sample', async () => {
     vi.stubEnv('BENCHMARK_INTERACTIVE_PROFILE_DIR', 'profiles');
     const measure = vi.fn<GrowthOptions['measure']>();
