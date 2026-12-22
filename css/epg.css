@@ -411,6 +411,7 @@
 
 .epg-channel-item.focused {
   background: transparent;
+  box-shadow: none;
 }
 
 .epg-channel-focus-band {

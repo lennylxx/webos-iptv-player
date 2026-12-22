@@ -634,11 +634,14 @@ test.describe('Guide pointer and keys', () => {
       if ((event as TransitionEvent).propertyName === 'transform') el.setAttribute('data-slide-ended', '');
     }));
     await page.keyboard.press('ArrowDown');
+    // The selection stripe must not jump ahead of the sliding outline.
+    await expect(second).toHaveCSS('box-shadow', 'none');
     await expect(band).toHaveAttribute('data-slide-ended', '');
     expect(await top()).toBe(secondTop);
 
     await page.keyboard.press('ArrowRight');
     expect(await band.evaluate(el => getComputedStyle(el).opacity)).toBe('0');
+    await expect(second).toHaveCSS('box-shadow', /inset/);
     await page.locator('#epg-channels [data-channel-pos="0"]').click();
     expect(await top()).toBe(0);
     await page.evaluate(() => { document.documentElement.dataset.animation = 'essential'; });
