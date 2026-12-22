@@ -5,8 +5,8 @@ import { LEGACY_HEADER, readLegacyAsset } from './chromium-53-simulation.mjs';
 
 const PORT = Number(process.env.PREVIEW_PORT) || 3000;
 const DIR = 'dist';
-const writeProbe = process.env.BENCHMARK_CACHE_WRITES
-  ? `(${(await import('../benchmarks/cache-writes.mjs')).installWriteProbe.toString()})();\n` : '';
+const writeProbe = process.env.BENCHMARK_SUITE === 'cache-writes'
+  ? `(${(await import('../benchmarks/probes/cache-writes.ts')).installWriteProbe.toString()})();\n` : '';
 
 const MIME = {
   '.css': 'text/css',

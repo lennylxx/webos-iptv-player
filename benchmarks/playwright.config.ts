@@ -3,9 +3,9 @@ import { defineConfig, devices } from '@playwright/test';
 const baseURL = `http://localhost:${process.env.PREVIEW_PORT || 3000}`;
 
 export default defineConfig({
-  testDir: '.',
+  testDir: './platform',
   // The directory also holds vitest files, which Playwright cannot load.
-  testMatch: 'performance.spec.ts',
+  testMatch: 'desktop.spec.ts',
   fullyParallel: false,
   workers: 1,
   retries: 0,
@@ -24,7 +24,9 @@ export default defineConfig({
     video: 'off',
   },
   webServer: {
-    command: 'npm run preview',
+    // A full desktop run uses a fresh server (and write probe) per suite,
+    // but the preview bundle was already built by its first successful step.
+    command: process.env.BENCHMARK_PREVIEW_READY === '1' ? 'node scripts/serve.mjs' : 'npm run preview',
     cwd: '..',
     url: baseURL,
     reuseExistingServer: false,

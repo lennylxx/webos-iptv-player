@@ -11,7 +11,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "typecheck:tests": "tsc -p tsconfig.test.json --noEmit",
-    "typecheck:all": "npm run typecheck && npm run typecheck:tests && npm run service:typecheck && npm run benchmark:typecheck",
+    "typecheck:all": "npm run typecheck && npm run typecheck:tests && npm run service:typecheck && tsc -p benchmarks/tsconfig.json",
     "build": "npm run typecheck && node esbuild.config.mjs",
     "service:typecheck": "tsc -p bundled-service/tsconfig.json --noEmit && tsc -p bundled-service/src/phone-page/tsconfig.json",
     "service:build": "rm -rf build/bundled-service && tsc -p bundled-service/tsconfig.json && node scripts/service-compat-gate.mjs build/bundled-service && cp bundled-service/package.json bundled-service/src/services.json build/bundled-service/ && node scripts/build-phone-page.mjs build/bundled-service/phone-page/index.html",
@@ -32,19 +32,7 @@
     "test:fuzz": "FOCUS_FUZZ=1 playwright test e2e/focus-fuzz.spec.ts",
     "test:all": "npm run typecheck:all && npm run lint && npm test && npm run test:e2e",
     "version": "node scripts/sync-version.mjs && git add appinfo.json",
-    "benchmark:typecheck": "tsc -p benchmarks/tsconfig.json",
-    "benchmark:parser-build": "node benchmarks/build-parser-bundle.mjs",
-    "benchmark": "npm run benchmark:typecheck && npm run benchmark:parser-build && playwright test --config benchmarks/playwright.config.ts",
-    "benchmark:check": "npm run benchmark && node benchmarks/compare.mjs",
-    "benchmark:update": "npm run benchmark && node benchmarks/compare.mjs --update",
-    "benchmark:render": "npm run build && node benchmarks/render.mjs",
-    "benchmark:render:check": "npm run benchmark:render -- --check",
-    "benchmark:render:update": "npm run benchmark:render -- --update",
-    "benchmark:render:tv": "node benchmarks/render.mjs --tv",
-    "benchmark:tv": "npm run benchmark:parser-build && node benchmarks/tv-runner.mjs",
-    "benchmark:tv:check": "npm run benchmark:tv && node benchmarks/compare.mjs --tv",
-    "benchmark:tv:update": "npm run benchmark:tv && node benchmarks/compare.mjs --tv --update",
-    "benchmark:tv:cleanup": "node benchmarks/tv-runner.mjs --cleanup"
+    "bench": "node --experimental-default-type=module benchmarks/cli/main.ts"
   },
   "devDependencies": {
     "@mdn/browser-compat-data": "8.1.11",

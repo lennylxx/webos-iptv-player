@@ -19,7 +19,7 @@ export default defineConfig({
     //   // @vitest-environment jsdom
     environment: 'node',
     setupFiles: ['src/test/setup.ts'],
-    include: ['src/**/*.test.ts', 'shared/**/*.test.ts', 'bundled-service/src/**/*.test.ts', 'scripts/**/*.test.mjs', 'benchmarks/**/*.test.mjs'],
+    include: ['src/**/*.test.ts', 'shared/**/*.test.ts', 'bundled-service/src/**/*.test.ts', 'scripts/**/*.test.mjs', 'benchmarks/**/*.test.ts'],
     // bundled-service/src/shared links to shared/, whose tests run once from there.
     exclude: [...configDefaults.exclude, 'bundled-service/src/shared/**'],
     // Keep coverage output under the shared test-output/ folder.
