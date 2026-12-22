@@ -39,9 +39,11 @@ export interface PlayerOsdSnapshot {
   failure: string | null;
   /** A VOD waiting out its reconnect backoff, which keeps the message up. */
   reconnecting?: boolean;
+  liveResyncing?: boolean;
   catchup: CatchupInfo | null;
   /** A playlist channel playing a movie file of known length. */
   movieFile: boolean;
+  canResyncLive?: boolean;
   vodTitle: string | null;
   /** An episode's "S1 E2 · Title" under its series name in vodTitle. */
   vodDetail: string;
@@ -364,7 +366,7 @@ export class PlayerOsd {
     this.timer = null;
     // Keep the OSD up while paused (live DVR or catch-up): nothing to fall behind.
     const state = this.callbacks.getSnapshot();
-    if (state.playback?.paused || state.failure || state.reconnecting) return;
+    if (state.playback?.paused || state.failure || state.reconnecting || state.liveResyncing) return;
     this.timer = setTimeout(() => this.hide(), StorageService.getPlayerOsdTimeoutMs());
   }
 
@@ -397,6 +399,10 @@ export class PlayerOsd {
     osd.classList.toggle('osd-playback', !state.failure && !(state.upNextSeconds > 0 && state.upNext));
     if (state.failure) {
       this.renderMessage(osd, state.failure, state);
+      return;
+    }
+    if (state.liveResyncing) {
+      this.renderMessage(osd, t('player.resyncing'), null);
       return;
     }
     if (state.vodTitle !== null) {
@@ -528,7 +534,7 @@ export class PlayerOsd {
     // matches, do a full render so the DVR bar appears/disappears on its own.
     const guideChanged = (state.nowPlaying?.start.getTime() ?? null) !== this.shownProgramme
       || (state.upcoming?.start.getTime() ?? null) !== this.shownUpcoming;
-    if (!!state.dvr !== hasDvrBar || (!this.message && guideChanged)) {
+    if (!this.message && (!!state.dvr !== hasDvrBar || guideChanged)) {
       this.render();
       return;
     }
@@ -757,7 +763,7 @@ export class PlayerOsd {
               aria-pressed="${ProgramTranslation.active ? 'true' : 'false'}" aria-label="${translation}">
               <span class="edit-key key-green"></span>${raw(AI_ICON)}<span class="osd-tooltip">${translation}</span>
             </button>` : ''}
-          ${live ? '' : this.resyncButton()}
+          ${!live || state.canResyncLive ? this.resyncButton() : ''}
           <button data-key="subtitles" data-osd-menu="subtitles"
             ${raw(this.callbacks.hasSubtitles?.() ? 'data-focusable' : 'disabled')} aria-label="${t('player.subtitles')}">${raw(SUBTITLE_ICON)}</button>
           <button data-key="audio" data-osd-menu="audio"
@@ -826,8 +832,6 @@ export class PlayerOsd {
     `;
   }
 
-  /** The OSD "Resync A/V" button (catch-up + VOD only). Pointer-hit-tested by
-   *  onPointerRelease; invokes Player.resyncAV() through the callback. */
   private resyncButton(): Safe {
     return html`
       <button class="osd-resync-btn" data-key="resync" data-focusable data-resync aria-label="${t('player.resync')}">

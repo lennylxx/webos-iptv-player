@@ -3042,9 +3042,15 @@ describe('Player live playback', () => {
     expect(container.querySelector('#player-osd .osd-message')?.textContent)
       .toBe(t('player.reconnecting'));
 
+    expect(player.canResyncLive()).toBe(false);
+    player.resyncAV();
+    expect(container.querySelector('video')).toBe(video);
     vi.advanceTimersByTime(2000);
     const reloaded = container.querySelector('video')!;
     expect(reloaded).not.toBe(video);
+    expect(player.canResyncLive()).toBe(false);
+    reloaded.dispatchEvent(new Event('playing'));
+    expect(player.canResyncLive()).toBe(true);
     expect(healthMock.recordPlaybackFailure).not.toHaveBeenCalled();
   });
 
@@ -4100,6 +4106,18 @@ describe('Player live playback', () => {
       const osd = container.querySelector('#player-osd')!;
       expect(osd.querySelector('.osd-channel-name')?.textContent).toBe(CHANNEL.name);
       expect(osd.querySelector('.osd-message')?.textContent).toBe(t('player.streamError'));
+    });
+
+    it('disables live resync until the failed channel is retried', async () => {
+      expect(player.canResyncLive()).toBe(false);
+      const load = vi.spyOn(player['pipeline'], 'load');
+      player.resyncAV();
+      expect(load).not.toHaveBeenCalled();
+      expect(player.getLivePlaybackSnapshot()?.status).toBe('error');
+      player.handleAction('select');
+      await flush();
+      video.dispatchEvent(new Event('playing'));
+      expect(player.canResyncLive()).toBe(true);
     });
 
     it('records the channel healthy again when a retry plays', async () => {
@@ -5293,11 +5311,77 @@ describe('Player live DVR', () => {
     expect(player.playingSummary()!.session).toBeGreaterThan(session);
   });
 
-  it('resyncAV is a no-op on live (no finite decode to re-lock)', () => {
-    expect(live.currentTime).toBe(60);
+  it('resyncs live from the OSD without leaving the timeshift position', () => {
+    live.currentTime = 30;
+    const btn = container.querySelector<HTMLElement>('[data-resync]')!;
+    expect(btn).not.toBeNull();
+    btn.getBoundingClientRect = () => ({ left: 10, right: 42, width: 32, top: 0, bottom: 32 }) as DOMRect;
+    container.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 26, clientY: 16 }));
+    expect(live.currentTime).toBe(30 - CONFIG.PLAYER.RESYNC_SEEK_BACK);
+    expect(container.textContent).toContain('Resyncing');
+    live.dispatchEvent(new Event('seeked'));
+    live.dispatchEvent(new Event('timeupdate'));
+    expect(container.textContent).toContain('Resyncing');
+    live.dispatchEvent(new Event('playing'));
+    expect(container.textContent).not.toContain('Resyncing');
+  });
+
+  it('keeps a live resync within a short rolling buffer', () => {
+    setWindow(52, 60);
+    live.currentTime = 52.2;
     player.resyncAV();
-    expect(live.currentTime).toBe(60);
+    expect(live.currentTime).toBe(52);
+  });
+
+  it('keeps unseekable live paused instead of reloading for resync', () => {
+    const plain = fakeVideo(Infinity);
+    player.init(plain);
+    player.play(0);
+    player.handleAction('pause');
     expect(container.querySelector('[data-resync]')).toBeNull();
+    expect(player.canResyncLive()).toBe(false);
+    player.resyncAV();
+    expect(plain.paused).toBe(true);
+    expect(container.textContent).not.toContain('Resyncing');
+    player.handleAction('play');
+    expect(container.querySelector('[data-resync]')).not.toBeNull();
+  });
+
+  it('keeps a live resync visible until its timeout, then restores normal auto-hide', () => {
+    player.resyncAV();
+    vi.advanceTimersByTime(CONFIG.PLAYER.RESYNC_TIMEOUT - 1);
+    expect(player['osd'].showsMessage()).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(container.querySelector('[data-resync]')).not.toBeNull();
+    vi.advanceTimersByTime(StorageService.getPlayerOsdTimeoutMs());
+    expect(player['osd'].isVisible()).toBe(false);
+  });
+
+  it('lets a reconnect take over from a live resync before its timeout', () => {
+    live.dispatchEvent(new Event('playing'));
+    player.resyncAV();
+    vi.advanceTimersByTime(CONFIG.PLAYER.RESYNC_TIMEOUT - 100);
+    live.dispatchEvent(new Event('error'));
+    vi.advanceTimersByTime(100);
+    expect(container.querySelector('.osd-message')?.textContent).toBe(t('player.reconnecting'));
+    expect(player.canResyncLive()).toBe(false);
+  });
+
+  it('reloads unseekable live once to resync at the live edge', () => {
+    const plain = fakeVideo(Infinity);
+    player.init(plain);
+    player.play(0);
+    const load = vi.spyOn(player['pipeline'], 'load');
+    vi.spyOn(player as unknown as { recreateVideoEl(): void }, 'recreateVideoEl').mockImplementation(() => {});
+    player.resyncAV();
+    player.resyncAV();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Resyncing');
+    plain.dispatchEvent(new Event('loadedmetadata'));
+    plain.dispatchEvent(new Event('resize'));
+    expect(container.textContent).toContain('Resyncing');
+    plain.dispatchEvent(new Event('playing'));
+    expect(container.textContent).not.toContain('Resyncing');
   });
 
   it('Left rewinds by the step, moving the bar', () => {

@@ -225,7 +225,7 @@ export class Player {
   private readonly vodRetry = new VodReconnect();
   // Set while a live channel's recovery has failed: it stays until OK retries.
   private liveFailure: LiveFailureKey | null = null;
-  // Manual A/V resync (catch-up / VOD): true from the resync seek until playback
+  // Manual A/V resync: true from the seek or reload until playback
   // resumes, gating the "Resyncing…" message and debouncing repeat presses.
   private resyncing = false;
   private resyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1117,6 +1117,7 @@ export class Player {
     this.hoverFraction = null;
     this.cancelLiveHistoryTimer();
     this.cancelErrorAdvance();
+    this.cancelResync();
     this.vodRetry.reset();
     this.playbackGeneration++;
     this.healthStartedAt = Date.now();
@@ -1601,7 +1602,10 @@ export class Player {
     // A live reload plays from the live edge again.
     else if (!this.vod) this.liveDvr.joinLive();
     this.liveDvr.dropWindow();
-    if (announce) this.osd.updateMessage(t('player.reconnecting'), true);
+    if (announce) {
+      this.cancelResync();
+      this.osd.updateMessage(t('player.reconnecting'), true);
+    }
     this.recreateVideoEl();
     this.videoEl?.classList.add('active');
     this.loadStream(
@@ -1724,8 +1728,6 @@ export class Player {
     this.catchupSuspendPos = -1;
     this.catchupSession = null;
     this.pendingLiveBehind = null;
-    this.resyncing = false;
-    if (this.resyncTimer) { clearTimeout(this.resyncTimer); this.resyncTimer = null; }
     this.onPlaybackStateChanged();
   }
 
@@ -1970,8 +1972,10 @@ export class Player {
   }
 
   private notePlayed(): void {
+    const recovered = !this.loadPlayed && this.playingLive() && this.stallWatchdog.currentReloadCount() > 0;
     this.loadPlayed = true;
     this.channelPlayed = true;
+    if (recovered) this.refreshOsd();
     if (this.videoEl) this.logMovieFileMiss(this.videoEl);
   }
 
@@ -2093,6 +2097,7 @@ export class Player {
   }
 
   private reconnectLive(): void {
+    this.cancelResync();
     this.stallWatchdog.pause();
     this.errorRetryPending = true;
     this.livePlaybackStatus = 'buffering';
@@ -2131,6 +2136,7 @@ export class Player {
     }
     this.markLiveUnavailable(reason);
     this.cancelErrorAdvance();
+    this.cancelResync();
     this.liveFailure = this.pipeline.headersTurnedOff() ? 'player.streamErrorHeadersOff' : 'player.streamError';
     // Before the element empties: a retry or the next tune resumes here.
     this.saveChannelResume();
@@ -3005,31 +3011,60 @@ export class Player {
     if (win) this.seekTo(oldestDvrTarget(win));
   }
 
-  /** Manually re-lock audio/video that has drifted over a long continuous
-   *  catch-up/VOD decode. A small backward seek is the only thing that re-locks
-   *  A/V on webOS — it flushes the native pipeline and re-fetches the segment — so
-   *  it costs a ~2s rebuffer, masked by a "Resyncing…" message that clears on the
-   *  next `playing`. Catch-up, VOD, and movie files only. */
+  canResyncLive(): boolean {
+    // An unseekable TS file uses live controls, but reloading restarts the file.
+    if (!this.playingLive() || this.liveFailure || this.demotedTs || this.movieFile) return false;
+    if (this.errorRetryPending || (!this.loadPlayed && this.stallWatchdog.currentReloadCount() > 0)) return false;
+    return !this.userPaused || (!!this.videoEl && this.liveResyncTarget(this.videoEl) !== null);
+  }
+
+  // Even a short live buffer can flush the decoder. Stay in the playhead's
+  // range so a discontinuity doesn't send a timeshifted viewer back to live.
+  private liveResyncTarget(v: HTMLVideoElement): number | null {
+    const ranges = v.seekable;
+    const pos = v.currentTime;
+    for (let i = ranges ? ranges.length - 1 : -1; i >= 0; i--) {
+      const start = ranges.start(i);
+      const end = ranges.end(i);
+      if (pos >= start && pos <= end && end > start) {
+        return pos > start ? Math.max(start, pos - CONFIG.PLAYER.RESYNC_SEEK_BACK)
+          : Math.min(end, pos + CONFIG.PLAYER.RESYNC_SEEK_BACK);
+      }
+    }
+    return null;
+  }
+
   resyncAV(): void {
     const v = this.videoEl;
-    if (!v) return;
-    if (!(this.vod || this.catchupInfo || this.isMovieFile())) return;
-    if (!Number.isFinite(v.duration) || v.duration <= 0) return;
-    if (this.resyncing || v.seeking) return;                   // debounce repeat presses
+    if (!v || this.resyncing || v.seeking) return;
+    const live = this.canResyncLive();
+    if (!live && (!(this.vod || this.catchupInfo || this.isMovieFile())
+      || !Number.isFinite(v.duration) || v.duration <= 0)) return;
+    const target = live ? this.liveResyncTarget(v) : Math.max(0, v.currentTime - CONFIG.PLAYER.RESYNC_SEEK_BACK);
+    this.dropScrub();
     this.resyncing = true;
-    const target = Math.max(0, v.currentTime - CONFIG.PLAYER.RESYNC_SEEK_BACK);
-    log.info('A/V resync — seek', v.currentTime.toFixed(2), '→', target.toFixed(2));
     this.osd.updateMessage(t('player.resyncing'));
-    v.currentTime = target;
-    if (this.resyncTimer) clearTimeout(this.resyncTimer);
     this.resyncTimer = setTimeout(() => this.endResync(), CONFIG.PLAYER.RESYNC_TIMEOUT);
+    if (target === null) {
+      this.reloadCurrentStream(false);
+    } else {
+      log.info('A/V resync — seek', v.currentTime.toFixed(2), '→', target.toFixed(2));
+      v.currentTime = target;
+    }
+  }
+
+  private cancelResync(): void {
+    this.resyncing = false;
+    if (this.resyncTimer) { clearTimeout(this.resyncTimer); this.resyncTimer = null; }
   }
 
   private endResync(): void {
     if (!this.resyncing) return;
-    this.resyncing = false;
-    if (this.resyncTimer) { clearTimeout(this.resyncTimer); this.resyncTimer = null; }
-    if (this.osd.isVisible()) this.osd.render();
+    this.cancelResync();
+    if (this.osd.isVisible()) {
+      this.osd.render();
+      this.osd.resetTimer();
+    }
   }
 
   /** Pause/resume. On live DVR, if the retained window rolled past the paused
@@ -3181,8 +3216,10 @@ export class Player {
       channelNumber: this.currentIndexAnchor + 1,
       failure: this.liveFailure ? t(this.liveFailure) : null,
       reconnecting: this.vodReconnecting(),
+      liveResyncing: this.resyncing && this.playingLive(),
       catchup: this.catchupInfo,
       movieFile: this.isMovieFile(),
+      canResyncLive: this.canResyncLive(),
       vodTitle: this.vod ? vodHeading(this.vod).title : null,
       vodDetail: this.vod ? vodHeading(this.vod).detail : '',
       upNextSeconds: this.upNext.seconds,

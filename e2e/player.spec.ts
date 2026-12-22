@@ -1840,6 +1840,28 @@ async function openPlayerWithGuide(page: Page, text: string): Promise<void> {
   await expect(page.locator('#player-osd .osd-next-title')).toBeVisible();
 }
 
+test('the live OSD resyncs audio and video on a pointer click', async ({ page }) => {
+  await openPlayerWithGuide(page, 'Programme 1');
+  await page.locator('#player-osd [data-resync]').click();
+  await expect(page.locator('#player-osd .osd-message')).toContainText('Resyncing');
+});
+
+test('the live OSD aligns current, remaining and next times at large text size', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('iptv_text_size', JSON.stringify('150')));
+  await openPlayerWithGuide(page, 'Programme 1');
+  const baselines = await page.locator('#player-osd').evaluate(root =>
+    ['.osd-programme-time span', '.osd-remaining', '.osd-next-time'].map(selector => {
+      const label = root.querySelector(selector)!;
+      const marker = document.createElement('span');
+      marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+      label.insertBefore(marker, label.firstChild);
+      const baseline = marker.getBoundingClientRect().top;
+      marker.remove();
+      return baseline;
+    }));
+  expect(Math.max(...baselines) - Math.min(...baselines)).toBeLessThan(0.1);
+});
+
 test('the OSD bounds long guide and stream text without moving the transport', async ({ page }) => {
   const long = 'Programme'.repeat(100);
   await page.addInitScript(() => {

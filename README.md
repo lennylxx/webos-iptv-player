@@ -91,7 +91,7 @@
 - **Video quality** — a default in Settings (Auto, Highest, Up to 4K, Up to 1080p, Up to 720p, or Lowest), and a specific variant per channel, movie, or series from the player menu; it covers HLS and DASH on every playback path, including HTTP-header channels and DRM streams
 - **On-screen display** — program title, progress, and a live stream-info readout (resolution, HDR, frame rate, codec, audio channels), with adjustable auto-hide and number-entry timeouts
 - **Automatic playback recovery** — detect streams that fail to start or stall, reload transient failures with capped backoff, and either keep retrying (Unlimited) or stop on the channel with an error until you press OK to try again
-- **Resync A/V** (🔄) — one tap on the playback bar re-locks audio and video that drift apart during a long catch-up or on-demand stream
+- **Resync A/V** (🔄) — one tap on the playback bar re-locks audio and video that drift apart during a long live, catch-up, or on-demand stream
 
 **Navigation**
 
