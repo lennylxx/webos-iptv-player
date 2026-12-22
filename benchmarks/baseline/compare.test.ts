@@ -325,6 +325,21 @@ describe('profile baselines', () => {
     expect(await read()).toEqual(before);
   });
 
+  it('rejects missing channel associations even when the full guide loaded', async () => {
+    const { save, read, run } = await setup();
+    const label = 'epg-shared';
+    const sample = { ...growth(120), label, liveEntries: 25000, programmeTotal: 100000, programmesKept: 100000 };
+    const workload = { ...profile, liveEntries: 25000, programmeTotal: 100000, cpuRate: 1 };
+    await save('growth-latest.json', [sample], { profiles: { [label]: workload } });
+    await expect(run('--growth', '--update')).rejects.toThrow(/Incomplete epg-shared guide/);
+    const profiles = { [label]: { ...workload, epgChannels: 10000, epgProgrammes: 10 } };
+    await save('growth-latest.json', [{ ...sample, indexedProgrammes: 100000 }], { profiles });
+    await expect(run('--growth', '--update')).rejects.toThrow(/Incomplete epg-shared guide/);
+    await save('growth-latest.json', [{ ...sample, indexedProgrammes: 250000 }], { profiles });
+    await run('--growth', '--update');
+    expect((await read()).memoryGrowth).toMatchObject({ [label]: { indexedProgrammes: 250000, programmesKept: 100000 } });
+  });
+
   it('keeps other profiles, records the median and maximum, and rejects incompatible growth runs', async () => {
     const { save, read, run } = await setup();
     const files = [];

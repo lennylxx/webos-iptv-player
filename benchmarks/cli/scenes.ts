@@ -1,5 +1,5 @@
 import { INTERACTIVE_FLOWS, INTERACTIVE_NETWORKS } from '../fixtures/interactive.ts';
-import { memoryGrowthCases, selectedGrowthCases } from '../fixtures/profiles.ts';
+import { guideCases, memoryGrowthCases, selectedGrowthCases } from '../fixtures/profiles.ts';
 import { scenes } from '../fixtures/render.ts';
 import { phases } from '../shared/phases.ts';
 import { AFTER_LEAVE_SCENARIOS } from '../suites/after-leave.ts';
@@ -12,7 +12,7 @@ const profiles = Array.from(new Set([
 export const sceneNames: Record<Suite, readonly string[]> = {
   core: [...phases.filter(name => name !== 'core'), 'parental.live', 'parental.vod'],
   footprint: ['heap', 'm3u', 'xmltv', 'poster'],
-  'memory-growth': [...profiles, 'live-columns'],
+  'memory-growth': [...profiles, 'live-columns', ...guideCases.map(point => point.label)],
   'cache-writes': profiles,
   interactive: INTERACTIVE_FLOWS,
   catalog: ['pages', 'renewals'],

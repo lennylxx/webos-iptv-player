@@ -29,6 +29,7 @@ export interface InteractiveFixtureOptions {
   categories: number;
   m3uChannels: number;
   epgProgrammes: number;
+  epgChannels?: number;
   programmeTotal?: number;
   exportMovies?: number;
   exportSeries?: number;
@@ -188,6 +189,8 @@ export function generateInteractiveFixture(origin: string, options: InteractiveF
       : `${prefix} ${pad(index)}`
   );
   const liveId = (index: number) => String(index + 1);
+  const epgChannels = options.epgChannels ?? liveEntries;
+  const guideId = (index: number) => 'ch' + String(index % epgChannels);
   const movieId = (index: number) => String(1_000_000 + index);
   const seriesId = (index: number) => String(2_000_000 + index);
   const now = Date.now();
@@ -208,7 +211,7 @@ export function generateInteractiveFixture(origin: string, options: InteractiveF
       stream_type: options.compactLive ? undefined : 'live',
       stream_id: liveId(index),
       stream_icon: options.compactLive ? undefined : `${origin}/img/l${liveId(index)}.png`,
-      epg_channel_id: `ch${String(index)}`,
+      epg_channel_id: guideId(index),
       category_id: String(category(index)),
       // A quarter of the channels keep a week of catch-up, as panels often do.
       tv_archive: index % 4 === 0 ? 1 : 0,
@@ -253,7 +256,7 @@ export function generateInteractiveFixture(origin: string, options: InteractiveF
   for (let index = 0; index < liveEntries; index++) {
     const name = (options.mixedLive && index % 10 === 0 ? '频道 ' : '') + named('Channel', index, liveEntries);
     xtreamLines.push(
-      `#EXTINF:-1 tvg-id="ch${String(index)}" tvg-name="${name}" `
+      `#EXTINF:-1 tvg-id="${guideId(index)}" tvg-name="${name}" `
         + `tvg-logo="${origin}/img/l${liveId(index)}.png" `
         + `group-title="${categoryName('Live', category(index))}",${name}\n`
         + (options.mixedLive && index % 10 === 1 ? '#EXTVLCOPT:http-user-agent=Agent\n' : '')
@@ -304,15 +307,17 @@ export function generateInteractiveFixture(origin: string, options: InteractiveF
     xmltvTime(firstSlot + slot * slotMs));
   const epgParts = textBlocks();
   epgParts.push('<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n');
-  for (let index = 0; index < liveEntries; index++) {
+  for (let index = 0; index < epgChannels; index++) {
+    // Name matches keep alternate feeds through XMLTV filtering; Search selects the exact ID.
+    const name = named('Channel', index % liveEntries, liveEntries);
     epgParts.push(
-      `<channel id="ch${String(index)}"><display-name>${named('Channel', index, liveEntries)}`
+      `<channel id="ch${String(index)}"><display-name>${name}`
         + '</display-name></channel>\n',
     );
   }
-  for (let index = 0; index < liveEntries; index++) {
+  for (let index = 0; index < epgChannels; index++) {
     for (let slot = 0; slot < epgProgrammes; slot++) {
-      if (options.programmeTotal !== undefined && slot * liveEntries + index >= options.programmeTotal) break;
+      if (options.programmeTotal !== undefined && slot * epgChannels + index >= options.programmeTotal) break;
       epgParts.push(
         `<programme start="${slotTimes[slot]}" stop="${slotTimes[slot + 1]}" channel="ch${String(index)}">`
           + `<title>Program ${String(index)}-${String(slot)}</title>`

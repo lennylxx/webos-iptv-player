@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { parseXMLTVWithStats } from '../../src/parsers/xmltv-parser.ts';
+import { indexGuideChannelName, matchGuideChannel } from '../../src/services/epg-channel-match.ts';
 import { generateInteractiveFixture } from '../fixtures/interactive.ts';
 import { footprintHeap, growthHeap, growthPeaks, searchHeapTimeline } from '../metrics/memory.ts';
 import { memoryGrowthCases, selectedGrowthCases } from '../fixtures/profiles.ts';
@@ -52,6 +54,36 @@ it('samples renderer RSS independently until GC and reads retained RSS separatel
 });
 
 describe('memory growth fixtures', () => {
+  it.each([
+    ['epg-shared', ['ch0', 'ch1', 'ch0', 'ch1', 'ch0']],
+    ['epg-shared-heavy', ['ch0', 'ch1', 'ch0', 'ch1', 'ch0', 'ch1', 'ch0', 'ch1', 'ch0', 'ch1']],
+    ['epg-sparse', ['ch0']],
+  ] as const)('maps both playlist formats onto an independent guide for %s', (label, ids) => {
+    const [point] = selectedGrowthCases(label);
+    const fixture = generateInteractiveFixture('http://host', {
+      ...point, liveEntries: ids.length, epgChannels: 2, epgProgrammes: 2, programmeTotal: 4,
+      movies: 1, series: 1, categories: 1, exportMovies: 0, exportSeries: 0,
+    });
+    const streams: { epg_channel_id: string; name: string }[] = JSON.parse(fixture.liveStreams.toString());
+    expect(streams.map(stream => stream.epg_channel_id)).toEqual(ids);
+    expect(Array.from(fixture.xtreamPlaylist.toString().matchAll(/tvg-id="([^"]+)"/g), m => m[1])).toEqual(ids);
+    const { data, stats } = parseXMLTVWithStats(fixture.epg.toString(), {
+      channelIds: new Set(ids), channelNames: new Set(streams.map(stream => stream.name.toLowerCase())),
+    });
+    expect(stats.programmesKept).toBe(4);
+    const names = new Map<string, string[]>();
+    for (const id of Object.keys(data.channels).reverse()) indexGuideChannelName(names, data.channels[id].name, id);
+    const matched = streams.map(stream => matchGuideChannel({
+      id: stream.epg_channel_id, name: stream.name, playlistIds: ['p1'],
+    }, undefined, {
+      sources: () => [{ url: 'http://host/a', kind: 'xtream', playlistIds: ['p1'] }],
+      hasChannel: id => !!data.channels[id],
+      programmeKey: (_, id) => data.programmes[id]?.length ? id : null,
+      idsByName: (_, name) => names.get(name),
+    }));
+    expect(matched).toEqual(ids);
+  });
+
   it('rejects an object-only or incomplete Live run, missing exceptions, and missing timings', () => {
     const [mixed] = selectedGrowthCases('live-mixed');
     const delivery = { blocks: 390, compactRows: 179540, plainRows: 20460, exceptionRows: 19948, bufferBytes: 2992320 };

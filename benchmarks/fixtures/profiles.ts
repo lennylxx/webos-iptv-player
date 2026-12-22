@@ -59,6 +59,25 @@ export function memoryGrowthCases(): Array<InteractiveFixtureOptions & { label: 
 }
 
 export const liveColumnCases = ['live-l', 'live-xl', 'live-xxl', 'live-mixed'];
+export const guideCases = [
+  { label: 'epg-shared', liveEntries: 25000 },
+  { label: 'epg-shared-heavy', liveEntries: 50000 },
+  { label: 'epg-sparse', liveEntries: 100 },
+];
+const guide = { epgChannels: 10000, epgProgrammes: 10, programmeTotal: 100000 };
+
+export function assertGuideCoverage(label: string,
+  profile: Partial<InteractiveFixtureOptions>,
+  row: { programmesKept?: number; dropped?: number; indexedProgrammes?: number | null }) {
+  const point = guideCases.find(item => item.label === label);
+  if (!point) return;
+  if (profile.liveEntries !== point.liveEntries || profile.epgChannels !== guide.epgChannels
+    || profile.epgProgrammes !== guide.epgProgrammes || profile.programmeTotal !== guide.programmeTotal
+    || row.dropped !== 0 || row.programmesKept !== guide.programmeTotal
+    || row.indexedProgrammes !== point.liveEntries * guide.epgProgrammes) {
+    throw new Error(`Incomplete ${label} guide: kept ${row.programmesKept}, indexed ${row.indexedProgrammes}`);
+  }
+}
 
 export function selectedGrowthCases(selection: string) {
   const cases = memoryGrowthCases();
@@ -66,6 +85,8 @@ export function selectedGrowthCases(selection: string) {
   if (selection !== 'all') {
     const large = cases.find(point => point.label === 'live-xxl')!;
     cases.push({ ...large, label: 'live-mixed', mixedLive: true });
+    const small = cases.find(point => point.label === 'combined-xs')!;
+    for (const point of guideCases) cases.push({ ...small, ...point, ...guide });
     for (const [size, liveEntries, movies, series, programmeTotal] of [
       ['s', 5000, 20000, 5000, 50000],
       ['m', 20000, 50000, 10000, 100000],

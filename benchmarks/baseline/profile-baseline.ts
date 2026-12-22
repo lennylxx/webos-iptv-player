@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { assertGuideCoverage } from '../fixtures/profiles.ts';
 import { aggregateInteractiveRuns } from '../metrics/statistics.ts';
 import { checkHost, compareHosts, type DesktopHost } from '../metrics/desktop-host.ts';
 import { writePhases as phases, type WritePhase as Phase } from '../suites/cache-writes.ts';
@@ -23,6 +24,8 @@ interface Workload {
   movies?: number;
   series?: number;
   programmeTotal?: number;
+  epgChannels?: number;
+  epgProgrammes?: number;
   categories?: number;
   modelName?: string;
   sdkVersion?: string;
@@ -49,6 +52,7 @@ interface Sample extends Measurements, Omit<Diagnostic, 'preceding'>,
   phase?: Phase;
   renewed?: number;
   programmesKept?: number;
+  indexedProgrammes?: number | null;
   dropped?: number;
 }
 
@@ -70,6 +74,7 @@ interface ProfileCase extends Measurements, Partial<Record<Phase, Record<string,
   revision?: string;
   diagnostics?: (Diagnostic | null)[];
   programmesKept?: number;
+  indexedProgrammes?: number | null;
   dropped?: number;
   maxPeakMiB?: number;
   maxPeakRssMiB?: number;
@@ -84,6 +89,7 @@ function checkUnsupported(declared: string[] | undefined, expected: string[], na
 
 export function assertProfileSupport(section: Section, label: string, previous: ProfileCase, current: ProfileCase) {
   if (section === 'cacheWrites') return;
+  if (section === 'memoryGrowth') assertGuideCoverage(label, previous.profile, previous);
   const name = `${section}.${label}`;
   const optional = section === 'memoryGrowth' ? optionalMemory : ['warmMiB'] as const;
   const missing = optional.filter(key => previous[key] === null);
@@ -205,6 +211,8 @@ export function profileBaseline(section: Section, reports: ProfileReport[], targ
           if (result.programmesKept !== undefined && result.programmesKept !== row.programmesKept) {
             throw new Error(`Guide size mismatch between runs: ${label}`);
           }
+          assertGuideCoverage(label, profile, row);
+          if (profile.epgChannels !== undefined) result.indexedProgrammes = row.indexedProgrammes;
           result.programmesKept = row.programmesKept;
           result.dropped = row.dropped;
         }

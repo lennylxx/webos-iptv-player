@@ -1945,6 +1945,204 @@
       "combinedPeakMiB": null,
       "combinedRetainedMiB": null,
       "maxPeakRssMiB": 430.53
+    },
+    "epg-shared": {
+      "profile": {
+        "liveEntries": 25000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 100000,
+        "compactLive": false,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 10,
+        "epgChannels": 10000
+      },
+      "runs": 3,
+      "revision": "68c48738bd6f7cfc25ccc284e70bb58fad445ae96f0b0e0ec6bf1e14d7cd5c8b",
+      "diagnostics": [
+        {
+          "preceding": [],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 83.7,
+          "peakRssDeltaMiB": 142.71
+        },
+        {
+          "preceding": [],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 103.64,
+          "peakRssDeltaMiB": 121.88
+        },
+        {
+          "preceding": [],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 82.4,
+          "peakRssDeltaMiB": 144.09
+        }
+      ],
+      "maxHighWaterMiB": 307.2,
+      "indexedProgrammes": 250000,
+      "programmesKept": 100000,
+      "dropped": 0,
+      "heapPeakMiB": 109.93,
+      "heapRetainedMiB": 84.48,
+      "peakRssMiB": 226.41,
+      "retainedRssMiB": 161.1,
+      "firstCandidateMs": 956.3,
+      "allResultsMs": 5629.4,
+      "unsupported": [
+        "combinedPeakMiB",
+        "combinedRetainedMiB"
+      ],
+      "combinedPeakMiB": null,
+      "combinedRetainedMiB": null,
+      "maxPeakRssMiB": 226.49
+    },
+    "epg-shared-heavy": {
+      "profile": {
+        "liveEntries": 50000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 100000,
+        "compactLive": false,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 10,
+        "epgChannels": 10000
+      },
+      "runs": 3,
+      "revision": "68c48738bd6f7cfc25ccc284e70bb58fad445ae96f0b0e0ec6bf1e14d7cd5c8b",
+      "diagnostics": [
+        {
+          "preceding": [
+            "epg-shared"
+          ],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 101.57,
+          "peakRssDeltaMiB": 190.87
+        },
+        {
+          "preceding": [
+            "epg-shared"
+          ],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 98.97,
+          "peakRssDeltaMiB": 188.63
+        },
+        {
+          "preceding": [
+            "epg-shared"
+          ],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 98.47,
+          "peakRssDeltaMiB": 184.25
+        }
+      ],
+      "maxHighWaterMiB": 307.2,
+      "indexedProgrammes": 500000,
+      "programmesKept": 100000,
+      "dropped": 0,
+      "heapPeakMiB": 182.12,
+      "heapRetainedMiB": 144.34,
+      "peakRssMiB": 287.6,
+      "retainedRssMiB": 226.4,
+      "firstCandidateMs": 1175.6,
+      "allResultsMs": 11905,
+      "unsupported": [
+        "combinedPeakMiB",
+        "combinedRetainedMiB"
+      ],
+      "combinedPeakMiB": null,
+      "combinedRetainedMiB": null,
+      "maxPeakRssMiB": 292.44
+    },
+    "epg-sparse": {
+      "profile": {
+        "liveEntries": 100,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 100000,
+        "compactLive": false,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 10,
+        "epgChannels": 10000
+      },
+      "runs": 3,
+      "revision": "68c48738bd6f7cfc25ccc284e70bb58fad445ae96f0b0e0ec6bf1e14d7cd5c8b",
+      "diagnostics": [
+        {
+          "preceding": [
+            "epg-shared",
+            "epg-shared-heavy"
+          ],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 104.92,
+          "peakRssDeltaMiB": 80.87
+        },
+        {
+          "preceding": [
+            "epg-shared",
+            "epg-shared-heavy"
+          ],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 104.27,
+          "peakRssDeltaMiB": 74.64
+        },
+        {
+          "preceding": [
+            "epg-shared",
+            "epg-shared-heavy"
+          ],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 105.36,
+          "peakRssDeltaMiB": 79.35
+        }
+      ],
+      "maxHighWaterMiB": 307.2,
+      "indexedProgrammes": 1000,
+      "programmesKept": 100000,
+      "dropped": 0,
+      "heapPeakMiB": 68.82,
+      "heapRetainedMiB": 22.31,
+      "peakRssMiB": 184.71,
+      "retainedRssMiB": 93.6,
+      "firstCandidateMs": 725.3,
+      "allResultsMs": 1528.2,
+      "unsupported": [
+        "combinedPeakMiB",
+        "combinedRetainedMiB"
+      ],
+      "combinedPeakMiB": null,
+      "combinedRetainedMiB": null,
+      "maxPeakRssMiB": 185.79
     }
   },
   "cacheWrites": {

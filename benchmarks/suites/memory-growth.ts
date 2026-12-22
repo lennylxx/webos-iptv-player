@@ -2,11 +2,9 @@ import { INTERACTIVE_NETWORKS, type InteractiveServer } from '../fixtures/intera
 import { type InteractiveProbeRaw } from '../probes/interactive.ts';
 import { growthHeap, type HeapUsage, unsupportedMetrics } from '../metrics/memory.ts';
 import { readGrowthStorage } from '../probes/storage.ts';
-import { liveColumnCases, selectedGrowthCases } from '../fixtures/profiles.ts';
+import { assertGuideCoverage, liveColumnCases, selectedGrowthCases } from '../fixtures/profiles.ts';
 import { withFixtureServer } from '../fixtures/server.ts';
-import { summarizeInteractiveRun } from '../metrics/interactive.ts';
-import { assertInteractiveFlow, checkedSearch, waitForHeapProbe } from './interactive.ts';
-import { aggregateInteractiveRuns } from '../metrics/statistics.ts';
+import { checkedSearch, waitForHeapProbe } from './interactive.ts';
 import type { Evaluate } from '../driver/cdp.ts';
 
 export type GrowthCase = ReturnType<typeof selectedGrowthCases>[number];
@@ -35,7 +33,7 @@ export function firstCandidateTiming(marks: InteractiveProbeRaw['marks']) {
 function growthFields(raw: InteractiveProbeRaw, search: ReturnType<typeof checkedSearch>, cpuRate: number) {
   if (raw.programmes === null || raw.dropped === null) throw new Error('Incomplete programme counts');
   return {
-    programmesKept: raw.programmes, dropped: raw.dropped, cpuRate,
+    programmesKept: raw.programmes, indexedProgrammes: raw.indexedProgrammes, dropped: raw.dropped, cpuRate,
     liveVisibleMs: Math.round(raw.marks.liveVisible * 10) / 10,
     playlistLoadedMs: raw.events['playlist.load.completed']
       ? Math.round(raw.events['playlist.load.completed'].first * 10) / 10 : null,
@@ -65,6 +63,7 @@ export function assertLiveDelivery(point: GrowthCase, row: Pick<ReturnType<typeo
 }
 
 function checkDelivery(point: GrowthCase, row: ReturnType<typeof growthFields>) {
+  assertGuideCoverage(point.label, point, row);
   if (process.env.BENCHMARK_SCENE?.split(',').includes('live-columns') && liveColumnCases.includes(point.label)) {
     assertLiveDelivery(point, row);
   }
@@ -155,16 +154,14 @@ export async function runMemoryGrowth(selection: string, { cpuRate, measure, wri
     const label = `growth-${point.label}`;
     try {
       const { raw, userAgent, storage, growth, rss } = await measure(server, label);
-      const run = summarizeInteractiveRun(raw);
-      assertInteractiveFlow('searchSteady', aggregateInteractiveRuns([run]), server.fixture);
-      if (raw.channels !== point.liveEntries || raw.programmes === null || raw.dropped === null
-        || !run.search || run.search.partialCatalogs || !raw.heap || !growth || !storage) {
+      const search = checkedSearch(raw, server.fixture);
+      if (!raw.heap || !growth || !storage) {
         throw new Error(`Incomplete growth sample: ${JSON.stringify({
-          channels: raw.channels, programmes: raw.programmes, dropped: raw.dropped, search: run.search,
+          channels: raw.channels, programmes: raw.programmes, dropped: raw.dropped, search,
         })}`);
       }
       const result = {
-        ...point, ...growthFields(raw, run.search, cpuRate), ...raw.heap, ...growthMemory(growth, rss),
+        ...point, ...growthFields(raw, search, cpuRate), ...raw.heap, ...growthMemory(growth, rss),
         browser: userAgent, fixture: server.fixture, storage,
       };
       checkDelivery(point, result);

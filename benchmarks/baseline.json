@@ -1789,6 +1789,186 @@
       "unsupported": [],
       "maxPeakMiB": 391.1,
       "maxPeakRssMiB": 1001.16
+    },
+    "epg-shared": {
+      "profile": {
+        "liveEntries": 25000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 100000,
+        "compactLive": false,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 10,
+        "epgChannels": 10000
+      },
+      "runs": 3,
+      "hosts": [
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.664,
+          "nativeMs": 6.6,
+          "measuredMs": 6.6,
+          "idleDuring": 0.61
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.654,
+          "nativeMs": 6.7,
+          "measuredMs": 6.7,
+          "idleDuring": 0.736
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.746,
+          "nativeMs": 6.4,
+          "measuredMs": 6.4,
+          "idleDuring": 0.771
+        }
+      ],
+      "indexedProgrammes": 250000,
+      "programmesKept": 100000,
+      "dropped": 0,
+      "heapPeakMiB": 119.94,
+      "heapRetainedMiB": 84.7,
+      "combinedPeakMiB": 134.9,
+      "combinedRetainedMiB": 96.8,
+      "peakRssMiB": 448.28,
+      "retainedRssMiB": 329.58,
+      "firstCandidateMs": 82.5,
+      "allResultsMs": 482.6,
+      "unsupported": [],
+      "maxPeakMiB": 138.1,
+      "maxPeakRssMiB": 450.53
+    },
+    "epg-shared-heavy": {
+      "profile": {
+        "liveEntries": 50000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 100000,
+        "compactLive": false,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 10,
+        "epgChannels": 10000
+      },
+      "runs": 3,
+      "hosts": [
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.664,
+          "nativeMs": 6.6,
+          "measuredMs": 6.6,
+          "idleDuring": 0.61
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.654,
+          "nativeMs": 6.7,
+          "measuredMs": 6.7,
+          "idleDuring": 0.736
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.746,
+          "nativeMs": 6.4,
+          "measuredMs": 6.4,
+          "idleDuring": 0.771
+        }
+      ],
+      "indexedProgrammes": 500000,
+      "programmesKept": 100000,
+      "dropped": 0,
+      "heapPeakMiB": 203.77,
+      "heapRetainedMiB": 143.84,
+      "combinedPeakMiB": 220.5,
+      "combinedRetainedMiB": 158.3,
+      "peakRssMiB": 562.98,
+      "retainedRssMiB": 412.41,
+      "firstCandidateMs": 99.9,
+      "allResultsMs": 883.1,
+      "unsupported": [],
+      "maxPeakMiB": 235.9,
+      "maxPeakRssMiB": 564.7
+    },
+    "epg-sparse": {
+      "profile": {
+        "liveEntries": 100,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 100000,
+        "compactLive": false,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 10,
+        "epgChannels": 10000
+      },
+      "runs": 3,
+      "hosts": [
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.664,
+          "nativeMs": 6.6,
+          "measuredMs": 6.6,
+          "idleDuring": 0.61
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.654,
+          "nativeMs": 6.7,
+          "measuredMs": 6.7,
+          "idleDuring": 0.736
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.746,
+          "nativeMs": 6.4,
+          "measuredMs": 6.4,
+          "idleDuring": 0.771
+        }
+      ],
+      "indexedProgrammes": 1000,
+      "programmesKept": 100000,
+      "dropped": 0,
+      "heapPeakMiB": 89.63,
+      "heapRetainedMiB": 23.65,
+      "combinedPeakMiB": 109.9,
+      "combinedRetainedMiB": 33.8,
+      "peakRssMiB": 407.44,
+      "retainedRssMiB": 328.41,
+      "firstCandidateMs": 49.1,
+      "allResultsMs": 115.4,
+      "unsupported": [],
+      "maxPeakMiB": 109.9,
+      "maxPeakRssMiB": 409.73
     }
   },
   "cacheWrites": {
