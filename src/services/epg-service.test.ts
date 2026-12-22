@@ -1179,6 +1179,19 @@ describe('EpgService.cancelPending', () => {
 });
 
 describe('EpgService channel pre-filter', () => {
+  it('reads each Live text column once to build the filter and its cache key', async () => {
+    parseXMLTVMock.mockReturnValue(parsed('a', 'Alpha', 'Program'));
+    const id = vi.fn(() => 'a');
+    const name = vi.fn(() => 'Alpha');
+    const row = Object.defineProperties(channel({ playlistIds: ['a'] }), {
+      id: { get: id }, name: { get: name },
+    });
+    // The first channel also answers the idle-source check.
+    await EpgService.load([source('http://a', ['a'])], [channel({ id: 'b', playlistIds: ['a'] }), row]);
+    expect(id).toHaveBeenCalledTimes(1);
+    expect(name).toHaveBeenCalledTimes(1);
+  });
+
   it('parses only the channels the source serves, by id and source name', async () => {
     parseXMLTVMock.mockReturnValue(parsed('a', 'Alpha', 'Program'));
 

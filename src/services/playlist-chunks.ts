@@ -5,6 +5,7 @@
 // so the chunks let a launch show the first channels while the rest load.
 
 import type { Channel } from '../types';
+import { compactShape, isChannel, LiveChannel, plainChannel } from './live-channel-block';
 import { serializedBytes } from '../utils/serialized-bytes';
 
 // The first chunk is small so a launch shows channels soon; the rest are
@@ -12,36 +13,8 @@ import { serializedBytes } from '../utils/serialized-bytes';
 export const PLAYLIST_FIRST_CHUNK_SIZE = 2000;
 export const PLAYLIST_CHUNK_SIZE = 8000;
 
-const CHANNEL_FIELDS = [
-  'id', 'name', 'logo', 'group', 'url', 'extras', 'playlistIds', 'catchup', 'catchupSource', 'catchupDays',
-  'catchupStreamId', 'catchupAccountId', 'catchupTimeZone',
-];
-
-function isChannel(row: unknown): row is Channel {
-  if (!row || typeof row !== 'object') return false;
-  const channel = row as Partial<Channel>;
-  return typeof channel.id === 'string' && typeof channel.name === 'string' && typeof channel.logo === 'string'
-    && typeof channel.group === 'string' && typeof channel.url === 'string' && Array.isArray(channel.playlistIds)
-    && typeof channel.catchup === 'string' && typeof channel.catchupSource === 'string'
-    && typeof channel.catchupDays === 'number';
-}
-
-// The refresh comparison includes key order. Leave other shapes intact,
-// including channels with provider attributes, headers or multiple sources.
-function compactShape(channel: unknown, source: string): channel is Channel {
-  if (!isChannel(channel) || channel.extras !== null
-    || channel.playlistIds.length !== 1 || channel.playlistIds[0] !== source) return false;
-  let count = 0;
-  for (const field in channel) {
-    if (field !== CHANNEL_FIELDS[count++]) return false;
-  }
-  if (count === 10 || count === 11) {
-    return channel.catchup === '' && channel.catchupSource === '' && channel.catchupDays === 0
-      && (count === 10 || typeof channel.catchupStreamId === 'string');
-  }
-  return (count === 12 || count === 13) && channel.catchup === 'xtream'
-    && channel.catchupAccountId === source && typeof channel.catchupStreamId === 'string'
-    && (count === 12 || typeof channel.catchupTimeZone === 'string');
+function storedRow(value: unknown): unknown {
+  return value instanceof LiveChannel ? plainChannel(value) : value;
 }
 
 // The first block stays ready to render. Later blocks share a playlist ID
@@ -51,13 +24,17 @@ function channelBlock(channels: unknown[], start: number, end: number) {
   const first = channels[start];
   const source = isChannel(first) ? first.playlistIds[0] : undefined;
   if (!start || end - start < PLAYLIST_FIRST_CHUNK_SIZE || typeof source !== 'string') {
-    return channels.slice(start, end);
+    return channels.slice(start, end).map(storedRow);
   }
   const flat: unknown[] = [];
   for (let i = start; i < end; i++) {
     const channel = channels[i];
-    if (!compactShape(channel, source)) {
-      flat.push(channel);
+    const packed = channel instanceof LiveChannel && channel.playlistIds.length === 1
+      && channel.playlistIds[0] === source && channel.sourceName === undefined
+      && channel.sourceGroup === undefined && channel.groupKey === undefined
+      && channel.catchupTimeOffsetMinutes === undefined;
+    if (!packed && !compactShape(channel, source)) {
+      flat.push(storedRow(channel));
       continue;
     }
     flat.push(channel.id, channel.name, channel.logo, channel.group, channel.url);
@@ -68,15 +45,16 @@ function channelBlock(channels: unknown[], start: number, end: number) {
   return flat.length === end - start ? flat : { source, flat, count: end - start };
 }
 
-export function playlistChannelsBytes(channels: unknown[]): number {
-  if (channels.length <= PLAYLIST_FIRST_CHUNK_SIZE) return serializedBytes(channels);
+export function playlistChannelsBytes(channels: unknown[], blocks?: unknown[]): number {
   let bytes = 0;
   for (let start = 0; start < channels.length;) {
     const end = Math.min(channels.length, start + (start ? PLAYLIST_CHUNK_SIZE : PLAYLIST_FIRST_CHUNK_SIZE));
-    bytes += serializedBytes(channelBlock(channels, start, end));
+    const block = channelBlock(channels, start, end);
+    blocks?.push(block);
+    bytes += serializedBytes(block);
     start = end;
   }
-  return bytes;
+  return channels.length ? bytes : serializedBytes([]);
 }
 
 function unpackChannelBlock(value: Record<string, unknown>): Channel[] | null {
@@ -150,6 +128,7 @@ export function playlistChunkInfo(data: unknown): PlaylistChunkInfo | null {
 export function splitPlaylistRecord(
   record: Record<string, unknown>,
   keyPath: string,
+  blocks?: unknown[],
 ): { head: Record<string, unknown>; chunks: Array<Record<string, unknown>> } {
   const data = record.data as Record<string, unknown>;
   const channels = data.channels as unknown[];
@@ -160,7 +139,7 @@ export function splitPlaylistRecord(
     chunks.push({
       [keyPath]: playlistChunkKey(key, chunks.length),
       timestamp: record.timestamp,
-      channels: channelBlock(channels, start, end),
+      channels: blocks?.[chunks.length] ?? channelBlock(channels, start, end),
     });
     start = end;
   }
@@ -208,8 +187,9 @@ export function chunkedPlaylistWrites(
   store: string,
   record: Record<string, unknown>,
   keyPath: string,
+  blocks?: unknown[],
 ): PlaylistChunkWrite[] {
-  const { head, chunks } = splitPlaylistRecord(record, keyPath);
+  const { head, chunks } = splitPlaylistRecord(record, keyPath, blocks);
   return [
     { store, deleteRange: playlistChunkRange(String(record[keyPath])) },
     { store, value: head },

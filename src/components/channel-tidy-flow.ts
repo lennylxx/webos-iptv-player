@@ -1,6 +1,7 @@
 import { UNCATEGORIZED_GROUP, type Channel } from '../types';
 import { channelKey, groupDisplayLabel } from '../utils/channel';
 import { ChannelCustomizationService } from '../services/channel-customization';
+import { plainChannel } from '../services/live-channel-block';
 import {
   NameOccupancy,
   genreGroupKey,
@@ -223,7 +224,7 @@ export class ChannelTidyFlow {
     const aiItems = LlmService.isReady(CHANNEL_TIDY_FEATURE) ? this.aiItems(channels, planned) : [];
     this.open({
       // Copies, as applying a change renames or moves the list's own channel.
-      byKey: new Map(channels.map(channel => [channelKey(channel), { ...channel }])),
+      byKey: new Map(channels.map(channel => [channelKey(channel), { ...plainChannel(channel) }])),
       planned,
       builtIn,
       aiItems,

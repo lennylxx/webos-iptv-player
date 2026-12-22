@@ -113,6 +113,27 @@ describe('WorkerRpcClient', () => {
     expect(chunks).toEqual([2, 3]);
   });
 
+  it('transfers buffers on dispatch, including chunks waiting for an acknowledgement', async () => {
+    type Tasks = { blocks: { request: null; chunk: Uint32Array; response: null } };
+    const [page, worker] = linkedEndpoints();
+    const send = worker.postMessage.bind(worker);
+    worker.postMessage = (message: unknown, transfer?: ArrayBuffer[]) =>
+      send(structuredClone(message, { transfer }));
+    const blocks = Array.from({ length: PROGRESS_WINDOW + 1 }, (_, i) => new Uint32Array([i]));
+    exposeWorkerTasks<Tasks>(worker, {
+      blocks: (_, emit) => {
+        for (const block of blocks) emit(block, [block.buffer]);
+        expect(blocks[0].byteLength).toBe(0);
+        expect(blocks[PROGRESS_WINDOW].byteLength).toBe(4);
+        return null;
+      },
+    });
+    const received: number[] = [];
+    await new WorkerRpcClient<Tasks>(page).request('blocks', null, chunk => received.push(chunk[0]));
+    expect(received).toEqual(blocks.map((_, i) => i));
+    expect(blocks.every(block => block.byteLength === 0)).toBe(true);
+  });
+
   it('paces progress by acknowledgement and completes after the last chunk', async () => {
     const [clientEndpoint, workerEndpoint] = linkedEndpoints();
     const heldAcks: unknown[] = [];

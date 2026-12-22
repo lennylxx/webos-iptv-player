@@ -1,4 +1,5 @@
 import {
+  guideChannelKey,
   indexGuideChannelName,
   matchGuideChannel,
   splitEpgChannelKey,
@@ -74,10 +75,7 @@ export function matchGuideRuns(
       const found = at(key);
       return !!found && found.guide.channels.has(found.id);
     },
-    programmeCount: (key) => {
-      const found = at(key);
-      return found ? found.guide.counts.get(found.id) ?? 0 : 0;
-    },
+    programmeKey: (url, id) => byUrl.get(url)?.counts.get(id) ? guideChannelKey(url, id) : null,
     idsByName: (url, name) => {
       const guide = byUrl.get(url);
       return guide ? guide.names.get(name) ?? [] : undefined;
@@ -100,12 +98,13 @@ export function matchGuideRuns(
   const runCounts: number[] = [];
   const runShifts: number[] = [];
   const selection = cached.selection;
+  const commonIds = index.commonPlaylistId ? index.commonPlaylistId.split(NAME_SEPARATOR) : null;
   for (let i = 0; i < selection.length; i++) {
     const item = selection[i];
     if (item >= index.length) throw new SearchCacheError('selection_out_of_range');
     const document = renamed.get(i);
     const tvgId = sourceIndexValue(index, item, PLAYLIST_FIELD.tvgId);
-    const playlistIds = sourceIndexValue(index, item, PLAYLIST_FIELD.playlistIds);
+    const playlistIds = commonIds ? '' : sourceIndexValue(index, item, PLAYLIST_FIELD.playlistIds);
     // Matching compares lower-case names only.
     const name = document
       ? document[0]
@@ -115,7 +114,7 @@ export function matchGuideRuns(
         id: tvgId || undefined,
         name,
         sourceName: document ? document[2] || undefined : undefined,
-        playlistIds: playlistIds ? playlistIds.split(NAME_SEPARATOR) : [],
+        playlistIds: commonIds ?? (playlistIds ? playlistIds.split(NAME_SEPARATOR) : []),
       },
       mappings.get(i),
       lookup,

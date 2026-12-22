@@ -214,25 +214,6 @@ function filterServes(source: EpgSource): (channel: Channel) => boolean {
   return channel => servedBy(playlistIds, channel);
 }
 
-function addToFilter(
-  filter: SourceFilter,
-  channel: Channel,
-  needsCatchupIds: boolean,
-  source: EpgSource,
-): void {
-  if (channel.id) filter.ids.add(channel.id);
-  // A rename keeps the source name, and findChannelId matches either one.
-  if (channel.name) filter.names.add(channel.name.toLowerCase());
-  if (channel.sourceName) filter.names.add(channel.sourceName.toLowerCase());
-  if (!needsCatchupIds) return;
-  if (channel.id) filter.catchupIds.add(channel.id);
-  if (channel.name) filter.catchupNames.add(channel.name.toLowerCase());
-  if (channel.sourceName) filter.catchupNames.add(channel.sourceName.toLowerCase());
-  // A mapped guide channel is where this channel's programs, and ids, come from.
-  const mapped = mappedEpgIdIn(source, channel);
-  if (mapped) filter.catchupIds.add(mapped);
-}
-
 function mappedEpgIdIn(source: EpgSource, channel: Channel): string | null {
   const key = ChannelCustomizationService.overrideFor(channelKey(channel))?.epgChannelId;
   const mapped = key ? splitEpgChannelKey(key) : null;
@@ -271,14 +252,25 @@ class FilterKey {
 
   // A channel needing program catch-up ids changes the key, with the guide
   // channel it is mapped to, so a cached guide is checked for its ids.
-  addChannel(channel: Channel, needsCatchupIds: boolean): void {
-    if (!channel.id && !channel.name && !channel.sourceName) return;
-    const hash = hashString(SEED, channel.id || '', this.scratch);
-    hashString(hash, channel.name || '', hash);
-    hashString(hash, channel.sourceName || '', hash);
+  addChannel(channel: Channel, filter?: SourceFilter): void {
+    // Read each column once for both the filter and its cache key.
+    const { id, name, sourceName } = channel;
+    const needsCatchupIds = catchupNeedsIdUncached(channel);
+    const mapped = needsCatchupIds ? mappedEpgIdIn(this.source, channel) : null;
+    if (filter) {
+      if (id) filter.ids.add(id);
+      if (needsCatchupIds && id) filter.catchupIds.add(id);
+      if (mapped) filter.catchupIds.add(mapped);
+      if (name) addFilterName(filter, name, needsCatchupIds);
+      if (sourceName) addFilterName(filter, sourceName, needsCatchupIds);
+    }
+    if (!id && !name && !sourceName) return;
+    const hash = hashString(SEED, id || '', this.scratch);
+    hashString(hash, name || '', hash);
+    hashString(hash, sourceName || '', hash);
     if (needsCatchupIds) {
       hashString(hash, '\u0001catchup-id', hash);
-      hashString(hash, mappedEpgIdIn(this.source, channel) ?? '', hash);
+      hashString(hash, mapped ?? '', hash);
     }
     this.sum[0] = (this.sum[0] + hash[0]) | 0;
     this.sum[1] = (this.sum[1] + hash[1]) | 0;
@@ -289,6 +281,12 @@ class FilterKey {
     const hash = hashString(this.head, `${String(this.count)}:${String(this.sum[0])}:${String(this.sum[1])}`);
     return `2.${(hash[0] >>> 0).toString(36)}.${(hash[1] >>> 0).toString(36)}`;
   }
+}
+
+function addFilterName(filter: SourceFilter, name: string, catchup: boolean): void {
+  const lower = name.toLowerCase();
+  filter.names.add(lower);
+  if (catchup) filter.catchupNames.add(lower);
 }
 
 type HashPair = [number, number];
@@ -316,9 +314,7 @@ function buildFilter(source: EpgSource, channels: Channel[], mappedIds: string[]
   const serves = filterServes(source);
   for (const channel of channels) {
     if (!serves(channel)) continue;
-    const needs = catchupNeedsIdUncached(channel);
-    addToFilter(filter, channel, needs, source);
-    key.addChannel(channel, needs);
+    key.addChannel(channel, filter);
   }
   filter.key = key.digest();
   return filter;
@@ -345,9 +341,7 @@ async function buildFilterSliced(
   const serves = filterServes(source);
   await forEachSliced(channels, (channel) => {
     if (!serves(channel)) return;
-    const needs = catchupNeedsIdUncached(channel);
-    addToFilter(filter, channel, needs, source);
-    key.addChannel(channel, needs);
+    key.addChannel(channel, filter);
   });
   filter.key = key.digest();
   return filter;
@@ -361,7 +355,7 @@ async function filterKeySliced(
   const key = new FilterKey(source, mappedIds);
   const serves = filterServes(source);
   await forEachSliced(channels, (channel) => {
-    if (serves(channel)) key.addChannel(channel, catchupNeedsIdUncached(channel));
+    if (serves(channel)) key.addChannel(channel);
   });
   return key.digest();
 }
@@ -852,7 +846,10 @@ class EpgServiceImpl {
   private readonly matchLookup: GuideMatchLookup = {
     sources: () => this.sources,
     hasChannel: key => !!this.channelOf(key),
-    programmeCount: key => this.programmeCountOf(key),
+    programmeKey: (url, id) => {
+      const key = guideChannelKey(url, id);
+      return this.programmeCountOf(key) ? key : null;
+    },
     idsByName: (url, name) => (this.states.get(url)
       ? this.channelIdsByName.get(url)?.get(name) ?? []
       : undefined),

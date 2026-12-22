@@ -19,6 +19,13 @@ vi.mock('../workers/app-worker-client', () => ({
 }));
 
 import { fetchAndParseM3U, fetchAndParseM3UInWorker } from './m3u-loader';
+import { LiveChannel, plainChannel } from '../services/live-channel-block';
+import { releaseHeldRecord } from '../services/held-records';
+import { measureHeldValue, releaseHeldValue, writeHeldValue } from '../workers/held-values';
+import { SearchCacheError, type CacheWrite } from '../workers/search-cache-reader';
+import { parseSourceIndex, sourceIndexValue } from '../workers/search-source-index';
+import { joinPlaylistRecord, playlistChannelsBytes } from '../services/playlist-chunks';
+import { PLAYLIST_STORE, SEARCH_INDEX_STORE } from '../services/idb-schema';
 
 function streamResponse(text: string): Response {
   const bytes = new TextEncoder().encode(text);
@@ -35,7 +42,7 @@ beforeEach(() => {
   workerTask.mockImplementation(async (_task, request, onChunk) => {
     const result = await fetchAndParseM3UInWorker(
       request as M3UWorkerRequest,
-      chunk => onChunk(structuredClone(chunk)),
+      (chunk, transfer) => onChunk(structuredClone(chunk, { transfer })),
     );
     return structuredClone(result);
   });
@@ -51,6 +58,75 @@ function headerPlaylist(inherited: number, tail: string[]): string {
   for (let i = 0; i < inherited; i++) lines.push(`#EXTINF:-1,Ch ${String(i)}`, `http://host/c${String(i)}.ts`);
   return lines.concat(tail).join('\n');
 }
+
+it('streams a plain first batch then stable compact rows with the same IDs and header exceptions', async () => {
+  const lines = ['#EXTM3U'];
+  for (let i = 0; i < 1030; i++) {
+    lines.push(`#EXTINF:-1 tvg-id="ch${i}" group-title="Group 1",Ch ${i}`);
+    if (i === 513) lines.push('#EXTVLCOPT:http-user-agent=Agent');
+    lines.push(`http://host/${i}`);
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => streamResponse(lines.join('\n'))));
+  const batches: Channel[][] = [];
+  const result = await fetchAndParseM3U('http://host/a', 5000, undefined, '', undefined, undefined,
+    'p1', true, undefined, rows => batches.push(rows));
+  const rows = result.data.channels;
+  try {
+    expect(rows).toHaveLength(1030);
+    expect(rows[0]).not.toBeInstanceOf(LiveChannel);
+    expect(rows[512]).toBeInstanceOf(LiveChannel);
+    expect(rows[512]).toBe(batches[1][0]);
+    expect(rows[513].httpHeaders).toEqual({ 'User-Agent': 'Agent' });
+    expect(rows[513].playlistIds).toBe(rows[0].playlistIds);
+    expect(rows[1024].playlistIds).toBe(rows[0].playlistIds);
+    const plain = await fetchAndParseM3U('http://host/a', 5000, undefined, '', undefined, undefined, 'p1');
+    expect(rows.map(plainChannel)).toStrictEqual(plain.data.channels);
+  } finally {
+    workerTask.mockResolvedValueOnce(undefined);
+    releaseHeldRecord(rows);
+    releaseHeldValue(result.held!.token);
+  }
+});
+
+it('retries a held playlist after column transfer and writes a searchable cache', async () => {
+  const lines = ['#EXTM3U'];
+  for (let i = 0; i < 4100; i++) {
+    lines.push(`#EXTINF:-1,Ch ${i}`);
+    if (i === 4097) lines.push('#EXTVLCOPT:http-user-agent=Agent');
+    lines.push(`http://host/${i}`);
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => streamResponse(lines.join('\n'))));
+  const { data, held } = await fetchAndParseM3U('http://host/a', 5000, undefined, '', undefined, undefined, 'p1', true);
+  const token = held!.token;
+  const ref = { store: PLAYLIST_STORE, key: 'k', timestamp: 10 } as const;
+  const request = {
+    token, timeoutMs: 1000, field: 'data.channels', chunkKeyPath: 'key',
+    writes: [{ store: ref.store, value: { key: ref.key, timestamp: ref.timestamp, data: { channels: null } } }],
+    search: { maxBytes: 1_000_000, now: 10, expiresAt: 20 },
+  };
+  try {
+    expect(data.channels[4096]).toBeInstanceOf(LiveChannel);
+    const plain = data.channels.map(plainChannel);
+    expect(measureHeldValue(token)).toBe(playlistChannelsBytes(plain));
+    expect(await writeHeldValue(request, async () => { throw new SearchCacheError('quota_exceeded'); }))
+      .toBe('quota_exceeded');
+    expect(measureHeldValue(token)).toBe(playlistChannelsBytes(plain));
+    const saved: CacheWrite[] = [];
+    expect(await writeHeldValue(request, async writes => { saved.push(...structuredClone(writes)); })).toBe('written');
+    const [head, ...chunks] = saved.filter(w => w.store === PLAYLIST_STORE && w.value).map(w => w.value!);
+    expect(joinPlaylistRecord(head, chunks)?.data).toStrictEqual({
+      channels: plain, chunkCount: 2, channelCount: plain.length,
+    });
+    const index = parseSourceIndex(ref, saved.find(w => w.store === SEARCH_INDEX_STORE)!.value!)!;
+    expect(sourceIndexValue(index, 4096, 0)).toBe('ch 4096');
+    expect(sourceIndexValue(index, 4097, 0)).toBe('ch 4097');
+    expect(measureHeldValue(token)).toBeNull();
+  } finally {
+    workerTask.mockResolvedValueOnce(undefined);
+    releaseHeldRecord(data.channels);
+    releaseHeldValue(token);
+  }
+});
 
 describe('fetchAndParseM3U header catch-up', () => {
   it('shares source ids across separately cloned worker batches and the final response', async () => {

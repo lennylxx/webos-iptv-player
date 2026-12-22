@@ -25,6 +25,7 @@ import type {
 import type { HeldWriteResult } from '../services/held-records';
 import type { HeldEpgMatchRequest, HeldValueWriteRequest } from './held-values';
 import type { TidyChannel, TidySuggestion } from '../services/channel-tidy';
+import type { LiveChannelBlock } from '../services/live-channel-block';
 
 export interface M3UWorkerRequest {
   url: string;
@@ -36,6 +37,7 @@ export interface M3UWorkerRequest {
   playlistId?: string;
   /** Keep the channels in the worker so it can write the playlist cache. */
   holdChannels?: boolean;
+  compactChannels?: boolean;
   /** Stamp catch-up on channels of archived `xtreamLive` streams. */
   xtreamCatchup?: XtreamCatchupRequest;
   /** Lets `m3u.load.cancel` stop this load. */
@@ -85,25 +87,19 @@ export interface M3UWorkerResponse {
   catchupRevokedBefore?: number;
 }
 
+export interface M3UBatchProgress {
+  inputBytes: number;
+  /** The response's decoded size, when its headers reveal it. */
+  totalBytes?: number;
+  chunks: number;
+  channelsEmitted: number;
+  channelsDropped: number;
+}
+
 export type M3UWorkerChunk =
-  | {
-      kind: 'channels';
-      channels: Channel[];
-      inputBytes: number;
-      /** The response's decoded size, when its headers reveal it. */
-      totalBytes?: number;
-      chunks: number;
-      channelsEmitted: number;
-      channelsDropped: number;
-    }
-  | {
-      kind: 'progress';
-      inputBytes: number;
-      totalBytes?: number;
-      chunks: number;
-      channelsEmitted: number;
-      channelsDropped: number;
-    }
+  | (M3UBatchProgress & { kind: 'channels'; channels: Channel[] })
+  | (M3UBatchProgress & { kind: 'channelBlock'; block: LiveChannelBlock })
+  | (M3UBatchProgress & { kind: 'progress' })
   | {
       /** The first `before` channels sent took catch-up from the #EXTM3U
        *  header, which a later channel's own attribute revoked. */

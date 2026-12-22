@@ -18,6 +18,7 @@ export interface HeldValueWriteRequest extends HeldWriteRequest {
 }
 
 interface HeldValue {
+  playlistBlocks?: unknown[];
   read(): unknown;
   measure(): number;
   timer: ReturnType<typeof setTimeout>;
@@ -67,7 +68,13 @@ export function holdBatches(batches: unknown[][]): string {
     }
     return joined;
   };
-  return hold(read, 'lists', () => playlistChannelsBytes(read()));
+  // The worker's batches are immutable after parsing. Reuse the measured
+  // blocks when the page approves the write, including a quota retry.
+  const blocks: unknown[] = [];
+  let bytes: number | undefined;
+  const token = hold(read, 'lists', () => bytes ??= playlistChannelsBytes(read(), blocks));
+  values.get(token)!.playlistBlocks = blocks;
+  return token;
 }
 
 // Built only once cached, so the task that kept the parts doesn't wait on it.
@@ -148,7 +155,7 @@ export async function writeHeldValue(
     rest[0] = { store: CACHE_META_STORE, value: catalogChunkMeta(rest[0].value, value) };
   }
   const writes: CacheWrite[] = request.chunkKeyPath
-    ? chunkedPlaylistWrites(first.store, value, request.chunkKeyPath)
+    ? chunkedPlaylistWrites(first.store, value, request.chunkKeyPath, held.playlistBlocks)
     : [{ store: first.store, value }];
   const batch = [...writes, ...rest];
   const plan = request.search;

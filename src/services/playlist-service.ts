@@ -40,6 +40,7 @@ import { isWebOS26OrLater } from '../utils/platform';
 import { noteConnectionLimit, requestXtreamConnectionLimits } from './connection-limits';
 import { StorageService } from './storage-service';
 import { releaseHeldRecord } from './held-records';
+import { LiveChannel, plainChannel } from './live-channel-block';
 import { ChannelCustomizationService, groupKeyOf } from './channel-customization';
 import {
   createXtreamClient,
@@ -132,7 +133,7 @@ function channelsOfSources(channels: Channel[], ids: EnabledSources): Channel[] 
     const sources = channel.playlistIds;
     const filtered = sources.length === 1 ? sources : sources.filter(id => ids.has(id));
     const playlistIds = filtered.length === 1 ? ids.get(filtered[0]) : filtered;
-    if (playlistIds?.length) kept.push({ ...channel, playlistIds });
+    if (playlistIds?.length) kept.push({ ...plainChannel(channel), playlistIds });
   }
   return kept;
 }
@@ -942,7 +943,7 @@ class PlaylistServiceImpl {
           // Copy only this source's share: a sibling may have been removed.
           releaseHeldRecord(allChannels);
           for (const ch of this.allChannels) {
-            if (ch.playlistIds.includes(plKey)) mergeChannel({ ...ch }, playlistIds);
+            if (ch.playlistIds.includes(plKey)) mergeChannel({ ...plainChannel(ch) }, playlistIds);
           }
           for (const epg of this.epgSources) {
             if (epg.playlistIds.includes(plKey)) addEpgSource(epg.url, plKey, epg.kind);
@@ -1335,13 +1336,15 @@ class PlaylistServiceImpl {
   private indexDerived(from: number): void {
     for (let i = from; i < this.channels.length; i++) {
       const ch = this.channels[i];
-      this.indexMap.set(ch, i);
-      if (ch.group) {
-        this.derivedGroups.add(ch.group);
-        if (!this.groupKeyByDisplay.has(ch.group)) {
-          this.groupKeyByDisplay.set(ch.group, groupKeyOf(ch));
+      if (ch instanceof LiveChannel) ch.visibleIndex = i;
+      else this.indexMap.set(ch, i);
+      const group = ch.group;
+      if (group) {
+        this.derivedGroups.add(group);
+        if (!this.groupKeyByDisplay.has(group)) {
+          this.groupKeyByDisplay.set(group, groupKeyOf(ch));
         }
-        this.appendIndexed(this.channelsByGroup, ch.group, ch);
+        this.appendIndexed(this.channelsByGroup, group, ch);
       }
       // Assume one playlist owns every channel, as it usually does, and index
       // per playlist only from the first channel that proves otherwise.
@@ -1554,6 +1557,10 @@ class PlaylistServiceImpl {
   }
 
   indexOf(channel: Channel): number {
+    if (channel instanceof LiveChannel) {
+      const index = channel.visibleIndex;
+      return this.channels[index] === channel ? index : -1;
+    }
     return this.indexMap.get(channel) ?? -1;
   }
 

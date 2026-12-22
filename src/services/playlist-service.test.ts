@@ -149,6 +149,7 @@ vi.mock('../utils/fetch-helper', async (importOriginal) => ({
 }));
 
 import { PlaylistService } from './playlist-service';
+import { channelRows, packChannels } from './live-channel-block';
 import { fetchAndParseM3U } from '../parsers/m3u-loader';
 import {
   channelExactStreamIdentity,
@@ -2159,6 +2160,28 @@ describe('PlaylistService.indexOf', () => {
     fetchTextMock.mockImplementation((url: string) =>
       Promise.resolve(url.includes('p1') ? P1 : P2),
     );
+  });
+
+  it('keeps compact channel identity through edits and invalidates hidden and replaced indices', () => {
+    const rows = ['Alpha', 'Bravo', 'Charlie'].map(name =>
+      channel({ name, group: 'Group 1', url: 'http://host/' + name, playlistIds: ['p1'] }));
+    const list = channelRows(packChannels(rows, 'p1')!, ['p1']);
+    PlaylistService.allChannels = list;
+    PlaylistService.applyCustomization();
+    const key = channelKey(list[1]);
+    expect(PlaylistService.indexOf(list[1])).toBe(1);
+    ChannelCustomizationService.rename(key, 'New');
+    ChannelCustomizationService.setHidden(channelKey(list[0]), true);
+    PlaylistService.applyCustomization();
+    expect(PlaylistService.indexOf(list[0])).toBe(-1);
+    expect(PlaylistService.indexOf(list[1])).toBe(0);
+    expect(PlaylistService.channels[0]).toBe(list[1]);
+    expect(list[1].name).toBe('New');
+    ChannelCustomizationService.reset();
+    PlaylistService.applyCustomization();
+    expect(list[1].name).toBe('Bravo');
+    PlaylistService.reset();
+    expect(PlaylistService.indexOf(list[1])).toBe(-1);
   });
 
   it('maps each channel to its global index after load', async () => {

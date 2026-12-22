@@ -13,6 +13,7 @@ import { channelExactStreamIdentity } from '../utils/channel-identity';
 import { createGroupNameMatcher, type XtreamGroupNameFilter } from '../utils/xtream-category-filter';
 import { runAppWorkerTask } from '../workers/app-worker-client';
 import type {
+  M3UBatchProgress,
   M3UWorkerChunk,
   M3UWorkerRequest,
   M3UWorkerResponse,
@@ -32,6 +33,7 @@ import { catchupYieldsToArchive, clearDerivedCatchup, revokeInheritedCatchup } f
 import { CONFIG } from '../config';
 import { holdBatches } from '../workers/held-values';
 import { holdWorkerValue } from '../services/worker-held-records';
+import { channelRows, LIVE_BLOCK_SIZE, packChannels } from '../services/live-channel-block';
 
 export type M3ULoadResult = M3UWorkerResponse;
 export interface M3ULoadProgress {
@@ -43,7 +45,6 @@ export interface M3ULoadProgress {
   channelsDropped: number;
 }
 const log = createLogger('M3ULoad');
-const CHANNEL_BATCH_SIZE = 512;
 const PROGRESS_INTERVAL_BYTES = 8 * 1024 * 1024;
 const activeLoads = new Map<string, FetchSession>();
 let nextLoadToken = 1;
@@ -101,6 +102,8 @@ export async function fetchAndParseM3U(
     ...(groupFilter ? { xtreamGroupFilter: groupFilter } : {}),
     ...(playlistId !== undefined ? { playlistId } : {}),
     ...(holdChannels && inWorker ? { holdChannels } : {}),
+    ...(holdChannels && inWorker && playlistId && (!xtreamBaseUrl || (liveStreams && xtreamCatchup))
+      ? { compactChannels: true } : {}),
     ...(liveStreams && xtreamCatchup ? { xtreamCatchup } : {}),
     ...(token ? { token } : {}),
   };
@@ -110,7 +113,8 @@ export async function fetchAndParseM3U(
     else runAppWorkerTask('m3u.load.cancel', { token }).catch(() => undefined);
   };
   const channelBatches: Channel[] = [];
-  const shareFields = channelFieldSharer(playlistId);
+  const ids = playlistId === undefined ? [] : [playlistId];
+  const shareFields = channelFieldSharer(playlistId === undefined ? null : ids);
   let revokedBefore = 0;
   // In place, so every surface shows it on its next render; the next batch's
   // arrival renders the lists. Repeats are harmless.
@@ -124,11 +128,13 @@ export async function fetchAndParseM3U(
       revokeArrived(chunk.before);
       return;
     }
-    if (chunk.kind === 'channels') {
-      shareFields(chunk.channels);
+    if (chunk.kind === 'channels' || chunk.kind === 'channelBlock') {
+      if (chunk.kind === 'channelBlock') chunk.block.exceptions.forEach(shareFields);
+      const batch = chunk.kind === 'channelBlock' ? channelRows(chunk.block, ids) : chunk.channels;
+      if (chunk.kind === 'channels') batch.forEach(shareFields);
       // No spread: a large chunk would overflow the call stack.
-      for (const channel of chunk.channels) channelBatches.push(channel);
-      onChannels?.(chunk.channels);
+      for (const channel of batch) channelBatches.push(channel);
+      onChannels?.(batch);
     } else {
       log.info(
         'M3U stream load progress',
@@ -174,7 +180,7 @@ export async function fetchAndParseM3U(
     signal?.removeEventListener('abort', cancel);
   }
   if (result.catchupRevokedBefore) revokeArrived(result.catchupRevokedBefore);
-  shareFields(result.data.channels);
+  result.data.channels.forEach(shareFields);
   onChannels?.(result.data.channels);
   if (channelBatches.length) {
     result.data.channels = channelBatches.concat(result.data.channels);
@@ -240,7 +246,7 @@ function m3uWorkerFailureDetails(error: unknown): M3UWorkerFailureDetails | null
 
 export async function fetchAndParseM3UInWorker(
   request: M3UWorkerRequest,
-  emitChunk?: (chunk: M3UWorkerChunk) => void,
+  emitChunk?: (chunk: M3UWorkerChunk, transfer?: ArrayBuffer[]) => void,
 ): Promise<M3UWorkerResponse> {
   const started = Date.now();
   const catchup: XtreamCatchupStamp | undefined = request.xtreamLive && request.xtreamCatchup
@@ -306,23 +312,27 @@ export async function fetchAndParseM3UInWorker(
     },
     ...(emitChunk
       ? {
-          channelBatchSize: CHANNEL_BATCH_SIZE,
+          channelBatchSize: LIVE_BLOCK_SIZE,
           onChannelBatch: (channels: Channel[]) => {
             emittedChannels += channels.length;
             const kept = uniqueStreams(channels);
             keptEmitted += kept.length;
-            holdBatch(kept);
-            const chunk: M3UWorkerChunk = {
-              kind: 'channels',
-              channels: kept,
+            const progress = {
               inputBytes,
               ...(totalBytes ? { totalBytes } : {}),
               chunks,
               channelsEmitted: emittedChannels,
               channelsDropped: liveFilters.getDroppedCount(),
             };
-            emitChunk(chunk);
-            rememberProgress(chunk);
+            holdBatch(kept);
+            const block = request.compactChannels && request.playlistId && keptEmitted > LIVE_BLOCK_SIZE
+              ? packChannels(kept, request.playlistId) : null;
+            if (block) {
+              emitChunk({ kind: 'channelBlock', block, ...progress }, [block.ends.buffer, block.days.buffer]);
+            } else {
+              emitChunk({ kind: 'channels', channels: kept, ...progress });
+            }
+            rememberProgress(progress);
           },
         }
       : {}),
@@ -441,7 +451,7 @@ export async function fetchAndParseM3UInWorker(
     }
   }
 
-  function rememberProgress(chunk: Exclude<M3UWorkerChunk, { kind: 'catchupRevoked' }>): void {
+  function rememberProgress(chunk: M3UBatchProgress): void {
     reportedInputBytes = chunk.inputBytes;
     reportedChannelsEmitted = chunk.channelsEmitted;
     reportedChannelsDropped = chunk.channelsDropped;
@@ -694,13 +704,10 @@ export function decodedResponseLength(headers: Headers | undefined): number {
 }
 
 // Structured clone preserves shared arrays within a message, not across batches.
-function channelFieldSharer(playlistId?: string): (channels: Channel[]) => void {
-  const playlistIds = playlistId === undefined ? null : [playlistId];
+function channelFieldSharer(playlistIds: string[] | null): (channel: Channel) => void {
   const shareCatchup = catchupStringSharer();
-  return (channels) => {
-    for (const channel of channels) {
-      if (playlistIds) channel.playlistIds = playlistIds;
-      shareCatchup(channel);
-    }
+  return channel => {
+    if (playlistIds) channel.playlistIds = playlistIds;
+    shareCatchup(channel);
   };
 }

@@ -62,6 +62,7 @@ import { CATALOG_CHUNK_SIZE } from './catalog-chunks';
 import { CACHE_FORMAT, cacheEntryMetaId } from './idb-schema';
 import { isPackedEpg, packEpg, packEpgFilter } from './epg-cache-codec';
 import { PLAYLIST_CHUNK_SIZE, PLAYLIST_FIRST_CHUNK_SIZE, playlistChunkKey } from './playlist-chunks';
+import { LiveChannel, plainChannel } from './live-channel-block';
 
 const channel = (id: string): Channel => ({
   id,
@@ -684,6 +685,27 @@ describe('idb-cache', () => {
       channels[offset].catchupDays++;
       await setCachedPlaylist(channels, [], 3000, null);
       expect((await playlistRecord('combined-v6'))?.timestamp).toBe(3000);
+    });
+
+    it('keeps a compact cached list usable for page writes and unchanged refreshes', async () => {
+      const rows = many(PLAYLIST_FIRST_CHUNK_SIZE + PLAYLIST_CHUNK_SIZE);
+      rows[PLAYLIST_FIRST_CHUNK_SIZE + 1].httpHeaders = { h1: 'v1' };
+      const save = async (list: Channel[], timestamp: number) => {
+        scheduleCachedPlaylist(list, [], timestamp, null, playlistCacheToken(), ['p1']);
+        await flushCacheWrites();
+      };
+      await save(rows, 1000);
+      const read = (await getCachedPlaylist(null))!.channels;
+      expect(read[0]).not.toBeInstanceOf(LiveChannel);
+      expect(read[PLAYLIST_FIRST_CHUNK_SIZE]).toBeInstanceOf(LiveChannel);
+      expect(read.map(plainChannel)).toStrictEqual(rows);
+      await save(read, 2000);
+      expect((await playlistRecord('combined-v6'))?.timestamp).toBe(1000);
+      read[PLAYLIST_FIRST_CHUNK_SIZE].name = 'Bravo';
+      await save(read, 3000);
+      const again = (await getCachedPlaylist(null))!.channels;
+      expect(again[PLAYLIST_FIRST_CHUNK_SIZE].name).toBe('Bravo');
+      expect(again[PLAYLIST_FIRST_CHUNK_SIZE + 1].httpHeaders).toEqual({ h1: 'v1' });
     });
 
     it('rejects a plain chunk with missing source ids before publishing its channels', async () => {

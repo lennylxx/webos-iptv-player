@@ -2299,6 +2299,49 @@ describe('Search', () => {
     box.remove();
   });
 
+  it.each(['same', 'edited', 'replaced'])('handles a channel reply overtaken by a fuller query: %s', async change => {
+    playlistMock.channels = [chan('Alpha')];
+    catalogMock.loadAllVodStreams.mockResolvedValue([vod('10', 'Alpha Movie')]);
+    catalogMock.loadAllSeries.mockResolvedValue([]);
+    const run = workerMock.run.getMockImplementation()!;
+    let releaseFirst!: () => void;
+    let releaseRest!: () => void;
+    const first = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const rest = new Promise<void>(resolve => { releaseRest = resolve; });
+    let queries = 0;
+    workerMock.run.mockImplementation(async (task: string, payload: unknown) => {
+      const answer = await run(task, payload);
+      if (task === 'search.query' && (payload as SearchQueryRequest).query === 'alpha') {
+        await (++queries === 1 ? first : rest);
+      }
+      return answer;
+    });
+    const view = mkSearch(mkHandlers());
+    void view.open(account, 'alpha');
+    try {
+      await indexReady(view);
+      expect(queries).toBeGreaterThan(1);
+      if (change === 'edited') await view.setQuery('bravo');
+      if (change === 'replaced') playlistMock.channels = [chan('Charlie')];
+      releaseFirst();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (change !== 'same') {
+        expect(container.querySelector('[data-channel-index]')).toBeNull();
+        return;
+      }
+      expect(container.querySelector('[data-channel-index="0"]')).not.toBeNull();
+      expect(container.querySelector('[data-search-partial="true"]')).not.toBeNull();
+      expect(container.textContent).not.toContain('Alpha Movie');
+      releaseRest();
+      await vi.waitFor(() => expect(container.textContent).toContain('Alpha Movie'));
+      expect(container.querySelector('[data-search-partial="false"]')).not.toBeNull();
+    } finally {
+      releaseRest();
+      releaseFirst();
+      workerMock.run.mockImplementation(run);
+    }
+  });
+
   it('answers with channels while programs index, and loads the catalog after them', async () => {
     const hour = 3600000;
     playlistMock.channels = [chan('Alpha')];

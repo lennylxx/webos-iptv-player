@@ -196,6 +196,20 @@ describe('matchGuideRuns', () => {
     expect(EpgService.searchGuideSources()).not.toBeNull();
   });
 
+  it('does not encode guide URLs for unmatched channel IDs', async () => {
+    const channels = Array.from({ length: 100 }, (_, i) => channel(`ch${i}`, `Name ${i}`, ['p1']));
+    channels.push(channel('a1', 'Alpha', ['p1']));
+    await load(channels);
+    const encode = vi.spyOn(globalThis, 'encodeURIComponent');
+    try {
+      const runs = workerRuns(channels);
+      expect([...runs.runChannels]).toEqual([100]);
+      expect(encode.mock.calls.filter(([url]) => url === A || url === B).length).toBeLessThan(10);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
   it('rejects the match when the page samples disagree', async () => {
     const channels = playlist();
     await load(channels);

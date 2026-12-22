@@ -6,6 +6,7 @@ import {
 } from './catalog-chunks';
 import { catalogGenres } from '../utils/catalog-genres';
 import { catchupStringSharer } from '../utils/catchup-strings';
+import { channelRows, LIVE_BLOCK_SIZE, packChannels, plainChannel } from './live-channel-block';
 import type { Channel, EpgSource, ParsedEpg } from '../types';
 import { createLogger } from '../utils/logger';
 import type { SearchIndexCandidate } from '../workers/tasks';
@@ -2169,8 +2170,17 @@ export async function openCachedPlaylist(
             if (shared) channel.playlistIds = shared;
             else singleSources.set(ids[0], ids);
           }
-          channels.push(channel);
         }
+        if (index && payload.sourceIds?.length === 1) {
+          const source = payload.sourceIds[0];
+          for (let from = 0; from < chunk.length; from += LIVE_BLOCK_SIZE) {
+            const block = packChannels(chunk.slice(from, from + LIVE_BLOCK_SIZE), source);
+            if (!block) continue;
+            const rows = channelRows(block, singleSources.get(source)!);
+            for (let i = 0; i < rows.length; i++) chunk[from + i] = rows[i];
+          }
+        }
+        for (const channel of chunk) channels.push(channel);
         if (onChunk?.(chunk) === false) return null;
       }
       if (channels.length !== info.channelCount) {
@@ -2276,7 +2286,7 @@ async function unchangedPlaylistVersion(next: CachedPlaylistPayload & { channels
       const chunk = await readPlaylistChunk(index, raw.timestamp);
       if (!chunk || offset + chunk.length > channels.length) return null;
       for (let i = 0; i < chunk.length; i++) {
-        if (!cachedChannelMatches(chunk[i], channels[offset + i])) return null;
+        if (!cachedChannelMatches(chunk[i], plainChannel(channels[offset + i]))) return null;
       }
       offset += chunk.length;
     }

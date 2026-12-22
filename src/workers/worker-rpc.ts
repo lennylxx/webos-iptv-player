@@ -37,6 +37,11 @@ interface WorkerProgress {
   chunk: unknown;
 }
 
+interface QueuedProgress {
+  response: WorkerProgress;
+  transfer?: ArrayBuffer[];
+}
+
 interface WorkerFailure {
   kind: 'failure';
   id: number;
@@ -59,7 +64,7 @@ interface WorkerLike {
 }
 
 interface WorkerEndpoint {
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: ArrayBuffer[]): void;
   addEventListener(type: 'message', listener: (event: MessageEvent<unknown>) => void): void;
 }
 
@@ -81,7 +86,7 @@ interface WorkerRpcClientOptions {
 export type WorkerTaskHandlers<Tasks extends WorkerTaskMap<Tasks>> = {
   [TaskName in keyof Tasks]: (
     payload: Tasks[TaskName]['request'],
-    emitChunk: (chunk: TaskChunk<Tasks[TaskName]>) => void,
+    emitChunk: (chunk: TaskChunk<Tasks[TaskName]>, transfer?: ArrayBuffer[]) => void,
   ) => Promise<Tasks[TaskName]['response']> | Tasks[TaskName]['response'];
 };
 
@@ -206,7 +211,7 @@ export function exposeWorkerTasks<Tasks extends WorkerTaskMap<Tasks>>(
   // until every progress message ahead of it has been posted.
   const streams = new Map<number, {
     inFlight: number;
-    queued: WorkerProgress[];
+    queued: QueuedProgress[];
     result: WorkerSuccess | null;
   }>();
   const pump = (id: number): void => {
@@ -214,7 +219,8 @@ export function exposeWorkerTasks<Tasks extends WorkerTaskMap<Tasks>>(
     if (!stream) return;
     while (stream.inFlight < PROGRESS_WINDOW && stream.queued.length) {
       stream.inFlight++;
-      endpoint.postMessage(stream.queued.shift());
+      const next = stream.queued.shift()!;
+      endpoint.postMessage(next.response, next.transfer);
     }
     if (stream.queued.length || !stream.result) return;
     streams.delete(id);
@@ -236,27 +242,27 @@ export function exposeWorkerTasks<Tasks extends WorkerTaskMap<Tasks>>(
     }
     if (!isWorkerRequest(request)) return;
     const handler = handlers[request.task as keyof Tasks] as
-      | ((payload: unknown, emitChunk: (chunk: unknown) => void) => unknown)
+      | ((payload: unknown, emitChunk: (chunk: unknown, transfer?: ArrayBuffer[]) => void) => unknown)
       | undefined;
     if (typeof handler !== 'function') {
       postFailure(endpoint, request.id, new Error(`Unknown worker task: ${request.task}`));
       return;
     }
-    const stream = { inFlight: 0, queued: [] as WorkerProgress[], result: null as WorkerSuccess | null };
+    const stream = { inFlight: 0, queued: [] as QueuedProgress[], result: null as WorkerSuccess | null };
     streams.set(request.id, stream);
     let result: unknown;
     try {
-      result = handler(request.payload, chunk => {
+      result = handler(request.payload, (chunk, transfer) => {
         const response: WorkerProgress = {
           kind: 'progress',
           id: request.id,
           chunk,
         };
         if (stream.inFlight < PROGRESS_WINDOW && !stream.queued.length) {
-          endpoint.postMessage(response);
+          endpoint.postMessage(response, transfer);
           stream.inFlight++;
         } else {
-          stream.queued.push(response);
+          stream.queued.push({ response, transfer });
         }
       });
     } catch (error) {

@@ -16,8 +16,8 @@ export interface GuideMatchLookup {
   sources(): EpgSource[];
   /** Whether a loaded guide lists the channel under `key`. */
   hasChannel(key: string): boolean;
-  /** How many programmes the guide channel under `key` holds; 0 when none. */
-  programmeCount(key: string): number;
+  /** The guide key only if this channel has programmes. */
+  programmeKey(url: string, id: string): string | null;
   /** The guide ids named `name` (normalized), or undefined while the source has no loaded guide. */
   idsByName(url: string, name: string): string[] | undefined;
 }
@@ -74,8 +74,8 @@ export function matchGuideChannel(
 
   for (const source of candidates) {
     if (!channel.id) continue;
-    const key = guideChannelKey(source.url, channel.id);
-    if (lookup.programmeCount(key)) return key;
+    const key = lookup.programmeKey(source.url, channel.id);
+    if (key) return key;
   }
 
   const name = normalizeGuideName(channel.name);
@@ -88,8 +88,8 @@ export function matchGuideChannel(
       ? index.concat(lookup.idsByName(source.url, sourceName) ?? [])
       : index;
     for (const id of ids) {
-      const key = guideChannelKey(source.url, id);
-      if (lookup.programmeCount(key)) return key;
+      const key = lookup.programmeKey(source.url, id);
+      if (key) return key;
     }
   }
   return null;

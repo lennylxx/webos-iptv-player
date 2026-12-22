@@ -926,6 +926,7 @@ export class Search {
     // A rebuild failed recently: rank on the main thread, quietly, until the delay passes.
     let retryPending = false;
     const lists = engine.indexedLists();
+    const channels = PlaylistService.channels;
     try {
       if (engine.workerLost && !partial) {
         if (engine.repostingChannels) return;
@@ -956,7 +957,23 @@ export class Search {
         response = await engine.recoverWorkerQuery(sessionId, query, 'query_failed');
       }
     }
-    if (generation !== this.queryGeneration || sessionId !== engine.session || !this.active) {
+    if (sessionId !== engine.session || !this.active) return;
+    if (generation !== this.queryGeneration) {
+      // A newly indexed source can overtake the channel reply. Only the
+      // channel indices still refer to the same list while the fuller query runs.
+      if (partial && response && this.queryPending && query === this.query
+        && engine.completingPartial === this.queryGeneration && !engine.repostingChannels
+        && channels === PlaylistService.channels && !this.askShownFor(query)) {
+        const hits = engine.channelResults(response);
+        if (hits.length) {
+          this.showResults({ channels: hits, programs: [], movies: [], series: [] });
+          this.expandedTerms = response.expanded ?? [];
+          this.queryPending = false;
+          this.resetVirtualOffsets();
+          this.render();
+          this.applyPendingFocus();
+        }
+      }
       return;
     }
     // The refresh reruns the latest query; only that query should rebuild a lost worker.

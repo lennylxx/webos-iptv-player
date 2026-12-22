@@ -909,6 +909,10 @@ export class SearchSession {
     return !sameLists(lists, this.indexedLists());
   }
 
+  channelResults(response: SearchQueryResponse): Channel[] {
+    return itemsAt(PlaylistService.channels, response.channels.indices);
+  }
+
   workerResults(response: SearchQueryResponse): ResultLists {
     return this.resultsOf(response, this.indexedVod, this.indexedSeries);
   }
@@ -2209,7 +2213,7 @@ export class SearchSession {
     // An answer from another epoch indexes items this page no longer keeps.
     const kept = response.items?.epoch === this.delivered.epoch ? this.delivered : null;
     return {
-      channels: itemsAt(PlaylistService.channels, response.channels.indices),
+      channels: this.channelResults(response),
       programs: this.programsAt(response.programmes.indices),
       movies: isRecordList(vod)
         ? (kept ? keptAt(kept.movies, response.movies.indices) : [])

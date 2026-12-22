@@ -338,6 +338,13 @@ class ChannelCustomizationServiceImpl {
     // at 200k channels each of those is a visible stall on a TV.
     const keyed = d.order.length > 0 || hasOwnEntries(d.overrides);
     const groupOverrides = hasOwnEntries(d.groupOverrides) ? d.groupOverrides : null;
+    if (!keyed && !groupOverrides && channels.every(ch =>
+      ch.sourceName === undefined && ch.sourceGroup === undefined && ch.groupKey === undefined)) {
+      if (sourceIndices) {
+        for (let i = 0; i < channels.length; i++) sourceIndices[i] = i;
+      }
+      return channels.slice();
+    }
     const kept: { ch: Channel; rank: number; index: number }[] = [];
     const visible: Channel[] = [];
     for (let i = 0; i < channels.length; i++) {
