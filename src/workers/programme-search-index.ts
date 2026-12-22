@@ -43,6 +43,12 @@ export interface ProgrammeList {
   matcher(query: string): (programme: number) => boolean;
 }
 
+// The query `rankPreparedTopK` would rank, or null where it ranks nothing.
+function rankedQuery(query: string): string | null {
+  const folded = foldSearchText(query.trim());
+  return folded && queryVariants(query, false).length ? folded : null;
+}
+
 /** Programmes the page posted, each a document of its own. */
 export class PostedProgrammes implements ProgrammeList {
   constructor(private readonly items: PreparedSearchItem<number>[]) {}
@@ -65,8 +71,8 @@ export class PostedProgrammes implements ProgrammeList {
   }
 
   matcher(query: string): (programme: number) => boolean {
-    const folded = foldSearchText(query.trim());
-    return programme => !!folded && directScore(this.items[programme], folded, true) !== null;
+    const folded = rankedQuery(query);
+    return programme => folded !== null && directScore(this.items[programme], folded, true) !== null;
   }
 }
 
@@ -95,81 +101,136 @@ function mayScore(term: FuzzyTerm, text: string, at: number, length: number): bo
   return first === a || first === b || second === a || second === b;
 }
 
-/**
- * Scores the programmes of one guide from its source index, each once however
- * many channels air it. Words are located by offsets, and only once a query
- * needs them: a string per word of a large guide takes hundreds of MB.
- */
-class GuideText {
-  readonly count: number;
-  /** Non-empty fields per programme: the rank its channel's fields start at. */
-  readonly filled: Uint8Array;
-  private classes: Uint8Array | null = null;
-  private tokens: { starts: Uint32Array; lengths: Uint16Array; ends: Uint32Array } | null = null;
+interface Tokens {
+  starts: Uint32Array;
+  lengths: Uint16Array;
+  /** The end of each item field's tokens, by `item * fields + field`. */
+  ends: Uint32Array;
+}
 
-  private constructor(private readonly index: SourceIndex) {
-    this.count = index.length;
-    this.filled = new Uint8Array(this.count);
-    for (let slot = 0; slot < index.ends.length; slot++) {
-      if (index.ends[slot] > this.startOf(slot)) this.filled[Math.floor(slot / index.fields)]++;
+/**
+ * The guide blocks a program list uses, each one guide channel's programmes,
+ * held once however many channels air them. A block reads its text as a
+ * slice of the guide's, so only the guide channels the playlist references
+ * are scanned. Its programmes are items `firsts[block]` on, one after another.
+ * Words are located by offsets, and only once a query needs them: a string
+ * per word of a large guide takes hundreds of MB. Everything here goes with
+ * the program list, while the guide's index stays.
+ */
+class GuideBlocks {
+  readonly count: number;
+  readonly firsts: Uint32Array;
+  /** Non-empty fields per item: the rank its channel's fields start at. */
+  readonly filled: Uint8Array;
+  private readonly bases: Uint32Array;
+  private readonly texts: string[];
+  private classes: Uint8Array | null = null;
+  private tokens: Tokens | null = null;
+
+  constructor(
+    private readonly indexes: SourceIndex[],
+    private readonly guideOf: Uint32Array,
+    private readonly positions: Uint32Array,
+    private readonly counts: Uint32Array,
+  ) {
+    const blocks = guideOf.length;
+    this.firsts = new Uint32Array(blocks);
+    this.bases = new Uint32Array(blocks);
+    this.texts = new Array<string>(blocks);
+    let count = 0;
+    for (let block = 0; block < blocks; block++) {
+      this.firsts[block] = count;
+      count += counts[block];
+    }
+    this.count = count;
+    this.filled = new Uint8Array(count);
+    for (let block = 0; block < blocks; block++) {
+      const { text, ends, fields } = this.indexOf(block);
+      const first = positions[block] * fields;
+      const last = (positions[block] + counts[block]) * fields;
+      this.bases[block] = first ? ends[first - 1] : 0;
+      this.texts[block] = text.slice(this.bases[block], last ? ends[last - 1] : 0);
+      for (let slot = first; slot < last; slot++) {
+        if (ends[slot] > startOf(ends, slot)) this.filled[this.firsts[block] + Math.floor((slot - first) / fields)]++;
+      }
     }
   }
 
-  private static readonly known = new WeakMap<SourceIndex, GuideText>();
-
-  static of(index: SourceIndex): GuideText {
-    let text = GuideText.known.get(index);
-    if (!text) GuideText.known.set(index, text = new GuideText(index));
-    return text;
+  get blocks(): number {
+    return this.guideOf.length;
   }
 
-  /** Every programme's script classes, as one bit each. */
+  /** A block's programme's field value, as `sourceIndexValue` reads it. */
+  value(block: number, offset: number, field: number): string {
+    return sourceIndexValue(this.indexOf(block), this.positions[block] + offset, field);
+  }
+
+  /** Every item's script classes, as one bit each. */
   scriptClasses(): Uint8Array {
     if (!this.classes) {
-      const { text, ends, fields } = this.index;
       this.classes = new Uint8Array(this.count);
-      for (let programme = 0; programme < this.count; programme++) {
-        this.classes[programme] = classesOf(text.slice(this.startOf(programme * fields), ends[(programme + 1) * fields - 1]));
+      for (let block = 0; block < this.blocks; block++) {
+        const { ends, fields } = this.indexOf(block);
+        const text = this.texts[block];
+        const base = this.bases[block];
+        for (let offset = 0; offset < this.counts[block]; offset++) {
+          const slot = (this.positions[block] + offset) * fields;
+          this.classes[this.firsts[block] + offset] = classesOf(
+            text.slice(startOf(ends, slot) - base, ends[slot + fields - 1] - base),
+          );
+        }
       }
     }
     return this.classes;
   }
 
-  /** Every programme's best direct score, as `directScore` gives its document; NONE without a match. */
-  directScores(query: string, strict: boolean): Int32Array {
-    const { text, ends, fields } = this.index;
+  /**
+   * Each item's best direct score, as `directScore` gives its document, for
+   * the blocks `wanted` marks; NONE without a match or outside them.
+   */
+  directScores(query: string, strict: boolean, wanted: Uint8Array): Int32Array {
     const scores = new Int32Array(this.count).fill(NONE);
-    let slot = 0;
-    let at = text.indexOf(query);
-    while (at >= 0) {
-      while (ends[slot] <= at) slot++;
-      const end = ends[slot];
-      // The text has no separators: a hit spanning two fields is none.
-      if (at + query.length <= end) {
-        const start = this.startOf(slot);
-        const length = end - start;
-        const tier = length === query.length ? 0 : at === start ? 1 : !isLetterOrNumber(text[at - 1]) ? 2 : 3;
-        if (!strict || tier < 3) {
-          const programme = Math.floor(slot / fields);
-          const score = tier * 1000 + this.fieldRank(programme, slot) * 100 + (at - start) * 10 + length;
-          if (scores[programme] === NONE || score < scores[programme]) scores[programme] = score;
+    for (let block = 0; block < this.blocks; block++) {
+      if (!wanted[block]) continue;
+      const { ends, fields } = this.indexOf(block);
+      const text = this.texts[block];
+      const base = this.bases[block];
+      const first = this.positions[block] * fields;
+      let slot = first;
+      let at = text.indexOf(query);
+      while (at >= 0) {
+        while (ends[slot] - base <= at) slot++;
+        const end = ends[slot] - base;
+        // The text has no separators: a hit spanning two fields is none.
+        if (at + query.length <= end) {
+          const start = startOf(ends, slot) - base;
+          const length = end - start;
+          const tier = length === query.length ? 0 : at === start ? 1 : !isLetterOrNumber(text[at - 1]) ? 2 : 3;
+          if (!strict || tier < 3) {
+            const item = this.firsts[block] + Math.floor((slot - first) / fields);
+            const score = tier * 1000 + fieldRank(ends, fields, slot) * 100 + (at - start) * 10 + length;
+            if (scores[item] === NONE || score < scores[item]) scores[item] = score;
+          }
         }
+        at = text.indexOf(query, end);
       }
-      at = text.indexOf(query, end);
     }
     return scores;
   }
 
-  /** A programme's best score for one query term, weighted by field; NONE without a match. */
-  termScore(programme: number, term: FuzzyTerm): number {
-    const { text, ends, fields } = this.index;
+  /** An item's best score for one query term, weighted by field; NONE without a match. */
+  termScore(block: number, offset: number, term: FuzzyTerm): number {
+    const { ends, fields } = this.indexOf(block);
     const tokens = this.tokens ?? (this.tokens = this.locateTokens());
+    const text = this.texts[block];
+    const slot = (this.positions[block] + offset) * fields;
+    const item = (this.firsts[block] + offset) * fields;
     let best = NONE;
     let rank = 0;
-    for (let slot = programme * fields; slot < (programme + 1) * fields; slot++) {
-      if (ends[slot] === this.startOf(slot)) continue;
-      const last = tokens.ends[slot];
-      for (let token = slot ? tokens.ends[slot - 1] : 0; token < last; token++) {
+    for (let field = 0; field < fields; field++) {
+      if (ends[slot + field] === startOf(ends, slot + field)) continue;
+      const last = tokens.ends[item + field];
+      for (let token = item + field ? tokens.ends[item + field - 1] : 0; token < last; token++) {
         const at = tokens.starts[token];
         const length = tokens.lengths[token];
         if (!mayScore(term, text, at, length)) continue;
@@ -181,44 +242,55 @@ class GuideText {
     return best;
   }
 
-  private startOf(slot: number): number {
-    return slot ? this.index.ends[slot - 1] : 0;
+  private indexOf(block: number): SourceIndex {
+    return this.indexes[this.guideOf[block]];
   }
 
-  // A field's place among its programme's non-empty ones.
-  private fieldRank(programme: number, slot: number): number {
-    let rank = 0;
-    for (let other = programme * this.index.fields; other < slot; other++) {
-      if (this.index.ends[other] > this.startOf(other)) rank++;
-    }
-    return rank;
-  }
-
-  private locateTokens(): { starts: Uint32Array; lengths: Uint16Array; ends: Uint32Array } {
-    const ends = new Uint32Array(this.index.ends.length);
+  // Offsets are into each block's own text.
+  private locateTokens(): Tokens {
+    const fields = this.blocks ? this.indexOf(0).fields : 0;
+    const ends = new Uint32Array(this.count * fields);
     let starts = new Uint32Array(1024);
     let lengths = new Uint16Array(1024);
     let count = 0;
-    forEachLetterNumberToken(this.index.text, this.index.ends, (slot, at, length) => {
-      if (count === starts.length) {
-        const capacity = Math.ceil(count * 1.5);
-        starts = grown(starts, new Uint32Array(capacity));
-        lengths = grown(lengths, new Uint16Array(capacity));
-      }
-      starts[count] = at;
-      lengths[count++] = Math.min(length, MAX_TOKEN_LENGTH);
-      ends[slot]++;
-    });
+    for (let block = 0; block < this.blocks; block++) {
+      const index = this.indexOf(block);
+      const first = this.positions[block] * fields;
+      const item = this.firsts[block] * fields;
+      const blockEnds = index.ends.subarray(first, first + this.counts[block] * fields);
+      forEachLetterNumberToken(this.texts[block], blockEnds, (slot, at, length) => {
+        if (count === starts.length) {
+          const capacity = Math.ceil(count * 1.5);
+          starts = grown(starts, new Uint32Array(capacity));
+          lengths = grown(lengths, new Uint16Array(capacity));
+        }
+        starts[count] = at;
+        lengths[count++] = Math.min(length, MAX_TOKEN_LENGTH);
+        ends[item + slot]++;
+      }, this.bases[block]);
+    }
     for (let slot = 1; slot < ends.length; slot++) ends[slot] += ends[slot - 1];
     return { starts: starts.slice(0, count), lengths: lengths.slice(0, count), ends };
   }
 }
 
+function startOf(ends: Uint32Array, slot: number): number {
+  return slot ? ends[slot - 1] : 0;
+}
+
+// A field's place among its programme's non-empty ones.
+function fieldRank(ends: Uint32Array, fields: number, slot: number): number {
+  let rank = 0;
+  for (let other = slot - (slot % fields); other < slot; other++) {
+    if (ends[other] > startOf(ends, other)) rank++;
+  }
+  return rank;
+}
+
 interface GuideRuns {
-  guides: GuideText[];
-  /** Each run's guide, its first programme there, and its first index in the list. */
-  guideOf: Uint32Array;
-  positions: Uint32Array;
+  blocks: GuideBlocks;
+  /** Each run's block, and its first index in the list. */
+  blockOf: Uint32Array;
   firsts: Uint32Array;
   counts: Uint32Array;
   /** The channel each run belongs to, and its place in `channels`. */
@@ -232,6 +304,7 @@ interface GuideRuns {
 export class GuideProgrammes implements ProgrammeList {
   readonly length: number;
   private scripts: number | null = null;
+  private used: Uint8Array | null = null;
 
   private constructor(private readonly data: GuideRuns, private readonly runs: Uint32Array) {
     let length = 0;
@@ -241,14 +314,19 @@ export class GuideProgrammes implements ProgrammeList {
 
   static from(indexes: SourceIndex[], request: SearchCachedProgrammes, documents: string[][]): GuideProgrammes {
     const total = request.runChannels.length;
-    const positions = new Uint32Array(total);
+    const blockOf = new Uint32Array(total);
     const firsts = new Uint32Array(total);
     const channelAt = new Uint32Array(total);
+    const blockAt = new Map<number, number>();
+    const guideOf: number[] = [];
+    const positions: number[] = [];
+    const counts: number[] = [];
     const places = new Map<number, number>();
-    const channels: PreparedSearchItem<number>[] = [];
+    const names: string[][] = [];
     let first = 0;
     for (let run = 0; run < total; run++) {
-      const index = indexes[request.runRecords[run]];
+      const record = request.runRecords[run];
+      const index = indexes[record];
       const channel = request.runChannels[run];
       const document = documents[channel];
       if (!index || !document) throw new SearchCacheError('runs_invalid');
@@ -257,34 +335,45 @@ export class GuideProgrammes implements ProgrammeList {
       if (position === undefined || index.runCounts![position] !== request.runCounts[run]) {
         throw new SearchCacheError('record_changed');
       }
-      positions[run] = lookup.starts[position];
+      // Guide channels number fewer than 2^32 per guide.
+      const key = record * 0x100000000 + position;
+      let block = blockAt.get(key);
+      if (block === undefined) {
+        block = guideOf.length;
+        blockAt.set(key, block);
+        guideOf.push(record);
+        positions.push(lookup.starts[position]);
+        counts.push(request.runCounts[run]);
+      }
+      blockOf[run] = block;
       firsts[run] = first;
       first += request.runCounts[run];
       let place = places.get(channel);
       if (place === undefined) {
-        place = channels.length;
+        place = names.length;
         places.set(channel, place);
-        channels.push({ ...prepareSearchDocuments([[document[0], document[1]]], "folded")[0], item: place });
+        names.push([document[0], document[1]]);
       }
       channelAt[run] = place;
     }
+    const blocks = new GuideBlocks(
+      indexes, Uint32Array.from(guideOf), Uint32Array.from(positions), Uint32Array.from(counts),
+    );
     const programmes = new GuideProgrammes({
-      guides: indexes.map(index => GuideText.of(index)),
-      guideOf: request.runRecords,
-      positions,
+      blocks,
+      blockOf,
       firsts,
       counts: request.runCounts,
       channelOf: request.runChannels,
       channelAt,
-      channels,
+      channels: prepareSearchDocuments(names, 'folded'),
     }, Uint32Array.from(firsts, (_first, run) => run));
     verifySamples((programme) => {
       if (programme >= programmes.length) return undefined;
       const run = programmes.runOf(programme);
-      const index = indexes[request.runRecords[run]];
-      const item = positions[run] + programme - firsts[run];
+      const offset = programme - firsts[run];
       const document = documents[request.runChannels[run]];
-      return [0, 1, 2].map(field => sourceIndexValue(index, item, field)).concat(document[0], document[1]);
+      return [0, 1, 2].map(field => blocks.value(blockOf[run], offset, field)).concat(document[0], document[1]);
     }, request.samples);
     return programmes;
   }
@@ -299,14 +388,13 @@ export class GuideProgrammes implements ProgrammeList {
   }
 
   matcher(query: string): (programme: number) => boolean {
-    const folded = foldSearchText(query.trim());
-    if (!folded) return () => false;
-    const { guideOf, positions, firsts, channelAt } = this.data;
+    const folded = rankedQuery(query);
+    if (folded === null) return () => false;
+    const { blocks, blockOf, firsts, channelAt } = this.data;
     const { own, channel } = this.directScores(folded, true);
     return (programme) => {
       const run = this.runOf(programme);
-      return channel[channelAt[run]] !== null
-        || own[guideOf[run]]![positions[run] + programme - firsts[run]] !== NONE;
+      return channel[channelAt[run]] !== null || own[blocks.firsts[blockOf[run]] + programme - firsts[run]] !== NONE;
     };
   }
 
@@ -316,7 +404,7 @@ export class GuideProgrammes implements ProgrammeList {
     const folded = foldSearchText(query.trim());
     const variants = queryVariants(query, multilingual);
     if (!folded || !variants.length || limit <= 0) return [];
-    const { guides, guideOf, positions, firsts, counts, channelAt, channels } = this.data;
+    const { blocks, blockOf, firsts, counts, channelAt, channels } = this.data;
     const { own, channel } = this.directScores(folded, strict);
     const heap = new BoundedHeap<ScoredSearchItem<number>>(limit, compareScored);
     let spare: ScoredSearchItem<number> | undefined;
@@ -331,14 +419,12 @@ export class GuideProgrammes implements ProgrammeList {
     };
     let matches = 0;
     for (const run of this.runs) {
-      const scores = own[guideOf[run]]!;
-      const { filled } = guides[guideOf[run]];
+      const base = blocks.firsts[blockOf[run]];
       const channelScore = channel[channelAt[run]];
       for (let i = 0; i < counts[run]; i++) {
-        const programme = positions[run] + i;
-        let score = scores[programme];
+        let score = own[base + i];
         if (channelScore !== null) {
-          const shifted = channelScore + filled[programme] * 100;
+          const shifted = channelScore + blocks.filled[base + i] * 100;
           if (score === NONE || shifted < score) score = shifted;
         }
         if (score === NONE) continue;
@@ -349,28 +435,28 @@ export class GuideProgrammes implements ProgrammeList {
     if (matches < fuzzyFill) {
       const terms = variants.map(list => fuzzyTerm(list, strict));
       const need = byScript ? scriptNeeds(folded, variants, strict).fuzzy : 0;
+      const classes = need ? blocks.scriptClasses() : null;
       // Worked out once per programme and channel, however many runs share it.
-      const ownTerms = terms.map(() => guides.map((guide, at) => (own[at] ? new Int32Array(guide.count).fill(UNKNOWN) : null)));
+      const ownTerms = terms.map(() => new Int32Array(blocks.count).fill(UNKNOWN));
       const channelTerms = terms.map(term => channels.map(item => channelTermScore(item, term)));
       for (const run of this.runs) {
-        const guide = guides[guideOf[run]];
-        const scores = own[guideOf[run]]!;
         const place = channelAt[run];
         if (channel[place] !== null) continue;
-        const classes = need ? guide.scriptClasses() : null;
+        const block = blockOf[run];
+        const base = blocks.firsts[block];
         const channelClasses = need ? itemClasses(channels[place]) : 0;
         for (let i = 0; i < counts[run]; i++) {
-          const programme = positions[run] + i;
-          if (scores[programme] !== NONE) continue;
-          if (classes && ((classes[programme] | channelClasses) & need) !== need) continue;
+          const item = base + i;
+          if (own[item] !== NONE) continue;
+          if (classes && ((classes[item] | channelClasses) & need) !== need) continue;
           let total = 10000;
           for (let term = 0; term < terms.length; term++) {
-            const known = ownTerms[term][guideOf[run]]!;
-            let best = known[programme];
-            if (best === UNKNOWN) best = known[programme] = guide.termScore(programme, terms[term]);
+            const known = ownTerms[term];
+            let best = known[item];
+            if (best === UNKNOWN) best = known[item] = blocks.termScore(block, i, terms[term]);
             const channelScore = channelTerms[term][place];
             if (channelScore !== NONE) {
-              const shifted = channelScore + guide.filled[programme] * 10;
+              const shifted = channelScore + blocks.filled[item] * 10;
               if (best === NONE || shifted < best) best = shifted;
             }
             if (best === NONE) {
@@ -386,26 +472,33 @@ export class GuideProgrammes implements ProgrammeList {
     return heap.sorted().map(value => value.item);
   }
 
-  // Of the guides and channels the visible runs use; a guide none uses is not read.
-  private directScores(folded: string, strict: boolean): { own: Array<Int32Array | null>; channel: Array<number | null> } {
-    const { guides, guideOf, channels } = this.data;
-    const own: Array<Int32Array | null> = guides.map(() => null);
-    for (const run of this.runs) {
-      const guide = guideOf[run];
-      if (!own[guide]) own[guide] = guides[guide].directScores(folded, strict);
+  // Of the blocks and channels the visible runs use; a block none uses is not read.
+  private directScores(folded: string, strict: boolean): { own: Int32Array; channel: Array<number | null> } {
+    const { blocks, channels } = this.data;
+    return {
+      own: blocks.directScores(folded, strict, this.usedBlocks()),
+      channel: channels.map(item => directScore(item, folded, strict)),
+    };
+  }
+
+  private usedBlocks(): Uint8Array {
+    if (!this.used) {
+      this.used = new Uint8Array(this.data.blocks.blocks);
+      for (const run of this.runs) this.used[this.data.blockOf[run]] = 1;
     }
-    return { own, channel: channels.map(item => directScore(item, folded, strict)) };
+    return this.used;
   }
 
   private usedScripts(): number {
-    const { guides, guideOf, positions, counts, channelAt, channels } = this.data;
+    const { blocks, blockOf, counts, channelAt, channels } = this.data;
     let used = 0;
     for (const run of this.runs) {
       if (used === ALL_CLASSES) break;
       if (!counts[run]) continue;
-      const classes = guides[guideOf[run]].scriptClasses();
+      const classes = blocks.scriptClasses();
+      const base = blocks.firsts[blockOf[run]];
       used |= itemClasses(channels[channelAt[run]]);
-      for (let i = 0; i < counts[run]; i++) used |= classes[positions[run] + i];
+      for (let i = 0; i < counts[run]; i++) used |= classes[base + i];
     }
     return used;
   }

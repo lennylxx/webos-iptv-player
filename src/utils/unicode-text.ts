@@ -182,12 +182,13 @@ export function splitLetterNumberTokens(value: string): string[] {
 /**
  * Calls `token` with the position and length of each token that
  * splitLetterNumberTokens(value) returns for every value of `text`, the
- * values joined, where `ends[i]` is the end of value i.
+ * values joined, where `ends[i] - base` is the end of value i.
  */
 export function forEachLetterNumberToken(
   text: string,
   ends: ArrayLike<number>,
   token: (value: number, pos: number, length: number) => void,
+  base = 0,
 ): void {
   const re = LETTER_NUMBER_RUN_RE;
   re.lastIndex = 0;
@@ -198,9 +199,9 @@ export function forEachLetterNumberToken(
     const stop = pos + match[0].length;
     // A run crossing into the next value is a token of each.
     while (pos < stop) {
-      while (value < ends.length && ends[value] <= pos) value++;
+      while (value < ends.length && ends[value] - base <= pos) value++;
       if (value === ends.length) return;
-      const end = Math.min(stop, ends[value]);
+      const end = Math.min(stop, ends[value] - base);
       token(value, pos, end - pos);
       pos = end;
     }

@@ -1,12 +1,14 @@
+import { setFlagsFromString } from 'v8';
+import { runInNewContext } from 'vm';
 import { describe, expect, it } from 'vitest';
 import {
   foldSearchText,
-  prepareSearchDocuments,
   preparedHaveScript,
+  prepareSearchDocuments,
   rankPreparedTopK,
   type PreparedSearchItem,
 } from '../utils/channel-search';
-import { GuideProgrammes, type FieldRanking } from './programme-search-index';
+import { GuideProgrammes, PostedProgrammes, type FieldRanking } from './programme-search-index';
 import type { CachedRecord, SearchCacheReader } from './search-cache-reader';
 import { SearchWorkerIndex } from './search-index';
 import { buildSourceIndex, type SourceIndex } from './search-source-index';
@@ -40,11 +42,12 @@ describe('GuideProgrammes', () => {
   const WORDS = [
     'alpha', 'bravo', 'shorka', 'shork', 'sports', 'sport', 'football', 'futbol', 'kino', 'news', 'abce', 'abcd',
     'hd', '24', 'current', 'affairs', 'spotr', 'шорка', 'спорт', 'футбол', 'новости', 'Їжак', 'abcд', '体育',
-    'Fußball', 'fútbol', 'x-1', 'a.b', 'a', 'ZORBEL',
+    'Fußball', 'fútbol', 'x-1', 'a.b', 'a', 'ZORBEL', '-', '.',
   ];
   const QUERIES = [
     'shorka', 'sport', 'football', 'news', 'current affairs', 'find me sport', 'abcд', 'abce', 'шорка', 'спорт',
     'Їжак', 'spotr', 'bcde', '体育', 'a', '24', 'x', 'zorbel', 'alhpa', 'lpha', 'bravo hd', 'alpha news', ' ', '-',
+    '.', '- alpha',
   ];
   let seed = 4321;
   const random = (): number => {
@@ -56,7 +59,8 @@ describe('GuideProgrammes', () => {
     if (random() < 0.2) return '';
     const words: string[] = [];
     for (let count = 1 + Math.floor(random() * 4); count > 0; count--) words.push(pick(WORDS));
-    return words.join(random() < 0.8 ? ' ' : '');
+    // A field may start with punctuation, which a query of punctuation alone hits.
+    return (random() < 0.15 ? pick(['-', '- ', '. ']) : '') + words.join(random() < 0.8 ? ' ' : '');
   };
 
   // Guides several channels share, some guide channels with no playlist
@@ -139,20 +143,39 @@ describe('GuideProgrammes', () => {
     expect(build({ ...request([guide], runs), runIds: ['e2'] })).toThrow('record_changed');
     expect(build({ ...request([guide], runs), runChannels: new Uint32Array([1]) })).toThrow('runs_invalid');
   });
+
+  it('matches no programme for a keyword of punctuation alone, as ranking does', () => {
+    const guide = { e1: [{ title: '- alpha', category: '', description: '' }] };
+    const guided = GuideProgrammes.from(
+      [guideIndex('http://host/0', guide)], request([guide], [{ channel: 0, record: 0, id: 'e1' }]), [['ch1', '', '']],
+    );
+    const posted = new PostedProgrammes(prepareSearchDocuments([['- alpha', '', '', 'ch1', '']], 'folded'));
+    for (const list of [guided, posted]) {
+      expect(list.matcher('-')(0)).toBe(false);
+      expect(list.matcher('alpha')(0)).toBe(true);
+    }
+  });
 });
 
 describe('SearchWorkerIndex memory', () => {
-  it('holds a guide many channels share once, not per channel', async () => {
-    const CHANNELS = 1500;
-    const PROGRAMMES = 200;
-    const channels = Array.from({ length: CHANNELS }, (_, at) => ({
-      id: 'e1', name: `ch${String(at)}`, group: 'Alpha', url: `http://host/${String(at)}`,
-    }));
-    const guide = {
-      e1: Array.from({ length: PROGRAMMES }, (_, at) => ({
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc') as () => void;
+  // Typed arrays keep their contents outside the heap.
+  const usedMB = (): number => {
+    gc();
+    const { heapUsed, arrayBuffers } = process.memoryUsage();
+    return (heapUsed + arrayBuffers) / 1024 / 1024;
+  };
+
+  // `ids` guide channels of `count` programmes each; playlist channel i airs guide channel `airs[i]`.
+  async function measure(ids: number, count: number, airs: number[], query: string) {
+    const channels = airs.map((id, at) => ({ id: `e${String(id)}`, name: `ch${String(at)}`, group: 'Alpha', url: `http://host/${String(at)}` }));
+    const guide: Record<string, Programme[]> = {};
+    for (let id = 0; id < ids; id++) {
+      guide[`e${String(id)}`] = Array.from({ length: count }, (_, at) => ({
         title: `Bravo ${String(at)}`, category: 'News', description: 'one two three four five six seven eight nine ten',
-      })),
-    };
+      }));
+    }
     const records = new Map<string, CachedRecord>([
       ['combined', { key: 'combined', timestamp: 1, data: { channels } }],
       ['http://host/0', { url: 'http://host/0', timestamp: 1, data: { programmes: guide } }],
@@ -162,16 +185,16 @@ describe('SearchWorkerIndex memory', () => {
       count: () => Promise.resolve(0),
       write: () => Promise.resolve(),
     };
-    const runs = channels.map((_channel, channel) => ({ channel, record: 0, id: 'e1' }));
+    const runs = airs.map((id, channel) => ({ channel, record: 0, id: `e${String(id)}` }));
     const index = new SearchWorkerIndex(reader);
-    const before = process.memoryUsage().heapUsed;
+    const session = { owner: 'search' as const, sessionId: 1 };
+    const before = usedMB();
     const response = await index.index({
-      owner: 'search',
-      sessionId: 1,
+      ...session,
       reset: true,
       cachedChannels: {
         record: { store: 'playlist-cache', key: 'combined', timestamp: 1 },
-        length: CHANNELS,
+        length: channels.length,
         selection: Uint32Array.from(channels, (_channel, at) => at),
         overrideIndices: [],
         overrides: [],
@@ -179,11 +202,36 @@ describe('SearchWorkerIndex memory', () => {
       },
       cachedProgrammes: request([guide], runs),
     });
-    const heldMB = (process.memoryUsage().heapUsed - before) / 1024 / 1024;
     expect(response.unresolved).toBeUndefined();
+    const built = usedMB() - before;
+    const answer = await index.query({ ...session, query, limit: 3, includeCatalog: false });
+    const queried = usedMB() - before;
+    await index.release(session);
+    const released = usedMB() - before;
+    return { built, queried, released, found: answer?.programmes.indices };
+  }
+
+  it('holds a guide many channels share once, not per channel', async () => {
     // 300,000 entries: a document each took over 200 MB.
-    expect(heldMB).toBeLessThan(60);
-    const answer = await index.query({ owner: 'search', sessionId: 1, query: 'bravo 7', limit: 3, includeCatalog: false });
-    expect(answer?.programmes.indices).toEqual([7, 207, 407]);
+    const { built, queried, found } = await measure(1, 200, Array.from({ length: 1500 }, () => 0), 'bravx 7');
+    expect(found).toEqual([7, 207, 407]);
+    expect(built).toBeLessThan(10);
+    expect(queried).toBeLessThan(10);
+  });
+
+  it('reads only the guide channels the playlist airs', async () => {
+    // A typo search over all 100,000 programmes would locate a million words.
+    const { built, queried, released, found } = await measure(500, 200, [7], 'bravx 7');
+    expect(found).toEqual([7, 70, 71]);
+    expect(built - released).toBeLessThan(0.5);
+    expect(queried - built).toBeLessThan(0.5);
+  });
+
+  it('lets the words a search located go with the session, not with the guide', async () => {
+    // 20,000 programmes of 12 words: about 2 MB of word offsets.
+    const { built, queried, released, found } = await measure(1, 20000, [0], 'bravx 7');
+    expect(found).toEqual([7, 70, 71]);
+    expect(queried - built).toBeGreaterThan(1);
+    expect(released).toBeLessThan(built);
   });
 });
