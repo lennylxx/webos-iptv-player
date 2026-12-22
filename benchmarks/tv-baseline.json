@@ -1522,7 +1522,8 @@
         "programmeTotal": 10000,
         "exportMovies": 5000,
         "exportSeries": 5000,
-        "epgProgrammes": 10
+        "epgProgrammes": 10,
+        "compactLive": false
       },
       "runs": 3,
       "revision": "2cf972446369e9d42975edfe0396f0f790bec38b1d728477ee3c8b03b27e230d",
@@ -1580,7 +1581,8 @@
         "programmeTotal": 100000,
         "exportMovies": 200000,
         "exportSeries": 200000,
-        "epgProgrammes": 2
+        "epgProgrammes": 2,
+        "compactLive": false
       },
       "runs": 1,
       "diagnostics": [
@@ -1622,7 +1624,8 @@
         "programmeTotal": 50000,
         "exportMovies": 20000,
         "exportSeries": 5000,
-        "epgProgrammes": 10
+        "epgProgrammes": 10,
+        "compactLive": false
       },
       "runs": 3,
       "revision": "2cf972446369e9d42975edfe0396f0f790bec38b1d728477ee3c8b03b27e230d",
@@ -1686,7 +1689,8 @@
         "programmeTotal": 100000,
         "exportMovies": 50000,
         "exportSeries": 10000,
-        "epgProgrammes": 5
+        "epgProgrammes": 5,
+        "compactLive": false
       },
       "runs": 1,
       "diagnostics": [
@@ -1730,7 +1734,8 @@
         "programmeTotal": 100000,
         "exportMovies": 100000,
         "exportSeries": 20000,
-        "epgProgrammes": 2
+        "epgProgrammes": 2,
+        "compactLive": false
       },
       "runs": 1,
       "diagnostics": [
@@ -1766,6 +1771,180 @@
       "combinedRetainedMiB": null,
       "maxPeakRssMiB": 249.54,
       "revision": "66ba2e2c4fbc5150bca5ece2d7c6fdf198bb8939d0c3d7ec56ff72e3bf1efa00"
+    },
+    "live-l": {
+      "profile": {
+        "liveEntries": 50000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 10000,
+        "compactLive": false,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 1
+      },
+      "runs": 1,
+      "revision": "68c48738bd6f7cfc25ccc284e70bb58fad445ae96f0b0e0ec6bf1e14d7cd5c8b",
+      "diagnostics": [
+        {
+          "preceding": [],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 83.35,
+          "peakRssDeltaMiB": 86.07
+        }
+      ],
+      "maxHighWaterMiB": 476.95,
+      "programmesKept": 10000,
+      "dropped": 0,
+      "heapPeakMiB": 64.2,
+      "heapRetainedMiB": 49.21,
+      "peakRssMiB": 169.42,
+      "retainedRssMiB": 119,
+      "firstCandidateMs": 1144.1,
+      "allResultsMs": 2036,
+      "unsupported": [
+        "combinedPeakMiB",
+        "combinedRetainedMiB"
+      ],
+      "combinedPeakMiB": null,
+      "combinedRetainedMiB": null,
+      "maxPeakRssMiB": 169.42
+    },
+    "live-xl": {
+      "profile": {
+        "liveEntries": 100000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 10000,
+        "compactLive": false,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 1
+      },
+      "runs": 1,
+      "revision": "68c48738bd6f7cfc25ccc284e70bb58fad445ae96f0b0e0ec6bf1e14d7cd5c8b",
+      "diagnostics": [
+        {
+          "preceding": [
+            "live-l"
+          ],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 100.24,
+          "peakRssDeltaMiB": 147.79
+        }
+      ],
+      "maxHighWaterMiB": 476.95,
+      "programmesKept": 10000,
+      "dropped": 0,
+      "heapPeakMiB": 102.61,
+      "heapRetainedMiB": 84.92,
+      "peakRssMiB": 248.03,
+      "retainedRssMiB": 158,
+      "firstCandidateMs": 1463.5,
+      "allResultsMs": 2854.9,
+      "unsupported": [
+        "combinedPeakMiB",
+        "combinedRetainedMiB"
+      ],
+      "combinedPeakMiB": null,
+      "combinedRetainedMiB": null,
+      "maxPeakRssMiB": 248.03
+    },
+    "live-xxl": {
+      "profile": {
+        "liveEntries": 200000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 10000,
+        "compactLive": true,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 1
+      },
+      "runs": 1,
+      "revision": "68c48738bd6f7cfc25ccc284e70bb58fad445ae96f0b0e0ec6bf1e14d7cd5c8b",
+      "diagnostics": [
+        {
+          "preceding": [
+            "live-l",
+            "live-xl"
+          ],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 125.33,
+          "peakRssDeltaMiB": 251.1
+        }
+      ],
+      "maxHighWaterMiB": 476.95,
+      "programmesKept": 10000,
+      "dropped": 0,
+      "heapPeakMiB": 219.15,
+      "heapRetainedMiB": 156.36,
+      "peakRssMiB": 376.43,
+      "retainedRssMiB": 237.3,
+      "firstCandidateMs": 4341.9,
+      "allResultsMs": 8235.1,
+      "unsupported": [
+        "combinedPeakMiB",
+        "combinedRetainedMiB"
+      ],
+      "combinedPeakMiB": null,
+      "combinedRetainedMiB": null,
+      "maxPeakRssMiB": 376.43
+    },
+    "live-mixed": {
+      "profile": {
+        "liveEntries": 200000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 10000,
+        "compactLive": true,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 1,
+        "mixedLive": true
+      },
+      "runs": 1,
+      "revision": "68c48738bd6f7cfc25ccc284e70bb58fad445ae96f0b0e0ec6bf1e14d7cd5c8b",
+      "diagnostics": [
+        {
+          "preceding": [
+            "live-l",
+            "live-xl",
+            "live-xxl"
+          ],
+          "startCache": {
+            "bytes": 1660785,
+            "entries": 2
+          },
+          "startRssMiB": 168.41,
+          "peakRssDeltaMiB": 262.11
+        }
+      ],
+      "maxHighWaterMiB": 476.95,
+      "programmesKept": 10000,
+      "dropped": 0,
+      "heapPeakMiB": 264.68,
+      "heapRetainedMiB": 191.55,
+      "peakRssMiB": 430.53,
+      "retainedRssMiB": 275.3,
+      "firstCandidateMs": 6047.5,
+      "allResultsMs": 9971.7,
+      "unsupported": [
+        "combinedPeakMiB",
+        "combinedRetainedMiB"
+      ],
+      "combinedPeakMiB": null,
+      "combinedRetainedMiB": null,
+      "maxPeakRssMiB": 430.53
     }
   },
   "cacheWrites": {
@@ -2465,7 +2644,6 @@
       "cpuRate": 1
     },
     "memoryGrowth": {
-      "compactLive": false,
       "categories": 5000,
       "appVersion": "1.20.0",
       "quotaBytes": 157286400

@@ -1455,7 +1455,8 @@
         "programmeTotal": 10000,
         "exportMovies": 5000,
         "exportSeries": 5000,
-        "epgProgrammes": 10
+        "epgProgrammes": 10,
+        "compactLive": false
       },
       "runs": 1,
       "hosts": [
@@ -1492,7 +1493,8 @@
         "programmeTotal": 100000,
         "exportMovies": 200000,
         "exportSeries": 200000,
-        "epgProgrammes": 2
+        "epgProgrammes": 2,
+        "compactLive": false
       },
       "runs": 1,
       "hosts": [
@@ -1529,7 +1531,8 @@
         "programmeTotal": 50000,
         "exportMovies": 20000,
         "exportSeries": 5000,
-        "epgProgrammes": 10
+        "epgProgrammes": 10,
+        "compactLive": false
       },
       "runs": 1,
       "hosts": [
@@ -1566,7 +1569,8 @@
         "programmeTotal": 100000,
         "exportMovies": 50000,
         "exportSeries": 10000,
-        "epgProgrammes": 5
+        "epgProgrammes": 5,
+        "compactLive": false
       },
       "runs": 1,
       "hosts": [
@@ -1603,7 +1607,8 @@
         "programmeTotal": 100000,
         "exportMovies": 100000,
         "exportSeries": 20000,
-        "epgProgrammes": 2
+        "epgProgrammes": 2,
+        "compactLive": false
       },
       "runs": 1,
       "hosts": [
@@ -1631,6 +1636,159 @@
       "unsupported": [],
       "maxPeakMiB": 198.6,
       "maxPeakRssMiB": 592.27
+    },
+    "live-l": {
+      "profile": {
+        "liveEntries": 50000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 10000,
+        "compactLive": false,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 1
+      },
+      "runs": 1,
+      "hosts": [
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.651,
+          "nativeMs": 6.7,
+          "measuredMs": 6.7,
+          "idleDuring": 0.641
+        }
+      ],
+      "programmesKept": 10000,
+      "dropped": 0,
+      "heapPeakMiB": 116.63,
+      "heapRetainedMiB": 47.41,
+      "combinedPeakMiB": 132.7,
+      "combinedRetainedMiB": 54.3,
+      "peakRssMiB": 469.91,
+      "retainedRssMiB": 327.13,
+      "firstCandidateMs": 99.8,
+      "allResultsMs": 250,
+      "unsupported": [],
+      "maxPeakMiB": 132.7,
+      "maxPeakRssMiB": 469.91
+    },
+    "live-xl": {
+      "profile": {
+        "liveEntries": 100000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 10000,
+        "compactLive": false,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 1
+      },
+      "runs": 1,
+      "hosts": [
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.651,
+          "nativeMs": 6.7,
+          "measuredMs": 6.7,
+          "idleDuring": 0.641
+        }
+      ],
+      "programmesKept": 10000,
+      "dropped": 0,
+      "heapPeakMiB": 205.91,
+      "heapRetainedMiB": 80.48,
+      "combinedPeakMiB": 236.7,
+      "combinedRetainedMiB": 89.6,
+      "peakRssMiB": 611.47,
+      "retainedRssMiB": 403.22,
+      "firstCandidateMs": 148.6,
+      "allResultsMs": 299.1,
+      "unsupported": [],
+      "maxPeakMiB": 236.7,
+      "maxPeakRssMiB": 611.47
+    },
+    "live-xxl": {
+      "profile": {
+        "liveEntries": 200000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 10000,
+        "compactLive": true,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 1
+      },
+      "runs": 1,
+      "hosts": [
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.651,
+          "nativeMs": 6.7,
+          "measuredMs": 6.7,
+          "idleDuring": 0.641
+        }
+      ],
+      "programmesKept": 10000,
+      "dropped": 0,
+      "heapPeakMiB": 356.47,
+      "heapRetainedMiB": 146.15,
+      "combinedPeakMiB": 409.2,
+      "combinedRetainedMiB": 159.8,
+      "peakRssMiB": 917.36,
+      "retainedRssMiB": 491.25,
+      "firstCandidateMs": 215.2,
+      "allResultsMs": 549,
+      "unsupported": [],
+      "maxPeakMiB": 409.2,
+      "maxPeakRssMiB": 917.36
+    },
+    "live-mixed": {
+      "profile": {
+        "liveEntries": 200000,
+        "movies": 5000,
+        "series": 5000,
+        "programmeTotal": 10000,
+        "compactLive": true,
+        "exportMovies": 5000,
+        "exportSeries": 5000,
+        "epgProgrammes": 1,
+        "mixedLive": true
+      },
+      "runs": 1,
+      "hosts": [
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.651,
+          "nativeMs": 6.7,
+          "measuredMs": 6.7,
+          "idleDuring": 0.641
+        }
+      ],
+      "programmesKept": 10000,
+      "dropped": 0,
+      "heapPeakMiB": 360.91,
+      "heapRetainedMiB": 170.69,
+      "combinedPeakMiB": 391.1,
+      "combinedRetainedMiB": 184.3,
+      "peakRssMiB": 1001.16,
+      "retainedRssMiB": 570.03,
+      "firstCandidateMs": 349,
+      "allResultsMs": 698.5,
+      "unsupported": [],
+      "maxPeakMiB": 391.1,
+      "maxPeakRssMiB": 1001.16
     }
   },
   "cacheWrites": {
@@ -2259,7 +2417,6 @@
       "idbReadMs": 1.5,
       "idbCommitMs": 6,
       "fsyncMs": 5,
-      "compactLive": false,
       "workerThrottle": false
     },
     "cacheWrites": {
