@@ -307,6 +307,7 @@ export const ZH_CN_MESSAGES = {
   'subtitle.reset': '重置',
   'subtitle.translationProgress': '{percent}%',
   'subtitle.translateFailed': '字幕翻译失败',
+  'subtitle.loadFailed': '字幕加载失败',
   'ai.translateLimit': '已达到每日 AI 上限，翻译已暂停。',
   'ai.setupProblem': 'AI 设置有问题，翻译已暂停。',
   'ai.translate': '用 AI 翻译',

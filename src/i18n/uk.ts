@@ -322,6 +322,7 @@ export const UK_MESSAGES = {
   'subtitle.reset': 'Скинути',
   'subtitle.translationProgress': '{percent} %',
   'subtitle.translateFailed': 'Не вдалося перекласти субтитри',
+  'subtitle.loadFailed': 'Не вдалося завантажити субтитри',
   'ai.translateLimit': 'Досягнуто денного ліміту ШІ. Переклад призупинено.',
   'ai.setupProblem': 'Проблема з налаштуванням ШІ. Переклад призупинено.',
   'ai.translate': 'Перекласти з ШІ',

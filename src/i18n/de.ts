@@ -312,6 +312,7 @@ export const DE_MESSAGES = {
   'subtitle.reset': 'Zurücksetzen',
   'subtitle.translationProgress': '{percent} %',
   'subtitle.translateFailed': 'Untertitelübersetzung fehlgeschlagen',
+  'subtitle.loadFailed': 'Laden der Untertitel fehlgeschlagen',
   'ai.translateLimit': 'Tägliches KI-Limit erreicht. Übersetzung pausiert.',
   'ai.setupProblem': 'Problem mit der KI-Einrichtung. Übersetzung pausiert.',
   'ai.translate': 'Mit KI übersetzen',

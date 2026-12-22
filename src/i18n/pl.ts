@@ -322,6 +322,7 @@ export const PL_MESSAGES = {
   'subtitle.reset': 'Resetuj',
   'subtitle.translationProgress': '{percent}%',
   'subtitle.translateFailed': 'Tłumaczenie napisów nie powiodło się',
+  'subtitle.loadFailed': 'Wczytywanie napisów nie powiodło się',
   'ai.translateLimit': 'Osiągnięto dzienny limit AI. Tłumaczenie wstrzymane.',
   'ai.setupProblem': 'Problem z konfiguracją AI. Tłumaczenie wstrzymane.',
   'ai.translate': 'Przetłumacz z AI',

@@ -23,6 +23,10 @@ import {
 } from '../services/hls-subtitles';
 import { DashSubtitles } from '../services/dash-subtitles';
 import { VodSubtitles } from '../services/vod-subtitles';
+import { probeMkvSubtitles, type MkvTrackCues } from '../services/mkv-embedded-subtitles';
+import { ForcedSubtitles } from '../services/forced-subtitles';
+import type { MkvAudioTrack } from '../parsers/mkv-subtitles';
+import { extFromUrl } from '../utils/url';
 import { AssSubtitles, isAssSidecar } from '../services/ass-subtitles';
 import { AssTranslationDoc, RedrawThrottle } from '../services/ass-translation';
 import { CueTranslationDoc } from '../services/cue-translation';
@@ -49,6 +53,7 @@ import {
   nativeSubtitleOptions,
   shiftForeignTrack,
   subtitleLanguageName,
+  subtitleTag,
   subtitleLabel,
 } from '../utils/subtitle-tracks';
 import { playbackPreferenceKey } from '../utils/channel';
@@ -150,6 +155,16 @@ export class PlayerTracks {
   private assChecking = -1; // the ASS source being loaded for its check
   private seekVideo: HTMLVideoElement | null = null;
   private translationGen = 0;
+  // Reads the subtitles muxed into an MKV, which the native pipeline doesn't surface.
+  private embeddedProbe: AbortController | null = null;
+  private embeddedSubtitles = false;
+  // The file's tracks and the cues they loaded, kept across a reload of the same file.
+  private embedded: { url: string; tracks: MkvTrackCues[]; audioTracks: MkvAudioTrack[] } | null = null;
+  // The file's forced tracks stay out of the picker: they show by themselves,
+  // for the audio's language or beside the chosen subtitle in theirs.
+  private forcedTracks: MkvTrackCues[] = [];
+  private embeddedAudio: MkvAudioTrack[] = [];
+  private forcedSubs = new ForcedSubtitles();
   private translationRestoreLoggedFor = ''; // one subtitle.translate.restore per opening, across reloads
   private subsOverlay: SubtitleSearchOverlay | null = null; // online subtitle search overlay
   private searchSeq = 0; // the online search under way; a newer one or a close supersedes it
@@ -213,6 +228,124 @@ export class PlayerTracks {
     this.vodSubs.attach(video, this.vodTextSidecars);
     this.assSubs.attach(video, video.parentElement ?? document.body, this.vodAssSidecars);
     void this.restoreOnlineSubtitle(vod);
+    if (this.embedded && this.embedded.url !== vod.url) this.releaseEmbedded();
+    if (extFromUrl(vod.url) === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
+  }
+
+  private releaseEmbedded(): void {
+    this.embedded?.tracks.forEach(track => track.stop());
+    this.embedded = null;
+  }
+
+  // The tracks join the picker as text sidecars, in place of any native ones,
+  // and a saved pick is applied again now they exist.
+  private async loadEmbeddedSubtitles(vod: VodPlayback, video: HTMLVideoElement): Promise<void> {
+    let found = this.embedded?.url === vod.url ? this.embedded.tracks : null;
+    let audioTracks = this.embedded?.url === vod.url ? this.embedded.audioTracks : [];
+    if (!found) {
+      const probe = new AbortController();
+      this.embeddedProbe = probe;
+      const result = await probeMkvSubtitles(vod.url, probe.signal, { cacheKey: `${vod.accountId}:${vod.kind}:${vod.itemId}` });
+      if (probe.signal.aborted || this.embeddedProbe !== probe || this.options.getVod() !== vod) {
+        if (result.outcome === 'found') result.tracks.forEach(track => track.stop());
+        return;
+      }
+      this.embeddedProbe = null;
+      if (result.outcome !== 'found') return;
+      found = result.tracks;
+      audioTracks = result.audioTracks;
+      this.embedded = { url: vod.url, tracks: found, audioTracks };
+    }
+    this.embeddedAudio = audioTracks;
+    for (const cues of found) cues.onPaused = () => this.embeddedLoadFailed(cues);
+    this.forcedTracks = found.filter(cues => cues.forced);
+    for (const cues of found) {
+      if (cues.forced) continue;
+      const lang = subtitleTag(cues.track.language);
+      const subtitle: SidecarSubtitle = {
+        id: `mkv:${cues.track.number}`,
+        name: cues.track.name || subtitleLanguageName(lang),
+        lang,
+        url: '',
+      };
+      this.vodTextSidecars.push(subtitle);
+      this.vodSubs.addProgressive(video, subtitle, cues);
+    }
+    this.embeddedSubtitles = true;
+    this.applyEmbeddedSelection();
+    this.updateForcedSubtitles();
+    this.options.onChanged?.();
+  }
+
+  // The language the viewer hears: the playing audio track's, as the element
+  // or else the file names it. The element's list matches the file's only
+  // when it lists every track; else the file's default stands in.
+  private audioLanguage(): string {
+    const options = this.audioOptions();
+    const active = options.find(option => option.active);
+    if (active?.lang) return active.lang;
+    const file = this.embeddedAudio;
+    const track = active && options.length === file.length
+      ? file[active.index]
+      : file.find(audio => audio.isDefault) ?? file[0];
+    return track?.language ?? '';
+  }
+
+  // Forced subtitles in the chosen subtitle's language, or with none chosen, in the audio's.
+  private updateForcedSubtitles(): void {
+    const video = this.options.getVideoElement();
+    if (!video || !this.forcedTracks.length || !this.options.getVod()) {
+      this.forcedSubs.hide();
+      return;
+    }
+    const text = this.vodSubs.activeIndex;
+    const chosen = this.vodTextSidecars[text] ?? this.vodAssSidecars[this.activeAssIndex];
+    // A subtitle naming no language leaves the audio's.
+    const chosenLang = chosen ? languageKey(subtitleTag(chosen.lang)) : '';
+    const by = chosenLang ? 'subtitle' : 'audio';
+    const lang = chosenLang || languageKey(subtitleTag(this.audioLanguage()));
+    const forced = lang ? this.forcedTracks.find(cues => languageKey(subtitleTag(cues.track.language)) === lang) : undefined;
+    if (!forced) {
+      this.forcedSubs.hide();
+      return;
+    }
+    if (this.forcedSubs.shown !== forced) {
+      log.info('Forced subtitles shown', 'event=vod.subtitle.forced', `by=${by}`, `lang=${lang}`);
+    }
+    this.forcedSubs.show(video, forced, text >= 0 ? this.vodSubs.cuePeer(text) : null, lang);
+  }
+
+  // Only a track on screen tells the viewer; one loading unseen stays quiet.
+  private embeddedLoadFailed(cues: MkvTrackCues): void {
+    const index = this.vodSubs.activeIndex;
+    const shown = (index >= 0 && this.vodSubs.progressiveOf(index) === cues) || this.forcedSubs.shown === cues;
+    if (shown) showToast(t('subtitle.loadFailed'));
+  }
+
+    /** The audio track changed; forced subtitles follow its language. */
+  refreshForcedSubtitles(): void {
+    this.updateForcedSubtitles();
+  }
+
+  // The saved pick, now that the embedded tracks exist. A subtitle already
+  // shown stays, unless it only matched the pick by language and an embedded
+  // track matches it by name.
+  private applyEmbeddedSelection(): void {
+    if (this.vodSubs.activeIndex < 0) {
+      this.applyNativeSubtitleSelection();
+      return;
+    }
+    const pref = StorageService.getSubtitlePref(this.preferenceKey());
+    if (!pref || pref.off || !pref.name) return;
+    const name = pref.name.toLowerCase();
+    const options = this.subtitleOptions();
+    const shown = options.find(option => option.active);
+    if (shown && shown.name.toLowerCase() === name) return;
+    const byName = options.find(option => option.name.toLowerCase() === name);
+    if (!byName) return;
+    const index = this.restoreTranslation(options, byName.index, pref);
+    this.logSubtitleChoice('vod-native', options, pref, index);
+    this.applySubtitleChoice(index);
   }
 
   suspend(): void {
@@ -224,6 +357,7 @@ export class PlayerTracks {
     this.subs.stop();
     this.dashSubs.stop();
     this.clearVodSubtitles();
+    this.releaseEmbedded();
   }
 
   private clearVodSubtitles(): void {
@@ -240,6 +374,12 @@ export class PlayerTracks {
     this.seekVideo?.removeEventListener('seeking', this.onSeeking);
     this.seekVideo = null;
     this.translationGen++;
+    this.embeddedProbe?.abort();
+    this.embeddedProbe = null;
+    this.embeddedSubtitles = false;
+    this.forcedSubs.hide();
+    this.forcedTracks = [];
+    this.embeddedAudio = [];
     this.vodSubs.clear();
     this.assSubs.destroy();
     this.vodTextSidecars = [];
@@ -259,7 +399,8 @@ export class PlayerTracks {
 
   // Whether one of the app's own subtitle renderers created this track.
   ownsTextTrack(track: TextTrack): boolean {
-    return this.subs.owns(track) || this.dashSubs.owns(track) || this.vodSubs.owns(track);
+    return this.subs.owns(track) || this.dashSubs.owns(track) || this.vodSubs.owns(track)
+      || this.forcedSubs.owns(track);
   }
 
   // In-container text tracks, without the app's own renderer tracks.
@@ -342,6 +483,7 @@ export class PlayerTracks {
     this.dashSubs.setOffset(seconds);
     this.vodSubs.setOffset(seconds);
     this.assSubs.setOffset(seconds);
+    this.forcedSubs.setOffset(seconds);
     const list = this.options.getVideoElement()?.textTracks;
     if (list) for (let i = 0; i < list.length; i++) {
       const track = list[i];
@@ -492,6 +634,8 @@ export class PlayerTracks {
     const text = this.vodSubs.activeIndex;
     const kind: SidecarKind | null = this.vodTextSidecars[text] ? 'text' : this.vodAssSidecars[this.activeAssIndex] ? 'ass' : null;
     if (!kind) return null;
+    // An embedded track loads along with playback; translating it would mean reading the whole file's subtitles.
+    if (kind === 'text' && this.vodSubs.isProgressive(text)) return null;
     const active = kind === 'text' ? text : this.activeAssIndex;
     const source = this.sourceOf(kind, active);
     if (kind === 'ass' && source < 0) this.checkAssReadable(active);
@@ -731,14 +875,15 @@ export class PlayerTracks {
     if (!pref?.translateTo || !at || !this.sidecarsOf(at.kind)[at.entry]) return index;
     if (this.sourceOf(at.kind, at.entry) >= 0 || !isSubtitlePrefMatch(options.find(o => o.index === index), pref)) return index;
     if (at.kind === 'ass' && this.assUnreadable.has(at.entry)) return index;
+    const embedded = at.kind === 'text' && this.vodSubs.isProgressive(at.entry);
     const ready = LlmService.isReady(SUBTITLE_TRANSLATION_FEATURE);
     const item = this.preferenceKey();
     if (this.translationRestoreLoggedFor !== item) {
       this.translationRestoreLoggedFor = item;
       log.info('Saved subtitle translation', 'event=subtitle.translate.restore',
-        `outcome=${ready ? 'restored' : 'ai_off'}`, `target=${pref.translateTo}`);
+        `outcome=${embedded ? 'embedded' : ready ? 'restored' : 'ai_off'}`, `target=${pref.translateTo}`);
     }
-    if (!ready) return index;
+    if (embedded || !ready) return index;
     const entry = this.translationEntry(at.kind, at.entry, pref.translateTo);
     if (at.kind === 'ass') this.restoredAss = entry;
     return this.pickerIndex(at.kind, entry);
@@ -959,6 +1104,7 @@ export class PlayerTracks {
       for (let i = 0; i < list.length; i++) list[i].enabled = (i === index);
     }
     this.rememberAudio(option);
+    this.updateForcedSubtitles();
     showToast(t('player.switchingAudio', { name: audioLabel(option) }));
   }
 
@@ -1090,6 +1236,7 @@ export class PlayerTracks {
     this.logAudioChoice('native', options, pref, index);
     if (index < 0 || list[index].enabled) return; // already active — don't disturb playback
     for (let i = 0; i < list.length; i++) list[i].enabled = (i === index);
+    this.updateForcedSubtitles();
   }
 
   /**
@@ -1104,7 +1251,7 @@ export class PlayerTracks {
     // options because their reusable addTextTrack renderer must stay hidden.
     if (this.options.getVod()) {
       const list = this.options.getVideoElement()?.textTracks;
-      const native = list
+      const native = list && !this.embeddedSubtitles
         ? nativeSubtitleOptions(list)
           .filter(option => !this.ownsTextTrack(list[option.index]))
         : [];
@@ -1287,6 +1434,7 @@ export class PlayerTracks {
   private applySubtitleChoice(index: number): void {
     this.applySubtitleChoiceRaw(index);
     this.applySubtitleOffset();
+    this.updateForcedSubtitles();
   }
 
   private applySubtitleChoiceRaw(index: number): void {
@@ -1323,6 +1471,7 @@ export class PlayerTracks {
         this.vodSubs.hide();
         if (list) for (let i = 0; i < list.length; i++) {
           const track = list[i];
+          if (this.ownsTextTrack(track)) continue;
           if (track.kind === 'subtitles' || track.kind === 'captions') {
             track.mode = 'disabled';
           }
@@ -1351,6 +1500,8 @@ export class PlayerTracks {
       for (let i = 0; i < list.length; i++) {
         const track = list[i];
         if (track.kind !== 'subtitles' && track.kind !== 'captions') continue;
+        // The forced subtitles' track stays as they left it.
+        if (this.forcedSubs.owns(track)) continue;
         track.mode = i === index ? 'showing' : 'disabled';
       }
       return;

@@ -310,6 +310,7 @@ export const IT_MESSAGES = {
   'subtitle.reset': 'Reimposta',
   'subtitle.translationProgress': '{percent}%',
   'subtitle.translateFailed': 'Traduzione dei sottotitoli non riuscita',
+  'subtitle.loadFailed': 'Caricamento dei sottotitoli non riuscito',
   'ai.translateLimit': 'Limite giornaliero IA raggiunto. Traduzione in pausa.',
   'ai.setupProblem': 'Problema con la configurazione IA. Traduzione in pausa.',
   'ai.translate': 'Traduci con l’IA',

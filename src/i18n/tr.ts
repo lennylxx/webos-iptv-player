@@ -307,6 +307,7 @@ export const TR_MESSAGES = {
   'subtitle.reset': 'Sıfırla',
   'subtitle.translationProgress': '%{percent}',
   'subtitle.translateFailed': 'Altyazı çevirisi başarısız',
+  'subtitle.loadFailed': 'Altyazı yüklenemedi',
   'ai.translateLimit': 'Günlük yapay zeka sınırına ulaşıldı. Çeviri duraklatıldı.',
   'ai.setupProblem': 'Yapay zeka ayarlarında sorun var. Çeviri duraklatıldı.',
   'ai.translate': 'Yapay zeka ile çevir',

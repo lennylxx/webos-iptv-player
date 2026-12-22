@@ -312,6 +312,7 @@ export const FR_MESSAGES = {
   'subtitle.reset': 'Réinitialiser',
   'subtitle.translationProgress': '{percent} %',
   'subtitle.translateFailed': 'Échec de la traduction des sous-titres',
+  'subtitle.loadFailed': 'Échec du chargement des sous-titres',
   'ai.translateLimit': 'Limite quotidienne d’IA atteinte. Traduction suspendue.',
   'ai.setupProblem': 'Problème de configuration de l’IA. Traduction suspendue.',
   'ai.translate': 'Traduire avec l’IA',

@@ -8,7 +8,7 @@ ASS/SSA through an `assjs` overlay.
 
 | | |
 |---|---|
-| **Code** | `src/components/player-tracks.ts`, `src/components/player-pipeline.ts`, `src/services/vod-subtitles.ts`, `src/services/subtitle-translation.ts`, `src/services/ass-translation.ts`, `src/services/ass-subtitles.ts`, `src/utils/srt.ts`, `src/services/xtream-client.ts`, `src/utils/subtitle-tracks.ts` |
+| **Code** | `src/components/player-tracks.ts`, `src/components/player-pipeline.ts`, `src/services/vod-subtitles.ts`, `src/services/subtitle-translation.ts`, `src/services/ass-translation.ts`, `src/services/ass-subtitles.ts`, `src/utils/srt.ts`, `src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedded-subtitles.ts`, `src/services/mkv-cue-cache.ts`, `src/services/forced-subtitles.ts`, `src/services/xtream-client.ts`, `src/utils/subtitle-tracks.ts` |
 | **Live/HLS counterpart** | [`hls-subtitles.md`](hls-subtitles.md) |
 | **Audio counterpart** | [`audio-track-selection.md`](audio-track-selection.md) |
 
@@ -32,11 +32,100 @@ ASS/SSA through an `assjs` overlay.
 
 ## In-container subtitles
 
-Progressive VOD exposes any subtitle streams muxed into the mp4/mkv as real
-`video.textTracks`, so no self-render is needed. `subtitleOptions()` branches on `this.vod` to
-`nativeSubtitleOptions(videoEl.textTracks)`; `applySubtitleChoice()` toggles the chosen
-track's `mode`. The saved pick (or explicit *off*) is re-applied from `applyNativeSubtitleSelection`
-once the tracks arrive (`loadedmetadata` / `addtrack`).
+Where the engine exposes subtitle streams muxed into the mp4/mkv as real `video.textTracks`,
+`subtitleOptions()` branches on `this.vod` to `nativeSubtitleOptions(videoEl.textTracks)`;
+`applySubtitleChoice()` toggles the chosen track's `mode`. The saved pick (or explicit *off*) is
+re-applied from `applyNativeSubtitleSelection` once the tracks arrive (`loadedmetadata` /
+`addtrack`).
+
+### Text subtitles inside an MKV
+
+The webOS native pipeline plays an MKV's video and audio but doesn't surface its `S_TEXT/UTF8`
+(SRT) subtitle tracks, so the app reads them out of the file itself, with HTTP range requests and
+never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedded-subtitles.ts`):
+
+1. **Probe** (on every `.mkv` VOD, in the background, 3 s after the item opens so the video and
+   the stream probe open the file first): read the first 256 KB for the Tracks (number, name,
+   language, forced, content encoding) and the SeekHead's pointer to the **Cues** index near the
+   end of the file (following a second SeekHead when the first only points to it), then read the
+   Cues (about 150 KB for a feature film). Muxers such as mkvmerge index every subtitle block with
+   its Cluster and relative position, so each block can be read alone.
+2. The tracks join the picker as text sidecars (`VodSubtitles.addProgressive`) and **replace** any
+   native in-container options, so a track never shows twice; the menu and OSD refresh. The saved
+   pick is applied once they exist, and a subtitle already shown for the pick's language alone gives
+   way to an embedded track matching the pick by name. Forced tracks stay out of the picker (see
+   below).
+3. **Loading** starts only when a track is shown and follows playback: one small range read per
+   block, from 10 s before the playback position (on the cue clock, so the sync offset counts) to
+   180 s after it, and more as playback moves on (`timeupdate`). A seek moves the window. Cues
+   appear as they arrive; the sync adjuster shifts them like any sidecar's, and once every block has
+   loaded the track is rebuilt in time order. Switching away pauses the load and keeps what it has.
+4. **No AI translation.** A translation needs every cue up front, which for an embedded track means
+   reading the whole file's subtitles (about 25 minutes at the pacing below), so the Translate row
+   stays hidden while one is shown, and a saved translation of one shows the track itself
+   (`event=subtitle.translate.restore outcome=embedded`). A subtitle found through **Search
+   online…** downloads in one request and translates as usual.
+
+**Forced tracks.** A track holding only what a viewer can't follow in the audio (signs, on-screen
+text, foreign dialogue) is forced when it has at most a quarter of the lines of the file's longest
+text track (`FORCED_SHARE`), as many files don't flag it. A track the file flags (`FlagForced`)
+needs only to be clearly shorter (`FLAGGED_FORCED_SHARE`), since some files flag a full subtitle;
+a file's only track is never forced. Forced tracks never appear in the picker; `ForcedSubtitles`
+draws one on a track of its own:
+
+- with no subtitle chosen (or *Off*), the forced track in the audio's language — the playing audio
+  track's language as the element reports it; else, when the element lists as many audio tracks as
+  the file, the file's track at the same place; else the file's default (`FlagDefault`) audio track;
+- with a subtitle chosen, the forced track in that subtitle's language, whatever the audio, so a
+  full subtitle never lacks the signs (a subtitle naming no language falls back to the audio's). A
+  line both tracks have (overlapping in time, the same words once markup and spacing go) shows
+  once, from the chosen track, whichever loads first; this holds for an embedded, Xtream, or online
+  subtitle, but not an ASS one, whose lines aren't compared.
+
+The renderer's track is the app's own, so applying a subtitle pick (each new text track re-applies
+the saved one) never switches it off. The OSD and the picker show the chosen subtitle only, *Off*
+included, while forced lines are on screen.
+
+It follows audio changes (the picker, a restored pick, and the element's `change` event) and
+subtitle changes, loads along with playback like any embedded track, and takes the sync offset.
+`event=vod.subtitle.forced by=<audio|subtitle> lang=<code>` logs each time a different forced
+track shows, and the probe's `event=vod.subtitle.embedded` carries `forced=<n>`.
+
+**Pacing.** Xtream panels can block a client that sends requests in quick succession, so every
+read of a file goes one at a time and at most one a second, a retry included, for all its tracks
+together (the gap is clamped, so a clock set back never holds the reads); once the window is loaded, a film
+averages about one read every few seconds, close to what a native player demuxing the subtitles
+along with the video fetches. The first range read follows the panel's redirect to its media
+server, and later reads go there directly, so a film costs one panel request; a failed read goes
+once more through the original URL, whose redirect can carry a fresh token. A server that ignores
+`Range` (a `200`) ends the probe at once rather than send the file. Failed reads wait 1, 2, 4, 8
+and 16 s; after five in a row the load pauses, keeping the cues shown, until the next seek or show,
+and a track on screen (the chosen one or the forced one) says so once in a toast (*Subtitle loading
+failed*); a probe that fails stays quiet, as the file may hold no subtitles.
+A block playback passed before it was read is skipped, and a read that fails after a seek is not
+retried there; seeking back queues them again. Stopping playback or opening another file drops the
+read in flight; webOS 4's `fetch` can't abort, so there the small read still completes unseen. A reload of the same file
+(a reconnect or quality change) reuses the tracks and the cues they loaded instead of probing again.
+
+**Saved tracks.** `mkv-cue-cache.ts` keeps each title's Cues index and the cues read so far in the
+subtitle cache (IndexedDB, 30 days, evicted with it), keyed by account, kind, and item, and saves
+again ten seconds after new cues load. Opening the title again reads only the front of the file:
+when it describes the same file (segment, index position, timecode scale, and text tracks), the
+saved index and cues come back, so the Cues index and every block read before cost nothing; a
+changed or unreadable save is ignored and the file probed as usual. The probe's
+`event=vod.subtitle.embedded` carries `saved=<yes|no>`.
+
+Blocks are found behind a Cluster header of unknown length (5–12 bytes), so each length is tried,
+the one learned from two agreeing blocks first; a candidate counts only as a block of the track
+whose payload decodes as strict UTF-8 with no control characters (after undoing zlib compression
+or header stripping). Encrypted tracks, tracks with no indexed positions, image subtitles
+(PGS/VobSub), and ASS inside the MKV are not read.
+
+Diagnostics: `event=vod.subtitle.embedded outcome=<found|no_index|failed>` (`tracks`, or
+`reason` such as `http_403`/`timeout`) once per probe, and `event=vod.subtitle.embedded.failed
+reason=… loaded=<n> total=<n>` each time a track's load pauses after repeated failures. Like the
+provider searches, the reads are cross-origin, so the desktop preview fails them under CORS; the
+TV's WebView doesn't.
 
 ## Sidecar subtitles
 
@@ -232,7 +321,8 @@ OpenSubtitles password lives only in the TV's `localStorage`.
 
 With **Use AI features** on (see the AI features settings), the Subtitles menu adds
 **"Translate to {language}"** under the subtitle list while the shown subtitle is an SRT/WebVTT
-or ASS/SSA sidecar, bundled or downloaded, whose language differs from the target. The target is the
+or ASS/SSA sidecar, bundled or downloaded, whose language differs from the target (not a track
+read from inside an MKV; see above). The target is the
 **Preferred subtitle language**, else the UI language; Traditional and Simplified Chinese count as
 different languages. In-container tracks and live subtitles are not translated. The row
 stays hidden while AI features are off.

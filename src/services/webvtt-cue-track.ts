@@ -97,6 +97,14 @@ export class WebVttCueTrack {
     }
   }
 
+  removeCue(cue: VTTCue): void {
+    try {
+      this.track?.removeCue(cue);
+    } catch { /* already gone */ }
+    this.sync();
+    this.redraw();
+  }
+
   // Blink keeps drawing a removed or rewritten cue while the media is paused,
   // until the track's mode changes; a round trip in one task redraws it with no blank frame.
   redraw(): void {

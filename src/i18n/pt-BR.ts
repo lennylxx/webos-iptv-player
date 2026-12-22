@@ -312,6 +312,7 @@ export const PT_BR_MESSAGES = {
   'subtitle.reset': 'Redefinir',
   'subtitle.translationProgress': '{percent}%',
   'subtitle.translateFailed': 'Falha ao traduzir legendas',
+  'subtitle.loadFailed': 'Falha ao carregar legendas',
   'ai.translateLimit': 'Limite diário de IA atingido. Tradução pausada.',
   'ai.setupProblem': 'Problema na configuração de IA. Tradução pausada.',
   'ai.translate': 'Traduzir com IA',

@@ -45,6 +45,11 @@ function srtCue(cue: VttCue): VttCue {
   return settings ? { ...cue, text, settings: { ...cue.settings, ...settings } } : { ...cue, text };
 }
 
+/** One SRT cue's text as a cue, such as an MKV subtitle block's. */
+export function srtTextCue(start: number, end: number, text: string): VttCue {
+  return srtCue({ start, end, text: text.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '') });
+}
+
 // Parse a sidecar subtitle file (WebVTT or SRT) to cues. WebVTT is fed straight to
 // the parser; anything else is treated as SRT and converted first.
 export function parseSubtitleFile(text: string): VttCue[] {

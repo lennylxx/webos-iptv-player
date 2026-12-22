@@ -322,6 +322,7 @@ export const RU_MESSAGES = {
   'subtitle.reset': 'Сбросить',
   'subtitle.translationProgress': '{percent} %',
   'subtitle.translateFailed': 'Не удалось перевести субтитры',
+  'subtitle.loadFailed': 'Не удалось загрузить субтитры',
   'ai.translateLimit': 'Достигнут дневной лимит ИИ. Перевод приостановлен.',
   'ai.setupProblem': 'Проблема с настройкой ИИ. Перевод приостановлен.',
   'ai.translate': 'Перевести с ИИ',

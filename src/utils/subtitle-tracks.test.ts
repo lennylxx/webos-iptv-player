@@ -136,6 +136,14 @@ describe('chooseSubtitleIndex', () => {
     expect(chooseSubtitleIndex(opts, { off: false, name: 'gone', lang: 'l3' })).toBe(2);
   });
 
+  it('matches a language to the full track over a forced one listed first', () => {
+    const tracks = [
+      opt({ index: 0, name: 'Track 1', lang: 'l1', isForced: true }),
+      opt({ index: 1, name: 'Track 2', lang: 'l1' }),
+    ];
+    expect(chooseSubtitleIndex(tracks, { off: false, name: 'gone', lang: 'l1' })).toBe(1);
+  });
+
   it('prefers a name match over a language match', () => {
     const collide = [
       opt({ index: 0, name: 'Track 1', lang: 'shared' }),

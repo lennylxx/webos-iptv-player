@@ -105,7 +105,9 @@ export function chooseSubtitleIndex(options: SubtitleOption[], pref: SubtitlePre
     if (pref.off) return -1;
     const byName = pref.name && options.find(o => o.name.toLowerCase() === pref.name.toLowerCase());
     if (byName) return byName.index;
-    const byLang = pref.lang && options.find(o => o.lang.toLowerCase() === pref.lang.toLowerCase());
+    // A language alone names the full track, not a forced one beside it.
+    const sameLang = pref.lang ? options.filter(o => o.lang.toLowerCase() === pref.lang.toLowerCase()) : [];
+    const byLang = sameLang.find(o => !o.isForced) ?? sameLang[0];
     if (byLang) return byLang.index;
   }
   const forced = options.find(o => o.isForced);

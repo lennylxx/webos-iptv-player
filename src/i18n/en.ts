@@ -314,6 +314,7 @@ export const EN_MESSAGES = {
   'subtitle.reset': 'Reset',
   'subtitle.translationProgress': '{percent}%',
   'subtitle.translateFailed': 'Subtitle translation failed',
+  'subtitle.loadFailed': 'Subtitle loading failed',
   'ai.translateLimit': 'Daily AI limit reached. Translation paused.',
   'ai.setupProblem': 'AI setup problem. Translation paused.',
   'ai.translate': 'Translate with AI',
