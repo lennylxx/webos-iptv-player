@@ -872,9 +872,11 @@ test.describe('Guide pointer and keys', () => {
 
   test('Schedule reuses variable-height rows and keeps the focused programme in view', async ({ page }) => {
     await openGuide(page, i => i % 2 ? 'Long description. '.repeat(20) : 'Short.');
-    await page.keyboard.press('ArrowRight');
     const list = page.locator('#epg-programmes');
     const focused = list.locator('.epg-programme-item.focused');
+    await expect(list.locator('.epg-programme-item').first()).toBeVisible();
+    await page.keyboard.press('ArrowRight');
+    await expect(focused).toHaveAttribute('data-prog-idx', '0');
     await programmesSettled(page);
     for (const direction of [1, -1]) {
       const shifts = await list.evaluate((el, step) => {
