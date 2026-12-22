@@ -7,6 +7,18 @@ import { memoryGrowthCases, selectedGrowthCases } from '../fixtures/profiles.ts'
 import { assertLiveDelivery, firstCandidateTiming, growthMemory, runMemoryGrowth, type GrowthOptions } from './memory-growth.ts';
 import { footprintMedian } from './footprint.ts';
 import { startGrowthRss } from '../driver/memory.ts';
+import { measureGuideSearch } from '../probes/guide-search.ts';
+
+it('isolates guide token storage and temporary scores from the renderer samples', () => {
+  const constructors = [Int8Array, Int32Array];
+  const sample = measureGuideSearch(globalThis);
+  expect([Int8Array, Int32Array]).toEqual(constructors);
+  expect(sample.visibleTokenBytes).toBeGreaterThan(0);
+  expect(sample.visibleTokenBytes).toBeLessThan(100000);
+  expect(sample.longQueryScoreBytes).toBeGreaterThan(0);
+  expect(sample.longQueryScoreBytes).toBeLessThan(1000000);
+  expect(sample.ask1000Ms).toBeGreaterThan(0);
+});
 
 it('keeps the first search result DOM observation separate from the following frame', () => {
   const marks = { firstCandidateTypedAt: 100, firstCandidateDom: 141.2, firstCandidate: 158 };

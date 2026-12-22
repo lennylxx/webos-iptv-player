@@ -6,6 +6,7 @@ import { writePhases as phases, type WritePhase as Phase } from '../suites/cache
 
 const optionalMemory = ['combinedPeakMiB', 'combinedRetainedMiB', 'peakRssMiB', 'retainedRssMiB'] as const;
 const memoryMetrics = ['heapPeakMiB', 'heapRetainedMiB', ...optionalMemory, 'firstCandidateMs', 'allResultsMs'] as const;
+const guideMetrics = ['visibleTokenBytes', 'longQueryScoreBytes', 'ask1000Ms'] as const;
 // Cold opening and scrolling remain diagnostics in the raw report.
 const catalogMetrics = ['warmMiB', 'renewalTx'] as const;
 const writeMetrics = [
@@ -13,7 +14,7 @@ const writeMetrics = [
   'indexPuts', 'logicalWriteBytes', 'abortedTx', 'abortedRequests',
 ] as const;
 
-type Metric = (typeof memoryMetrics | typeof writeMetrics | typeof catalogMetrics)[number];
+type Metric = (typeof memoryMetrics | typeof guideMetrics | typeof writeMetrics | typeof catalogMetrics)[number];
 type NullableMetric = typeof optionalMemory[number] | 'warmMiB';
 type Measurements = Partial<Record<Exclude<Metric, NullableMetric>, number> & Record<NullableMetric, number | null>>;
 type Section = 'memoryGrowth' | 'cacheWrites' | 'catalog';
@@ -135,12 +136,13 @@ export function profileBaseline(section: Section, reports: ProfileReport[], targ
       checkUnsupported(report.unsupported ?? [], missing, section);
     }
   }
-  const metrics = catalog ? catalogMetrics : writes ? writeMetrics : memoryMetrics;
+  const defaults = catalog ? catalogMetrics : writes ? writeMetrics : memoryMetrics;
   const paths: string[] = [];
   const cases: Record<string, ProfileCase> = {};
   for (const label of labels) {
     if (!/^[a-z0-9-]+$/.test(label)) throw new Error(`Invalid profile label: ${label}`);
     const profile = profiles[label];
+    const metrics = growth && label === 'epg-sparse' ? [...memoryMetrics, ...guideMetrics] : defaults;
     const result: ProfileCase = { profile, runs: reports.length };
     if (hosts.length) result.hosts = hosts;
     if (tv) {
@@ -184,7 +186,7 @@ export function profileBaseline(section: Section, reports: ProfileReport[], targ
           if (unsupported?.some(metric => metric === key)) continue;
           // The page can retain less after GC than it did before reopening the grid.
           if (typeof value !== 'number' || !Number.isFinite(value) || (key !== 'warmMiB' && value < 0)
-            || (growth && key.endsWith('MiB') && value === 0)) {
+            || (growth && value === 0 && (key.endsWith('MiB') || guideMetrics.some(metric => metric === key)))) {
             throw new Error(`Incomplete ${section} sample: ${name}`);
           }
           sample[key] = value;

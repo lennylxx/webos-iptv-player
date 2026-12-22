@@ -340,6 +340,24 @@ describe('profile baselines', () => {
     expect((await read()).memoryGrowth).toMatchObject({ [label]: { indexedProgrammes: 250000, programmesKept: 100000 } });
   });
 
+  it('requires and compares the focused search metrics for the sparse guide', async () => {
+    const { save, read, run } = await setup();
+    const label = 'epg-sparse';
+    const workload = { ...profile, liveEntries: 100, epgChannels: 10000, epgProgrammes: 10, programmeTotal: 100000 };
+    const profiles = { [label]: { ...workload, cpuRate: 1 } };
+    const sample = { ...growth(120), ...workload, label, programmesKept: 100000, indexedProgrammes: 1000 };
+    const metrics = { longQueryScoreBytes: 404100, visibleTokenBytes: 16800, ask1000Ms: 2 };
+    await save('growth-latest.json', [sample], { profiles });
+    await expect(run('--growth', '--update')).rejects.toThrow(/Incomplete memoryGrowth sample/);
+    await save('growth-latest.json', [{ ...sample, ...metrics, longQueryScoreBytes: 0 }], { profiles });
+    await expect(run('--growth', '--update')).rejects.toThrow(/Incomplete memoryGrowth sample/);
+    await save('growth-latest.json', [{ ...sample, ...metrics }], { profiles });
+    await run('--growth', '--update');
+    expect((await read()).memoryGrowth).toMatchObject({ [label]: metrics });
+    await save('growth-latest.json', [{ ...sample, ...metrics, visibleTokenBytes: 8400000 }], { profiles });
+    await expect(run('--growth')).rejects.toMatchObject({ stdout: expect.stringMatching(/visibleTokenBytes.*REGRESSION/) });
+  });
+
   it('keeps other profiles, records the median and maximum, and rejects incompatible growth runs', async () => {
     const { save, read, run } = await setup();
     const files = [];

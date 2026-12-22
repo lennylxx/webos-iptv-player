@@ -24,7 +24,7 @@ import { installWriteProbe, trackWrites } from '../probes/cache-writes.ts';
 import { measureWritePhase, runCacheWrites } from '../suites/cache-writes.ts';
 import { installRenewalProbe, runCategoryGrid, measureCategoryRenewals, runCatalog } from '../suites/catalog.ts';
 import { footprintProfile, selectedGrowthCases } from '../fixtures/profiles.ts';
-import { runMemoryGrowth, workloadProfiles, type GrowthRss } from '../suites/memory-growth.ts';
+import { guideSearchSample, runMemoryGrowth, workloadProfiles, type GrowthRss } from '../suites/memory-growth.ts';
 import { releaseAppPage, withAppStopped, stopAppPage } from '../driver/app-teardown.ts';
 import type { TeardownClient } from '../driver/app-teardown.ts';
 import { numberOverride } from '../shared/helpers.ts';
@@ -607,7 +607,12 @@ async function runInteractiveFlow(
       writeReport: writeBenchmarkReport,
     });
     if (mode === 'growth' && !rss) throw new Error('Missing growth RSS sampler');
-    return { ...result, rss: rss ?? { peakRssMiB: null, retainedRssMiB: null } };
+    let guideSearch;
+    if (mode === 'growth' && label === 'growth-epg-sparse') {
+      await page.addScriptTag({ content: await readFile('test-output/benchmarks/parser-bundle.js', 'utf8') });
+      guideSearch = await page.evaluate(guideSearchSample);
+    }
+    return { ...result, guideSearch, rss: rss ?? { peakRssMiB: null, retainedRssMiB: null } };
   } finally {
     await sampler?.stop();
     await session?.detach();

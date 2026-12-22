@@ -105,6 +105,8 @@ const allowance = (metricPath: string, diagnostic: boolean) => {
     if (/(?:\.count|Count|framesOver50Ms|\.rendered|^nodes)$/.test(metricPath)) return countAllowance;
   }
   if (catalog) return metricPath.endsWith('MiB') ? heapAllowanceMiB : 0;
+  if (growth && metricPath.endsWith('Bytes')) return 0;
+  if (growth && metricPath.endsWith('.ask1000Ms')) return absoluteToleranceMs;
   if (growth) return metricPath.endsWith('MiB') ? heapAllowanceMiB : interactiveAbsoluteToleranceMs;
   if (writes) return 0;
   if (isInteractive(metricPath)) return interactiveFloor(metricPath, interactiveAbsoluteToleranceMs);

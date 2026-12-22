@@ -1809,46 +1809,46 @@
           "platform": "darwin",
           "arch": "arm64",
           "rate": 1,
-          "idleBefore": 0.664,
-          "nativeMs": 6.6,
-          "measuredMs": 6.6,
-          "idleDuring": 0.61
-        },
-        {
-          "policy": "default",
-          "platform": "darwin",
-          "arch": "arm64",
-          "rate": 1,
-          "idleBefore": 0.654,
-          "nativeMs": 6.7,
-          "measuredMs": 6.7,
-          "idleDuring": 0.736
-        },
-        {
-          "policy": "default",
-          "platform": "darwin",
-          "arch": "arm64",
-          "rate": 1,
-          "idleBefore": 0.746,
+          "idleBefore": 0.756,
           "nativeMs": 6.4,
           "measuredMs": 6.4,
-          "idleDuring": 0.771
+          "idleDuring": 0.766
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.756,
+          "nativeMs": 6.4,
+          "measuredMs": 6.4,
+          "idleDuring": 0.767
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.711,
+          "nativeMs": 6.4,
+          "measuredMs": 6.4,
+          "idleDuring": 0.775
         }
       ],
       "indexedProgrammes": 250000,
       "programmesKept": 100000,
       "dropped": 0,
-      "heapPeakMiB": 119.94,
-      "heapRetainedMiB": 84.7,
-      "combinedPeakMiB": 134.9,
-      "combinedRetainedMiB": 96.8,
-      "peakRssMiB": 448.28,
-      "retainedRssMiB": 329.58,
-      "firstCandidateMs": 82.5,
-      "allResultsMs": 482.6,
+      "heapPeakMiB": 74.74,
+      "heapRetainedMiB": 42.54,
+      "combinedPeakMiB": 115.3,
+      "combinedRetainedMiB": 61.7,
+      "peakRssMiB": 433.06,
+      "retainedRssMiB": 293.95,
+      "firstCandidateMs": 81.5,
+      "allResultsMs": 299,
       "unsupported": [],
-      "maxPeakMiB": 138.1,
-      "maxPeakRssMiB": 450.53
+      "maxPeakMiB": 115.9,
+      "maxPeakRssMiB": 433.94
     },
     "epg-shared-heavy": {
       "profile": {
@@ -1869,46 +1869,46 @@
           "platform": "darwin",
           "arch": "arm64",
           "rate": 1,
-          "idleBefore": 0.664,
-          "nativeMs": 6.6,
-          "measuredMs": 6.6,
-          "idleDuring": 0.61
-        },
-        {
-          "policy": "default",
-          "platform": "darwin",
-          "arch": "arm64",
-          "rate": 1,
-          "idleBefore": 0.654,
-          "nativeMs": 6.7,
-          "measuredMs": 6.7,
-          "idleDuring": 0.736
-        },
-        {
-          "policy": "default",
-          "platform": "darwin",
-          "arch": "arm64",
-          "rate": 1,
-          "idleBefore": 0.746,
+          "idleBefore": 0.756,
           "nativeMs": 6.4,
           "measuredMs": 6.4,
-          "idleDuring": 0.771
+          "idleDuring": 0.766
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.756,
+          "nativeMs": 6.4,
+          "measuredMs": 6.4,
+          "idleDuring": 0.767
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.711,
+          "nativeMs": 6.4,
+          "measuredMs": 6.4,
+          "idleDuring": 0.775
         }
       ],
       "indexedProgrammes": 500000,
       "programmesKept": 100000,
       "dropped": 0,
-      "heapPeakMiB": 203.77,
-      "heapRetainedMiB": 143.84,
-      "combinedPeakMiB": 220.5,
-      "combinedRetainedMiB": 158.3,
-      "peakRssMiB": 562.98,
-      "retainedRssMiB": 412.41,
-      "firstCandidateMs": 99.9,
-      "allResultsMs": 883.1,
+      "heapPeakMiB": 148.41,
+      "heapRetainedMiB": 59.08,
+      "combinedPeakMiB": 186.3,
+      "combinedRetainedMiB": 80.5,
+      "peakRssMiB": 549.38,
+      "retainedRssMiB": 356.98,
+      "firstCandidateMs": 99,
+      "allResultsMs": 382.3,
       "unsupported": [],
-      "maxPeakMiB": 235.9,
-      "maxPeakRssMiB": 564.7
+      "maxPeakMiB": 200.3,
+      "maxPeakRssMiB": 553.56
     },
     "epg-sparse": {
       "profile": {
@@ -1929,46 +1929,49 @@
           "platform": "darwin",
           "arch": "arm64",
           "rate": 1,
-          "idleBefore": 0.664,
-          "nativeMs": 6.6,
-          "measuredMs": 6.6,
-          "idleDuring": 0.61
-        },
-        {
-          "policy": "default",
-          "platform": "darwin",
-          "arch": "arm64",
-          "rate": 1,
-          "idleBefore": 0.654,
-          "nativeMs": 6.7,
-          "measuredMs": 6.7,
-          "idleDuring": 0.736
-        },
-        {
-          "policy": "default",
-          "platform": "darwin",
-          "arch": "arm64",
-          "rate": 1,
-          "idleBefore": 0.746,
+          "idleBefore": 0.756,
           "nativeMs": 6.4,
           "measuredMs": 6.4,
-          "idleDuring": 0.771
+          "idleDuring": 0.766
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.756,
+          "nativeMs": 6.4,
+          "measuredMs": 6.4,
+          "idleDuring": 0.767
+        },
+        {
+          "policy": "default",
+          "platform": "darwin",
+          "arch": "arm64",
+          "rate": 1,
+          "idleBefore": 0.711,
+          "nativeMs": 6.4,
+          "measuredMs": 6.4,
+          "idleDuring": 0.775
         }
       ],
       "indexedProgrammes": 1000,
       "programmesKept": 100000,
       "dropped": 0,
-      "heapPeakMiB": 89.63,
-      "heapRetainedMiB": 23.65,
-      "combinedPeakMiB": 109.9,
-      "combinedRetainedMiB": 33.8,
-      "peakRssMiB": 407.44,
-      "retainedRssMiB": 328.41,
-      "firstCandidateMs": 49.1,
-      "allResultsMs": 115.4,
+      "heapPeakMiB": 80.34,
+      "heapRetainedMiB": 23.58,
+      "combinedPeakMiB": 98.3,
+      "combinedRetainedMiB": 33.9,
+      "peakRssMiB": 406.52,
+      "retainedRssMiB": 333.34,
+      "firstCandidateMs": 66.2,
+      "allResultsMs": 116.3,
+      "visibleTokenBytes": 16800,
+      "longQueryScoreBytes": 404100,
+      "ask1000Ms": 0.5,
       "unsupported": [],
-      "maxPeakMiB": 109.9,
-      "maxPeakRssMiB": 409.73
+      "maxPeakMiB": 98.6,
+      "maxPeakRssMiB": 406.81
     }
   },
   "cacheWrites": {

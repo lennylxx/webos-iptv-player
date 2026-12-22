@@ -13,7 +13,7 @@ import { searchProbe } from '../suites/interactive.ts';
 import { installInteractiveProbe } from '../probes/interactive.ts';
 import { interactivePlaylists, type InteractiveServer } from '../fixtures/interactive.ts';
 import { footprintProfile, selectedGrowthCases } from '../fixtures/profiles.ts';
-import { measureRendererGrowth, runRendererGrowth, workloadProfiles } from '../suites/memory-growth.ts';
+import { guideSearchSample, measureRendererGrowth, runRendererGrowth, workloadProfiles } from '../suites/memory-growth.ts';
 import { parserAllocation } from '../driver/memory.ts';
 import { posterWidth } from '../driver/posters.ts';
 import { browserDriver, type Evaluate, type Send } from '../driver/cdp.ts';
@@ -218,7 +218,7 @@ export async function runTvProfiles(runBenchmark: typeof runTvBenchmark,
       },
     }) : await runRendererGrowth(points, network, {
       prepare,
-      measure: server => withProfile(client, setup, async () => {
+      measure: (server, label) => withProfile(client, setup, async () => {
         const workers = await io.observeTvWorkers(client);
         let stop;
         try {
@@ -227,7 +227,7 @@ export async function runTvProfiles(runBenchmark: typeof runTvBenchmark,
             return async () => null;
           });
           await navigateWithoutCache(client, setup.url);
-          return await measureRendererGrowth(server, {
+          const result = await measureRendererGrowth(server, {
             evaluate, stop, rendererMemory: io.readRendererMemory,
             workerHeap: collect => workers.sampleMemory({ collect }),
             async pageHeap(collect) {
@@ -236,6 +236,9 @@ export async function runTvProfiles(runBenchmark: typeof runTvBenchmark,
               return boundedCall(client, 'Runtime.getHeapUsage');
             },
           });
+          if (label !== 'epg-sparse') return result;
+          await io.installParserBundle(client);
+          return { ...result, ...await evaluate(guideSearchSample) };
         } finally {
           await stop?.();
           await workers.stop();

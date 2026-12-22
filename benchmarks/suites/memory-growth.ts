@@ -6,6 +6,12 @@ import { assertGuideCoverage, liveColumnCases, selectedGrowthCases } from '../fi
 import { withFixtureServer } from '../fixtures/server.ts';
 import { checkedSearch, waitForHeapProbe } from './interactive.ts';
 import type { Evaluate } from '../driver/cdp.ts';
+import type { measureGuideSearch } from '../probes/guide-search.ts';
+
+export function guideSearchSample() {
+  if (!window.__IPTV_BENCHMARK__) throw new Error('Missing guide search probe');
+  return window.__IPTV_BENCHMARK__.measureGuideSearch();
+}
 
 export type GrowthCase = ReturnType<typeof selectedGrowthCases>[number];
 export type ProfileNetwork = Pick<Parameters<typeof withFixtureServer>[0], 'deviceIp' | 'advertisedHost' | 'port'>;
@@ -71,7 +77,7 @@ function checkDelivery(point: GrowthCase, row: ReturnType<typeof growthFields>) 
 
 interface RendererGrowthIo {
   prepare(server: InteractiveServer, index: number): Promise<StartCache>;
-  measure(server: InteractiveServer): ReturnType<typeof measureRendererGrowth>;
+  measure(server: InteractiveServer, label: string): ReturnType<typeof measureRendererGrowth>;
 }
 
 export async function runRendererGrowth(points: GrowthCase[], network: ProfileNetwork, io: RendererGrowthIo) {
@@ -79,7 +85,7 @@ export async function runRendererGrowth(points: GrowthCase[], network: ProfileNe
   await runProfileCases(points, network, async (server, point, index) => {
     const startCache = await io.prepare(server, index);
     server.setNetwork(INTERACTIVE_NETWORKS.unthrottled);
-    const row = await io.measure(server);
+    const row = await io.measure(server, point.label);
     checkDelivery(point, row);
     results.push({ ...point, ...row, startCache });
     console.log(`TV ${point.label}/growth: ${row.peakRssMiB} MiB RSS peak, `
@@ -139,6 +145,7 @@ export interface GrowthOptions {
     userAgent: string;
     growth: ReturnType<typeof growthHeap> | null;
     rss: GrowthRss;
+    guideSearch?: ReturnType<typeof measureGuideSearch>;
     storage: Awaited<ReturnType<typeof readGrowthStorage>> | null;
   }>;
   writeReport(name: string, report: { results: unknown[]; failures: unknown[] }): Promise<void>;
@@ -153,7 +160,7 @@ export async function runMemoryGrowth(selection: string, { cpuRate, measure, wri
   await runProfileCases(selectedGrowthCases(selection), {}, async (server, point) => {
     const label = `growth-${point.label}`;
     try {
-      const { raw, userAgent, storage, growth, rss } = await measure(server, label);
+      const { raw, userAgent, storage, growth, rss, guideSearch } = await measure(server, label);
       const search = checkedSearch(raw, server.fixture);
       if (!raw.heap || !growth || !storage) {
         throw new Error(`Incomplete growth sample: ${JSON.stringify({
@@ -162,7 +169,7 @@ export async function runMemoryGrowth(selection: string, { cpuRate, measure, wri
       }
       const result = {
         ...point, ...growthFields(raw, search, cpuRate), ...raw.heap, ...growthMemory(growth, rss),
-        browser: userAgent, fixture: server.fixture, storage,
+        browser: userAgent, fixture: server.fixture, storage, ...guideSearch,
       };
       checkDelivery(point, result);
       results.push(result);
