@@ -301,6 +301,10 @@ export const CONFIG = {
     RESULTS: 100,               // ranked results shown per group
     // Fuzzy matches join a group's ranking while it has fewer direct matches.
     FUZZY_FILL: 200,
+    // One byte per cached programme/term score, reused across shared guide blocks.
+    FUZZY_SCORE_BYTES: 64 * 1024,
+    // Check individual Ask candidates below 1/16 of the distinct programmes.
+    SPARSE_CANDIDATE_RATIO: 16,
     DELIVERED_KEEP: 2_000,      // record items kept per group before a new epoch
     HISTORY_MAX_ENTRIES: 10,    // recent searches kept
     // AI query expansion waits for typing to pause this long.

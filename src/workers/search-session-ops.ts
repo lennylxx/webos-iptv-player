@@ -298,11 +298,12 @@ export function findProgrammes(
     }
   }
   const { keywords, now, limit } = request;
+  if (!candidates.length) return [];
   if (!keywords.length) return firstByAiring(candidates, reader, now, limit);
   const matched = new Set<number>();
   for (const keyword of keywords) {
     // The model's words: whole words and word starts, no typo matches.
-    const matches = list.matcher(keyword);
+    const matches = list.matcher(keyword, candidates.length);
     for (const programme of candidates) if (matches(programme)) matched.add(programme);
   }
   const hits = firstByAiring(candidates.filter(item => matched.has(item)), reader, now, limit);

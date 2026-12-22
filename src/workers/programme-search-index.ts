@@ -1,3 +1,4 @@
+import { CONFIG } from '../config';
 import {
   ALL_CLASSES,
   BoundedHeap,
@@ -40,7 +41,7 @@ export interface ProgrammeList {
   /** The programmes on channels the mask leaves visible. */
   visible(mask: Uint8Array): ProgrammeList;
   /** Tests a programme for the query as whole words or word starts, without typos. */
-  matcher(query: string): (programme: number) => boolean;
+  matcher(query: string, candidates: number): (programme: number) => boolean;
 }
 
 // The query `rankPreparedTopK` would rank, or null where it ranks nothing.
@@ -104,7 +105,7 @@ function mayScore(term: FuzzyTerm, text: string, at: number, length: number): bo
 interface Tokens {
   starts: Uint32Array;
   lengths: Uint16Array;
-  /** The end of each item field's tokens, by `item * fields + field`. */
+  /** Cumulative token counts in this batch of visible blocks. */
   ends: Uint32Array;
 }
 
@@ -125,7 +126,8 @@ class GuideBlocks {
   private readonly bases: Uint32Array;
   private readonly texts: string[];
   private classes: Uint8Array | null = null;
-  private tokens: Tokens | null = null;
+  private readonly tokens: Tokens[];
+  private readonly tokenFields: Uint32Array;
 
   constructor(
     private readonly indexes: SourceIndex[],
@@ -137,6 +139,8 @@ class GuideBlocks {
     this.firsts = new Uint32Array(blocks);
     this.bases = new Uint32Array(blocks);
     this.texts = new Array<string>(blocks);
+    this.tokens = new Array<Tokens>(blocks);
+    this.tokenFields = new Uint32Array(blocks);
     let count = 0;
     for (let block = 0; block < blocks; block++) {
       this.firsts[block] = count;
@@ -219,12 +223,13 @@ class GuideBlocks {
   }
 
   /** An item's best score for one query term, weighted by field; NONE without a match. */
-  termScore(block: number, offset: number, term: FuzzyTerm): number {
+  termScore(block: number, offset: number, term: FuzzyTerm, wanted: Uint8Array): number {
     const { ends, fields } = this.indexOf(block);
-    const tokens = this.tokens ?? (this.tokens = this.locateTokens());
+    if (!this.tokens[block]) this.locateTokens(wanted);
+    const tokens = this.tokens[block];
     const text = this.texts[block];
     const slot = (this.positions[block] + offset) * fields;
-    const item = (this.firsts[block] + offset) * fields;
+    const item = this.tokenFields[block] + offset * fields;
     let best = NONE;
     let rank = 0;
     for (let field = 0; field < fields; field++) {
@@ -246,17 +251,25 @@ class GuideBlocks {
     return this.indexes[this.guideOf[block]];
   }
 
-  // Offsets are into each block's own text.
-  private locateTokens(): Tokens {
-    const fields = this.blocks ? this.indexOf(0).fields : 0;
-    const ends = new Uint32Array(this.count * fields);
+  // Share one allocation across newly visible blocks, even across mask changes.
+  private locateTokens(wanted: Uint8Array): void {
+    let slots = 0;
+    const pending: number[] = [];
+    for (let block = 0; block < this.blocks; block++) {
+      if (!wanted[block] || this.tokens[block]) continue;
+      pending.push(block);
+      this.tokenFields[block] = slots;
+      slots += this.counts[block] * this.indexOf(block).fields;
+    }
+    const ends = new Uint32Array(slots);
     let starts = new Uint32Array(1024);
     let lengths = new Uint16Array(1024);
     let count = 0;
-    for (let block = 0; block < this.blocks; block++) {
+    for (const block of pending) {
       const index = this.indexOf(block);
+      const fields = index.fields;
       const first = this.positions[block] * fields;
-      const item = this.firsts[block] * fields;
+      const item = this.tokenFields[block];
       const blockEnds = index.ends.subarray(first, first + this.counts[block] * fields);
       forEachLetterNumberToken(this.texts[block], blockEnds, (slot, at, length) => {
         if (count === starts.length) {
@@ -270,7 +283,8 @@ class GuideBlocks {
       }, this.bases[block]);
     }
     for (let slot = 1; slot < ends.length; slot++) ends[slot] += ends[slot - 1];
-    return { starts: starts.slice(0, count), lengths: lengths.slice(0, count), ends };
+    const tokens = { starts: starts.slice(0, count), lengths: lengths.slice(0, count), ends };
+    for (const block of pending) this.tokens[block] = tokens;
   }
 }
 
@@ -387,14 +401,32 @@ export class GuideProgrammes implements ProgrammeList {
     return (this.scripts & SCRIPT_CLASS[script]) !== 0;
   }
 
-  matcher(query: string): (programme: number) => boolean {
+  matcher(query: string, candidates: number): (programme: number) => boolean {
     const folded = rankedQuery(query);
-    if (folded === null) return () => false;
-    const { blocks, blockOf, firsts, channelAt } = this.data;
-    const { own, channel } = this.directScores(folded, true);
+    if (folded === null || !candidates) return () => false;
+    const { blocks, blockOf, firsts, counts, channelAt, channels } = this.data;
+    // A native block scan beats slicing each field once candidates are dense.
+    if (candidates * CONFIG.SEARCH.SPARSE_CANDIDATE_RATIO >= blocks.count) {
+      const { own, channel } = this.directScores(folded, true);
+      return (programme) => {
+        const run = this.runOf(programme);
+        return channel[channelAt[run]] !== null || own[blocks.firsts[blockOf[run]] + programme - firsts[run]] !== NONE;
+      };
+    }
+    let run = -1;
+    let channelMatch = false;
     return (programme) => {
-      const run = this.runOf(programme);
-      return channel[channelAt[run]] !== null || own[blocks.firsts[blockOf[run]] + programme - firsts[run]] !== NONE;
+      if (run < 0 || programme < firsts[run] || programme >= firsts[run] + counts[run]) {
+        run = this.runOf(programme);
+        channelMatch = directScore(channels[channelAt[run]], folded, true) !== null;
+      }
+      if (channelMatch) return true;
+      for (let field = 0; field < 3; field++) {
+        const value = blocks.value(blockOf[run], programme - firsts[run], field);
+        const at = value.indexOf(folded);
+        if (at === 0 || (at > 0 && !isLetterOrNumber(value[at - 1]))) return true;
+      }
+      return false;
     };
   }
 
@@ -404,7 +436,7 @@ export class GuideProgrammes implements ProgrammeList {
     const folded = foldSearchText(query.trim());
     const variants = queryVariants(query, multilingual);
     if (!folded || !variants.length || limit <= 0) return [];
-    const { blocks, blockOf, firsts, counts, channelAt, channels } = this.data;
+    const { blocks, blockOf, firsts, counts, channelAt } = this.data;
     const { own, channel } = this.directScores(folded, strict);
     const heap = new BoundedHeap<ScoredSearchItem<number>>(limit, compareScored);
     let spare: ScoredSearchItem<number> | undefined;
@@ -435,41 +467,74 @@ export class GuideProgrammes implements ProgrammeList {
     if (matches < fuzzyFill) {
       const terms = variants.map(list => fuzzyTerm(list, strict));
       const need = byScript ? scriptNeeds(folded, variants, strict).fuzzy : 0;
-      const classes = need ? blocks.scriptClasses() : null;
-      // Worked out once per programme and channel, however many runs share it.
-      const ownTerms = terms.map(() => new Int32Array(blocks.count).fill(UNKNOWN));
-      const channelTerms = terms.map(term => channels.map(item => channelTermScore(item, term)));
-      for (const run of this.runs) {
-        const place = channelAt[run];
-        if (channel[place] !== null) continue;
-        const block = blockOf[run];
-        const base = blocks.firsts[block];
-        const channelClasses = need ? itemClasses(channels[place]) : 0;
-        for (let i = 0; i < counts[run]; i++) {
-          const item = base + i;
-          if (own[item] !== NONE) continue;
-          if (classes && ((classes[item] | channelClasses) & need) !== need) continue;
-          let total = 10000;
-          for (let term = 0; term < terms.length; term++) {
-            const known = ownTerms[term];
-            let best = known[item];
-            if (best === UNKNOWN) best = known[item] = blocks.termScore(block, i, terms[term]);
-            const channelScore = channelTerms[term][place];
-            if (channelScore !== NONE) {
-              const shifted = channelScore + blocks.filled[item] * 10;
-              if (best === NONE || shifted < best) best = shifted;
-            }
-            if (best === NONE) {
-              total = NONE;
-              break;
-            }
-            total += best;
+      this.addFuzzy(terms, need, own, channel, add);
+    }
+    return heap.sorted().map(value => value.item);
+  }
+
+  private addFuzzy(terms: FuzzyTerm[], need: number, own: Int32Array, channel: Array<number | null>,
+    add: (item: number, score: number) => void): void {
+    const { blocks, blockOf, counts, firsts, channelAt, channels } = this.data;
+    const wanted = this.usedBlocks();
+    const classes = need ? blocks.scriptClasses() : null;
+    // Group visible runs by block. The heap breaks ties by original index, not visit order.
+    const heads = new Int32Array(blocks.blocks).fill(-1);
+    const next = new Int32Array(blockOf.length);
+    let largestShared = 0;
+    for (const run of this.runs) {
+      if (channel[channelAt[run]] !== null) continue;
+      const block = blockOf[run];
+      next[run] = heads[block];
+      if (next[run] !== -1) largestShared = Math.max(largestShared, counts[run]);
+      heads[block] = run;
+    }
+    // Field rank * 10 plus a token score fits in a signed byte. Never truncate the query.
+    const rows = Math.floor(CONFIG.SEARCH.FUZZY_SCORE_BYTES / terms.length);
+    const scores = new Int8Array(Math.min(rows, largestShared) * terms.length);
+    const channelScores = new Int8Array(terms.length);
+    const scoreRun = (block: number, run: number, start: number, end: number, shared: boolean) => {
+      const entry = channels[channelAt[run]];
+      const channelClasses = need ? itemClasses(entry) : 0;
+      let known = 0;
+      for (let i = start; i < end; i++) {
+        const item = blocks.firsts[block] + i;
+        if (own[item] !== NONE || (classes && ((classes[item] | channelClasses) & need) !== need)) continue;
+        let total = 10000;
+        for (let term = 0; term < terms.length; term++) {
+          const at = (i - start) * terms.length + term;
+          let best = shared ? scores[at] : UNKNOWN;
+          if (best === UNKNOWN) {
+            best = blocks.termScore(block, i, terms[term], wanted);
+            if (shared) scores[at] = best;
           }
-          if (total !== NONE) add(firsts[run] + i, total);
+          if (term === known) channelScores[known++] = channelTermScore(entry, terms[term]);
+          if (channelScores[term] !== NONE) {
+            const shifted = channelScores[term] + blocks.filled[item] * 10;
+            if (best === NONE || shifted < best) best = shifted;
+          }
+          if (best === NONE) {
+            total = NONE;
+            break;
+          }
+          total += best;
+        }
+        if (total !== NONE) add(firsts[run] + i, total);
+      }
+    };
+    for (let block = 0; block < heads.length; block++) {
+      const head = heads[block];
+      if (head === -1) continue;
+      const count = counts[head];
+      const shared = rows > 0 && next[head] !== -1;
+      const step = shared ? rows : count;
+      for (let start = 0; start < count; start += step) {
+        const end = Math.min(count, start + step);
+        if (shared) scores.fill(UNKNOWN, 0, (end - start) * terms.length);
+        for (let run = head; run !== -1; run = next[run]) {
+          scoreRun(block, run, start, end, shared);
         }
       }
     }
-    return heap.sorted().map(value => value.item);
   }
 
   // Of the blocks and channels the visible runs use; a block none uses is not read.

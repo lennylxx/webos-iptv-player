@@ -1,6 +1,9 @@
 import { setFlagsFromString } from 'v8';
 import { runInNewContext } from 'vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { CONFIG } from '../config';
+import * as scoring from '../utils/channel-search';
+import * as unicode from '../utils/unicode-text';
 import {
   foldSearchText,
   preparedHaveScript,
@@ -39,6 +42,74 @@ function request(
 }
 
 describe('GuideProgrammes', () => {
+  const fuzzy = { limit: 3, fuzzyFill: 200, strict: false, multilingual: false, byScript: false };
+
+  function sharedGuide(count: number) {
+    const rows = (title: string) => Array.from({ length: count }, () => ({ title, category: '', description: '' }));
+    const guide = { e1: rows('Alpha'), e2: rows('Bravo') };
+    const runs = ['e1', 'e2', 'e1'].map((id, channel) => ({ id, channel, record: 0 }));
+    return GuideProgrammes.from([guideIndex('http://host/0', guide)], request([guide], runs),
+      [['ch1', ''], ['ch2', ''], ['ch3', '']]);
+  }
+
+  it('only tokenizes visible blocks and reuses them when the mask changes', () => {
+    const list = sharedGuide(2);
+    const scan = vi.spyOn(unicode, 'forEachLetterNumberToken');
+    try {
+      expect(list.visible(new Uint8Array([1, 0, 1])).rank('bravx', fuzzy)).toEqual([2, 3]);
+      expect(scan.mock.calls.map(call => call[0])).toEqual(['bravobravo']);
+      expect(list.rank('alphx', fuzzy)).toEqual([0, 1, 4]);
+      expect(list.rank('bravx', fuzzy)).toEqual([2, 3]);
+      expect(scan.mock.calls.map(call => call[0])).toEqual(['bravobravo', 'alphaalpha']);
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
+  it('checks only the requested channel for a filtered Ask candidate', () => {
+    const list = sharedGuide(100);
+    const score = vi.spyOn(scoring, 'directScore');
+    try {
+      const matches = list.matcher('ch3', 2);
+      expect(matches(204)).toBe(true);
+      expect(matches(205)).toBe(true);
+      expect(score.mock.calls.map(call => call[0].values)).toEqual([['ch3']]);
+      const title = list.matcher('alpha', 2);
+      expect(title(204)).toBe(true);
+      expect(title(104)).toBe(false);
+      expect(list.matcher('lpha', 1)(204)).toBe(false);
+    } finally {
+      score.mockRestore();
+    }
+  });
+
+  it('bounds temporary scoring buffers without dropping late terms or changing tie order', () => {
+    const list = sharedGuide(5000);
+    list.rank('alphx', fuzzy);
+    const query = 'alphx '.repeat(99);
+    // Count allocations during ranking, before GC can reclaim the scratch space.
+    let bytes = 0;
+    for (const type of [Int8Array, Int32Array]) {
+      vi.stubGlobal(type.name, new Proxy(type, {
+        construct(target, args) {
+          const buffer: Int8Array | Int32Array = Reflect.construct(target, args);
+          bytes += buffer.byteLength;
+          return buffer;
+        },
+      }));
+    }
+    try {
+      expect(list.rank('alphx', fuzzy)).toEqual([0, 1, 2]);
+      const short = bytes;
+      bytes = 0;
+      expect(list.rank(query + 'ch3', fuzzy)).toEqual([10000, 10001, 10002]);
+      expect(bytes - short).toBeLessThanOrEqual(CONFIG.SEARCH.FUZZY_SCORE_BYTES + 100);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(list.rank(query + 'missing', fuzzy)).toEqual([]);
+  });
+
   const WORDS = [
     'alpha', 'bravo', 'shorka', 'shork', 'sports', 'sport', 'football', 'futbol', 'kino', 'news', 'abce', 'abcd',
     'hd', '24', 'current', 'affairs', 'spotr', 'шорка', 'спорт', 'футбол', 'новости', 'Їжак', 'abcд', '体育',
@@ -113,7 +184,7 @@ describe('GuideProgrammes', () => {
       const context = `${label} ${JSON.stringify({ query, ...options })}`;
       expect(list.rank(query, options), context)
         .toEqual(rankPreparedTopK(items, query, limit, fuzzyFill, multilingual, strict, byScript).items);
-      const matches = list.matcher(query);
+      const matches = list.matcher(query, items.length);
       expect(items.map(item => item.item).filter(matches).sort((a, b) => a - b), context)
         .toEqual(rankPreparedTopK(items, query, items.length, 0, false, true).items.sort((a, b) => a - b));
     }
@@ -151,8 +222,8 @@ describe('GuideProgrammes', () => {
     );
     const posted = new PostedProgrammes(prepareSearchDocuments([['- alpha', '', '', 'ch1', '']], 'folded'));
     for (const list of [guided, posted]) {
-      expect(list.matcher('-')(0)).toBe(false);
-      expect(list.matcher('alpha')(0)).toBe(true);
+      expect(list.matcher('-', 1)(0)).toBe(false);
+      expect(list.matcher('alpha', 1)(0)).toBe(true);
     }
   });
 });
