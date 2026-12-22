@@ -2,9 +2,24 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
+export function rendererPidCommand(appId: string) {
+  if (!/^[a-zA-Z0-9._-]+$/.test(appId)) throw new Error('Invalid TV app ID');
+  // The app's utility process can outlive its renderer across a reinstall.
+  return `pid=$(ps -ef | awk -v app="--app-id=${appId}" '
+    {
+      renderer = target = 0
+      for (i = 1; i <= NF; i++) {
+        if ($i == "--type=renderer") renderer = 1
+        if ($i == app) target = 1
+      }
+      if (renderer && target) { pid = $2; count++ }
+    }
+    END { if (count == 1) print pid }
+  '); `;
+}
+
 export async function startTvRendererRssSampler(appId: string, intervalMs: number = 10) {
-  const command =
-    `pid=$(ps -ef | grep -- '--app-id=${appId}' | grep -v grep | awk 'NR==1{print $2}'); `
+  const command = rendererPidCommand(appId)
     + '[ -n "$pid" ] || exit 1; '
     + 'while [ -r "/proc/$pid/status" ]; do '
     + `awk '/^VmRSS:/{rss=$2}/^VmHWM:/{hwm=$2}END{print rss " " hwm}' `

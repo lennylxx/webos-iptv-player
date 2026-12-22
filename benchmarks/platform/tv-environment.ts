@@ -14,7 +14,7 @@ import { FIXTURE_FORMATS } from '../shared/types.ts';
 import { measureFixtureSetup, installBenchmarkFixture, cleanupBenchmarkFixture, rebuildBenchmarkCacheAccounting } from '../fixtures/storage.ts';
 import { waitForPlaylistLoaded } from '../suites/startup.ts';
 import { measureHostedXMLTVPipelineBenchmark } from '../suites/parsers.ts';
-import { startTvRendererRssSampler } from './tv-memory.ts';
+import { rendererPidCommand, startTvRendererRssSampler } from './tv-memory.ts';
 import { tvPlaylistMemory } from '../driver/large-playlist.ts';
 import { runLargePlaylistBenchmark } from '../suites/large-playlist.ts';
 import { FIXTURE, KEY_SAMPLES, QUERY_SAMPLES, SCALE, largePlaylistOptions } from '../fixtures/workload.ts';
@@ -401,8 +401,7 @@ async function withColdPlaylist<T>(client: TvClient, measure: () => Promise<T>) 
 
 function readRendererMemory() {
   try {
-    const command =
-      `pid=$(ps -ef | grep -- '--app-id=${APP_ID}' | grep -v grep | awk 'NR==1{print $2}'); `
+    const command = rendererPidCommand(APP_ID)
       + "[ -n \"$pid\" ] && grep -E '^(VmRSS|VmHWM):' /proc/$pid/status";
     const output = execFileSync(
       path.join(process.cwd(), 'scripts', 'tv.sh'),
