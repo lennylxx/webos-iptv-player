@@ -1604,7 +1604,7 @@ export class Player {
     this.liveDvr.dropWindow();
     if (announce) {
       this.cancelResync();
-      this.osd.updateMessage(t('player.reconnecting'), true);
+      this.osd.updateMessage(t('player.reconnecting'));
     }
     this.recreateVideoEl();
     this.videoEl?.classList.add('active');
@@ -2045,7 +2045,7 @@ export class Player {
           `attempt=${nextIndex + 1}`,
           `total=${sources.length}`,
           this.playbackLabel());
-        this.osd.updateMessage(t('player.retryingCatchup'), true);
+        this.osd.updateMessage(t('player.retryingCatchup'));
         this.recreateVideoEl();
         this.videoEl?.classList.add('active');
         this.loadStream(
@@ -2102,7 +2102,7 @@ export class Player {
     this.errorRetryPending = true;
     this.livePlaybackStatus = 'buffering';
     this.onPlaybackStateChanged();
-    this.osd.updateMessage(t('player.reconnecting'), true);
+    this.osd.updateMessage(t('player.reconnecting'));
     const delayMs = this.liveReconnectDelayMs();
     this.errorAdvanceTimer = setTimeout(() => {
       this.errorAdvanceTimer = null;
@@ -3215,7 +3215,8 @@ export class Player {
       channel,
       channelNumber: this.currentIndexAnchor + 1,
       failure: this.liveFailure ? t(this.liveFailure) : null,
-      reconnecting: this.vodReconnecting(),
+      // A decoded frame releases the transport keys, but only playing ends the notice.
+      reconnecting: !!this.vod && (this.vodRetry.pending || this.vodRetry.reloading),
       liveResyncing: this.resyncing && this.playingLive(),
       catchup: this.catchupInfo,
       movieFile: this.isMovieFile(),

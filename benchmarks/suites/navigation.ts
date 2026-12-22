@@ -15,7 +15,7 @@ export const runViewReopenCycle = pageProbe(pageTools, async function runViewReo
   }
   key('Enter', 13);
   await waitFor('#view-player:not(.hidden)');
-  if (document.querySelector('#player-osd.osd-playback:not(.hidden)')) key('Backspace', 461);
+  if (document.querySelector('#player-osd:not(.hidden) .osd-controls')) key('Backspace', 461);
   key('Backspace', 461);
   await waitFor('#view-channels:not(.hidden)');
   key('', 403);
@@ -263,7 +263,7 @@ export const runBenchmarkSuites = pageProbe(searchTools, async function runBench
   );
   key('Enter', 13);
   await waitFor('#view-player:not(.hidden)');
-  if (document.querySelector('#player-osd.osd-playback:not(.hidden)')) key('Backspace', 461);
+  if (document.querySelector('#player-osd:not(.hidden) .osd-controls')) key('Backspace', 461);
   const sidebarStarted = performance.now();
   key('ArrowLeft', 37);
   await waitFor('#player-sidebar:not(.hidden)');
@@ -585,7 +585,7 @@ export const runBenchmarkSuites = pageProbe(searchTools, async function runBench
   auxiliaryChannel.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
   key('Enter', 13);
   await waitFor('#view-player:not(.hidden)');
-  if (document.querySelector('#player-osd.osd-playback:not(.hidden)')) key('Backspace', 461);
+  if (document.querySelector('#player-osd:not(.hidden) .osd-controls')) key('Backspace', 461);
   key('ArrowLeft', 37);
   await waitFor('#player-sidebar:not(.hidden)');
   (sidebar as typeof sidebar & {

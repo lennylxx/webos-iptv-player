@@ -916,7 +916,7 @@ async function remote(page, keyCode) {
 // Check and dismiss in one task so auto-hide cannot turn Back into an exit.
 async function dismissPlayerOsd(page) {
   await page.evaluate(back => {
-    if (document.querySelector('#player-osd.osd-playback:not(.hidden)')) {
+    if (document.querySelector('#player-osd:not(.hidden) .osd-controls')) {
       document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: back, bubbles: true }));
     }
   }, KEY.BACK);

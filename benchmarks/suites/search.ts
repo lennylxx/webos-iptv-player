@@ -773,7 +773,7 @@ export const runGroupBenchmark = pageProbe(pageTools, async function runGroupBen
   );
   key('Enter', 13);
   await waitFor('#view-player:not(.hidden)');
-  if (document.querySelector('#player-osd.osd-playback:not(.hidden)')) key('Backspace', 461);
+  if (document.querySelector('#player-osd:not(.hidden) .osd-controls')) key('Backspace', 461);
   key('ArrowLeft', 37);
   await waitFor('#player-sidebar:not(.hidden)');
   key('ArrowLeft', 37);

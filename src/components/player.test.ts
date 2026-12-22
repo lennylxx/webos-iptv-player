@@ -3508,6 +3508,27 @@ describe('Player live playback', () => {
       const osd = container.querySelector('#player-osd')!;
       expect(osd.classList.contains('hidden')).toBe(false);
       expect(osd.textContent).toContain(t('player.reconnecting'));
+      expect(osd.querySelector('.osd-channel-name')?.textContent).toBe('Movie 1');
+    });
+
+    it('keeps the movie and reconnect message through redraws until playing', async () => {
+      const v = await startVod();
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+      await flush();
+      const reloaded = current();
+      at(reloaded, 0);
+      const osd = container.querySelector('#player-osd')!;
+      for (const event of ['loadedmetadata', 'loadeddata', 'resize']) {
+        reloaded.dispatchEvent(new Event(event));
+        expect(osd.querySelector('.osd-message')?.textContent).toBe(t('player.reconnecting'));
+        expect(osd.querySelector('.osd-channel-name')?.textContent).toBe('Movie 1');
+        expect(osd.querySelector('.osd-controls')).toBeNull();
+      }
+      reloaded.dispatchEvent(new Event('playing'));
+      expect(osd.querySelector('.osd-message')).toBeNull();
+      expect(osd.querySelector('.osd-controls')).not.toBeNull();
     });
 
     it('clears Reconnecting once Play has reconnected a paused movie', async () => {

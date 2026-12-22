@@ -93,7 +93,6 @@ html.q-no-flex-gap .xtream-fields { margin-right: -16px; }
 @supports not (backdrop-filter: blur(1px)) {
   .player-sidebar { background: rgb(20, 20, 35); }
   .player-menu,
-  .player-osd,
   .number-entry,
   .live-preview-message { background: rgb(10, 10, 15); }
   .search-history-panel { background: var(--bg-secondary); }

@@ -344,13 +344,13 @@ export class PlayerOsd {
     this.timer = null;
   }
 
-  private renderMessage(osd: HTMLElement, message: string, state: PlayerOsdSnapshot | null): void {
+  private renderMessage(osd: HTMLElement, message: string, state: PlayerOsdSnapshot): void {
     this.stopRepeat();
     this.releaseControls();
-    osd.classList.remove('osd-playback');
-    const channel = state && state.vodTitle === null ? state.channel : null;
+    const header = state.vodTitle !== null ? this.vodHeader(state)
+      : state.channel ? this.channelHeader(state.channel, state.channelNumber) : '';
     morph(osd, html`
-      ${channel ? this.channelHeader(channel, state!.channelNumber) : ''}
+      ${header}
       <div class="osd-message"><span>${message}</span></div>
     `);
     this.message = true;
@@ -396,13 +396,16 @@ export class PlayerOsd {
     const state = this.callbacks.getSnapshot();
     this.shownProgramme = state.nowPlaying?.start.getTime() ?? null;
     this.shownUpcoming = state.upcoming?.start.getTime() ?? null;
-    osd.classList.toggle('osd-playback', !state.failure && !(state.upNextSeconds > 0 && state.upNext));
     if (state.failure) {
       this.renderMessage(osd, state.failure, state);
       return;
     }
     if (state.liveResyncing) {
-      this.renderMessage(osd, t('player.resyncing'), null);
+      this.renderMessage(osd, t('player.resyncing'), state);
+      return;
+    }
+    if (state.reconnecting) {
+      this.renderMessage(osd, t('player.reconnecting'), state);
       return;
     }
     if (state.vodTitle !== null) {
@@ -495,12 +498,10 @@ export class PlayerOsd {
     `;
   }
 
-  // A retry or error keeps its channel's name where the OSD shows it; other notices don't.
-  updateMessage(message: string, nameChannel = false): void {
+  updateMessage(message: string): void {
     const osd = $('#player-osd', this.container);
     if (!osd) return;
-    this.renderMessage(osd, message, nameChannel ? this.callbacks.getSnapshot() : null);
-    this.message = true;
+    this.renderMessage(osd, message, this.callbacks.getSnapshot());
     ProgramTranslation.release(this);
     // Keep the OSD visible so metadata can repaint over this once the stream
     // recovers (else "Reconnecting..." sticks) and it auto-hides otherwise.
@@ -687,6 +688,16 @@ export class PlayerOsd {
     `;
   }
 
+  private vodHeader(state: PlayerOsdSnapshot, extra: Safe | string = ''): Safe {
+    return html`
+      <div class="osd-channel">
+        <div class="osd-channel-name">${state.vodTitle ?? ''}</div>
+        ${extra}
+      </div>
+      ${state.vodDetail ? html`<div class="osd-vod-detail">${state.vodDetail}</div>` : ''}
+    `;
+  }
+
   // The VOD OSD reuses the Live markup: an `.osd-channel` header (movie/episode
   // title + shared stream-info) over the shared seekable `.osd-progress-row`.
   private renderVod(osd: HTMLElement, state: PlayerOsdSnapshot): void {
@@ -715,11 +726,7 @@ export class PlayerOsd {
     const dur = playback && Number.isFinite(playback.duration) ? playback.duration : 0;
     const pos = playback ? Math.min(playback.position, dur || Infinity) : 0;
     morph(osd, html`
-      <div class="osd-channel">
-        <div class="osd-channel-name">${state.vodTitle ?? ''}</div>
-        ${this.renderStreamInfo(state.streamInfo)}
-      </div>
-      ${state.vodDetail ? html`<div class="osd-vod-detail">${state.vodDetail}</div>` : ''}
+      ${this.vodHeader(state, this.renderStreamInfo(state.streamInfo))}
       ${this.positionRow(pos, dur, state.scrub)}
       ${this.controls(state)}
     `);

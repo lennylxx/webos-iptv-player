@@ -43,19 +43,6 @@
   pointer-events: none;
 }
 
-.player-osd {
-  position: absolute;
-  bottom: 20px;
-  left: 40px;
-  right: 40px;
-  background: var(--overlay-bg);
-  border-radius: calc(var(--radius) * 1.5);
-  padding: 16px 32px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(16px);
-  z-index: 60;
-}
-
 /* Player overlays use a fixed dark palette for video readability; accents still
    follow the theme. The light variant is opt-in via "Player overlay". */
 .player-osd,
@@ -78,7 +65,6 @@
 }
 
 /* A custom theme can turn the glass blur off (theme-service sets the attribute). */
-[data-overlay-blur="off"] .player-osd,
 [data-overlay-blur="off"] .player-sidebar,
 [data-overlay-blur="off"] .player-menu,
 [data-overlay-blur="off"] .subs-overlay,
@@ -89,7 +75,6 @@
 
 /* Frosted — opaque light glass. Cohesive with light themes; over dark video it
    reads as a bright card. */
-[data-overlay="frosted"] .player-osd,
 [data-overlay="frosted"] .player-sidebar,
 [data-overlay="frosted"] .player-menu,
 [data-overlay="frosted"] .subs-overlay,
@@ -99,6 +84,15 @@
   background: var(--overlay-frosted-bg);
   border-color: rgba(0, 0, 0, 0.1);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+
+[data-overlay="frosted"] .player-osd,
+[data-overlay="frosted"] .player-sidebar,
+[data-overlay="frosted"] .player-menu,
+[data-overlay="frosted"] .subs-overlay,
+[data-overlay="frosted"] .subs-offset-card,
+[data-overlay="frosted"] .number-entry,
+[data-overlay="frosted"] .live-preview-message {
   --text-primary: #1f2430;
   --text-secondary: #4a5160;
   --text-muted: #79808f;
@@ -114,7 +108,7 @@
 }
 
 /* Ease into the first line like the catalog tab bar, then deepen through the controls. */
-.player-osd.osd-playback {
+.player-osd {
   --osd-rise: 80px;
   --osd-ramp: calc(var(--osd-rise) + 16px);
   --osd-ink: var(--accent);
@@ -134,18 +128,15 @@
   --text-primary: #fff;
   --text-secondary: #e5ebf2;
   --text-muted: #ced6e2;
+  position: absolute;
+  z-index: 60;
   bottom: 0;
   left: 0;
   right: 0;
-  background: none;
-  border: 0;
-  border-radius: 0;
   padding: 8px 80px 20px;
-  box-shadow: none;
-  backdrop-filter: none;
 }
 
-.player-osd.osd-playback::before {
+.player-osd::before {
   content: '';
   position: absolute;
   top: calc(-1 * var(--osd-rise));
@@ -157,7 +148,7 @@
   pointer-events: none;
 }
 
-[data-overlay="frosted"] .player-osd.osd-playback {
+[data-overlay="frosted"] .player-osd {
   --osd-ink: var(--osd-frosted-ink, var(--text-primary));
   --osd-track: rgba(21, 37, 53, 0.22);
   --osd-fade: linear-gradient(
@@ -178,14 +169,14 @@
 }
 
 @supports (backdrop-filter: blur(1px)) and (-webkit-mask-image: linear-gradient(transparent, black)) {
-  [data-overlay="frosted"] .osd-playback::before {
+  [data-overlay="frosted"] .player-osd::before {
     /* The mask supplies the same alpha as the fallback, including for the blur. */
     background: rgb(244, 246, 249);
     backdrop-filter: blur(16px);
     /* stylelint-disable-next-line plugin/no-unsupported-browser-features -- guarded together with the blur */
     -webkit-mask-image: var(--osd-fade);
   }
-  [data-overlay-blur="off"] .osd-playback::before {
+  [data-overlay-blur="off"] .player-osd::before {
     backdrop-filter: none;
   }
 }
@@ -224,13 +215,13 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  margin-bottom: 10px;
+  line-height: 1.2;
 }
 
 .osd-channel-number {
   font-size: 42px;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--osd-ink);
   min-width: 60px;
   max-width: 15%;
   flex-shrink: 0;
@@ -245,21 +236,8 @@
 }
 
 .osd-channel-name {
-  font-size: 36px;
-  font-weight: 600;
-}
-
-.osd-playback .osd-channel {
-  margin-bottom: 0;
-  line-height: 1.2;
-}
-
-.osd-playback .osd-channel-number {
-  color: var(--osd-ink);
-}
-
-.osd-playback .osd-channel-name {
   font-size: 40px;
+  font-weight: 600;
 }
 
 .osd-stream-info {
@@ -735,10 +713,15 @@
 }
 
 .osd-message {
+  padding-bottom: 20px;
   font-size: 26px;
   color: var(--warning);
   text-align: center;
-  padding: 20px;
+}
+
+.osd-channel + .osd-message,
+.osd-vod-detail + .osd-message {
+  margin-top: 20px;
 }
 
 .osd-next-episode {

@@ -1,4 +1,4 @@
-import { dismissPlayerOsd, test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, liveLoaded, endHoldingUpNext, expectSelectionVisibleInEveryTheme, startClock, runTimers } from './helpers';
+import { dismissPlayerOsd, expectPlayerOsdFade, test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, liveLoaded, endHoldingUpNext, expectSelectionVisibleInEveryTheme, startClock, runTimers } from './helpers';
 import { seedXtream } from './fixtures/xtream';
 import { THEMES } from '../src/config/themes';
 
@@ -688,6 +688,7 @@ test('CH+ and CH- step through a series\' episodes, as the OSD skips do', async 
 });
 
 test('Up Next sets the next episode\'s still beside its text and spaces its actions', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('iptv_overlay_style', JSON.stringify('frosted')));
   await seedSeries(page);
   await neuterVideo(page);
   await routeThreeEpisodes(page, true);
@@ -698,6 +699,8 @@ test('Up Next sets the next episode\'s still beside its text and spaces its acti
   await endHoldingUpNext(page);
   const card = page.locator('#player-osd .osd-next-episode');
   await expect(card).toContainText('S1 E3');
+  await expectPlayerOsdFade(page);
+  await expect(card.locator('[data-next-cancel]')).toHaveCSS('color', await card.evaluate(el => getComputedStyle(el).color));
   const thumb = card.locator('.osd-next-episode-thumb');
   await expect.poll(() => thumb.evaluate((img) => (img as HTMLImageElement).complete)).toBe(true);
 

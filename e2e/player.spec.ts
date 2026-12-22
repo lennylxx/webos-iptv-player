@@ -1,5 +1,6 @@
 import {
   dismissPlayerOsd,
+  expectPlayerOsdFade,
   liveLoaded,
   test,
   expect,
@@ -96,6 +97,14 @@ test('remote arrow keys move focus and Enter starts playback', async ({ page }) 
   await expect(page.locator('#view-player')).toBeVisible();
 });
 
+async function messageSpacing(page: Page) {
+  return page.locator('#player-osd .osd-message > span').evaluate(el => {
+    const { top, bottom } = el.getBoundingClientRect();
+    const header = document.querySelector('#player-osd .osd-channel');
+    return { gap: header ? top - header.getBoundingClientRect().bottom : null, bottom: innerHeight - bottom };
+  });
+}
+
 test('live playback retries the current channel, then stays on it until OK', async ({ page }) => {
   await neuterVideo(page);
   await routePlaylist(page);
@@ -122,7 +131,12 @@ test('live playback retries the current channel, then stays on it until OK', asy
   await expect(video).not.toHaveAttribute('data-original-stream', 'true');
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('iptv_last_channel')!).index)).toBe(0);
   await video.dispatchEvent('error');
-  await expect(page.locator('#player-osd .osd-message')).toHaveText('Playback error');
+  const message = page.locator('#player-osd .osd-message');
+  await expect(message).toHaveText('Playback error');
+  await expect(message).toHaveCSS('text-align', 'center');
+  await expect(message).toHaveCSS('color', 'rgb(255, 165, 2)');
+  expect(await messageSpacing(page)).toEqual({ gap: 20, bottom: 40 });
+  await expectPlayerOsdFade(page);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('iptv_last_channel')!).index)).toBe(0);
 
   await page.keyboard.press('Enter');
@@ -1053,8 +1067,8 @@ test('the Frosted OSD fades in gently and screens dark video behind the text', a
   await page.goto('/');
   await liveLoaded(page);
   await page.keyboard.press('Enter');
-  const osd = page.locator('#player-osd.osd-playback');
-  await expect(osd).toBeVisible();
+  const osd = page.locator('#player-osd');
+  await expect(osd.locator('.osd-controls')).toBeVisible();
   await page.addStyleTag({ content: '#view-player { background: black; }' });
   const top = await osd.evaluate(el => Math.round(el.getBoundingClientRect().top));
   const strip = await page.screenshot({ clip: { x: 32, y: top - 100, width: 8, height: 1080 - top + 100 } });
@@ -1844,6 +1858,10 @@ test('the live OSD resyncs audio and video on a pointer click', async ({ page })
   await openPlayerWithGuide(page, 'Programme 1');
   await page.locator('#player-osd [data-resync]').click();
   await expect(page.locator('#player-osd .osd-message')).toContainText('Resyncing');
+  await expect(page.locator('#player-osd .osd-channel-number')).toHaveText('1');
+  await expect(page.locator('#player-osd .osd-channel-name')).toHaveText('Programme 1');
+  expect(await messageSpacing(page)).toEqual({ gap: 20, bottom: 40 });
+  await expectPlayerOsdFade(page);
 });
 
 test('the live OSD aligns current, remaining and next times at large text size', async ({ page }) => {

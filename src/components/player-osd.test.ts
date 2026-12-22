@@ -318,6 +318,27 @@ describe('PlayerOsd', () => {
     state = { ...state, nowPlaying: { ...PROGRAMME, start: PROGRAMME.stop, stop: new Date(PROGRAMME.stop.getTime() + 3600_000) } };
     osd.refreshProgress();
     expect(container.querySelector('#player-osd')?.textContent).toContain('Reconnecting');
+    expect(container.querySelector('.osd-channel-number')?.textContent).toBe('1');
+    expect(container.querySelector('.osd-channel-name')?.textContent).toBe(CHANNEL.name);
+  });
+
+  it('keeps the channel header when a live resync redraws', () => {
+    state = snapshot({ liveResyncing: true });
+    osd.show();
+    expect(container.querySelector('.osd-channel-number')?.textContent).toBe('1');
+    expect(container.querySelector('.osd-channel-name')?.textContent).toBe(CHANNEL.name);
+    expect(container.querySelector('.osd-message')).not.toBeNull();
+  });
+
+  it('names the episode instead of a previous channel during reconnect', () => {
+    state = snapshot({ vodTitle: 'Series 1', vodDetail: 'S1 E2', reconnecting: true });
+    osd.updateMessage('Reconnecting');
+    osd.render();
+    expect(container.querySelector('.osd-message')).not.toBeNull();
+    expect(container.querySelector('.osd-channel-name')?.textContent).toBe('Series 1');
+    expect(container.querySelector('.osd-vod-detail')?.textContent).toBe('S1 E2');
+    expect(container.querySelector('.osd-channel-number')).toBeNull();
+    expect(container.querySelector('.osd-controls')).toBeNull();
   });
 
   it('switches an open Live OSD to a movie file\'s seek bar once its length is known', () => {

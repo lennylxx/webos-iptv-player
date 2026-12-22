@@ -356,14 +356,27 @@ export async function pressStepsAndReadPlayer(page: Page, steps: number[][]): Pr
   }, steps);
 }
 
+export async function expectPlayerOsdFade(page: Page): Promise<void> {
+  const layout = await page.locator('#player-osd').evaluate(el => {
+    const { left, right, bottom } = el.getBoundingClientRect();
+    const fade = getComputedStyle(el, '::before');
+    return {
+      edges: [left, innerWidth - right, innerHeight - bottom],
+      gradient: [fade.backgroundImage, fade.getPropertyValue('-webkit-mask-image')]
+        .some(value => value.includes('linear-gradient')),
+    };
+  });
+  expect(layout).toEqual({ edges: [0, 0, 0], gradient: true });
+}
+
 export async function dismissPlayerOsd(page: Page): Promise<void> {
   await page.evaluate(() => {
-    if (document.querySelector('#player-osd.osd-playback:not(.hidden)')) {
+    if (document.querySelector('#player-osd:not(.hidden) .osd-controls')) {
       document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true }));
     }
   });
   await expect(page.locator('#view-player')).toBeVisible();
-  await expect(page.locator('#player-osd.osd-playback')).toBeHidden();
+  await expect(page.locator('#player-osd .osd-controls')).toBeHidden();
 }
 
 // KeyHandler takes the first mousemove as a seed, not a move.
