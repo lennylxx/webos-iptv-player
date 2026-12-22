@@ -10,9 +10,9 @@ import type {
 
 // Documents here hold folded values: ranking only ever sees folded text, so a
 // sample that folds to the same values ranks the same.
-function verifySamples(documents: string[][], samples: SearchDocumentSamples): void {
+export function verifySamples(documentAt: (item: number) => string[] | undefined, samples: SearchDocumentSamples): void {
   for (let i = 0; i < samples.indices.length; i++) {
-    const actual = documents[samples.indices[i]];
+    const actual = documentAt(samples.indices[i]);
     const expected = samples.documents[i];
     if (!actual || actual.length !== expected.length) {
       throw new SearchCacheError('sample_mismatch');
@@ -56,7 +56,7 @@ export function cachedChannelDocuments(
     if (item >= documents.length) throw new SearchCacheError('override_invalid');
     documents[item] = request.overrides[i].map(foldSearchText);
   }
-  verifySamples(documents, request.samples);
+  verifySamples(item => documents[item], request.samples);
   return documents;
 }
 
@@ -128,53 +128,4 @@ export function runLookupOf(index: SourceIndex): RunLookup {
   }
   runLookups.set(index, lookup);
   return lookup;
-}
-
-// Extracts the runs stored in one EPG index into `runs`, joined with the folded
-// name and group of the channel each run belongs to.
-export function cachedProgrammeRuns(
-  index: SourceIndex,
-  recordIndex: number,
-  request: SearchCachedProgrammes,
-  channels: string[][],
-  runs: Array<string[][] | undefined>,
-): void {
-  const lookup = runLookupOf(index);
-  for (let run = 0; run < request.runRecords.length; run++) {
-    if (request.runRecords[run] !== recordIndex) continue;
-    const channel = channels[request.runChannels[run]];
-    if (!channel) throw new SearchCacheError('runs_invalid');
-    const position = lookup.positions.get(request.runIds[run]);
-    if (position === undefined || index.runCounts![position] !== request.runCounts[run]) {
-      throw new SearchCacheError('record_changed');
-    }
-    const first = lookup.starts[position];
-    const count = request.runCounts[run];
-    const documents: string[][] = new Array(count);
-    for (let i = 0; i < count; i++) {
-      const item = first + i;
-      documents[i] = [
-        sourceIndexValue(index, item, 0),
-        sourceIndexValue(index, item, 1),
-        sourceIndexValue(index, item, 2),
-        channel[0],
-        channel[1],
-      ];
-    }
-    runs[run] = documents;
-  }
-}
-
-export function joinProgrammeRuns(
-  runs: Array<string[][] | undefined>,
-  request: SearchCachedProgrammes,
-): string[][] {
-  const documents: string[][] = [];
-  for (let run = 0; run < request.runChannels.length; run++) {
-    const documentsOfRun = runs[run];
-    if (!documentsOfRun) throw new SearchCacheError('runs_invalid');
-    for (let i = 0; i < documentsOfRun.length; i++) documents.push(documentsOfRun[i]);
-  }
-  verifySamples(documents, request.samples);
-  return documents;
 }

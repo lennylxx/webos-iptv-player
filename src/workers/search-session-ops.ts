@@ -12,6 +12,7 @@ import { liveProtectionTest, type LiveProtection } from '../utils/live-protectio
 import { cleanSearchTitle } from '../services/subtitle-search/title-cleanup';
 import { interleave, namesByCount } from '../services/ask-search/execute';
 import { inWindows } from '../services/ask-search/time-window';
+import type { ProgrammeList } from './programme-search-index';
 import { runLookupOf } from './search-cache-documents';
 import type { CachedChannelSource } from './search-guide-match';
 import { NAME_SEPARATOR, PLAYLIST_FIELD, sourceIndexValue, taggedBaseName, type SourceIndex } from './search-source-index';
@@ -169,8 +170,8 @@ export function aiGenreMap(entries: Array<[number, number, string]>): AiGenreMap
 }
 
 export interface SessionProgrammes {
-  items: PreparedSearchItem<number>[];
-  table: ProgrammeTable | null;
+  list: ProgrammeList;
+  table: ProgrammeTable;
 }
 
 /** Reads each programme's times and genre from the run it belongs to. */
@@ -262,12 +263,12 @@ export function findProgrammes(
   reader: ProgrammeReader,
   mask: Uint8Array | null,
 ): number[] {
-  const table = programmes.table!;
+  const { table, list } = programmes;
   const runsOf = new Map<number, number[]>();
   for (let run = 0; run < table.runChannels.length; run++) {
     const channel = table.runChannels[run];
-    const list = runsOf.get(channel);
-    if (list) list.push(run);
+    const runs = runsOf.get(channel);
+    if (runs) runs.push(run);
     else runsOf.set(channel, [run]);
   }
   const order: number[] = [];
@@ -298,11 +299,11 @@ export function findProgrammes(
   }
   const { keywords, now, limit } = request;
   if (!keywords.length) return firstByAiring(candidates, reader, now, limit);
-  const prepared = candidates.map(programme => programmes.items[programme]);
   const matched = new Set<number>();
   for (const keyword of keywords) {
     // The model's words: whole words and word starts, no typo matches.
-    for (const item of rankPreparedTopK(prepared, keyword, prepared.length, 0, false, true).items) matched.add(item);
+    const matches = list.matcher(keyword);
+    for (const programme of candidates) if (matches(programme)) matched.add(programme);
   }
   const hits = firstByAiring(candidates.filter(item => matched.has(item)), reader, now, limit);
   const topic = groups.length > 0 || genres.length > 0;
@@ -368,7 +369,7 @@ function namesLanguage(names: string[]): string {
 /** The groups, guide genres, and names' language of the channels a viewer may see. */
 export function vocabulary(
   facts: ChannelFacts,
-  programmes: SessionProgrammes,
+  table: ProgrammeTable | null,
   reader: ProgrammeReader | null,
   mask: Uint8Array | null,
   hidden: Uint8Array | null,
@@ -382,7 +383,6 @@ export function vocabulary(
     names.push(raw ? raw[0] : facts.documents[channel][0]);
   }
   const genres: string[] = [];
-  const table = programmes.table;
   if (table && reader) {
     const listed = new Set<string>();
     for (let run = 0; run < table.runChannels.length; run++) {

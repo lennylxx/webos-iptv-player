@@ -17,11 +17,10 @@ import { CONFIG } from '../config';
 import type { SeriesItem, VodItem } from '../types';
 import {
   cachedChannelDocuments,
-  cachedProgrammeRuns,
   checkProgrammeRuns,
   foldDocuments,
-  joinProgrammeRuns,
 } from './search-cache-documents';
+import { GuideProgrammes, NO_PROGRAMMES, PostedProgrammes, type ProgrammeList } from './programme-search-index';
 import { matchGuideRuns, type CachedChannelSource } from './search-guide-match';
 import { SearchCacheError, type CachedRecord, type SearchCacheReader } from './search-cache-reader';
 import type { SourceIndex } from './search-source-index';
@@ -109,7 +108,7 @@ interface SharedChannels {
 }
 
 interface SharedProgrammes {
-  items: PreparedSearchItem<number>[];
+  list: ProgrammeList;
   runs: SearchProgrammeRuns | null;
   table: ProgrammeTable | null;
 }
@@ -259,7 +258,7 @@ class SearchWorkerSession {
   private postedChannels: string[][] | null = null;
   // The page's post those documents came from.
   private channelsPost: number | null = null;
-  private programmes: PreparedSearchItem<number>[] = [];
+  private programmes: ProgrammeList = NO_PROGRAMMES;
   // Where each programme came from, when the worker read them itself.
   private programmeTable: ProgrammeTable | null = null;
   private programmeReader: ProgrammeReader | null = null;
@@ -269,7 +268,7 @@ class SearchWorkerSession {
     channels: PreparedSearchItem<number>[];
     mask: Uint8Array;
     visible: PreparedSearchItem<number>[];
-    programmes: PreparedSearchItem<number>[];
+    programmes: ProgrammeList;
   } | null = null;
   // Every channel the page found guarded, for the channels it posted.
   private guardList: { token: string; protected: number[]; covered: number } | null = null;
@@ -523,26 +522,20 @@ class SearchWorkerSession {
   ): SharedProgrammes {
     const channelDocuments = this.channelDocuments;
     const deps = [versionToken(channelDocuments), ...guides.map(guide => guide.key), ...indexes.map(index => index.key)];
-    return this.shared.take<SharedProgrammes>(deps, request, () => {
-      const extracted: Array<string[][] | undefined> = [];
-      for (let record = 0; record < runsRequest.records.length; record++) {
-        cachedProgrammeRuns(indexes[record], record, runsRequest, channelDocuments, extracted);
-      }
-      return {
-        items: prepareFolded(joinProgrammeRuns(extracted, runsRequest)),
-        runs,
-        table: programmeTable(indexes, runsRequest),
-      };
-    });
+    return this.shared.take<SharedProgrammes>(deps, request, () => ({
+      list: GuideProgrammes.from(indexes, runsRequest, channelDocuments),
+      runs,
+      table: programmeTable(indexes, runsRequest),
+    }));
   }
 
   private useProgrammes(programmes: SharedProgrammes): void {
     this.hold('programmes', programmes);
-    this.setProgrammes(programmes.items, programmes.table);
+    this.setProgrammes(programmes.list, programmes.table);
   }
 
-  private setProgrammes(items: PreparedSearchItem<number>[], table: ProgrammeTable | null): void {
-    this.programmes = items;
+  private setProgrammes(programmes: ProgrammeList, table: ProgrammeTable | null): void {
+    this.programmes = programmes;
     this.programmeTable = table;
     this.programmeReader = null;
     this.guard = null;
@@ -634,7 +627,7 @@ class SearchWorkerSession {
       const found = findProgrammes(
         request,
         this.facts(),
-        { items: this.programmes, table: this.programmeTable },
+        { list: this.programmes, table: this.programmeTable },
         reader,
         guarded ? guarded.mask : null,
       );
@@ -664,7 +657,7 @@ class SearchWorkerSession {
       const reader = this.reader();
       const answer: SearchVocabularyResponse = vocabulary(
         facts,
-        { items: this.programmes, table: this.programmeTable },
+        this.programmeTable,
         reader,
         guarded ? guarded.mask : null,
         hidden,
@@ -798,22 +791,7 @@ class SearchWorkerSession {
     const list = rules.exhaustive ? this.guardList : null;
     const mask = guardMask(this.facts(), list ? { ...rules, protected: list.protected, covered: list.covered } : rules)!;
     const visible = this.channels.filter(item => !mask[item.item]);
-    let programmes: PreparedSearchItem<number>[];
-    const table = this.programmeTable;
-    if (!table) {
-      // Programmes the worker cannot place on their channels show none of them.
-      programmes = mask.some(Boolean) ? [] : this.programmes;
-    } else {
-      programmes = [];
-      for (let run = 0; run < table.runChannels.length; run++) {
-        if (mask[table.runChannels[run]]) continue;
-        const first = table.runFirst[run];
-        for (let programme = first; programme < first + table.runCounts[run]; programme++) {
-          programmes.push(this.programmes[programme]);
-        }
-      }
-    }
-    this.guard = { rules, channels: this.channels, mask, visible, programmes };
+    this.guard = { rules, channels: this.channels, mask, visible, programmes: this.programmes.visible(mask) };
     return this.guard;
   }
 
@@ -839,7 +817,7 @@ class SearchWorkerSession {
     if (count + incoming.length < chunk.total) return true;
     delete this.staging[source];
     if (source === 'channels') this.setChannels(staged.documents, true, chunk.post);
-    else if (source === 'programmes') this.setProgrammes(prepareFolded(foldDocuments(staged.documents)), null);
+    else if (source === 'programmes') this.setProgrammes(new PostedProgrammes(prepareFolded(foldDocuments(staged.documents))), null);
     else if (source === 'movies') {
       this.clear('movies');
       this.movies = foldedNames(staged.names.map(foldSearchText));
@@ -853,7 +831,7 @@ class SearchWorkerSession {
   private clear(source: SearchIndexSource): void {
     this.hold(source, null);
     if (source === 'channels') this.setChannels([]);
-    else if (source === 'programmes') this.setProgrammes([], null);
+    else if (source === 'programmes') this.setProgrammes(NO_PROGRAMMES, null);
     else if (source === 'movies') {
       this.movies = emptyNames();
       if (this.movieItems) this.delivery = newDelivery(this.delivery.epoch + 1);
@@ -889,13 +867,12 @@ class SearchWorkerSession {
     const channels = guarded ? guarded.visible : this.channels;
     const programmes = guarded ? guarded.programmes : this.programmes;
     const expanded = new Set<string>();
-    const fields = (index: PreparedSearchItem<number>[]): SearchRankedIndices =>
-      rankedFields(index, request, expanded);
     const names = (index: CatalogNames): SearchRankedIndices =>
       rankedNames(index, request, expanded);
     const response: SearchQueryResponse = {
-      channels: titles ? emptyResult() : fields(channels),
-      programmes: titles || request.includeProgrammes === false ? emptyResult() : fields(programmes),
+      channels: titles ? emptyResult() : rankedChannels(channels, request, expanded),
+      programmes: titles || request.includeProgrammes === false
+        ? emptyResult() : rankedProgrammes(programmes, request, expanded),
       movies: request.includeCatalog && !this.staleCatalog('movies', request.rulesEpoch)
         ? names(this.movies) : emptyResult(),
       series: request.includeCatalog && !this.staleCatalog('series', request.rulesEpoch)
@@ -917,7 +894,7 @@ class SearchWorkerSession {
     if (hasMultilingualSynonyms(request.query)) return true;
     const lists: Array<(script: SearchScript) => boolean> = [
       script => preparedHaveScript(this.channels, script),
-      script => preparedHaveScript(this.programmes, script),
+      script => this.programmes.hasScript(script),
     ];
     if (request.includeCatalog) {
       lists.push(script => catalogHasScript(this.movies, script), script => catalogHasScript(this.series, script));
@@ -982,7 +959,28 @@ function prepareFolded(documents: string[][]): PreparedSearchItem<number>[] {
   return prepareSearchDocuments(documents, 'folded');
 }
 
-function rankedFields(
+function rankedProgrammes(
+  programmes: ProgrammeList,
+  request: SearchQueryRequest,
+  expanded: Set<string>,
+): SearchRankedIndices {
+  const queries = expandedQueries(
+    request.query,
+    request.alternatives,
+    request.settled ? script => programmes.hasScript(script) : null,
+  );
+  return {
+    indices: rankExpanded(queries, request.limit, query => programmes.rank(query, {
+      limit: request.limit,
+      fuzzyFill: request.fuzzyFill ?? CONFIG.SEARCH.FUZZY_FILL,
+      multilingual: !!request.settled,
+      strict: !!request.strict,
+      byScript: request.settled || query !== queries[0],
+    }), expanded),
+  };
+}
+
+function rankedChannels(
   index: PreparedSearchItem<number>[],
   request: SearchQueryRequest,
   expanded: Set<string>,
