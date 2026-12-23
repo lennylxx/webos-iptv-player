@@ -389,7 +389,7 @@ export class Player {
           currentTime: v.currentTime,
           readyState: v.readyState,
           networkState: v.networkState,
-          paused: v.paused && !this.startupPending,
+          paused: this.userPaused || (v.paused && !this.startupPending),
           seeking: v.seeking,
         };
       },
@@ -653,6 +653,8 @@ export class Player {
       this.reconcileLiveDvrPosition(el);
     });
     onCurrent('seeking', () => {
+      // Repeating the same catch-up seek must not extend its deadline.
+      if (!this.catchupSession) this.stallWatchdog.noteSeek();
       this.tsSeekLanded = null;
     });
     onCurrent('seeked', () => {
@@ -1048,6 +1050,7 @@ export class Player {
   private playbackPosition(): number {
     const v = this.videoEl;
     const session = this.catchupSession;
+    if (session && session.resumeTarget !== null) return session.resumeTarget;
     if (session?.fromOffset) {
       // An Xtream part starts on the minute until its remainder seek lands.
       if (this.pendingResumeSecs > 0 && !v?.currentTime) return session.partFrom;
@@ -1074,23 +1077,35 @@ export class Player {
     }
     session.offset = offset;
     session.partFrom = target;
+    session.resumeTarget = null;
     this.pendingResumeSecs = target - offset;
+  }
+
+  private recoveringCatchup(): boolean {
+    return !!this.catchupInfo && this.channelPlayed && !this.loadPlayed
+      && this.stallWatchdog.currentReloadCount() > 0;
   }
 
   // Reloads a catch-up URL that starts at its offset at a new program position.
   private restartCatchupAt(offset: number): void {
     const session = this.catchupSession;
     if (!this.currentChannel || !this.catchupInfo || !session) return;
+    if (this.errorRetryPending) {
+      this.cancelErrorAdvance();
+      if (isWebOS()) this.stallWatchdog.resume();
+    }
+    this.stallWatchdog.noteSeek();
     this.setCatchupOffset(session, offset);
     session.variantConfirmed = false;
     this.pendingSeekTarget = null;
     session.restartPaused = this.userPaused;
+    const reload = this.recoveringCatchup();
     this.recreateVideoEl();
     this.videoEl?.classList.add('active');
     this.loadStream(
       this.resolveStreamUrl(this.currentChannel, this.catchupInfo),
       this.currentChannel.extras,
-      { headers: channelHttpHeaders(this.currentChannel) },
+      { headers: channelHttpHeaders(this.currentChannel), reload },
     );
     this.saveCatchupProgress();
   }
@@ -1595,9 +1610,9 @@ export class Player {
     // A catch-up reload continues from the program position, not its start.
     const session = this.catchupSession;
     if (this.catchupInfo && session?.fromOffset) {
-      this.setCatchupOffset(session, Math.min(this.playbackPosition(), this.catchupDuration()));
+      this.setCatchupOffset(session, Math.min(this.catchupResumePosition(), this.catchupDuration()));
     } else if (this.catchupInfo || this.isMovieFile()) {
-      const position = this.playbackPosition();
+      const position = this.catchupInfo ? this.catchupResumePosition() : this.playbackPosition();
       if (position > 0) this.pendingResumeSecs = Math.max(this.pendingResumeSecs, position);
     }
     // A live reload plays from the live edge again.
@@ -2036,8 +2051,7 @@ export class Player {
       const sources = this.xtreamCatchupSources(this.currentChannel);
       const nextIndex = session.sourceIndex + 1;
       if (nextIndex < sources.length) {
-        const position = this.videoEl?.currentTime ?? 0;
-        if (position > 0) this.pendingResumeSecs = Math.max(this.pendingResumeSecs, position);
+        this.pendingResumeSecs = Math.max(0, this.catchupResumePosition() - session.offset);
         session.sourceIndex = nextIndex;
         session.variantConfirmed = false;
         log.warn('Xtream catch-up failed; trying the next endpoint',
@@ -2047,12 +2061,13 @@ export class Player {
           `total=${sources.length}`,
           this.playbackLabel());
         this.osd.updateMessage(t('player.retryingCatchup'));
+        const reload = this.recoveringCatchup();
         this.recreateVideoEl();
         this.videoEl?.classList.add('active');
         this.loadStream(
           this.resolveStreamUrl(this.currentChannel, this.catchupInfo),
           this.currentChannel.extras,
-          { headers: channelHttpHeaders(this.currentChannel) },
+          { headers: channelHttpHeaders(this.currentChannel), reload },
         );
         return;
       }
@@ -2074,7 +2089,10 @@ export class Player {
       '| channel:', this.currentChannel?.name,
       '| url:', diagnosticStreamUrl(this.pipeline.lunaStreamUrl() || elementSrc(v)
         || this.currentChannel?.url || ''));
-    if (this.liveSessionActive && !this.catchupInfo && reason !== 'unsupported') {
+    // webOS can report a transient manifest failure as an unsupported format
+    // even on a watchdog reload of a catch-up that already decoded frames.
+    const retryCatchup = this.recoveringCatchup() && !this.userPaused;
+    if (retryCatchup || (this.liveSessionActive && !this.catchupInfo && reason !== 'unsupported')) {
       this.reconnectLive();
       return;
     }
@@ -2105,13 +2123,22 @@ export class Player {
     this.onPlaybackStateChanged();
     this.osd.updateMessage(t('player.reconnecting'));
     const delayMs = this.liveReconnectDelayMs();
-    this.errorAdvanceTimer = setTimeout(() => {
-      this.errorAdvanceTimer = null;
-      this.errorRetryPending = false;
+    const load = this.pipeline.currentLoadToken();
+    const retry = () => {
+      if (this.catchupSession && this.scrub) {
+        this.errorAdvanceTimer = setTimeout(retry, CONFIG.PLAYER.SEEK_COMMIT_DELAY);
+        return;
+      }
+      this.cancelErrorAdvance();
+      if (this.pipeline.currentLoadToken() !== load) {
+        if (isWebOS()) this.stallWatchdog.resume();
+        return;
+      }
       if (this.stallWatchdog.recoverFromError() && isWebOS()) {
         this.stallWatchdog.resume();
       }
-    }, delayMs);
+    };
+    this.errorAdvanceTimer = setTimeout(retry, delayMs);
   }
 
   // Another channel is not what the user picked, and a server that refused
@@ -2607,6 +2634,12 @@ export class Player {
       const target = Math.min(this.pendingResumeSecs, el.duration - 1);
       log.info('resume seek', this.videoLabel(el), '| requested:', this.pendingResumeSecs,
         '| target:', target, '| duration:', el.duration);
+      if (this.catchupSession) {
+        // The new element owns the resume; the old seek can no longer land.
+        this.pendingSeekTarget = null;
+        this.catchupSession.resumeTarget = this.catchupSession.offset + target;
+        this.stallWatchdog.noteSeek();
+      }
       // A promoted `.ts` checks that its resume lands, as it does a key seek.
       if (this.promotedTs) {
         this.pendingSeekTarget = target;
@@ -2689,6 +2722,7 @@ export class Player {
       } : target,
       dir, since,
     };
+    this.stallWatchdog.noteSeek();
     if (this.scrubTimer) clearTimeout(this.scrubTimer);
     // A panel opened meanwhile keeps the OSD down.
     this.scrubTimer = setTimeout(() => this.commitScrub(this.osd.isVisible(), 'timer'), CONFIG.PLAYER.SEEK_COMMIT_DELAY);
@@ -2898,6 +2932,11 @@ export class Player {
     // A seek after one not yet verified starts where that one did: the
     // position it reports may be a target that never played.
     if (this.promotedTs) this.tsSeekFrom = this.tsSeekLanded?.from ?? this.tsSeekFrom ?? v.currentTime;
+    if (this.catchupSession) {
+      this.catchupSession.resumeTarget = null;
+      this.catchupSession.seekRetry = null;
+    }
+    this.stallWatchdog.noteSeek();
     v.currentTime = target;
     if (showControls) {
       if (this.osd.isVisible()) this.osd.resetTimer(); else this.showOSD();
@@ -2907,15 +2946,26 @@ export class Player {
   }
 
   private reconcilePendingSeek(el: HTMLVideoElement, retry = false): void {
-    if (el !== this.videoEl || this.pendingSeekTarget === null) return;
-    if (Math.abs(el.currentTime - this.pendingSeekTarget) <= 1) {
+    if (el !== this.videoEl || (this.catchupInfo && el.seeking)) return;
+    const session = this.catchupSession;
+    if (session && session.resumeTarget !== null
+        && session.offset + el.currentTime >= session.resumeTarget - 1) {
+      session.resumeTarget = null;
+    }
+    if (this.pendingSeekTarget === null) return;
+    const movedOn = !retry && !el.paused && typeof session?.seekRetry === 'number'
+      && el.currentTime > session.seekRetry + 1;
+    if (Math.abs(el.currentTime - this.pendingSeekTarget) <= 1 || movedOn) {
       if (this.vod && (this.vodRetry.pending || this.vodRetry.waitsForPlay)) {
         this.vodRetry.target = this.pendingSeekTarget;
       }
       this.pendingSeekTarget = null;
-    } else if (retry) {
+    } else if (retry && session?.seekRetry === 'pending') {
+      session.seekRetry = el.currentTime;
+    } else if (retry && (!session || session.seekRetry === null)) {
       // webOS may discard currentTime assignments made while an earlier seek is
       // active. Re-submit the accumulated target once that seek completes.
+      if (session) session.seekRetry = 'pending';
       el.currentTime = this.pendingSeekTarget;
     }
   }

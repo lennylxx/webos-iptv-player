@@ -81,18 +81,25 @@ describe('StallWatchdog', () => {
     expect(onEscalate).not.toHaveBeenCalled();
   });
 
-  it('treats seeking as not-a-stall', () => {
-    const seeking = { currentTime: 5, readyState: 1, networkState: 2, paused: false, seeking: true };
-    run(scriptedProbe([playing(5), seeking]), 20);
+  it.each([
+    { ...frozen(5), seeking: true },
+    { ...frozen(5, 4), seeking: true },
+    frozen(5, 4),
+  ])('bounds a freeze with seeking=$seeking readyState=$readyState', state => {
+    run(() => state, 2 * OPTS.freezeTicks);
     expect(onReload).not.toHaveBeenCalled();
-    expect(onEscalate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(OPTS.pollMs);
+    expect(onReload).toHaveBeenCalledWith(expect.objectContaining({
+      probe: state, frozenMs: 2 * OPTS.freezeTicks * OPTS.pollMs, reloadCount: 1,
+    }));
   });
 
-  it('does not count a frozen time with high readyState as a stall', () => {
-    // time frozen but fully buffered (readyState 4) -> not a stall
-    run(scriptedProbe([playing(5), frozen(5, 4)]), 20);
+  it('gives each new seek target its own window, including backward seeks', () => {
+    let time = 50;
+    run(() => ({ ...playing(time), seeking: true }), 2 * OPTS.freezeTicks);
+    time = 20;
+    vi.advanceTimersByTime(OPTS.pollMs * 2 * OPTS.freezeTicks);
     expect(onReload).not.toHaveBeenCalled();
-    expect(onEscalate).not.toHaveBeenCalled();
   });
 
   it('stop() halts polling', () => {

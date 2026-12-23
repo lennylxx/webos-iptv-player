@@ -52,6 +52,7 @@ export class StallWatchdog {
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastTime = -1;
   private frozenTicks = 0;
+  private unbufferedTicks = 0;
   private reloadCount = 0;
   private progressStartedAt: number | null = null;
   private lastProgressAt: number | null = null;
@@ -71,7 +72,6 @@ export class StallWatchdog {
   start(monitor = true, maxReloads = this.maxReloads): void {
     this.stop();
     this.lastTime = -1;
-    this.frozenTicks = 0;
     this.reloadCount = 0;
     this.progressStartedAt = null;
     this.lastProgressAt = null;
@@ -95,14 +95,23 @@ export class StallWatchdog {
       clearInterval(this.timer);
       this.timer = null;
     }
-    this.frozenTicks = 0;
+    this.restartFreeze();
     this.progressStartedAt = null;
     this.lastProgressAt = null;
   }
 
-  // A new source on the element gets a whole freeze window of its own.
+  // A new source or seek target gets a whole freeze window of its own.
   restartFreeze(): void {
     this.frozenTicks = 0;
+    this.unbufferedTicks = 0;
+  }
+
+  // A seek can start and finish between polls without playing a frame.
+  noteSeek(): void {
+    this.restartFreeze();
+    this.progressStartedAt = null;
+    this.lastProgressAt = null;
+    this.lastTime = this.probe().currentTime;
   }
 
   currentReloadCount(): number {
@@ -117,7 +126,7 @@ export class StallWatchdog {
     if (!Number.isFinite(currentTime)) return false;
     if (currentTime > this.lastTime) {
       this.lastTime = currentTime;
-      this.frozenTicks = 0;
+      this.restartFreeze();
       if (this.reloadCount > 0) {
         if (this.stableMs <= 0) {
           this.reloadCount = 0;
@@ -178,10 +187,9 @@ export class StallWatchdog {
   private tick(): void {
     const p = this.probe();
 
-    // A paused or scrubbing stream isn't a stall, nor continuous playback.
-    if (p.paused || p.seeking) {
+    if (p.paused || (p.seeking && p.currentTime !== this.lastTime) || p.currentTime < this.lastTime) {
       this.lastTime = Number.isFinite(p.currentTime) ? p.currentTime : 0;
-      this.frozenTicks = 0;
+      this.restartFreeze();
       this.progressStartedAt = null;
       this.lastProgressAt = null;
       return;
@@ -193,24 +201,19 @@ export class StallWatchdog {
       return;
     }
 
-    // Not advancing (frozen, or reset to ~0 by an in-place reload). Re-baseline
-    // so a post-reload reset isn't misread as progress next tick.
-    this.lastTime = p.currentTime;
-
-    // Frozen but fully buffered is a momentary hiccup, not a stall; don't wipe
-    // the stability window when a tick lands between two timeupdate events.
-    if (p.readyState >= HAVE_FUTURE_DATA) {
-      this.frozenTicks = 0;
-      return;
-    }
-
-    this.progressStartedAt = null;
-    this.lastProgressAt = null;
+    // webOS can stay seeking or report full buffers indefinitely after a
+    // missing segment. Bound both even if the reported state fluctuates.
     this.frozenTicks++;
-    if (this.frozenTicks < this.freezeTicks) return;
+    const unbuffered = !p.seeking && p.readyState < HAVE_FUTURE_DATA;
+    this.unbufferedTicks = unbuffered ? this.unbufferedTicks + 1 : 0;
+    if (p.seeking || unbuffered) {
+      this.progressStartedAt = null;
+      this.lastProgressAt = null;
+    }
+    if (this.unbufferedTicks < this.freezeTicks && this.frozenTicks < 2 * this.freezeTicks) return;
 
-    this.frozenTicks = 0;
-    const frozenMs = this.freezeTicks * this.pollMs;
+    const frozenMs = this.frozenTicks * this.pollMs;
+    this.restartFreeze();
     if (this.holdStall({
       probe: p, frozenMs, cause: 'stall', reloadCount: this.reloadCount, maxReloads: this.maxReloads,
     })) return;

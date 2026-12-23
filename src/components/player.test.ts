@@ -199,6 +199,10 @@ function fakeAsyncSeekVideo(duration: number) {
     video: video as unknown as HTMLVideoElement,
     requestedTime: () => requestedTime,
     requestedTimes,
+    advanceTo: (time: number) => {
+      currentTime = time;
+      video.dispatchEvent(new Event('timeupdate'));
+    },
     settleSeek: (time = requestedTime) => {
       currentTime = time;
       video.dispatchEvent(new Event('seeked'));
@@ -1134,6 +1138,175 @@ describe('Player catch-up completion', () => {
     video.currentTime = 0;
     video.dispatchEvent(new Event('loadedmetadata'));
     expect(video.currentTime).toBe(50);
+  });
+
+  const freezeMs = CONFIG.PLAYER.STALL_POLL_MS * CONFIG.PLAYER.STALL_FREEZE_TICKS;
+
+  async function startFrozenCatchup(resumeSecs = 0) {
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Web0S; Linux/SmartTV) Chrome/53.0');
+    onTestFinished(() => ua.mockRestore());
+    const swap = vi.spyOn(player as unknown as { recreateVideoEl(): void }, 'recreateVideoEl')
+      .mockImplementation(() => {});
+    player.play(0, { ...CATCHUP, resumeSecs });
+    await flush();
+    Object.defineProperties(video, {
+      readyState: { value: 4, configurable: true },
+      seeking: { value: true, configurable: true },
+    });
+    swap.mockClear();
+    return swap;
+  }
+
+  it('respects a user pause before the first catch-up frame', async () => {
+    const swap = await startFrozenCatchup();
+    player['pauseToggle']();
+    expect(video.paused).toBe(true);
+    vi.advanceTimersByTime(3 * freezeMs);
+    expect(swap).not.toHaveBeenCalled();
+  });
+
+  it('retries a catch-up resume that never landed', async () => {
+    const swap = await startFrozenCatchup(45);
+    video.dispatchEvent(new Event('loadedmetadata'));
+    video.currentTime = 0;
+    vi.advanceTimersByTime(3 * freezeMs);
+    expect(swap).toHaveBeenCalledOnce();
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(video.currentTime).toBe(45);
+  });
+
+  it('lets a scrub across the freeze deadline commit before recovery', async () => {
+    const swap = await startFrozenCatchup();
+    video.dispatchEvent(new Event('playing'));
+    vi.advanceTimersByTime(2 * freezeMs + CONFIG.PLAYER.STALL_POLL_MS - 1);
+    player.showOSD();
+    press('right', 2);
+    commitSeek();
+    expect(swap).not.toHaveBeenCalled();
+    expect(video.currentTime).toBe(20);
+  });
+
+  it('does not replenish the reconnect budget from seeks completed between polls', async () => {
+    await startFrozenCatchup();
+    video.dispatchEvent(new Event('playing'));
+    vi.advanceTimersByTime(2 * freezeMs + CONFIG.PLAYER.STALL_POLL_MS);
+    const watchdog = player['stallWatchdog'];
+    expect(watchdog.currentReloadCount()).toBe(1);
+    Object.defineProperty(video, 'seeking', { value: false });
+    video.dispatchEvent(new Event('playing'));
+    for (let i = 1; i <= 7; i++) {
+      player['seekTo'](i * 10);
+      video.dispatchEvent(new Event('seeked'));
+      vi.advanceTimersByTime(CONFIG.PLAYER.STALL_POLL_MS);
+    }
+    expect(watchdog.currentReloadCount()).toBe(1);
+  });
+
+  it('steps from an unlanded catch-up resume rather than the empty element', async () => {
+    await startFrozenCatchup(45);
+    video.dispatchEvent(new Event('loadedmetadata'));
+    video.currentTime = 0;
+    expect(player.seekState()).toMatchObject({ position: 45 });
+    press('right', 1);
+    commitSeek();
+    expect(video.currentTime).toBe(55);
+  });
+
+  it.each(['startup', 'media'])('uses the remaining catch-up budget after a reload %s error', async via => {
+    vi.mocked(StorageService.getLiveReconnectAttempts).mockReturnValueOnce(2);
+    const swap = await startFrozenCatchup();
+    video.dispatchEvent(new Event('playing'));
+    video.currentTime = 50;
+    vi.advanceTimersByTime(2 * freezeMs + CONFIG.PLAYER.STALL_POLL_MS);
+    expect(swap).toHaveBeenCalledOnce();
+    video.currentTime = 0;
+    const reject = () => {
+      if (via === 'startup') {
+        player['onStartupFailure']('unsupported', { readyState: 0, networkState: 3 }, 500);
+      } else {
+        Object.assign(video, { error: { code: 4 } });
+        video.dispatchEvent(new Event('error'));
+      }
+    };
+    reject();
+    vi.advanceTimersByTime(2 * CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+    expect(swap).toHaveBeenCalledTimes(2);
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(video.currentTime).toBe(50);
+    reject();
+    vi.advanceTimersByTime(CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+    expect(swap).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('.osd-message')?.textContent).toBe(t('player.streamError'));
+  });
+
+  it('does not retry a catch-up rejected before its first frame', async () => {
+    const swap = await startFrozenCatchup();
+    player['onStartupFailure']('unsupported', { readyState: 0, networkState: 3 }, 500);
+    expect(container.querySelector('.osd-message')?.textContent).toBe(t('player.streamError'));
+    vi.advanceTimersByTime(freezeMs);
+    expect(swap).not.toHaveBeenCalled();
+  });
+
+  it('bounds native retries when a catch-up seek keeps snapping back', async () => {
+    const native = fakeAsyncSeekVideo(120);
+    video = native.video;
+    player.init(video);
+    const swap = await startFrozenCatchup();
+    Object.defineProperty(video, 'seeking', { value: false });
+    video.dispatchEvent(new Event('playing'));
+    native.settleSeek(70);
+    player.seekFromPhone(40);
+    for (let i = 0; i < 3; i++) {
+      video.dispatchEvent(new Event('seeking'));
+      vi.advanceTimersByTime(6000);
+      native.settleSeek(70);
+    }
+    vi.advanceTimersByTime(2000);
+    expect(swap).toHaveBeenCalledOnce();
+    expect(native.requestedTimes).toEqual([40, 40]);
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(native.requestedTime()).toBe(40);
+  });
+
+  it('follows actual playback after both catch-up seeks miss the target', async () => {
+    const native = fakeAsyncSeekVideo(120);
+    video = native.video;
+    player.init(video);
+    await startFrozenCatchup();
+    Object.defineProperty(video, 'seeking', { value: false });
+    video.dispatchEvent(new Event('playing'));
+    native.advanceTo(70);
+    player.seekFromPhone(40);
+    native.settleSeek(70);
+    native.settleSeek(70);
+    native.advanceTo(70.2);
+    expect(player.seekState()).toMatchObject({ position: 40 });
+    native.advanceTo(72);
+    expect(player.seekState()).toMatchObject({ position: 72 });
+    press('right', 1);
+    commitSeek();
+    expect(native.requestedTimes).toEqual([40, 40, 82]);
+  });
+
+  it('reloads a stuck webOS catch-up seek at the latest requested position', async () => {
+    const swap = await startFrozenCatchup();
+    video.dispatchEvent(new Event('playing'));
+    video.currentTime = 70;
+    vi.advanceTimersByTime(freezeMs * 2);
+    player['seekTo'](40);
+    video.dispatchEvent(new Event('timeupdate'));
+    video.currentTime = 70; // The native element reported the target, then snapped back.
+    vi.advanceTimersByTime(freezeMs);
+    expect(swap).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(freezeMs);
+    expect(swap).toHaveBeenCalledOnce();
+    video.currentTime = 0;
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(video.currentTime).toBe(40);
+    Object.defineProperty(video, 'seeking', { value: false });
+    video.currentTime = 43;
+    video.dispatchEvent(new Event('timeupdate'));
+    expect(player.seekState()).toMatchObject({ position: 43 });
   });
 
   it('plays live with a notice when the catch-up URL cannot be built', async () => {
@@ -4824,6 +4997,83 @@ describe('Player start over', () => {
       video.dispatchEvent(new Event('loadedmetadata'));
       expect(video.currentTime).toBe(30);
       expect(player.seekState()).toMatchObject({ position: 90 });
+    });
+
+    it('reapplies an unlanded Xtream remainder on the next endpoint', async () => {
+      keepElement();
+      playlistMock.getByIndex.mockReturnValue(XTREAM_CHANNEL);
+      player.play(0, { ...ON_AIR, resumeSecs: 90 });
+      await flush();
+      video.dispatchEvent(new Event('loadedmetadata'));
+      expect(video.currentTime).toBe(30);
+      video.currentTime = 0;
+      const first = video.src;
+      video.dispatchEvent(new Event('error'));
+      await flush();
+      expect(video.src).not.toBe(first);
+      video.dispatchEvent(new Event('loadedmetadata'));
+      expect(video.currentTime).toBe(30);
+      expect(player.seekState()).toMatchObject({ position: 90 });
+    });
+
+    it.each(['commit', 'preview', 'cancel', 'startup', 'media'])('handles a scrub during catch-up backoff: %s', async action => {
+      const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Web0S; Linux/SmartTV) Chrome/53.0');
+      onTestFinished(() => ua.mockRestore());
+      keepElement();
+      player.play(0, ON_AIR);
+      await flush();
+      video.dispatchEvent(new Event('playing'));
+      video.currentTime = 60;
+      Object.assign(video, { readyState: 2, seeking: false });
+      const poll = CONFIG.PLAYER.STALL_POLL_MS;
+      const freeze = poll * CONFIG.PLAYER.STALL_FREEZE_TICKS;
+      vi.advanceTimersByTime(freeze + poll);
+      expect(player['stallWatchdog'].currentReloadCount()).toBe(1);
+      video.currentTime = 0;
+      player['onStartupFailure']('unsupported', { readyState: 0, networkState: 3 }, 500);
+      const load = loads();
+      vi.advanceTimersByTime(2 * CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS - 1);
+      player.showOSD();
+      press('right', 1);
+      if (action === 'commit') player.commitScrub();
+      vi.advanceTimersByTime(1);
+      if (action === 'cancel') {
+        expect(player.cancelScrub()).toBe(true);
+        commitSeek();
+        expect(player['stallWatchdog'].currentReloadCount()).toBe(2);
+        return;
+      }
+      commitSeek();
+      expect(load).toHaveBeenCalledOnce();
+      expect(params(load.mock.calls[0][0]).start).toBe(PROG_START + 70);
+      expect(player['stallWatchdog'].currentReloadCount()).toBe(1);
+      if (action === 'startup' || action === 'media') {
+        if (action === 'startup') {
+          player['onStartupFailure']('unsupported', { readyState: 0, networkState: 3 }, 500);
+        } else {
+          Object.assign(video, { error: { code: 4 } });
+          video.dispatchEvent(new Event('error'));
+        }
+        vi.advanceTimersByTime(2 * CONFIG.PLAYER.LIVE_RECONNECT_BASE_DELAY_MS);
+        expect(player['stallWatchdog'].currentReloadCount()).toBe(2);
+        expect(params(load.mock.calls[1][0]).start).toBe(PROG_START + 70);
+        return;
+      }
+      vi.advanceTimersByTime(freeze + poll);
+      expect(player['stallWatchdog'].currentReloadCount()).toBe(2);
+    });
+
+    it('steps from the program target while an Xtream remainder seek is pending', async () => {
+      keepElement();
+      playlistMock.getByIndex.mockReturnValue(XTREAM_CHANNEL);
+      player.play(0, { ...ON_AIR, resumeSecs: 90 });
+      await flush();
+      video.dispatchEvent(new Event('loadedmetadata'));
+      video.currentTime = 0;
+      expect(player.seekState()).toMatchObject({ position: 90 });
+      press('right', 1);
+      commitSeek();
+      expect(player.seekState()).toMatchObject({ position: 100 });
     });
 
     it('finishes the program when its archive ends early after it aired', async () => {

@@ -5,6 +5,10 @@ export class CatchupSession {
   // The program position the current part of a catch-up from an offset was
   // asked from.
   partFrom = 0;
+  // A resume seek the native player has not landed yet, in program time.
+  resumeTarget: number | null = null;
+  // After a missed retry, keep its landing time until playback moves on.
+  seekRetry: 'pending' | number | null = null;
   sourceIndex = 0;
   variantConfirmed = false;
   // Whether this catch-up ever played, to tell an archive that has nothing.
