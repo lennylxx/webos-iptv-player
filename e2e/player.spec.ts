@@ -1835,14 +1835,14 @@ test('the channel panel opened by pointer shows the far channel that is playing'
   await expect(sidebar.locator('.sidebar-ch-item.focused')).toHaveCount(1);
 });
 
-async function openPlayerWithGuide(page: Page, text: string): Promise<void> {
+async function openPlayerWithGuide(page: Page, text: string, icon = ''): Promise<void> {
   await neuterVideo(page);
   await pinClock(page, new Date('2024-03-09T12:10:00Z'));
   await routePlaylist(page, `#EXTM3U\n#EXTINF:-1 tvg-id="ch1",${text}\nhttp://host/a.m3u8`);
   await routeLiveManifest(page);
   await page.route('**/epg.xml', route => route.fulfill({ contentType: 'application/xml',
     body: `<tv><channel id="ch1"/>
-      <programme channel="ch1" start="20240309120000 +0000" stop="20240309130000 +0000"><title>${text}</title><desc>${text}</desc></programme>
+      <programme channel="ch1" start="20240309120000 +0000" stop="20240309130000 +0000"><title>${text}</title><desc>${text}</desc>${icon}</programme>
       <programme channel="ch1" start="20240309130000 +0000" stop="20240309140000 +0000"><title>${text}</title></programme></tv>` }));
   await seedPlaylist(page);
   await page.addInitScript(() => {
@@ -1862,6 +1862,35 @@ test('the live OSD resyncs audio and video on a pointer click', async ({ page })
   await expect(page.locator('#player-osd .osd-channel-name')).toHaveText('Programme 1');
   expect(await messageSpacing(page)).toEqual({ gap: 20, bottom: 40 });
   await expectPlayerOsdFade(page);
+});
+
+test('the live OSD artwork spans the current program label through its time', async ({ page }) => {
+  await page.route('http://host/still.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="teal"/></svg>',
+  }));
+  await openPlayerWithGuide(page, 'Programme 1', '<icon src="http://host/still.svg"/>');
+  const image = page.locator('#player-osd .osd-programme-icon');
+  await expect(image).toBeVisible();
+  for (const size of ['100', '80', '150']) {
+    const offsets = await image.evaluate((el, value) => {
+      document.documentElement.setAttribute('data-text-size', value);
+      // A taller title must resize the artwork independently of text scaling.
+      if (value === '150') document.querySelector<HTMLElement>('.osd-programme-title')!.style.lineHeight = '1.5';
+      const art = el.getBoundingClientRect();
+      const label = document.querySelector('.osd-now-label')!.getBoundingClientRect();
+      const time = document.querySelector('.osd-programme-time')!.getBoundingClientRect();
+      const description = document.querySelector('.osd-description')!.getBoundingClientRect();
+      return [art.top - label.top, art.bottom - time.bottom, description.left - label.left];
+    }, size);
+    for (const offset of offsets) expect(Math.abs(offset)).toBeLessThan(1);
+  }
+  await image.dispatchEvent('error');
+  await expect(image).toHaveCount(0);
+  const inset = await page.locator('.osd-programme').evaluate(row =>
+    ['.osd-now-label', '.osd-description'].map(selector =>
+      row.querySelector(selector)!.getBoundingClientRect().left - row.getBoundingClientRect().left));
+  expect(inset).toEqual([0, 0]);
 });
 
 test('the live OSD aligns current, remaining and next times at large text size', async ({ page }) => {

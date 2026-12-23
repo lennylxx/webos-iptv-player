@@ -325,15 +325,42 @@
   letter-spacing: 2px;
 }
 
+.osd-programme-info {
+  --art-width: calc(156px * var(--font-scale));
+  --art-gap: 16px;
+}
+
+.osd-programme-heading {
+  display: flex;
+}
+
+.osd-programme-art {
+  position: relative;
+  flex: 0 0 var(--art-width);
+  margin-right: var(--art-gap);
+}
+
+/* Only the text sets the row height, regardless of the image's natural size. */
+.osd-programme-art img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.osd-programme-heading.has-art + .osd-description {
+  margin-left: calc(var(--art-width) + var(--art-gap));
+}
+
 .osd-programme-icon {
-  width: 120px;
-  height: 80px;
   object-fit: cover;
   border-radius: calc(var(--radius) * 0.75);
   flex-shrink: 0;
 }
 
-.osd-programme-info {
+.osd-programme-info,
+.osd-programme-detail {
   flex: 1;
   min-width: 0;
 }

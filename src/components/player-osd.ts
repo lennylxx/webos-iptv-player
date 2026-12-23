@@ -459,24 +459,27 @@ export class PlayerOsd {
     }
 
     const remaining = end ? end.getTime() - Date.now() : 0;
+    const icon = programme ? this.programmeIcon(programme.icon) : '';
     morph(osd, html`
       ${this.channelHeader(state.channel, state.channelNumber, this.renderStreamInfo(state.streamInfo))}
       ${programme || next ? html`
         <div class="osd-programme" data-key="programme">
-          ${programme ? this.programmeIcon(programme.icon) : ''}
           <div class="osd-programme-info">
-            <div class="osd-programme-detail">
-              <span class="osd-now-label">${t(status)}</span>
-              ${view && start && end ? html`
-                <div class="osd-programme-title">
-                  <span class="osd-programme-title-text">${view.title}</span>${programTitleLabel(view)}
-                </div>
-                <div class="osd-programme-time">
-                  <span>${formatTime(start)} - ${formatTime(end)}</span>
-                  ${remaining > 0 || state.catchup ? html`<span class="osd-remaining">${state.catchup && !state.catchupClock
-                    ? formatDuration(end.getTime() - start.getTime())
-                    : remaining > 0 ? t('player.remaining', { duration: formatDuration(remaining) }) : ''}</span>` : ''}
-                </div>` : ''}
+            <div class="osd-programme-heading${icon ? ' has-art' : ''}">
+              ${icon ? html`<div class="osd-programme-art" data-key="art">${icon}</div>` : ''}
+              <div class="osd-programme-detail">
+                <span class="osd-now-label">${t(status)}</span>
+                ${view && start && end ? html`
+                  <div class="osd-programme-title">
+                    <span class="osd-programme-title-text">${view.title}</span>${programTitleLabel(view)}
+                  </div>
+                  <div class="osd-programme-time">
+                    <span>${formatTime(start)} - ${formatTime(end)}</span>
+                    ${remaining > 0 || state.catchup ? html`<span class="osd-remaining">${state.catchup && !state.catchupClock
+                      ? formatDuration(end.getTime() - start.getTime())
+                      : remaining > 0 ? t('player.remaining', { duration: formatDuration(remaining) }) : ''}</span>` : ''}
+                  </div>` : ''}
+              </div>
             </div>
             ${view ? programDescription('osd-description', view) : ''}
           </div>
