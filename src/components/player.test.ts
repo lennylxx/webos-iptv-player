@@ -5219,7 +5219,7 @@ describe('Player start over', () => {
     await flush();
     expect(archive).not.toHaveBeenCalled();
     player.seekState();
-    expect(archive).toHaveBeenCalledWith(XTREAM_CHANNEL);
+    expect(archive).toHaveBeenCalledWith(XTREAM_CHANNEL, 'player');
     // Loaded, until its cache expires.
     archive.mockClear();
     cached.mockReturnValue(null);

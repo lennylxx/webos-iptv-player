@@ -256,6 +256,10 @@ export const CONFIG = {
     RESUME_FINISH_PAD: 30,               // within this of the end = finished (clear the resume point)
     RESUME_MAX_ITEMS: 50,                // Continue Watching entries per account and kind
     ARCHIVE_TTL_MS: 10 * 60 * 1000,      // per-channel get_simple_data_table freshness
+    SHORT_EPG_TTL_MS: 5 * 60 * 1000,
+    SHORT_EPG_LIMIT: 4,
+    EPG_CACHE_CHANNELS: 24,
+    EPG_CONCURRENCY: 2,
     WATCHLIST_MAX_ITEMS: 200,            // per account and content type
     // Art load states and opened titles' backdrops a catalog view remembers.
     // Art on screen is never dropped (at most a hero and a detail's ~8 URLs);

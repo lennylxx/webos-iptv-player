@@ -432,6 +432,43 @@ describe('whole Xtream catalog in the app worker', () => {
 });
 
 describe('XtreamClient program archive listings', () => {
+  it('keeps ambiguous plain titles and archive flags with blank stream IDs', async () => {
+    const row = { start_timestamp: 100, stop_timestamp: 200, has_archive: 0 };
+    fetchTextMock.mockResolvedValue(JSON.stringify({ epg_listings: [
+      { ...row, stream_id: ' ', title: 'Kids', description: 'Snow' },
+      { ...row, stream_id: '', title: 'Snow', description: 'A plain description' },
+      { ...row, title: 'QWJj', description: 'RGVzY3JpcHRpb24=' },
+      { ...row, title: 'Kids', description: 'RGVzY3JpcHRpb24=' },
+      { ...row, title: 'VGhlIFNob3c=', description: 'Snow' },
+    ] }));
+    expect(await createXtreamClient(creds).getArchiveListings('101')).toMatchObject([
+      { title: 'Kids', description: 'Snow', hasArchive: false },
+      { title: 'Snow', description: 'A plain description', hasArchive: false },
+      { title: 'QWJj', description: 'Description' },
+      { title: 'Kids', description: 'Description' },
+      { title: 'The Show', description: 'Snow' },
+    ]);
+  });
+
+  it('reads mixed UTF-8 Base64 and plain text, ignoring invalid ranges and other streams', async () => {
+    const row = { stream_id: 101, start_timestamp: '1709978400000', stop_timestamp: 1709982000 };
+    fetchTextMock.mockResolvedValue(JSON.stringify({ epg_listings: [
+      { ...row, title: '5paw6Ze7', description: 'Plain text' },
+      { ...row, title: 'News', description: 'AAEC' },
+      { ...row, title: 'Other', stream_id: 102 },
+      { ...row, title: 'Invalid', stop_timestamp: 1 },
+    ] }));
+    const items = await createXtreamClient(creds).getShortEpg('101');
+    expect(items).toMatchObject([
+      { title: '新闻', description: 'Plain text', start: 1709978400, stop: 1709982000 },
+      { title: 'News', description: 'AAEC' },
+    ]);
+    const params = new URL(fetchTextMock.mock.calls[0][0]).searchParams;
+    expect(params.get('action')).toBe('get_short_epg');
+    expect(params.get('stream_id')).toBe('101');
+    expect(params.get('limit')).toBe(String(CONFIG.XTREAM.SHORT_EPG_LIMIT));
+  });
+
   it('keeps unknown flags distinct from explicit false and normalizes archive times to seconds', async () => {
     const client = createXtreamClient(creds);
     fetchTextMock.mockResolvedValue(JSON.stringify([{ stream_id: 1, tv_archive: 'true' }]));

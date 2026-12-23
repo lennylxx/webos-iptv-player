@@ -68,7 +68,9 @@ describe('XtreamClient over the shared reference panel', () => {
     const archive = await client.getArchiveListings(channel.streamId);
     expect(archive).toEqual(programs.map((program, index) => ({
       start: program.start.getTime() / 1000, stop: program.stop.getTime() / 1000, hasArchive: index === 0,
+      title: program.title, description: 'Description ' + (index + 1),
     })));
+    expect(await client.getShortEpg(channel.streamId)).toEqual(archive?.slice(1));
   });
 
   it('resolves secondary-category titles to movie_data and season details', async () => {

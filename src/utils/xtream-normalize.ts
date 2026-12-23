@@ -1,3 +1,26 @@
+// Panels mix plain text and Base64. Only accept canonical, readable UTF-8.
+export function programmeText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const text = value.trim();
+  // Ordinary four-letter titles can also be valid Base64 with printable output.
+  if (text.length === 4 && !text.endsWith('=')) return text;
+  if (text.length < 4 || text.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(text)) return text;
+  try {
+    const binary = atob(text);
+    if (btoa(binary) !== text) return text;
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    for (let i = 0; i < decoded.length; i++) {
+      const code = decoded.charCodeAt(i);
+      if ((code < 32 && code !== 9 && code !== 10 && code !== 13) || (code >= 127 && code <= 159)) return text;
+    }
+    return decoded.trim();
+  } catch {
+    return text;
+  }
+}
+
 export function panelFlag(value: unknown): boolean | null {
   const flag = typeof value === 'string' ? value.trim().toLowerCase() : value;
   if (flag === 1 || flag === true || flag === '1' || flag === 'true') return true;

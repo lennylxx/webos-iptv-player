@@ -2346,7 +2346,7 @@ describe('EpgGrid timeline layout', () => {
     vi.advanceTimersByTime(150);
 
     expect(archiveMock.load).toHaveBeenCalledOnce();
-    expect(archiveMock.load).toHaveBeenCalledWith(state.channels[3]);
+    expect(archiveMock.load).toHaveBeenCalledWith(state.channels[3], 'guide');
   });
 
   it('repaints replay marks once an archive loads, though the focus moved on', async () => {

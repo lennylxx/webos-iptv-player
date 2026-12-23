@@ -8,7 +8,8 @@ import { runAppWorkerTask } from '../workers/app-worker-client';
 import type { XtreamCatalogStreamResponse } from './xtream-catalog-stream';
 import { holdWorkerValue } from './worker-held-records';
 import {
-  categoryId, categoryIds, durationSeconds, outputFormats, panelFlag, panelRating, timestampMs, timestampSeconds,
+  categoryId, categoryIds, durationSeconds, outputFormats, panelFlag, panelRating, programmeText,
+  timestampMs, timestampSeconds,
 } from '../utils/xtream-normalize';
 
 const log = createLogger('Xtream');
@@ -84,6 +85,29 @@ export interface XtreamArchiveListing {
   start: number;
   stop: number;
   hasArchive: boolean | null;
+  title?: string;
+  description?: string;
+}
+
+function parseListings(data: unknown, streamId: string): XtreamArchiveListing[] | null {
+  const raw = record(data)?.epg_listings;
+  if (!Array.isArray(raw)) return null;
+  const listings: XtreamArchiveListing[] = [];
+  for (const row of asArray(raw)) {
+    const listedId = toStr(row.stream_id).trim();
+    if (listedId && listedId !== streamId) continue;
+    const start = timestampSeconds(row.start_timestamp);
+    const stop = timestampSeconds(row.stop_timestamp);
+    if (!start || stop <= start || stop > 8640000000000) continue;
+    const item: XtreamArchiveListing = { start, stop, hasArchive: panelFlag(row.has_archive) };
+    const title = programmeText(row.title);
+    if (title) {
+      item.title = title;
+      item.description = programmeText(row.description);
+    }
+    listings.push(item);
+  }
+  return listings;
 }
 
 function toNumber(v: unknown): number {
@@ -733,6 +757,15 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
       return loadServerClock(creds, signal);
     },
 
+    async getShortEpg(streamId: string, signal?: AbortSignal): Promise<XtreamArchiveListing[] | null> {
+      return parseListings(await fetchJson(
+        xtreamPlayerApi(creds, 'get_short_epg', { stream_id: streamId, limit: CONFIG.XTREAM.SHORT_EPG_LIMIT }),
+        CATALOG_TIMEOUT,
+        CONFIG.XTREAM.DETAIL_MAX_BYTES,
+        signal,
+      ), streamId);
+    },
+
     async getArchiveListings(
       streamId: string,
       signal?: AbortSignal,
@@ -743,27 +776,9 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         CONFIG.XTREAM.DETAIL_MAX_BYTES,
         signal,
       );
-      let data = await request('get_simple_data_table');
-      let raw = data && typeof data === 'object'
-        ? (data as { epg_listings?: unknown }).epg_listings
-        : undefined;
-      if (!Array.isArray(raw)) {
-        // Some legacy panels shipped `date` instead of Xtream's `data` action spelling.
-        data = await request('get_simple_date_table');
-        raw = data && typeof data === 'object'
-          ? (data as { epg_listings?: unknown }).epg_listings
-          : undefined;
-      }
-      if (!Array.isArray(raw)) return null;
-      return asArray(raw)
-        .map((listing) => {
-          return {
-            start: timestampSeconds(listing.start_timestamp),
-            stop: timestampSeconds(listing.stop_timestamp),
-            hasArchive: panelFlag(listing.has_archive),
-          };
-        })
-        .filter(listing => listing.start > 0 && listing.stop > listing.start);
+      const listings = parseListings(await request('get_simple_data_table'), streamId);
+      // Some legacy panels shipped `date` instead of Xtream's `data` action spelling.
+      return listings ?? parseListings(await request('get_simple_date_table'), streamId);
     },
 
     async getVodCategories(signal?: AbortSignal): Promise<VodCategory[]> {

@@ -2353,7 +2353,7 @@ export class Player {
       if (now - at >= CONFIG.PLAYER.START_OVER_ARCHIVE_RETRY) this.archiveAskedAt.delete(asked);
     });
     this.archiveAskedAt.set(key, now);
-    XtreamArchiveService.load(channel).catch(() => {});
+    XtreamArchiveService.load(channel, 'player').catch(() => {});
   }
 
   // The live position in its seek window: the edge, without a DVR window.

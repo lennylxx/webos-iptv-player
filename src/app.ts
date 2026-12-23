@@ -4,6 +4,7 @@ import { CONFIG } from './config';
 import { KeyHandler } from './navigation/key-handler';
 import { PlaylistService } from './services/playlist-service';
 import { EpgService } from './services/epg-service';
+import { XtreamEpg } from './services/xtream-epg';
 import { EpgRefresher } from './services/epg-refresher';
 import { PlaylistRefresher } from './services/playlist-refresher';
 import { ProgramGenres } from './services/program-genres';
@@ -144,6 +145,7 @@ class App {
     // The phone shows the recent and favorite channels as soon as they change.
     StorageService.setChannelListsChangedHandler(() => this.companion?.notify());
     StorageService.setPlaylistsReplacedHandler((previous, next) => {
+      XtreamEpg.clear();
       this.livePreview?.onSourcesChanged(previous, next);
       ParentalControlService.reviewChangedSources(previous, next);
     });
@@ -1925,6 +1927,7 @@ class App {
       return;
     }
     if (action === 'reset') {
+      XtreamEpg.clear();
       await clearAllCachedData();
       await StorageService.clearUserData();
       StorageService.clearAll();

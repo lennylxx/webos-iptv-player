@@ -2221,7 +2221,7 @@ export class EpgGrid {
     const key = `${channel.catchupAccountId}:${channel.catchupStreamId}`;
     if (this.archiveLoading.has(key)) return;
     this.archiveLoading.add(key);
-    void XtreamArchiveService.load(channel).then(() => {
+    void XtreamArchiveService.load(channel, 'guide').then(() => {
       this.archiveLoading.delete(key);
       // The timeline paints replay marks on every row, not only the selected one.
       this.timelineMarksRev++;
