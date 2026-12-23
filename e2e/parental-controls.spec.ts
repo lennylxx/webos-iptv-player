@@ -20,6 +20,7 @@ import {
 } from './helpers';
 import type { Page, Request } from '@playwright/test';
 import { startFaultServer } from './fixtures/fault-server';
+import { XtreamReferenceServer } from './fixtures/xtream-reference-server';
 
 async function openManagerWithNewPin(page: Page): Promise<void> {
   await neuterVideo(page);
@@ -1039,6 +1040,38 @@ test('changes the PIN from the Options tab', async ({ page }) => {
   await expect(prompt.locator('.parental-pin-error')).toContainText('Incorrect');
   await prompt.locator('.parental-pin-input').fill('5678');
   await expect(page.locator('#view-parental-controls')).toBeVisible();
+});
+
+test('Xtream adult flags only suggest locks until the parent accepts them', async ({ page }) => {
+  const server = new XtreamReferenceServer('full');
+  await server.start();
+  try {
+    await neuterVideo(page);
+    await page.addInitScript(url => localStorage.setItem('iptv_playlists', JSON.stringify([{
+      id: 'x1', name: 'Account 1', source: 'xtream', url, xtream: { username: 'u1', password: 'p1' },
+    }])), server.origin);
+    await page.goto('/');
+    await liveLoaded(page);
+    await createPinFromSettings(page);
+    const view = page.locator('#view-parental-controls');
+    const group = (name: string) => view.locator('[data-parental-group]', { hasText: name });
+    await expect(group('Group 3').locator('.parental-suggested')).toBeVisible();
+    await expect(group('Group 3')).toContainText('Not locked');
+    await view.locator('#parental-kind [data-value="vod"]').click();
+    await expect(group('Group 3').locator('.parental-suggested')).toBeVisible();
+    await expect(group('Group 3')).toContainText('Not locked');
+    const movie = view.locator('[data-parental-item]', { hasText: 'Movie One' });
+    await expect(movie).toContainText('Not locked');
+    await view.locator('[data-parental-suggest]').click();
+    const review = page.locator('.suggestion-review');
+    await expect(review.locator('.suggestion-review-row')).toHaveCount(1);
+    await page.keyboard.press('Enter');
+    await expect(review.locator('.is-accepted')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(group('Group 3')).toContainText('Locked');
+  } finally {
+    await server.stop();
+  }
 });
 
 test('keeps a catalog category Partly locked after the manager is reopened', async ({ page }) => {

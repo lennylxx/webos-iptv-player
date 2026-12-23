@@ -86,17 +86,15 @@ export async function fetchAndParseM3U(
     url,
     timeout,
     xtreamLive: liveStreams
-      ? liveStreams.map(stream => stream.archive
-        ? {
-            streamId: stream.streamId,
-            directSource: stream.directSource,
-            archive: true,
-            archiveDurationDays: stream.archiveDurationDays,
+      ? liveStreams.map(stream => {
+          const ref: XtreamLiveReference = { streamId: stream.streamId, directSource: stream.directSource };
+          if (stream.archive) {
+            ref.archive = true;
+            ref.archiveDurationDays = stream.archiveDurationDays;
           }
-        : {
-            streamId: stream.streamId,
-            directSource: stream.directSource,
-          })
+          if (stream.isAdult) ref.isAdult = true;
+          return ref;
+        })
       : undefined,
     ...(xtreamBaseUrl ? { xtreamBaseUrl } : {}),
     ...(groupFilter ? { xtreamGroupFilter: groupFilter } : {}),
@@ -534,6 +532,7 @@ export function createXtreamM3ULiveFilters(
     baseUrl,
   );
   const stampCatchup = catchup ? createXtreamCatchupStamper(references, liveMatcher.liveIds, catchup) : null;
+  const adultIds = new Set(references.filter(stream => stream.isAdult).map(stream => stream.streamId));
   return {
     mode: 'live_catalog',
     streamLocationPrefilter: location => {
@@ -548,6 +547,7 @@ export function createXtreamM3ULiveFilters(
         return false;
       }
       stampCatchup?.stamp(channel, streamId);
+      if (adultIds.has(streamId)) channel.sourceAttributes = { ...channel.sourceAttributes, adult: '1' };
       channel.catchupStreamId = channel.catchupStreamId || streamId;
       return true;
     },

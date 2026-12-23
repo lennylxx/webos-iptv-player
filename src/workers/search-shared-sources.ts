@@ -1,6 +1,7 @@
 import type { PreparedNameSearchIndex } from '../utils/channel-search';
 import { CONFIG } from '../config';
 import { catalogConcealmentTest } from '../utils/catalog-concealment';
+import { catalogMemberships } from '../utils/catalog-items';
 import { shareCatalogFields } from './catalog-fields';
 import { cachedNameDocuments, checkWholeCachedNames } from './search-cache-documents';
 import type { CatalogNames } from './search-session-ops';
@@ -386,13 +387,7 @@ export class SharedSearchSources {
   async catalogMembers(request: CatalogMembersRequest): Promise<CatalogMembersResponse | null> {
     const list = await this.catalogList(request.record);
     if (!list) return null;
-    const wanted = new Set(request.ids);
-    const members: Array<[string, string]> = [];
-    for (const item of list as Array<Record<string, unknown>>) {
-      const id = String(item[request.idField]);
-      if (wanted.has(id)) members.push([id, String(item.categoryId ?? '')]);
-    }
-    return { members };
+    return catalogMemberships(list, request.idField, request.ids);
   }
 
   /** Keeps a catalog record the worker just wrote, so search need not read it back. */

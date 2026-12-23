@@ -53,6 +53,7 @@ export interface XtreamAccountInfo {
 }
 
 export interface XtreamLiveStream {
+  isAdult?: boolean;
   streamId: string;
   name: string;
   icon: string;
@@ -71,6 +72,7 @@ export interface XtreamLiveCatalogResult {
 }
 
 export interface XtreamLiveCategory {
+  isAdult?: boolean;
   id: string;
   name: string;
   parentId: string;
@@ -128,6 +130,7 @@ function catalogYear(value: unknown): number | null {
 
 // Fill the final record directly instead of spreading temporary objects per title.
 function addCatalogMetadata(item: VodItem | SeriesItem, source: Record<string, unknown>): void {
+  if (panelFlag(source.is_adult)) item.isAdult = true;
   if (Array.isArray(source.category_ids)) {
     const ids = categoryIds(source);
     item.categoryId = ids[0] || '';
@@ -595,9 +598,16 @@ function asArray(v: unknown): Record<string, unknown>[] {
     : [];
 }
 
+function catalogCategory(row: Record<string, unknown>): VodCategory {
+  const category: VodCategory = { id: categoryId(row.category_id), name: toStr(row.category_name) };
+  if (panelFlag(row.is_adult)) category.isAdult = true;
+  return category;
+}
+
 function parseLiveStreams(value: unknown): XtreamLiveStream[] {
   return asArray(value)
     .map((stream) => ({
+      ...(panelFlag(stream.is_adult) ? { isAdult: true } : {}),
       streamId: toStr(stream.stream_id),
       name: toStr(stream.name),
       icon: toStr(stream.stream_icon),
@@ -746,6 +756,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
       ));
       return arr
         .map((category) => ({
+          ...(panelFlag(category.is_adult) ? { isAdult: true } : {}),
           id: categoryId(category.category_id),
           name: toStr(category.category_name),
           parentId: categoryId(category.parent_id),
@@ -789,7 +800,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         signal,
       );
       return arr
-        .map((c) => ({ id: categoryId(c.category_id), name: toStr(c.category_name) }))
+        .map(catalogCategory)
         .filter((c) => c.id !== '');
     },
 
@@ -846,7 +857,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         signal,
       );
       return arr
-        .map((c) => ({ id: categoryId(c.category_id), name: toStr(c.category_name) }))
+        .map(catalogCategory)
         .filter((c) => c.id !== '');
     },
 

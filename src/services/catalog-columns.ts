@@ -1,12 +1,12 @@
 import { serializedBytes } from '../utils/serialized-bytes';
 
 type Row = Record<string, unknown>;
-type Cell = string | number | string[];
+type Cell = string | number | string[] | boolean;
 type Column = string | { same: Cell } | (Cell | null)[];
 
 const MOVIE = ['accountId', 'streamId', 'name', 'poster', 'rating', 'categoryId', 'containerExtension'];
 const SERIES = ['accountId', 'seriesId', 'name', 'poster', 'rating', 'categoryId'];
-const OPTIONAL = ['addedAt', 'year', 'genre', 'backdrop', 'categoryIds'];
+const OPTIONAL = ['addedAt', 'year', 'genre', 'backdrop', 'categoryIds', 'isAdult'];
 const SEPARATOR = '|';
 
 function isRow(value: unknown): value is Row {
@@ -14,6 +14,7 @@ function isRow(value: unknown): value is Row {
 }
 
 function isCell(field: string, value: unknown): value is Cell {
+  if (field === 'isAdult') return typeof value === 'boolean';
   if (field === 'categoryIds') return Array.isArray(value) && value.every(id => typeof id === 'string');
   return field === 'addedAt' || field === 'year'
     ? typeof value === 'number' && Number.isFinite(value)

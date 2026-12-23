@@ -1031,7 +1031,7 @@ describe('SearchWorkerIndex with catalog records', () => {
   it('returns the categories of only the requested catalog items', async () => {
     const index = new SearchWorkerIndex(catalogReader());
     expect(await index.catalogMembers({ record: VOD_REF, idField: 'streamId', ids: ['3', '9'] }))
-      .toEqual({ members: [['3', 'c1']] });
+      .toEqual({ members: [['3', 'c1']], adultCategories: [] });
     expect(await index.catalogMembers({
       record: { ...VOD_REF, key: 'a|series_all' },
       idField: 'streamId',

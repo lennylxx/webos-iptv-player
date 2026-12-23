@@ -44,6 +44,7 @@ function isTitle(value: unknown, accountId: string): value is Omit<SeriesItem, '
   if (!value || typeof value !== 'object') return false;
   const item = value as Partial<SeriesItem>;
   return item.accountId === accountId
+    && (item.isAdult === undefined || typeof item.isAdult === 'boolean')
     && typeof item.name === 'string' && typeof item.categoryId === 'string'
     && (item.categoryIds === undefined || (Array.isArray(item.categoryIds)
       && item.categoryIds.every(id => typeof id === 'string')))

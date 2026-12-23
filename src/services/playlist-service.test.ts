@@ -880,7 +880,7 @@ http://host/series/u1/p1/301.mkv`);
     fetchTextMock.mockImplementation((url: string) => {
       if (url.includes('action=get_live_categories')) {
         return Promise.resolve(JSON.stringify([
-          { category_id: '1', category_name: 'Alpha' },
+          { category_id: '1', category_name: 'Alpha', is_adult: '1' },
         ]));
       }
       if (url.includes('action=get_live_streams')) {
@@ -899,6 +899,7 @@ http://host/series/u1/p1/301.mkv`);
             stream_id: 202,
             name: 'Charlie',
             category_id: '9',
+            is_adult: true,
             direct_source: 'file:///tmp/not-allowed',
             tv_archive: 0,
           },
@@ -925,6 +926,7 @@ http://host/series/u1/p1/301.mkv`);
       name: 'Bravo',
       logo: 'http://host/b.png',
       group: 'Alpha',
+      sourceAttributes: { adult: '1' },
       url: 'https://host/direct/201',
       catchup: 'xtream',
       catchupStreamId: '201',
@@ -934,6 +936,7 @@ http://host/series/u1/p1/301.mkv`);
       name: 'Charlie',
       group: UNCATEGORIZED_GROUP,
       url: 'http://host:8080/live/u1/p1/202.ts',
+      sourceAttributes: { adult: '1' },
       catchupSource: '',
     });
   });

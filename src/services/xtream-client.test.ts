@@ -535,6 +535,16 @@ describe('XtreamClient program archive listings', () => {
 });
 
 describe('XtreamClient VOD', () => {
+  it('accepts positive adult flags on titles and categories without treating string zero as true', async () => {
+    const client = createXtreamClient(creds);
+    fetchTextMock.mockResolvedValue(JSON.stringify(['1', '0', true, 'false', null].map((flag, i) =>
+      ({ stream_id: i, series_id: i, category_id: i, is_adult: flag }))));
+    for (const list of [await client.getLiveStreams(), await client.getVodStreams(), await client.getSeries(),
+      await client.getVodCategories(), await client.getSeriesCategories()]) {
+      expect(list.map(row => !!row.isAdult)).toEqual([true, false, true, false, false]);
+    }
+  });
+
   it('lists VOD categories, dropping entries with no id', async () => {
     fetchTextMock.mockResolvedValue(JSON.stringify([
       { category_id: '1', category_name: 'Cat A' },

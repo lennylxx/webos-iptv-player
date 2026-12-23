@@ -38,6 +38,8 @@ import {
   syncAllVodStreams,
 } from '../services/xtream-catalog';
 import { runAppWorkerTask } from '../workers/app-worker-client';
+import type { CatalogMembersResponse } from '../workers/tasks';
+import { catalogCategoryIds, catalogMemberships } from '../utils/catalog-items';
 import { ParentalControlService, liveParentalRequest, parentalTargetKey } from '../services/parental-control';
 import { t, tp } from '../i18n';
 import { createLogger } from '../utils/logger';
@@ -618,9 +620,7 @@ export class ParentalControls {
     }
   }
 
-  // Catalog item rules don't record their category, so map them through the
-  // catalog, which is read only when the account has item rules: the worker
-  // looks up just the ruled items, or the full list loads here without one.
+  // The worker returns group hints, not the entire catalog or any title text.
   private async mapCatalogMembers(source: SourceEntry, signal: AbortSignal): Promise<void> {
     const kind = source.kind === 'vod' ? 'vod-item' : 'series-item';
     const accountId = source.account.id;
@@ -628,20 +628,22 @@ export class ParentalControls {
     const ids = ParentalControlService.itemRuleEntries()
       .filter(([key]) => key.startsWith(prefix))
       .map(([key]) => decodeURIComponent(key.slice(prefix.length)));
-    if (!ids.length) return;
+    if (!this.groups.length) return;
     try {
-      const members = await this.ruledMembers(source, ids, signal)
-        ?? (source.kind === 'vod'
-          ? (await loadAllVodStreams(source.account, signal))
-            .map((item): [string, string] => [item.streamId, item.categoryId])
-          : (await loadAllSeries(source.account, signal))
-            .map((item): [string, string] => [item.seriesId, item.categoryId]));
+      let summary = await this.catalogSummary(source, ids, signal);
       if (signal.aborted) return;
-      for (const [itemId, categoryId] of members) {
+      if (!summary) {
+        // Suggestions alone must not trigger a fan-out of category downloads.
+        if (!ids.length) return;
+        const movies = source.kind === 'vod';
+        const rows = movies ? await loadAllVodStreams(source.account, signal) : await loadAllSeries(source.account, signal);
+        summary = catalogMemberships(rows, movies ? 'streamId' : 'seriesId', ids);
+      }
+      if (signal.aborted) return;
+      this.suggestCategories(new Set(summary.adultCategories));
+      for (const [itemId, categoryId] of summary.members) {
         const key = parentalTargetKey({ kind, accountId, itemId });
-        if (!this.memberGroups.has(key)) {
-          this.setMemberGroup(key, `${source.kind}:${source.account.id}:${categoryId}`);
-        }
+        if (!this.memberGroups.has(key)) this.setMemberGroup(key, `${source.kind}:${accountId}:${categoryId}`);
       }
       this.render();
     } catch (err) {
@@ -653,14 +655,16 @@ export class ParentalControls {
   }
 
   // null: no worker holds the catalog record, so the caller loads the list.
-  private async ruledMembers(
+  private async catalogSummary(
     source: SourceEntry,
     ids: string[],
     signal: AbortSignal,
-  ): Promise<Array<[string, string]> | null> {
+  ): Promise<CatalogMembersResponse | null> {
+    if (!ids.length && typeof Worker === 'undefined') return null;
+    const gate = ids.length ? undefined : null;
     const record = source.kind === 'vod'
-      ? await syncAllVodStreams(source.account, signal)
-      : await syncAllSeries(source.account, signal);
+      ? await syncAllVodStreams(source.account, signal, gate)
+      : await syncAllSeries(source.account, signal, gate);
     if (!record || signal.aborted) return null;
     try {
       const response = await runAppWorkerTask('catalog.members', {
@@ -668,7 +672,7 @@ export class ParentalControls {
         idField: source.kind === 'vod' ? 'streamId' : 'seriesId',
         ids,
       });
-      return response ? response.members : null;
+      return response;
     } catch {
       return null;
     }
@@ -687,10 +691,18 @@ export class ParentalControls {
       key: `${source.kind}:${source.account.id}:${category.id}`,
       name: category.name,
       count: null,
-      suggested: isAdultGroupName(category.name),
+      suggested: !!category.isAdult || isAdultGroupName(category.name),
       target,
       members: null,
     };
+  }
+
+  private suggestCategories(ids: Set<string>): void {
+    if (!ids.size) return;
+    for (const group of this.groups) {
+      if (group.target.kind !== 'live-group' && ids.has(group.target.categoryId)) group.suggested = true;
+    }
+    this.groupSummaryCache = null;
   }
 
   private resetItems(): void {
@@ -869,11 +881,19 @@ export class ParentalControls {
           items = this.liveItems(channels);
         } else {
           const categoryId = (group.target as CatalogCategoryTarget).categoryId;
-          items = source.kind === 'vod'
-            ? (await loadVodStreams(source.account, categoryId, controller.signal))
-              .map(item => this.vodItem(item))
-            : (await loadSeries(source.account, categoryId, controller.signal))
-              .map(item => this.seriesItem(item));
+          const rows = source.kind === 'vod'
+            ? await loadVodStreams(source.account, categoryId, controller.signal)
+            : await loadSeries(source.account, categoryId, controller.signal);
+          if (controller.signal.aborted) return;
+          const adult = new Set<string>();
+          items = rows.map(row => {
+            if (row.isAdult) {
+              adult.add(categoryId);
+              for (const id of catalogCategoryIds(row)) adult.add(id);
+            }
+            return 'streamId' in row ? this.vodItem(row) : this.seriesItem(row);
+          });
+          this.suggestCategories(adult);
         }
         if (!controller.signal.aborted) {
           log.info('Parental items loaded', 'event=parental.manager.items',

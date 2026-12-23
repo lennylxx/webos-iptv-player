@@ -549,11 +549,13 @@ export interface ManifestClosedCaption {
 // of its Xtream account) so per-account scoping and resume keys stay unambiguous.
 
 export interface VodCategory {
+  isAdult?: boolean;
   id: string;
   name: string;
 }
 
 export interface VodItem {
+  isAdult?: boolean;
   accountId: string;
   streamId: string;
   name: string;
@@ -599,11 +601,13 @@ export interface VodInfo {
 }
 
 export interface SeriesCategory {
+  isAdult?: boolean;
   id: string;
   name: string;
 }
 
 export interface SeriesItem {
+  isAdult?: boolean;
   accountId: string;
   seriesId: string;
   name: string;

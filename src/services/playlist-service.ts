@@ -178,6 +178,7 @@ function xtreamLivePlaylist(
   streams: XtreamLiveStream[],
 ): ParsedPlaylist {
   const categoryNames = new Map(categories.map(category => [category.id, category.name]));
+  const adultCategories = new Set(categories.filter(category => category.isAdult).map(category => category.id));
   const channels: Channel[] = streams.map(stream => ({
     id: stream.epgChannelId || stream.streamId,
     name: stream.name || stream.streamId,
@@ -191,6 +192,8 @@ function xtreamLivePlaylist(
     catchupSource: '',
     catchupDays: 0,
     catchupStreamId: stream.streamId,
+    ...(stream.isAdult || adultCategories.has(stream.categoryId) || stream.categoryIds?.some(id => adultCategories.has(id))
+      ? { sourceAttributes: { adult: '1' } } : {}),
   }));
   const groups = Array.from(new Set(channels.map(channel => channel.group)));
   return {

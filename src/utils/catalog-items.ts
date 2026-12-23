@@ -1,3 +1,32 @@
+interface Membership {
+  categoryId: string;
+  categoryIds?: string[];
+  isAdult?: boolean;
+}
+
+export function catalogCategoryIds(item: { categoryId?: string; categoryIds?: string[] }): string[] {
+  const primary = item.categoryId ?? '';
+  const ids = item.categoryIds;
+  if (!ids?.length) return [primary];
+  return primary && !ids.includes(primary) ? [primary, ...ids] : ids;
+}
+
+export function catalogMemberships(
+  rows: unknown[], idField: 'streamId' | 'seriesId', ids: string[],
+) {
+  const wanted = new Set(ids);
+  const members: Array<[string, string]> = [];
+  const adultCategories = new Set<string>();
+  for (const row of rows) {
+    const item = row as Membership & { streamId?: string; seriesId?: string };
+    const id = String(item[idField]);
+    const ruled = wanted.has(id);
+    if (ruled) members.push([id, item.categoryId]);
+    if (item.isAdult) for (const category of catalogCategoryIds(item)) adultCategories.add(category);
+  }
+  return { members, adultCategories: Array.from(adultCategories) };
+}
+
 export function matchesCatalogCategory(
   item: { categoryId?: string; categoryIds?: string[] }, wanted: Set<string>,
 ): boolean {

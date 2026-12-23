@@ -250,6 +250,7 @@ export interface CatalogMembersRequest {
 /** [itemId, categoryId] for each requested id in the record; null: unreadable. */
 export interface CatalogMembersResponse {
   members: Array<[string, string]>;
+  adultCategories: string[];
 }
 
 export interface SearchCatalogRecord {

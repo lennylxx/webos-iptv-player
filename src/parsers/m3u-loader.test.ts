@@ -48,7 +48,7 @@ describe('fetchAndParseM3UInWorker', () => {
       timeout: 5000,
       xtreamLive: [
         { streamId: '101', directSource: '', archive: true, archiveDurationDays: 5 },
-        { streamId: '102', directSource: '' },
+        { streamId: '102', directSource: '', isAdult: true },
       ],
       xtreamCatchup: catchup,
     });
@@ -64,7 +64,9 @@ describe('fetchAndParseM3UInWorker', () => {
       catchupTimeZone: 'Etc/GMT-2',
       catchupTimeOffsetMinutes: 120,
     });
-    expect(result.data.channels[1]).toMatchObject({ catchup: '', catchupStreamId: '102' });
+    expect(result.data.channels[1]).toMatchObject({
+      catchup: '', catchupStreamId: '102', sourceAttributes: { adult: '1' },
+    });
     expect(result.data.channels[1].catchupAccountId).toBeUndefined();
     expect(result.metrics.catchup).toEqual({ streams: 2, archived: 1, enabled: 1, unmatched: 0, clock: 'ok' });
   });

@@ -6,6 +6,7 @@ import {
 } from './xtream-url';
 
 export interface XtreamLiveReference {
+  isAdult?: boolean;
   streamId: string;
   directSource: string;
   /** Set only for a stream the account archives, so catch-up can be stamped. */
