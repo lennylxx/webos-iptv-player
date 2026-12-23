@@ -104,6 +104,10 @@ export async function runLargeLoads(io: Pick<CoreEnvironment, 'largePlaylist' | 
   return { largePlaylist, largePlaylistFiltered, largePlaylistRefresh };
 }
 
+export function measureCustomGroupOrder() {
+  return window.__IPTV_BENCHMARK__!.measureGroupOrder();
+}
+
 export async function runCore(io: CoreEnvironment, options: CoreOptions) {
   const { scale, keySamples, querySamples, playlistKey, partial } = options;
   const runs = (phase: Phase) => !partial || partial.includes(phase);
@@ -159,12 +163,13 @@ export async function runCore(io: CoreEnvironment, options: CoreOptions) {
   }
   if (runs('groups')) {
     await io.installParser();
+    const customOrder = await io.evaluate(measureCustomGroupOrder);
     await io.call(installUniqueGroupFixture, { playlistKey, scale });
     const start = Date.now();
     await io.reload();
     const startupMs = Date.now() - start;
     const navigation = await io.call(runGroupBenchmark, { keySamples });
-    const groups = { ...navigation, startupMs, totalMs: Date.now() - start };
+    const groups = { ...navigation, ...customOrder, startupMs, totalMs: Date.now() - start };
     assertGroupBenchmarkScale(groups, scale);
     suites.groups = groups;
   }

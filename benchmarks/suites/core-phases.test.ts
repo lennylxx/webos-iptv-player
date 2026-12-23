@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { coreOptions, measureAfterLeave, runCore, runLargeLoads } from './core.ts';
+import { coreOptions, measureAfterLeave, measureCustomGroupOrder, runCore, runLargeLoads } from './core.ts';
 import { installGuideTimelineFixture, restoreGuideTimelineFixture, runGuideTimelineBenchmark, waitForTimelineGuide } from './guide.ts';
 import { runBenchmarkSuites } from './navigation.ts';
 import { clearParentalConfig, openParentalControls, runParentalBenchmark } from './parental.ts';
@@ -54,6 +54,10 @@ it('stops the group startup clock before sampling navigation', async () => {
   let now = 0;
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
   const io = environment(fn => {
+    if (fn === measureCustomGroupOrder) {
+      now += 400;
+      return { customOrderColdMs: 3, customOrderWarmMs: 1, customOrderChangedMs: 2 };
+    }
     if (fn !== runGroupBenchmark) return;
     now += 900;
     return {
@@ -65,7 +69,9 @@ it('stops the group startup clock before sampling navigation', async () => {
   io.reload = async () => { now += 25; };
   try {
     const report = await runCore(io, { ...options, partial: ['groups'] });
-    expect(report).toMatchObject({ groups: { startupMs: 25, totalMs: 925 } });
+    expect(report).toMatchObject({ groups: {
+      startupMs: 25, totalMs: 925, customOrderColdMs: 3, customOrderWarmMs: 1, customOrderChangedMs: 2,
+    } });
   } finally {
     clock.mockRestore();
   }

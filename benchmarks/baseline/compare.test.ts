@@ -855,6 +855,19 @@ describe('compare', () => {
     return promisify(execFile)(process.execPath, [compare], { cwd: dir });
   };
 
+  it('gates first, repeated and changed group orders independently of startup', async () => {
+    const sample = (ms: number) => ({
+      groups: { startupMs: 500, customOrderColdMs: ms, customOrderWarmMs: ms, customOrderChangedMs: ms },
+    });
+    await expect(run(sample(2), sample(30))).rejects.toMatchObject({
+      stdout: expect.stringMatching(/customOrderColdMs.*REGRESSION[\s\S]*customOrderWarmMs.*REGRESSION[\s\S]*customOrderChangedMs.*REGRESSION/),
+    });
+    await run(sample(1), sample(1.3));
+    await expect(run(sample(1), sample(1.9))).rejects.toMatchObject({
+      stdout: expect.stringMatching(/customOrderWarmMs.*REGRESSION/),
+    });
+  });
+
   it('blocks slower startup, cold loading, group startup and growing playlist heaps', async () => {
     const sample = (ms: number, heap: number, parse = 200) => ({
       startup: { readyMs: ms }, coldLoad: { readyMs: ms }, groups: { startupMs: ms },

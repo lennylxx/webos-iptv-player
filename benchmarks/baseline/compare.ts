@@ -112,6 +112,8 @@ const allowance = (metricPath: string, diagnostic: boolean) => {
   if (isInteractive(metricPath)) return interactiveFloor(metricPath, interactiveAbsoluteToleranceMs);
   if (isWorkerCount(metricPath)) return workerCountAllowance;
   if (isHeap(metricPath)) return heapAllowanceMiB;
+  // The normal 3 ms floor would hide rebuilding the rank index on every sort.
+  if (metricPath.startsWith('groups.customOrder')) return Math.min(absoluteToleranceMs, 0.5);
   if (launchMetrics.includes(metricPath) || metricPath === 'startup.settle.settledMs') return interactiveAbsoluteToleranceMs;
   if (isFrame(metricPath)) return frameToleranceMs;
   return absoluteToleranceMs;

@@ -31,6 +31,8 @@ class ChannelCustomizationServiceImpl {
   private batchDirty = false;
   // The record's tidyDismissed as a set, built on the first lookup.
   private dismissed: Set<string> | null = null;
+  // Moves and removals replace the order array, so each snapshot can share one rank index.
+  private readonly groupRanks = new WeakMap<string[], Map<string, number>>();
 
   private get record(): ChannelCustomization {
     if (!this.data) this.data = StorageService.getChannelCustomization() ?? emptyRecord();
@@ -269,8 +271,17 @@ class ChannelCustomizationServiceImpl {
 
   /** Rank of a group key in the custom order; unlisted groups keep discovery order. */
   groupRank(groupKey: string, discoveryIndex: number): number {
-    const at = this.record.groupOrder.indexOf(groupKey);
-    return at >= 0 ? at : this.record.groupOrder.length + discoveryIndex;
+    const order = this.record.groupOrder;
+    if (!order.length) return discoveryIndex;
+    let ranks = this.groupRanks.get(order);
+    if (!ranks) {
+      ranks = new Map<string, number>();
+      for (let i = 0; i < order.length; i++) {
+        if (!ranks.has(order[i])) ranks.set(order[i], i);
+      }
+      this.groupRanks.set(order, ranks);
+    }
+    return ranks.get(groupKey) ?? order.length + discoveryIndex;
   }
 
   // --- Tidy-up suggestions

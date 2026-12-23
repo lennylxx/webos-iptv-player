@@ -32,6 +32,9 @@
     },
     "groups": {
       "startupMs": 1833,
+      "customOrderColdMs": 2.2,
+      "customOrderWarmMs": 1.1,
+      "customOrderChangedMs": 2.2,
       "channelList": {
         "navigation": {
           "p95": 4.9,

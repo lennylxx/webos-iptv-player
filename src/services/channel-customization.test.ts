@@ -239,6 +239,37 @@ describe('ChannelCustomizationService', () => {
       .toEqual(['Sports', 'News', 'Music']);
   });
 
+  it('looks up the first stored rank without rescanning and follows replacement orders', () => {
+    const service = ChannelCustomizationService;
+    let reads = 0;
+    const groupOrder = new Proxy(['g2', 'g1', 'g2'], {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const saved = {
+      version: CONFIG.CHANNEL_CUSTOMIZATION_VERSION, order: [], groupOrder,
+      customGroups: ['g2'], overrides: {}, groupOverrides: {},
+    };
+    storageMock.getChannelCustomization.mockReturnValue(saved);
+    const keys = ['g4', 'g1', 'g3', 'g2'];
+    expect(service.sortGroupKeys(keys)).toEqual(['g2', 'g1', 'g4', 'g3']);
+    reads = 0;
+    expect(service.sortGroupKeys(['g1', 'g2'])).toEqual(['g2', 'g1']);
+    expect(reads).toBe(0);
+
+    service.moveGroup(['g2', 'g1'], 'g1', 'g2', false);
+    expect(service.sortGroupKeys(keys)).toEqual(['g1', 'g2', 'g4', 'g3']);
+    expect(service.removeCustomGroupIfUnused('g2')).toBe(true);
+    expect(service.sortGroupKeys(keys)).toEqual(['g1', 'g4', 'g3', 'g2']);
+    storageMock.getChannelCustomization.mockReturnValue({ ...saved, groupOrder: ['g3'] });
+    service.reload();
+    expect(service.sortGroupKeys(keys)).toEqual(['g3', 'g4', 'g1', 'g2']);
+    service.reset();
+    expect(service.sortGroupKeys(keys)).toEqual(keys);
+  });
+
   it('resets one channel and the whole record', () => {
     ChannelCustomizationService.rename(KEY_A, 'Alpha HD');
     ChannelCustomizationService.toggleHidden(KEY_B);

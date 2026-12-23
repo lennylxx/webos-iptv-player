@@ -8,6 +8,7 @@ import { ensureMetadata, getCacheUsage } from '../../src/services/idb-cache';
 import { putCatalogRecord } from '../../src/services/catalog-chunks';
 import { readPlaylist, writePlaylist } from './playlist';
 import { measureGuideSearch } from './guide-search';
+import { measureGroupOrder } from './group-order';
 
 interface BenchmarkParseResult {
   channels: number;
@@ -26,6 +27,7 @@ interface BenchmarkXMLTVOptions {
 }
 
 interface BenchmarkParserApi {
+  measureGroupOrder: typeof measureGroupOrder;
   measureGuideSearch: () => ReturnType<typeof measureGuideSearch>;
   fetchAndParseM3UInWorker: typeof fetchAndParseM3UInWorker;
   fetchAndParseXMLTVInWorker: typeof fetchAndParseXMLTVInWorker;
@@ -79,6 +81,7 @@ declare global {
 }
 
 window.__IPTV_BENCHMARK__ = {
+  measureGroupOrder,
   measureGuideSearch,
   fetchAndParseM3UInWorker,
   fetchAndParseXMLTVInWorker,
