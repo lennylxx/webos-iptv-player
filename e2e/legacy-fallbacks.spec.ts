@@ -173,7 +173,8 @@ test('the worker audit retains crashes, page fallbacks and caught API failures a
   await page.goto('data:text/html,<title>Audit</title>');
   await page.evaluate(async () => {
     console.error('[AppWorker]', 'event=worker.lifecycle.failed', 'reason=execution_error');
-    console.warn('[Search]', 'event=search.worker.fallback.used', 'scope=unified');
+    console.warn('[Search]', 'event=search.worker.fallback.used', 'scope=sidebar');
+    console.error('[Search]', 'event=search.worker.recovery.failed', 'scope=unified', 'stage=rebuild', 'outcome=rejected');
     console.warn('[Xtream]', 'event=xtream.live_catalog.worker_failed');
     console.error('[AppWorker]', 'event=worker.task.failed', 'reason=cancelled');
     console.log('[Search]', 'event=search.worker.cache.fallback', 'source=movies', 'reason=record_missing');
@@ -193,7 +194,8 @@ test('the worker audit retains crashes, page fallbacks and caught API failures a
   await page.goto('about:blank');
   expect(failures).toEqual([
     'worker.lifecycle.failed reason=execution_error',
-    'search.worker.fallback.used scope=unified',
+    'search.worker.fallback.used scope=sidebar',
+    'search.worker.recovery.failed scope=unified stage=rebuild outcome=rejected',
     'xtream.live_catalog.worker_failed',
     'search.worker.cache.fallback source=programmes reason=read_failed',
     'worker.rpc.incompatible api=items.flat',

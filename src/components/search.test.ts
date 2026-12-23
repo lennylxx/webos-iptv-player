@@ -44,7 +44,6 @@ const {
     channels: [] as unknown[],
     complete: true,
     indexOf: vi.fn((_channel: { name: string }) => 0),
-    localSearchHasScript: vi.fn((_script: string) => false),
     getChannelCacheSource: vi.fn((): unknown => null),
     indicesOfKey: (_key: string): number[] => [],
     getEpgEligibleChannels(): unknown[] { return this.channels; },
@@ -1210,8 +1209,7 @@ describe('Search', () => {
       await query;
       await indexReady(view);
       await view.setQuery('alpha');
-      // The query that started the rebuild was superseded; it must not fall back.
-      expect(diagEvents(warn, 'search.worker.fallback.used')).toEqual([]);
+      expect(container.textContent).not.toContain('Search failed.');
     } finally {
       releaseChannels();
       info.mockRestore();
@@ -1333,7 +1331,7 @@ describe('Search', () => {
       await vi.waitFor(() => expect(query).not.toBeNull());
       await query;
       expect(diagEvents(warn, 'search.index.lost')).toEqual([expect.stringContaining('source=catalog')]);
-      expect(diagEvents(warn, 'search.worker.fallback.used')).toEqual([]);
+      expect(container.textContent).not.toContain('Search failed.');
       const resets = workerMock.run.mock.calls.filter(
         ([task, payload]) => task === 'search.index' && (payload as SearchIndexRequest).reset,
       ).length;
@@ -1345,7 +1343,7 @@ describe('Search', () => {
       workerMock.run.mockImplementation(originalRun);
     }
 
-    expect(diagEvents(warn, 'search.worker.fallback.used')).toEqual([]);
+    expect(container.textContent).not.toContain('Search failed.');
     expect(container.textContent).toContain('Alpha Sequel');
     expect(container.textContent).not.toContain('Alpha Movie');
   });
@@ -1995,7 +1993,7 @@ describe('Search', () => {
     });
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const resets = (session: number) => workerMock.run.mock.calls.filter(([task, payload]) =>
       task === 'search.index'
       && (payload as SearchIndexRequest).reset
@@ -2015,7 +2013,7 @@ describe('Search', () => {
 
       await view.setQuery('alpha');
       expect(resets(internals.workerSession)).toHaveLength(1);
-      expect(diagEvents(warn, 'search.worker.fallback.used')).toEqual([]);
+      expect(diagEvents(error, 'search.worker.recovery.failed')).toEqual([]);
     } finally {
       fail();
       workerMock.run.mockImplementation(originalRun);
@@ -2034,8 +2032,6 @@ describe('Search', () => {
     vi.mocked(playlistMock.indexOf).mockImplementation(
       ((channel: unknown) => playlistMock.channels.indexOf(channel)) as () => number,
     );
-    const local = vi.fn((query: string) => ({ items: query === 'bravo' ? [bravo] : [alpha] }));
-    Object.assign(playlistMock, { searchLocalRanked: local });
     const { view } = await openWith();
     // The new worker is empty, so the query finds no index and rebuilds it.
     workerMock.restart();
@@ -2052,8 +2048,8 @@ describe('Search', () => {
       return originalRun(task, payload);
     });
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const failures = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const internals = view as unknown as { render: () => void };
     const render = internals.render.bind(view);
     const rendered: string[] = [];
@@ -2069,54 +2065,69 @@ describe('Search', () => {
       await Promise.all([stale, current]);
 
       expect(diagEvents(warn, 'search.worker.index.missing')).toHaveLength(1);
+      expect(diagEvents(failures, 'search.worker.recovery.failed')).toEqual(rebuilt ? [] : [
+        expect.stringContaining('reason=missing stage=rebuild outcome=rejected'),
+      ]);
       expect(rendered.filter(text => text.includes('Alpha'))).toEqual([]);
-      // Only the current query may fall back, and only when the rebuild failed.
-      expect(diagEvents(warn, 'search.worker.fallback.used')).toHaveLength(rebuilt ? 0 : 1);
     } finally {
       release();
       Reflect.deleteProperty(view, 'render');
-      Reflect.deleteProperty(playlistMock, 'searchLocalRanked');
       workerMock.run.mockImplementation(originalRun);
     }
 
-    expect(container.textContent).toContain('Bravo');
+    expect(container.textContent).toContain(rebuilt ? 'Bravo' : 'Search failed. Try again.');
     expect(container.textContent).not.toContain('Alpha');
   });
 
-  it('ranks a close fuzzy match above buried direct ones on the main thread too', async () => {
-    const later = (offset: number) => [Date.now() + offset * 3600000, Date.now() + (offset + 1) * 3600000] as const;
-    const buried = `${'x'.repeat(900)} alpha`;
-    // A programme's text includes its channel's name, so the channel must not
-    // match the query itself.
-    const bravo = chan('Bravo');
-    playlistMock.channels = [bravo];
-    const searchLocalRanked = vi.fn(() => ({ items: [bravo] }));
-    Object.assign(playlistMock, { searchLocalRanked });
-    // More direct matches than a group holds, fewer than the fuzzy fill. The
-    // list runs by start time, so the fuzzy match airs first.
-    epgMock.programmes = { Bravo: [prog('Alhpa', ...later(1)),
-      ...Array.from({ length: 150 }, (_, i) => prog(buried, ...later(i + 2)))] };
+  it('shows a retry hint instead of ranking locally or showing stale results after recovery fails', async () => {
+    playlistMock.channels = [chan('Alpha'), chan('Bravo')];
     const { view } = await openWith();
+    await view.setQuery('alpha');
+    expect(container.textContent).toContain('Alpha');
     workerMock.restart();
     const originalRun = workerMock.run.getMockImplementation()!;
     workerMock.run.mockImplementation(async () => { throw new Error('App worker failed'); });
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      await view.setQuery('alpha');
-      expect(searchLocalRanked).toHaveBeenCalledWith('alpha', CONFIG.SEARCH.RESULTS, undefined, CONFIG.SEARCH.FUZZY_FILL, false, false, false);
-      expect(container.querySelector('.search-program-row')?.textContent).toContain('Alhpa');
+      await view.setQuery('bravo');
+      expect(container.querySelector('.search-empty')?.textContent).toBe('Search failed. Try again.');
+      expect(container.querySelector('.search-channel-tile')).toBeNull();
+      expect(container.querySelector('.search-view')?.getAttribute('data-search-pending')).toBe('false');
+      await view.setQuery('');
+      expect(container.textContent).not.toContain('Search failed.');
     } finally {
       workerMock.run.mockImplementation(originalRun);
-      Reflect.deleteProperty(playlistMock, 'searchLocalRanked');
     }
   });
 
-  it('ranks on the main thread without rebuilding until the retry delay passes', async () => {
+  it('drops stale results for the same query and backs off when the rebuilt worker has no answer', async () => {
+    playlistMock.channels = [chan('Alpha')];
+    const { view } = await openWith();
+    await view.setQuery('alpha');
+    expect(container.textContent).toContain('Alpha');
+    playlistMock.channels = [chan('Bravo')];
+    const run = workerMock.run.getMockImplementation()!;
+    onTestFinished(() => { workerMock.run.mockImplementation(run); });
+    workerMock.run.mockImplementation(async (task: string, payload: unknown) =>
+      task === 'search.query' ? null : run(task, payload));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await view.setQuery('alpha');
+    expect(container.querySelector('.search-channel-tile')).toBeNull();
+    expect(container.textContent).toContain('Search failed. Try again.');
+    const resets = () => workerMock.run.mock.calls.filter(([task, payload]) =>
+      task === 'search.index' && (payload as SearchIndexRequest).reset).length;
+    const count = resets();
+    await view.setQuery('bravo');
+    expect(resets()).toBe(count);
+    expect(diagEvents(error, 'search.worker.recovery.failed')).toEqual([
+      expect.stringContaining('reason=missing stage=query outcome=no_response retryMs=5000'),
+    ]);
+  });
+
+  it('shows failure without rebuilding until the retry delay passes', async () => {
     const alpha = chan('Alpha');
     playlistMock.channels = [alpha];
-    Object.assign(playlistMock, { searchLocalRanked: vi.fn(() => ({ items: [alpha] })) });
     const { view } = await openWith();
     // The new worker is empty and fails every rebuild.
     workerMock.restart();
@@ -2130,37 +2141,38 @@ describe('Search', () => {
       ([task, payload]) => task === 'search.index' && (payload as SearchIndexRequest).reset,
     ).length;
     const info = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.useFakeTimers({ toFake: ['performance'] });
     try {
       await view.setQuery('alpha');
       const firstResets = resets();
-      expect(diagEvents(error, 'search.worker.recovery.failed')).toHaveLength(1);
-      expect(diagEvents(warn, 'search.worker.fallback.used')).toHaveLength(1);
-      expect(container.textContent).toContain('Alpha');
+      expect(diagEvents(error, 'search.worker.recovery.failed')).toEqual([
+        expect.stringMatching(/scope=unified session=\d+ reason=missing stage=rebuild outcome=error retryMs=5000$/),
+      ]);
+      expect(container.textContent).toContain('Search failed. Try again.');
 
       await view.setQuery('alph');
       vi.advanceTimersByTime(CONFIG.SEARCH.INDEX_RETRY_DELAY_MS - 1);
       await view.setQuery('alp');
       expect(resets()).toBe(firstResets);
-      expect(diagEvents(warn, 'search.worker.fallback.used')).toHaveLength(1);
-      expect(container.textContent).toContain('Alpha');
+      expect(container.textContent).toContain('Search failed. Try again.');
 
       // The worker still fails once the delay passes: one more rebuild, not logged again.
       vi.advanceTimersByTime(1);
       await view.setQuery('al');
       expect(resets()).toBe(firstResets + 1);
       expect(diagEvents(error, 'search.worker.recovery.failed')).toHaveLength(1);
-      expect(diagEvents(warn, 'search.worker.fallback.used')).toHaveLength(2);
+      expect(container.textContent).toContain('Search failed. Try again.');
 
-      // The worker recovered: the next query after the delay ranks there again.
+      // Enter retries without making the viewer edit the query.
       failing = false;
       vi.advanceTimersByTime(CONFIG.SEARCH.INDEX_RETRY_DELAY_MS);
-      await view.setQuery('alpha');
+      view.focusFirstResult();
+      await vi.waitFor(() => expect(container.textContent).toContain('Alpha'));
       expect(resets()).toBe(firstResets + 2);
       expect(diagEvents(info, 'search.worker.recovery.completed')).toHaveLength(1);
-      expect(diagEvents(warn, 'search.worker.fallback.used')).toHaveLength(2);
+      expect(container.textContent).not.toContain('Search failed.');
       expect(container.textContent).toContain('Alpha');
 
       // A later failure starts a new streak, logged again and not delayed by the old one.
@@ -2171,7 +2183,6 @@ describe('Search', () => {
       expect(diagEvents(error, 'search.worker.recovery.failed')).toHaveLength(2);
     } finally {
       vi.useRealTimers();
-      Reflect.deleteProperty(playlistMock, 'searchLocalRanked');
       workerMock.run.mockImplementation(originalRun);
     }
   });
@@ -2179,7 +2190,6 @@ describe('Search', () => {
   it('rebuilds at once on a new worker that replaced the one a rebuild failed on', async () => {
     const alpha = chan('Alpha');
     playlistMock.channels = [alpha];
-    Object.assign(playlistMock, { searchLocalRanked: vi.fn(() => ({ items: [alpha] })) });
     const { view } = await openWith();
     workerMock.restart();
     const originalRun = workerMock.run.getMockImplementation()!;
@@ -2206,7 +2216,6 @@ describe('Search', () => {
       expect(diagEvents(info, 'search.worker.recovery.completed')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
-      Reflect.deleteProperty(playlistMock, 'searchLocalRanked');
       workerMock.run.mockImplementation(originalRun);
     }
     expect(container.textContent).toContain('Alpha');
@@ -3064,15 +3073,11 @@ describe('Search', () => {
         return result;
       });
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      // The lost index ranks on the page, which searches the channels itself.
-      Object.assign(playlistMock, { searchLocalRanked: vi.fn(() => ({ items: [] })) });
-      onTestFinished(() => { Reflect.deleteProperty(playlistMock, 'searchLocalRanked'); });
       void view.open(account, 'bravo report');
       await vi.waitFor(() => expect(rejected).toBe(true));
       release();
       await indexReady(view);
-      await vi.waitFor(() =>
-        expect(container.querySelector('.search-program-row')?.textContent).toContain('Bravo Report'));
+      await vi.waitFor(() => expect(container.textContent).toContain('Search failed. Try again.'));
     });
 
     it('carries a recovery on when a newer page program build replaces its own', async () => {
@@ -4165,9 +4170,8 @@ describe('Search with worker-held catalog records', () => {
     expect(container.textContent).toContain('Alpha Movie');
   });
 
-  it('keeps the worker\'s record results when AI alternatives arrive while ranking falls back to the page', async () => {
+  it('keeps the worker record results when a query expansion fails', async () => {
     syncRecords([vod('10', 'Zorb Movie')]);
-    Object.assign(playlistMock, { searchLocalRanked: vi.fn(() => ({ items: [] })) });
     llmMock.isReady.mockReturnValue(true);
     llmMock.run.mockResolvedValue({
       value: { alternatives: [{ text: 'quix', lang: 'l1', kind: 'translation' }] }, dropped: 0, cached: false,
@@ -4183,11 +4187,11 @@ describe('Search with worker-held catalog records', () => {
       if (task === 'search.index' && payload.reset) throw new Error('App worker failed');
       return originalRun(task, payload);
     });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
-      await vi.waitFor(() => expect(diagEvents(warn, 'search.worker.fallback.used')).toHaveLength(1), { timeout: 3000 });
+      await vi.waitFor(() => expect(diagEvents(error, 'search.worker.recovery.failed')).toHaveLength(1), { timeout: 3000 });
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(container.textContent).toContain('Zorb Movie');
     } finally {
@@ -4418,7 +4422,7 @@ describe('Search with worker-held catalog records', () => {
     }
   });
 
-  it('keeps the worker\'s catalog answer while the same query falls back to the main thread', async () => {
+  it('keeps the catalog answer only when the same query fails', async () => {
     syncRecords([vod('10', 'Alpha Movie'), vod('11', 'Bravo Movie')]);
     const { view } = await openWith();
     await view.setQuery('alpha');
@@ -4429,7 +4433,6 @@ describe('Search with worker-held catalog records', () => {
       if (task === 'search.query' || (task === 'search.index' && payload.reset)) throw new Error('App worker failed');
       return originalRun(task, payload);
     });
-    Object.assign(playlistMock, { searchLocalRanked: vi.fn(() => ({ items: [] })) });
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -4441,7 +4444,6 @@ describe('Search with worker-held catalog records', () => {
       expect(container.textContent).not.toContain('Alpha Movie');
     } finally {
       workerMock.run.mockImplementation(originalRun);
-      Reflect.deleteProperty(playlistMock, 'searchLocalRanked');
     }
   });
 
@@ -4984,14 +4986,30 @@ describe('Search AI search', () => {
     expect(handlers.onPlayChannel).toHaveBeenCalledWith(1);
   });
 
-  it('ranks the keywords on the page when the worker lost its index', async () => {
-    const alpha = chan('Alpha');
-    playlistMock.channels = [alpha, chan('Bravo')];
-    const local = vi.fn((query: string) => ({ items: query === 'alpha' ? [alpha] : [] }));
-    Object.assign(playlistMock, { searchLocalRanked: local });
-    onTestFinished(() => { Reflect.deleteProperty(playlistMock, 'searchLocalRanked'); });
+  it('drops shown AI hits when neither normal nor AI search can refresh them', async () => {
+    playlistMock.channels = [chan('Alpha')];
     askMock.mockResolvedValue(reply({ types: ['channel'], keywords: ['alpha'] }));
     const { view } = await openReady();
+    await view.setQuery('alpha first channel');
+    pressAsk(view);
+    await asked(view, 'shown');
+    expect(container.querySelector('.search-channel-tile')).not.toBeNull();
+    const run = workerMock.run.getMockImplementation()!;
+    onTestFinished(() => { workerMock.run.mockImplementation(run); });
+    workerMock.run.mockImplementation(async (task: string, payload: unknown) =>
+      task === 'search.query' ? null : run(task, payload));
+    await view.setQuery('alpha first channel');
+    expect(container.querySelector('.search-channel-tile')).toBeNull();
+    expect(container.textContent).toContain('Search failed. Try again.');
+    expect(container.textContent).not.toContain('Showing all results.');
+  });
+
+  it('reports AI failure instead of ranking keywords on the page when recovery fails', async () => {
+    const alpha = chan('Alpha');
+    playlistMock.channels = [alpha, chan('Bravo')];
+    askMock.mockResolvedValue(reply({ types: ['channel'], keywords: ['alpha'] }));
+    const { view } = await openReady();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const run = workerMock.run.getMockImplementation()!;
     onTestFinished(() => { workerMock.run.mockImplementation(run); });
     workerMock.run.mockImplementation(async (task: string, payload: unknown) => (
@@ -4999,9 +5017,11 @@ describe('Search AI search', () => {
     ));
     await view.setQuery('alpha first channel');
     pressAsk(view);
-    await asked(view, 'shown');
-    expect(Array.from(container.querySelectorAll('.search-channel-tile .catalog-tile-name'), el => el.textContent))
-      .toEqual(['Alpha']);
+    await asked(view, 'failed');
+    expect(diagEvents(error, 'search.worker.recovery.failed')).toEqual([
+      expect.stringContaining('reason=keyword stage=query outcome=no_response'),
+    ]);
+    expect(container.querySelector('.search-channel-tile')).toBeNull();
   });
 
   it('runs the AI filter again when Search reopens over it, as after a PIN', async () => {

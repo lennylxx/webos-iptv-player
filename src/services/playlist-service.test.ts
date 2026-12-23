@@ -2347,61 +2347,6 @@ describe('PlaylistService.resolveChannelKey', () => {
 
 });
 
-function localSearchResults(query: string, playlist?: string): Channel[] {
-  return PlaylistService.searchLocalRanked(
-    query,
-    PlaylistService.channels.length,
-    playlist,
-  ).items;
-}
-
-describe('PlaylistService.searchLocalRanked', () => {
-  beforeEach(() => {
-    PlaylistService.channels = [
-      channel({ name: 'Alpha', group: 'News', playlistIds: ['P1'] }),
-      channel({ name: 'Bravo', group: 'Sports', playlistIds: ['P1'] }),
-      channel({ name: 'Charlie', group: 'News', playlistIds: ['P2'] }),
-    ];
-  });
-
-  it('matches channel names case-insensitively, spanning all groups/playlists', () => {
-    expect(localSearchResults('A').map(c => c.name)).toEqual(['Alpha', 'Bravo', 'Charlie']);
-    expect(localSearchResults('char').map(c => c.name)).toEqual(['Charlie']);
-  });
-
-  it('finds a script in any searched field, also after the list grows in place', () => {
-    expect(PlaylistService.localSearchHasScript('cyrillic')).toBe(false);
-    PlaylistService.channels.push(channel({ name: 'Delta', group: 'Шорка', playlistIds: ['P1'] }));
-    expect(PlaylistService.localSearchHasScript('cyrillic')).toBe(true);
-  });
-
-  it('builds the local fallback index only when search is used', () => {
-    const internals = PlaylistService as unknown as {
-      channelSearchIndex: unknown[];
-    };
-    PlaylistService.getByGroup('builtin:all');
-    expect(internals.channelSearchIndex).toHaveLength(0);
-
-    localSearchResults('alpha');
-    expect(internals.channelSearchIndex).toHaveLength(3);
-  });
-
-  it('scopes results to a single playlist when one is given', () => {
-    expect(localSearchResults('a', 'P1').map(c => c.name)).toEqual(['Alpha', 'Bravo']);
-    expect(localSearchResults('a', 'P2').map(c => c.name)).toEqual(['Charlie']);
-  });
-
-  it('returns no results for an empty or whitespace query', () => {
-    expect(localSearchResults('')).toEqual([]);
-    expect(localSearchResults('   ')).toEqual([]);
-  });
-
-  it('matches channel genres through natural-language-lite synonyms', () => {
-    expect(localSearchResults('footy').map(c => c.name)).toEqual(['Bravo']);
-    expect(localSearchResults('headlines').map(c => c.name)).toEqual(['Alpha', 'Charlie']);
-  });
-});
-
 describe('PlaylistService.getGroupsForPlaylist', () => {
   beforeEach(() => {
     PlaylistService.channels = [
@@ -2476,28 +2421,6 @@ describe('PlaylistService.reset', () => {
     expect(PlaylistService.groups).toEqual([]);
     expect(PlaylistService.playlistTabs).toEqual([]);
     expect(PlaylistService.epgSources).toEqual([]);
-  });
-});
-
-describe('PlaylistService.searchLocalRanked', () => {
-  beforeEach(() => {
-    PlaylistService.channels = [
-      channel({ id: '1', name: 'Alpha', playlistIds: ['a'] }),
-      channel({ id: '2', name: 'XAlpha', playlistIds: ['a'] }),
-      channel({ id: '3', name: 'Alpha HD', playlistIds: ['b'] }),
-    ];
-  });
-
-  it('returns [] for a blank query', () => {
-    expect(localSearchResults('  ')).toEqual([]);
-  });
-
-  it('ranks exact and prefix matches above a mid-word match', () => {
-    expect(localSearchResults('alpha').map(c => c.name)).toEqual(['Alpha', 'Alpha HD', 'XAlpha']);
-  });
-
-  it('scopes to a single playlist when given', () => {
-    expect(localSearchResults('alpha', 'b').map(c => c.name)).toEqual(['Alpha HD']);
   });
 });
 
@@ -2816,7 +2739,6 @@ describe('PlaylistService progressive load', () => {
       sources: Array.from((PlaylistService as unknown as {
         channelSourceIndices: Uint32Array;
       }).channelSourceIndices),
-      search: names(PlaylistService.searchLocalRanked('ch1', 10).items),
     };
   }
 
@@ -2842,26 +2764,6 @@ describe('PlaylistService progressive load', () => {
     storageMock.getChannelCustomization.mockReturnValue(null);
     ChannelCustomizationService.reload();
     vi.restoreAllMocks();
-  });
-
-  it('releases both stale search indexes before publishing a larger batch', async () => {
-    streamInBatches(3);
-    const sizes: number[][] = [];
-    const matches: string[][] = [];
-    await PlaylistService.refresh(undefined, {
-      onChannels: () => {
-        if (!PlaylistService.channels.length) return;
-        sizes.push([
-          PlaylistService['channelSearchIndex'].length,
-          PlaylistService['channelSearchByPlaylist'].size,
-        ]);
-        matches.push(PlaylistService.searchLocalRanked('ch1', 10, 'p1', 0).items.map(ch => ch.name));
-      },
-    });
-    expect(matches[0]).toEqual(['ch1']);
-    expect(matches[matches.length - 1]).toEqual(['ch1', 'ch10']);
-    expect(sizes.length).toBeGreaterThan(1);
-    expect(sizes.every(([global, playlists]) => !global && !playlists)).toBe(true);
   });
 
   it('lists every source tab from the first batch', async () => {

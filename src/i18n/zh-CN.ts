@@ -44,6 +44,7 @@ export const ZH_CN_MESSAGES = {
   'search.includingResults': '还包括以下内容的结果：{terms}',
   'search.empty': '未找到相关结果。',
   'search.preparing': '正在准备搜索…',
+  'search.failed': '搜索失败，请重试。',
   'search.recent': '最近搜索',
   'search.clearHistory': '清除搜索记录',
   'search.liveNow': '正在直播',

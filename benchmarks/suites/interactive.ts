@@ -361,7 +361,9 @@ export function checkedSearch(raw: InteractiveProbeRaw, fixture: InteractiveFixt
   assertInteractiveFlow('searchSteady', aggregateInteractiveRuns([run]), fixture);
   if (raw.channels !== fixture.liveEntries || !run.search || run.search.partialCatalogs || !raw.marks.allResults
     || !raw.events['worker.lifecycle.created'] || raw.events['worker.lifecycle.failed']
-    || raw.events['search.worker.fallback.used']) throw new Error('Incomplete search or worker failure');
+    || raw.events['search.worker.fallback.used'] || raw.events['search.worker.recovery.failed']) {
+    throw new Error('Incomplete search or worker failure');
+  }
   return run.search;
 }
 

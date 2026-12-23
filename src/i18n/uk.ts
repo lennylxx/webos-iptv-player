@@ -44,6 +44,7 @@ export const UK_MESSAGES = {
   'search.includingResults': 'Також показано результати за запитами: {terms}',
   'search.empty': 'Нічого не знайдено.',
   'search.preparing': 'Підготовка пошуку…',
+  'search.failed': 'Не вдалося виконати пошук. Спробуйте ще раз.',
   'search.recent': 'Нещодавні запити',
   'search.clearHistory': 'Очистити історію пошуку',
   'search.liveNow': 'Зараз в ефірі',

@@ -7,20 +7,6 @@ import { StorageService } from '../storage-service';
 import { persistSearchIndexes, takeDeclinedIndexes } from '../search-index-store';
 import { getSearchCatalogExpiresAt, onCatalogListRefreshed, WholeCatalogUnavailable } from '../xtream-catalog';
 import { sameCatalogConcealment } from '../../utils/catalog-concealment';
-import {
-  expandedQueries,
-  hasMultilingualSynonyms,
-  transliterates,
-  namesHaveScript,
-  prepareNameSearchItems,
-  prepareSearchItems,
-  preparedHaveScript,
-  rankExpanded,
-  rankPreparedNamesTopK,
-  rankPreparedTopK,
-  type PreparedNameSearchIndex,
-  type PreparedSearchItem,
-} from '../../utils/channel-search';
 import { CONFIG } from '../../config';
 import { createLogger } from '../../utils/logger';
 import { getLocale } from '../../i18n';
@@ -228,7 +214,7 @@ function sampleIndices(count: number): number[] {
 }
 
 export interface SearchSessionOptions {
-  // Search ranks on the page and loads catalogs there when the worker can't;
+  // Search can supply missing data to the worker from the page;
   // the phone remote's session answers from the worker or not at all.
   pageFallback: boolean;
   // conceal: hide mode's rules filter the catalog, as Search shows it;
@@ -265,12 +251,6 @@ interface SourcePost {
   // Settles once this post stops sending chunks.
   sent: Promise<void>;
   result: Promise<boolean>;
-}
-
-interface LocalIndexes {
-  programs: PreparedSearchItem<ProgramResult>[];
-  movies: PreparedNameSearchIndex<VodItem>;
-  series: PreparedNameSearchIndex<SeriesItem>;
 }
 
 function nextFrame(): Promise<void> {
@@ -363,7 +343,7 @@ function sameCatalogSource(left: SearchCachedNames | null, right: SearchCachedNa
 
 // One search's index over Channels / Programs / Movies / Series: the
 // channels, guide, and an account's whole catalogs indexed in the app worker
-// (or ranked on this thread when it fails), and the queries against them.
+// and the queries against them.
 export class SearchSession {
   private openAccount: PlaylistEntry | null = null;
   private isActive = false;
@@ -458,9 +438,8 @@ export class SearchSession {
   private lostSources: Partial<Record<keyof PendingIndex, true>> | null = null;
   // One rebuild of a lost index per session; queries meanwhile wait for it.
   private recovery: { sessionId: number; done: Promise<boolean> } | null = null;
-  // A rebuild of the session's lost index failed: until `at`, its queries rank
-  // on the main thread rather than post the whole index to that worker again.
-  // `logged`: the failure was logged, and is not again until a rebuild succeeds.
+  // Don't repost the whole index to the same failed worker until `at`.
+  // `logged`: report a failure streak once, until a query succeeds.
   private recoveryRetry: {
     sessionId: number;
     at: number;
@@ -917,12 +896,8 @@ export class SearchSession {
     return this.resultsOf(response, this.indexedVod, this.indexedSeries);
   }
 
-  localResults(response: SearchQueryResponse): ResultLists {
-    return this.resultsOf(response, this.allVod, this.allSeries);
-  }
-
   // Catalogs the worker holds as records, which only it can rank.
-  catalogRecords(): { movies: boolean; series: boolean } {
+  private catalogRecords(): { movies: boolean; series: boolean } {
     return { movies: isRecordList(this.allVod), series: isRecordList(this.allSeries) };
   }
 
@@ -1591,9 +1566,9 @@ export class SearchSession {
     return true;
   }
 
-  // The page ranks or posts programmes itself only on a fallback path.
+  // Rebuild the page's programme list only when reposting to a lost worker.
   // False when Search closed or a newer build took over meanwhile.
-  async ensureProgramIndex(): Promise<boolean> {
+  private async ensureProgramIndex(): Promise<boolean> {
     const current = !this.workerPrograms
       && this.indexedChannels === PlaylistService.channels
       && this.indexedGuideRevision === EpgService.guideRevision;
@@ -1947,77 +1922,6 @@ export class SearchSession {
     else onFrameOrTimeout(run, FRAME_WAIT_MS);
   }
 
-  // The page's lists prepared for ranking; one set serves several queries.
-  private localIndexes(): LocalIndexes {
-    return {
-      programs: prepareSearchItems(this.programIndex, programDocument),
-      movies: prepareNameSearchItems(this.allVod),
-      series: prepareNameSearchItems(this.allSeries),
-    };
-  }
-
-  queryLocally(
-    query: string,
-    indexes: LocalIndexes = this.localIndexes(),
-    strict = false,
-  ): SearchQueryResponse {
-    const { RESULTS, FUZZY_FILL } = CONFIG.SEARCH;
-    const alternatives = this.host.expansion.alternativesFor(query);
-    const settled = this.host.expansion.settledOn(query);
-    const expanded = new Set<string>();
-    const channelQueries = expandedQueries(
-      query, alternatives, settled ? script => PlaylistService.localSearchHasScript(script) : null,
-    );
-    const channels = rankExpanded(
-      channelQueries,
-      RESULTS,
-      q => PlaylistService.searchLocalRanked(
-        q, RESULTS, undefined, FUZZY_FILL, settled, strict, settled || q !== channelQueries[0],
-      ).items,
-      expanded,
-    );
-    const programs = indexes.programs;
-    const programmeQueries = expandedQueries(
-      query, alternatives, settled ? script => preparedHaveScript(programs, script) : null,
-    );
-    const programmes = rankExpanded(
-      programmeQueries,
-      RESULTS,
-      q => rankPreparedTopK(
-        programs, q, RESULTS, FUZZY_FILL, settled, strict, settled || q !== programmeQueries[0],
-      ).items,
-      expanded,
-    );
-    const names = <T extends { name: string }>(index: PreparedNameSearchIndex<T>): T[] => {
-      if (!this.account) return [];
-      const nameQueries = expandedQueries(
-        query, alternatives, settled ? script => namesHaveScript(index, script) : null,
-      );
-      return rankExpanded(
-        nameQueries,
-        RESULTS,
-        q => rankPreparedNamesTopK(index, q, RESULTS, strict, settled || q !== nameQueries[0]).items,
-        expanded,
-      );
-    };
-    const response: SearchQueryResponse = {
-      channels: { indices: channels.map(channel => PlaylistService.indexOf(channel)) },
-      programmes: { indices: indicesOf(this.programIndex, programmes) },
-      movies: { indices: indicesOf(this.allVod, names(indexes.movies)) },
-      series: { indices: indicesOf(this.allSeries, names(indexes.series)) },
-    };
-    if (expanded.size) {
-      response.expanded = [];
-      expanded.forEach(term => response.expanded?.push(term));
-    }
-    if (!settled && (hasMultilingualSynonyms(query)
-        || transliterates(query, script => PlaylistService.localSearchHasScript(script))
-        || transliterates(query, script => preparedHaveScript(programs, script)))) {
-      response.moreWhenSettled = true;
-    }
-    return response;
-  }
-
   private queryRequest(request: SearchQueryRequest): SearchQueryRequest {
     // Every worker numbers its epochs from the start, so another worker's
     // epoch could match the kept one by chance.
@@ -2040,6 +1944,7 @@ export class SearchSession {
   // Every answer's record items are kept, even one a newer query superseded:
   // the worker counts them as sent.
   keepDelivered(response: SearchQueryResponse | null, worker: number | null): void {
+    if (response && worker === appWorkerGeneration() && !this.workerIndexLost) this.recoveryRetry = null;
     const items = response?.items;
     if (!items) return;
     this.deliveredWorker = worker;
@@ -2049,55 +1954,20 @@ export class SearchSession {
     for (const [index, item] of items.series) kept.series.set(index, item);
   }
 
-  indexedLists(): unknown[] {
+  indexedLists(): object[] {
     return [PlaylistService.channels, this.workerPrograms ?? this.programIndex, this.indexedVod, this.indexedSeries];
   }
 
   async recoverWorkerQuery(
     sessionId: number,
     query: string,
-    reason: string,
+    reason: 'lost' | 'missing' | 'query_failed' | 'keyword',
   ): Promise<SearchQueryResponse | null> {
     const startedAt = Date.now();
-    try {
-      let recovery = this.recovery;
-      const owner = !recovery || recovery.sessionId !== sessionId;
-      if (!recovery || owner) {
-        const rebuilt = this.rebuildWorkerIndex(sessionId);
-        const current = { sessionId, done: rebuilt };
-        const clear = (): void => {
-          if (this.recovery === current) this.recovery = null;
-        };
-        // Recorded before any query waiting on the rebuild resumes.
-        const failed = (): void => this.recoveryFailed(sessionId);
-        rebuilt.then(done => { if (!done) failed(); }, failed);
-        current.done.then(clear, clear);
-        this.recovery = current;
-        recovery = current;
-      }
-      if (!await recovery.done || !this.active) return null;
-      const pending = runAppWorkerTask('search.query', this.queryRequest({
-        owner: this.owner,
-        sessionId,
-        query,
-        limit: CONFIG.SEARCH.RESULTS,
-        includeCatalog: !!this.account,
-      }));
-      const worker = appWorkerGeneration();
-      const response = await pending;
-      this.keepDelivered(response, worker);
-      if (response && owner) {
-        log.info(
-          'Search worker recovery completed',
-          'event=search.worker.recovery.completed',
-          'scope=unified',
-          `session=${String(sessionId)}`,
-          `reason=${reason}`,
-          `elapsedMs=${String(Date.now() - startedAt)}`,
-        );
-      }
-      return response;
-    } catch (error) {
+    let stage = 'rebuild';
+    const failed = (outcome: 'rejected' | 'error' | 'no_response'): null => {
+      if (sessionId !== this.workerSession || !this.active) return null;
+      if (stage === 'query') this.recoveryFailed(sessionId);
       const retry = this.recoveryRetry;
       if (retry?.sessionId === sessionId) {
         if (retry.logged) return null;
@@ -2109,9 +1979,57 @@ export class SearchSession {
         'scope=unified',
         `session=${String(sessionId)}`,
         `reason=${reason}`,
-        error,
+        `stage=${stage}`,
+        `outcome=${outcome}`,
+        `retryMs=${String(retry ? CONFIG.SEARCH.INDEX_RETRY_DELAY_MS : 0)}`,
       );
       return null;
+    };
+    try {
+      let recovery = this.recovery;
+      const owner = !recovery || recovery.sessionId !== sessionId;
+      if (!recovery || owner) {
+        const rebuilt = this.rebuildWorkerIndex(sessionId);
+        const current = { sessionId, done: rebuilt };
+        const clear = (): void => {
+          if (this.recovery === current) this.recovery = null;
+        };
+        // Recorded before any query waiting on the rebuild resumes.
+        const delayRetry = (): void => this.recoveryFailed(sessionId);
+        rebuilt.then(done => { if (!done) delayRetry(); }, delayRetry);
+        current.done.then(clear, clear);
+        this.recovery = current;
+        recovery = current;
+      }
+      if (!await recovery.done) return failed('rejected');
+      if (!this.active || sessionId !== this.workerSession) return null;
+      stage = 'query';
+      const pending = runAppWorkerTask('search.query', this.queryRequest({
+        owner: this.owner,
+        sessionId,
+        query,
+        limit: CONFIG.SEARCH.RESULTS,
+        includeCatalog: !!this.account,
+        strict: reason === 'keyword',
+      }));
+      const worker = appWorkerGeneration();
+      const response = await pending;
+      if (!this.active || sessionId !== this.workerSession) return null;
+      if (!response) return failed('no_response');
+      this.keepDelivered(response, worker);
+      if (owner) {
+        log.info(
+          'Search worker recovery completed',
+          'event=search.worker.recovery.completed',
+          'scope=unified',
+          `session=${String(sessionId)}`,
+          `reason=${reason}`,
+          `elapsedMs=${String(Date.now() - startedAt)}`,
+        );
+      }
+      return response;
+    } catch {
+      return failed('error');
     }
   }
 
@@ -2134,7 +2052,7 @@ export class SearchSession {
       logged: retry?.sessionId === sessionId && retry.logged,
     };
     // The rebuild settles the programmes it superseded only when it
-    // succeeds; the lost index answers from the page instead.
+    // succeeds. Otherwise let the view leave its preparing state.
     if (this.pendingSources?.programmes) this.indexSettled(sessionId, 'programmes');
   }
 
@@ -2199,7 +2117,6 @@ export class SearchSession {
     } while (changed);
     // A post lost meanwhile left its source changed, so the loop reposted it.
     this.workerIndexLost = false;
-    this.recoveryRetry = null;
     this.workerChannels = channels;
     this.workerChannelsPost = posted.channels?.post?.id ?? null;
     this.workerChannelsComplete = channelsComplete;
@@ -2720,9 +2637,6 @@ export class SearchSession {
     signal: AbortSignal,
     current: () => boolean,
   ): Promise<ResultLists | null> {
-    // Without the worker's index, the page's own program index stands in; it
-    // is built first so building it does not count as the lists changing.
-    if (this.workerIndexLost && !await this.ensureProgramIndex()) return null;
     for (let attempt = 0; attempt < ASK_LIST_ATTEMPTS; attempt++) {
       const lists = this.indexedLists();
       const results = await this.askResultsOnce(filter, account, catalog, sessionId, signal, current);
@@ -2854,7 +2768,6 @@ export class SearchSession {
     const repost = this.channelRepost;
     if (repost && repost.sessionId === sessionId) await repost.done;
     const lists: ResultLists[] = [];
-    let indexes: LocalIndexes | null = null;
     for (const keyword of keywords) {
       if (sessionId !== this.workerSession || !this.active || !current()) return null;
       let response: SearchQueryResponse | null = null;
@@ -2876,15 +2789,13 @@ export class SearchSession {
           response = null;
         }
       }
-      if (response) {
-        lists.push(this.resultsOf(response, this.indexedVod, this.indexedSeries));
-        continue;
+      if (!current() || sessionId !== this.workerSession) return null;
+      if (!response && !this.recoveryRetryPending(sessionId)) {
+        response = await this.recoverWorkerQuery(sessionId, keyword, 'keyword');
       }
-      // Without the worker's index, the page ranks the keyword itself, as a
-      // search does; the AI reply is not thrown away.
-      if (!await this.ensureProgramIndex() || sessionId !== this.workerSession) return null;
-      if (!indexes) indexes = this.localIndexes();
-      lists.push(this.resultsOf(this.queryLocally(keyword, indexes, true), this.allVod, this.allSeries));
+      if (!current() || sessionId !== this.workerSession) return null;
+      if (!response) throw new Error('Search worker unavailable');
+      lists.push(this.workerResults(response));
     }
     const limit = CONFIG.SEARCH.RESULTS;
     return {
@@ -2918,10 +2829,4 @@ function keptAt<T>(items: Map<number, T>, indices: number[]): T[] {
     if (item !== undefined) selected.push(item);
   }
   return selected;
-}
-
-function indicesOf<T>(items: T[], selected: T[]): number[] {
-  const byItem = new Map<T, number>();
-  for (let index = 0; index < items.length; index++) byItem.set(items[index], index);
-  return selected.map(item => byItem.get(item) ?? -1);
 }

@@ -44,6 +44,7 @@ export const RU_MESSAGES = {
   'search.includingResults': 'Включая результаты по запросам: {terms}',
   'search.empty': 'Ничего не найдено.',
   'search.preparing': 'Подготовка поиска…',
+  'search.failed': 'Не удалось выполнить поиск. Повторите попытку.',
   'search.recent': 'Недавние запросы',
   'search.clearHistory': 'Очистить историю поиска',
   'search.liveNow': 'Сейчас в эфире',

@@ -44,6 +44,7 @@ export const DE_MESSAGES = {
   'search.includingResults': 'Einschließlich Ergebnissen für {terms}',
   'search.empty': 'Keine Ergebnisse gefunden.',
   'search.preparing': 'Suche wird vorbereitet…',
+  'search.failed': 'Suche fehlgeschlagen. Bitte erneut versuchen.',
   'search.recent': 'Letzte Suchanfragen',
   'search.clearHistory': 'Suchverlauf löschen',
   'search.liveNow': 'Jetzt live',

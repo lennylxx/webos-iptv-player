@@ -522,9 +522,10 @@ export async function auditWorkers(page: Page): Promise<string[]> {
     if (message.type() !== 'error' && message.type() !== 'warning' && !text.includes('reason=read_failed')) return;
     const event = /^\[\w+\] .*?\bevent=([\w.]+)(?:\s|$)/.exec(text)?.[1];
     if (event === 'worker.lifecycle.failed' || event === 'search.worker.fallback.used'
+      || event === 'search.worker.recovery.failed'
       || event === 'xtream.live_catalog.worker_failed' || event === 'worker.rpc.incompatible'
       || (event === 'search.worker.cache.fallback' && /\breason=read_failed(?:\s|$)/.test(text))) {
-      const details = text.match(/\b(?:reason|scope|owner|api|source)=[\w.-]+/g) ?? [];
+      const details = text.match(/\b(?:reason|scope|owner|api|source|stage|outcome)=[\w.-]+/g) ?? [];
       failures.push([event, ...details].join(' '));
     }
   });

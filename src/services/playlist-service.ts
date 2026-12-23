@@ -27,14 +27,6 @@ import {
   channelStreamKey,
 } from '../utils/channel';
 import { createXtreamLiveStreamIdResolver } from '../utils/xtream-live-match';
-import type { SearchScript } from '../utils/transliterate';
-import {
-  preparedHaveScript,
-  prepareSearchItems,
-  rankPreparedTopK,
-  type PreparedSearchItem,
-  type RankedSearchResult,
-} from '../utils/channel-search';
 import { createLogger } from '../utils/logger';
 import { isWebOS26OrLater } from '../utils/platform';
 import { noteConnectionLimit, requestXtreamConnectionLimits } from './connection-limits';
@@ -241,12 +233,8 @@ class PlaylistServiceImpl {
   private derivedGroupsSize = -1;
   // Channels sharing a key (one URL with other headers or DRM), in order.
   private channelsByKey: Map<string, Channel[]> | null = null;
-  private channelSearchIndex: PreparedSearchItem<Channel>[] = [];
-  private channelSearchByPlaylist = new Map<string, PreparedSearchItem<Channel>[]>();
   private indexedChannels: Channel[] | null = null;
   private indexedChannelCount = -1;
-  private searchIndexedChannels: Channel[] | null = null;
-  private searchIndexedChannelCount = -1;
   private includeHidden = false;
   private failedSourceIds = new Set<string>();
   private liveCategoryNotices: LiveCategoryNotice[] = [];
@@ -386,7 +374,7 @@ class PlaylistServiceImpl {
     this.groupsByPlaylist = new Map();
     this.groupKeyByDisplay = new Map();
     this.channelsByKey = null;
-    this.resetLocalSearchIndexes();
+    this.indexCustomGroups();
     this.indexedChannels = null;
     this.indexedChannelCount = -1;
   }
@@ -1187,10 +1175,6 @@ class PlaylistServiceImpl {
       indices[length++] = base + batchIndices[i];
     }
     this.channelSourceIndices = indices.subarray(0, length);
-    // A search from the next batch must not build alongside the previous index.
-    if (this.searchIndexedChannels && (length !== from || this.searchIndexedChannels !== this.channels)) {
-      this.resetLocalSearchIndexes();
-    }
     if (this.channelsByKey) {
       for (let i = from; i < length; i++) {
         this.appendIndexed(this.channelsByKey, channelKey(this.channels[i]), this.channels[i]);
@@ -1222,7 +1206,7 @@ class PlaylistServiceImpl {
     this.channels = shared ? this.unconcealedChannels : this.channels.slice();
     this.channelSourceIndices = this.channelSourceIndices.slice();
     if (this.derivedSole) this.channelsByPlaylist.set(this.derivedSole, this.channels);
-    this.resetLocalSearchIndexes();
+    this.indexCustomGroups();
     this.indexedChannels = this.channels;
     this.indexedChannelCount = this.channels.length;
     this.groupsRevision++;
@@ -1322,14 +1306,10 @@ class PlaylistServiceImpl {
     this.derivedSole = undefined;
     this.derivedGroupsSize = -1;
     this.channelsByKey = null;
-    this.resetLocalSearchIndexes();
+    this.indexCustomGroups();
   }
 
-  private resetLocalSearchIndexes(): void {
-    this.channelSearchIndex = [];
-    this.channelSearchByPlaylist = new Map();
-    this.searchIndexedChannels = null;
-    this.searchIndexedChannelCount = -1;
+  private indexCustomGroups(): void {
     for (const key of ChannelCustomizationService.customGroups) {
       this.groupKeyByDisplay.set(ChannelCustomizationService.groupLabel(key), key);
     }
@@ -1442,22 +1422,6 @@ class PlaylistServiceImpl {
     }
   }
 
-  private ensureLocalSearchIndexes(): void {
-    this.ensureDerivedIndexes();
-    if (this.searchIndexedChannels === this.channels
-        && this.searchIndexedChannelCount === this.channels.length) return;
-    this.channelSearchIndex = prepareSearchItems(
-      this.channels, item => [item.name, item.group, item.sourceName ?? ''],
-    );
-    for (const searchItem of this.channelSearchIndex) {
-      for (const playlistId of searchItem.item.playlistIds) {
-        this.appendIndexed(this.channelSearchByPlaylist, playlistId, searchItem);
-      }
-    }
-    this.searchIndexedChannels = this.channels;
-    this.searchIndexedChannelCount = this.channels.length;
-  }
-
   /** Sort display group names into the custom group order (keyed by group key). */
   private orderGroups(displayNames: string[]): string[] {
     return displayNames
@@ -1512,28 +1476,6 @@ class PlaylistServiceImpl {
       : this.channelsByGroup.get(sourceGroup)?.length ?? 0;
   }
 
-  /** Whether the searched channel fields use a script, as the search worker checks them. */
-  localSearchHasScript(script: SearchScript): boolean {
-    this.ensureLocalSearchIndexes();
-    return preparedHaveScript(this.channelSearchIndex, script);
-  }
-
-  searchLocalRanked(
-    query: string,
-    limit: number,
-    playlist?: string,
-    fuzzyFill?: number,
-    multilingual = false,
-    strict = false,
-    byScript = false,
-  ): RankedSearchResult<Channel> {
-    if (!query.trim()) return { items: [] };
-    this.ensureLocalSearchIndexes();
-    const index = playlist
-      ? this.channelSearchByPlaylist.get(playlist) ?? []
-      : this.channelSearchIndex;
-    return rankPreparedTopK(index, query, limit, fuzzyFill, multilingual, strict, byScript);
-  }
 
   getPlaylistIdsForGroup(group: ChannelGroupId): string[] {
     this.ensureDerivedIndexes();

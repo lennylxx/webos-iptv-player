@@ -45,6 +45,7 @@ export const TR_MESSAGES = {
   'search.includingResults': '{terms} için sonuçlar da gösteriliyor',
   'search.empty': 'Sonuç bulunamadı.',
   'search.preparing': 'Arama hazırlanıyor…',
+  'search.failed': 'Arama başarısız oldu. Tekrar deneyin.',
   'search.recent': 'Son aramalar',
   'search.clearHistory': 'Arama geçmişini temizle',
   'search.liveNow': 'Şimdi canlı',

@@ -17,6 +17,7 @@ import {
   NOW,
   HOUR_MS,
   startClock,
+  runTimers,
   xmltvTime,
   runAiTimers,
   TRANSLATION_DWELL_MS,
@@ -85,6 +86,40 @@ async function enterSearch(page: import('@playwright/test').Page): Promise<void>
   await enterTab(page, 'search');
   await expect(page.locator('.tab-bar-search.expanded')).toBeVisible();
 }
+
+test('a rejected search rebuild shows a retry hint and Enter retries the same query', async ({ context }) => {
+  // Keep the intentional worker failure out of the normal page's worker audit.
+  const page = await context.newPage();
+  await startClock(page);
+  await seedPlaylist(page, 'http://host/playlist.m3u');
+  await page.route('**/playlist.m3u', route => route.fulfill({ body: '#EXTM3U\n#EXTINF:-1,Alpha\nhttp://host/a' }));
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterSearch(page);
+  const box = page.locator('.tab-bar-search-input');
+  await box.fill('alpha');
+  await expect(page.locator('.search-channel-tile')).toBeVisible();
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, message: { task: string; id: number; payload?: { reset?: boolean } }) {
+      const reset = message.task === 'search.index' && message.payload?.reset;
+      if (!reset && message.task !== 'search.query') return post.apply(this, arguments as never);
+      if (reset) Worker.prototype.postMessage = post;
+      this.dispatchEvent(new MessageEvent('message', {
+        data: { kind: 'success', id: message.id, result: reset ? { accepted: false } : null },
+      }));
+    } as Worker['postMessage'];
+  });
+  const failed = page.waitForEvent('console', msg => msg.text().includes('event=search.worker.recovery.failed'));
+  await box.fill('alph');
+  await expect(page.locator('.search-empty')).toHaveText('Search failed. Try again.');
+  expect((await failed).text()).toContain('reason=missing stage=rebuild outcome=rejected');
+  await expect(page.locator('.search-channel-tile')).toHaveCount(0);
+  await runTimers(page, CONFIG.SEARCH.INDEX_RETRY_DELAY_MS);
+  await box.press('Enter');
+  await expect(page.locator('.search-channel-tile')).toContainText('Alpha');
+  await expect(page.locator('.search-empty')).toHaveCount(0);
+});
 
 test('M3U channel results retain visible space above matching programmes', async ({ page }) => {
   await startClock(page);

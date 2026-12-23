@@ -44,6 +44,7 @@ export const IT_MESSAGES = {
   'search.includingResults': 'Inclusi i risultati per {terms}',
   'search.empty': 'Nessun risultato.',
   'search.preparing': 'Preparazione della ricerca…',
+  'search.failed': 'Ricerca non riuscita. Riprova.',
   'search.recent': 'Ricerche recenti',
   'search.clearHistory': 'Cancella cronologia delle ricerche',
   'search.liveNow': 'In diretta ora',

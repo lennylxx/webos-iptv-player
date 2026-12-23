@@ -112,10 +112,12 @@ export class Search {
   readonly focusScope: FocusScope;
   private readonly engine: SearchSession;
   private query = '';
-  // The query whose catalog results are shown; only the worker ranks a record.
-  private catalogQuery: string | null = null;
+  private queryFailed = false;
   // The query the results shown answer.
   private resultsQuery: string | null = null;
+  // Do not pin a previous guide or catalog just to recognize a failed refresh.
+  private resultSources: WeakSet<object> | null = null;
+  private resultGuideRevision = -1;
   private visibleChannels: Channel[] = [];
   private visiblePrograms: ProgramResult[] = [];
   private visibleMovies: VodItem[] = [];
@@ -610,7 +612,8 @@ export class Search {
     this.focusWaitingInBox = false;
     this.focusQuietly = false;
     this.quietFocus = null;
-    if (this.queryFrame !== null) {
+    if (this.queryFrame !== null || (this.queryFailed && !this.queryPending
+      && !this.engine.recoveryRetryPending(this.engine.session))) {
       this.cancelScheduledQuery();
       void this.startQuery(this.queryGeneration);
     }
@@ -923,7 +926,7 @@ export class Search {
     }
     let response: SearchQueryResponse | null = null;
     let recoveryAttempted = false;
-    // A rebuild failed recently: rank on the main thread, quietly, until the delay passes.
+    // Don't repeatedly rebuild a failed index as the viewer types.
     let retryPending = false;
     const lists = engine.indexedLists();
     const channels = PlaylistService.channels;
@@ -994,38 +997,26 @@ export class Search {
       }
     }
     // AI results stand until the query changes or the viewer leaves them.
-    if (this.askShownFor(query) && await this.refreshAsk(generation, sessionId, preserveOffsets)) return;
+    const refreshingAsk = this.askShownFor(query);
+    if (refreshingAsk && await this.refreshAsk(generation, sessionId, preserveOffsets)) return;
     if (response && engine.listsMoved(lists)) {
       // The lists changed under the reply, so its indices may not map onto them.
       return this.runWorkerQuery(generation, preserveOffsets);
     }
     if (response) {
-      const answer = response;
-      this.applyQueryResponse(answer, () => engine.workerResults(answer));
-      this.catalogQuery = query;
+      this.expandedTerms = response.expanded ?? [];
+      this.moreWhenSettled = response.moreWhenSettled ? expansionQuery(query) : null;
+      this.showResults(engine.workerResults(response));
     } else {
-      if (!retryPending) {
-        log.warn(
-          'Worker search failed; using main-thread fallback',
-          'event=search.worker.fallback.used',
-          'scope=unified',
-          `session=${String(sessionId)}`,
-        );
+      // A failed expansion can keep the same query's results, never another query's.
+      if (refreshingAsk || this.resultsQuery !== query.trim()
+        || !engine.indexedLists().every(list => this.resultSources?.has(list))
+        || (this.visiblePrograms.length && this.resultGuideRevision !== EpgService.guideRevision)) {
+        this.clearResults();
       }
-      const movies = this.visibleMovies;
-      const series = this.visibleSeries;
-      if (!await engine.ensureProgramIndex()) return;
-      if (generation !== this.queryGeneration || sessionId !== engine.session || !this.active) return;
-      const local = engine.queryLocally(query);
-      this.applyQueryResponse(local, () => engine.localResults(local));
-      // A record cannot rank here, so the worker's last answer to this query stands.
-      if (this.catalogQuery === query) {
-        const records = engine.catalogRecords();
-        if (records.movies) this.visibleMovies = movies;
-        if (records.series) this.visibleSeries = series;
-      } else {
-        this.catalogQuery = null;
-      }
+      this.moreWhenSettled = null;
+      this.queryFailed = !this.visibleChannels.length && !this.visiblePrograms.length
+        && !this.visibleMovies.length && !this.visibleSeries.length;
     }
     this.queryPending = false;
     if (generation === this.queryGeneration) this.engine.clearCompletion();
@@ -1109,14 +1100,11 @@ export class Search {
   }
 
 
-  private applyQueryResponse(response: SearchQueryResponse, results: () => ResultLists): void {
-    this.expandedTerms = response.expanded ?? [];
-    this.moreWhenSettled = response.moreWhenSettled ? expansionQuery(this.query) : null;
-    this.showResults(results());
-  }
-
   private showResults(results: ResultLists): void {
+    this.queryFailed = false;
     this.resultsQuery = this.query.trim();
+    this.resultSources = new WeakSet(this.engine.indexedLists());
+    this.resultGuideRevision = EpgService.guideRevision;
     this.visibleChannels = results.channels;
     this.visiblePrograms = results.programs;
     this.visibleMovies = results.movies;
@@ -1125,8 +1113,9 @@ export class Search {
 
   private clearResults(): void {
     this.resultsQuery = null;
+    this.resultSources = null;
     this.keptForResume = false;
-    this.catalogQuery = null;
+    this.queryFailed = false;
     this.moreWhenSettled = null;
     this.expandedTerms = [];
     this.sectionOrder = [];
@@ -1323,6 +1312,8 @@ export class Search {
         ? html`<p class="catalog-hint search-empty">${t('search.preparing')}</p>`
       : this.queryPending
         ? html``
+        : !hasResults && this.queryFailed
+        ? html`<p class="catalog-hint search-empty">${t('search.failed')}</p>`
         : !hasResults && this.engine.channelsArriving()
         ? html`<p class="catalog-hint search-loading-more">${t('common.loading')}</p>`
         : !hasResults
@@ -1516,7 +1507,7 @@ export class Search {
     const loading = mine && ask.phase === 'loading';
     const line = mine && ask.phase === 'shown'
       ? this.askSummary(ask.filter)
-      : mine && ask.phase === 'failed'
+      : mine && ask.phase === 'failed' && !this.queryFailed
         ? (ask.reason === 'cap' || ask.reason === 'quota' ? t('search.aiLimit') : t('search.aiFailed'))
         : '';
     return html`
