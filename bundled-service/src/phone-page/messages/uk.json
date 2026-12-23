@@ -171,5 +171,9 @@
   "watchlistNotAdded": "«{name}» немає в списку «Переглянути пізніше»",
   "watchlistRemoved": "Видалено з «Переглянути пізніше»",
   "xmltvUrl": "URL XMLTV",
-  "xtreamAccount": "Обліковий запис Xtream"
+  "xtreamAccount": "Обліковий запис Xtream",
+  "stalkerPortal": "Портал Stalker",
+  "portalUrl": "URL порталу",
+  "macAddress": "MAC-адреса",
+  "addPortal": "Додати портал"
 }

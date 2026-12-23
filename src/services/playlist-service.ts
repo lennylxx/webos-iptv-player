@@ -6,6 +6,7 @@ import {
   type LastChannel,
   type ParsedPlaylist,
   type PlaylistTab,
+  type PlaylistEntry,
 } from '../types';
 import { fetchAndParseM3U, stampCatchupClock } from '../parsers/m3u-loader';
 import type { M3ULoadProgress } from '../parsers/m3u-loader';
@@ -30,6 +31,7 @@ import { createXtreamLiveStreamIdResolver } from '../utils/xtream-live-match';
 import { createLogger } from '../utils/logger';
 import { isWebOS26OrLater } from '../utils/platform';
 import { noteConnectionLimit, requestXtreamConnectionLimits } from './connection-limits';
+import { loadStalkerCatalog } from './stalker-playlist';
 import { StorageService } from './storage-service';
 import { releaseHeldRecord } from './held-records';
 import { LiveChannel, plainChannel } from './live-channel-block';
@@ -161,6 +163,14 @@ function usableDirectSource(value: string): string {
   } catch {
     return '';
   }
+}
+
+type LoadedM3U = Awaited<ReturnType<typeof fetchAndParseM3U>>;
+
+// A Stalker source has no M3U to fetch: its channels come from the portal, as
+// the Xtream catalog fallback's do, so the worker holds no copy of them.
+async function loadStalkerSource(source: PlaylistEntry): Promise<LoadedM3U> {
+  return { data: await loadStalkerCatalog(source, UNCATEGORIZED_GROUP), metrics: {} } as LoadedM3U;
 }
 
 function xtreamLivePlaylist(
@@ -633,7 +643,7 @@ class PlaylistServiceImpl {
       if ((progressive && this.progressive !== progressive) || signal?.aborted) break;
       const pl = sources[playlistIndex];
       const load = playlistIndex + 1;
-      const source = pl.source === 'xtream' ? 'xtream' : 'm3u';
+      const source = pl.source === 'xtream' || pl.source === 'stalker' ? pl.source : 'm3u';
       const sourceStarted = Date.now();
       const sourceEpgStart = epgSources.length;
       let sourceProcessed = 0;
@@ -750,7 +760,7 @@ class PlaylistServiceImpl {
                 options.onChannels?.();
               }
             : undefined;
-          const loaded = await fetchAndParseM3U(
+          const loaded = pl.source === 'stalker' ? await loadStalkerSource(pl) : await fetchAndParseM3U(
             fetchUrl,
             60000,
             xtreamCatalogAvailable ? xtreamReferences : undefined,

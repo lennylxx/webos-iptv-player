@@ -171,5 +171,9 @@
   "watchlistNotAdded": "«{name}» нет в списке «Смотреть позже»",
   "watchlistRemoved": "Удалено из «Смотреть позже»",
   "xmltvUrl": "URL XMLTV",
-  "xtreamAccount": "Аккаунт Xtream"
+  "xtreamAccount": "Аккаунт Xtream",
+  "stalkerPortal": "Портал Stalker",
+  "portalUrl": "URL портала",
+  "macAddress": "MAC-адрес",
+  "addPortal": "Добавить портал"
 }

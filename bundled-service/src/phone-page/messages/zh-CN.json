@@ -168,5 +168,9 @@
   "watchlistNotAdded": "“{name}”不在稍后观看中",
   "watchlistRemoved": "已从稍后观看中移除",
   "xmltvUrl": "XMLTV URL",
-  "xtreamAccount": "Xtream 账户"
+  "xtreamAccount": "Xtream 账户",
+  "stalkerPortal": "Stalker 门户",
+  "portalUrl": "门户 URL",
+  "macAddress": "MAC 地址",
+  "addPortal": "添加门户"
 }

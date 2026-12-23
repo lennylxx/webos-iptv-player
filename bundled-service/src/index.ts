@@ -9,6 +9,7 @@
  * - Manifest fetch that carries the channel's headers (fetch/)
  * - Loopback stream proxy that plays a header-gated stream (proxy/)
  * - The TV's per-app picture aspect ratio (aspect/)
+ * - Stalker portal requests that carry the MAC cookie (stalker/)
  *
  * Off webOS (local testing), it falls back to a direct upload HTTP
  * listener and a loopback proxy on IPTV_PROXY_PORT (default 47390) whose
@@ -22,6 +23,7 @@ import { registerReminderService } from './reminder/service';
 import { registerManifestFetchService } from './fetch/service';
 import { registerProxyService, startProxyStandalone } from './proxy/service';
 import { registerAspectService } from './aspect/service';
+import { registerStalkerService } from './stalker/service';
 import { anonymousLunaCall } from './palmbus';
 import { createVolumeControl } from './companion/audio';
 import { installServiceLog, serviceLogDir } from './service-log';
@@ -68,6 +70,7 @@ if (Service) {
     registerManifestFetchService(service, APP_ID);
     registerProxyService(service, APP_ID);
     registerAspectService(service, APP_ID, lunaCall);
+    registerStalkerService(service, APP_ID);
   } catch (e) {
     log.error('failed to register Luna service:', e);
     throw e;

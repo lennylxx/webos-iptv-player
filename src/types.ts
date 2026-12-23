@@ -211,7 +211,7 @@ export interface PlaylistEntry {
   url: string;
   /** 'upload' entries are auto-managed by the local bundled service; 'xtream' is an
    *  Xtream Codes account; absent/'url' are user-entered M3U URLs. */
-  source?: 'upload' | 'url' | 'xtream';
+  source?: 'upload' | 'url' | 'xtream' | 'stalker';
   /** False temporarily removes this source from every content surface without
    *  deleting its configuration or user data. Missing/true means enabled. */
   enabled?: boolean;
@@ -222,6 +222,8 @@ export interface PlaylistEntry {
     liveOutput?: import('./utils/xtream-url').XtreamLiveOutputPreference;
     liveCategories?: XtreamLiveCategoryFilter;
   };
+  /** The MAC address of a 'stalker' entry; its url is the portal address. */
+  stalker?: { mac: string };
   /** Channel count, populated for 'upload' entries by reconcile() from UploadMeta. */
   count?: number;
   /** When an 'upload' entry's file was last written; a re-upload changes it. */

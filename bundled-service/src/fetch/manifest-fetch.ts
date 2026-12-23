@@ -33,6 +33,11 @@ const DROPPED_HEADERS = [
   'transfer-encoding',
   'upgrade',
 ];
+export interface FetchLimits {
+  hardMaxBytes: number;
+  maxTimeoutMs: number;
+}
+
 export interface ManifestFetchRequest {
   url?: unknown;
   headers?: unknown;
@@ -97,15 +102,20 @@ function reportedHref(url: nodeUrl.Url): string {
  * MAX_REDIRECTS times, and the timeout covers the whole chain.
  * `done` runs exactly once.
  */
-export function fetchManifest(input: ManifestFetchRequest, done: (result: ManifestFetchResult) => void): void {
+export function fetchManifest(
+  input: ManifestFetchRequest,
+  done: (result: ManifestFetchResult) => void,
+  limits?: FetchLimits,
+): void {
   const first = httpUrl(input.url);
   if (!first) {
     done(manifestFetchFailure('bad_url', 'Only http and https URLs are allowed'));
     return;
   }
-  const maxBytes = boundedInteger(input.maxBytes, MANIFEST_FETCH_HARD_MAX_BYTES, MANIFEST_FETCH_HARD_MAX_BYTES);
+  const hardMax = limits ? limits.hardMaxBytes : MANIFEST_FETCH_HARD_MAX_BYTES;
+  const maxBytes = boundedInteger(input.maxBytes, hardMax, hardMax);
   const timeoutMs = boundedInteger(input.timeoutMs, MANIFEST_FETCH_DEFAULT_TIMEOUT_MS,
-    MANIFEST_FETCH_MAX_TIMEOUT_MS);
+    limits ? limits.maxTimeoutMs : MANIFEST_FETCH_MAX_TIMEOUT_MS);
   let finished = false;
   let active: http.ClientRequest | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
