@@ -1445,6 +1445,7 @@ export class Player {
       imdbId: v.searchMeta?.imdbId,
       tmdbId: v.searchMeta?.tmdbId,
       categoryId: v.categoryId,
+      categoryIds: v.categoryIds,
     }, { keepStart: v.holdsSeriesPlace === true });
   }
 

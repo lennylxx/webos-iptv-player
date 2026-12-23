@@ -1074,6 +1074,142 @@ test('Xtream adult flags only suggest locks until the parent accepts them', asyn
   }
 });
 
+test('a confirmed secondary category guards playback from the primary category', async ({ page }) => {
+  const server = new XtreamReferenceServer('full');
+  await server.start();
+  try {
+    await neuterVideo(page);
+    await page.addInitScript(url => localStorage.setItem('iptv_playlists', JSON.stringify([{
+      id: 'x1', name: 'Account 1', source: 'xtream', url, xtream: { username: 'u1', password: 'p1' },
+    }])), server.origin);
+    await page.goto('/');
+    await liveLoaded(page);
+    await createPinFromSettings(page);
+    const view = page.locator('#view-parental-controls');
+    const group = (name: string) => view.locator('[data-parental-group]', { hasText: name });
+    await view.locator('#parental-kind [data-value="vod"]').click();
+    await view.locator('[data-parental-suggest]').click();
+    await page.locator('.suggestion-review [data-review-all]').click();
+    await page.keyboard.press('Escape');
+    const movie = view.locator('[data-parental-item]', { hasText: 'Movie One' });
+    await expect(group('Group 1')).toContainText('Partly locked');
+    await expect(movie).toContainText('Locked');
+    await expect(movie.locator('.parental-exception')).toHaveCount(0);
+    await expect(view.locator('[data-parental-action="blue"]')).toHaveCount(0);
+    await leaveLocked(page);
+    await enterTab(page, 'movies');
+    const tile = page.locator('#view-movies [data-rail-key="cat:1"] [data-item-id="10"]');
+    await expect(tile.locator('.lock-badge.is-locked')).toBeVisible();
+    await tile.click();
+    await page.locator('#view-movies [data-action="play"]').click();
+    await expect(page.locator('.parental-pin-prompt')).toBeVisible();
+    await expect(page.locator('#view-player')).toBeHidden();
+  } finally {
+    await server.stop();
+  }
+});
+
+test('merges split catalog rows before opening old watchlist and resume entries', async ({ page }) => {
+  const shared = { stream_id: 10, name: 'Movie Shared', container_extension: 'mp4' };
+  const rows = ['1', '2'].map(category_id => ({ ...shared, category_id }));
+  await neuterVideo(page);
+  await routeVodCatalog(page, [
+    { category_id: '1', category_name: 'Cat A' }, { category_id: '2', category_name: 'Cat B' },
+  ], category => rows.filter(row => !category || row.category_id === category));
+  await page.goto('/');
+  await createPinFromSettings(page);
+  const view = page.locator('#view-parental-controls');
+  await view.locator('#parental-kind [data-value="vod"]').click();
+  const group = (name: string) => view.locator('[data-parental-group]', { hasText: name });
+  await group('Cat B').click();
+  await group('Cat B').click();
+  await group('Cat A').click();
+  await expect(view.locator('[data-parental-item]')).toContainText('Locked');
+  await leaveLocked(page);
+
+  // Simulate records saved by an older version, then go straight to Movies.
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('iptv');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction(['watchlist', 'playback-progress'], 'readwrite');
+      const item = { accountId: 'x1', kind: 'vod', itemId: '10', name: 'Movie Shared', poster: '', categoryId: '1' };
+      tx.objectStore('watchlist').put({
+        key: 'watch:x1|vod|10', scope: 'x1|vod', updatedAt: 1,
+        value: { ...item, rating: '', addedAt: 1, containerExtension: 'mp4' },
+      });
+      tx.objectStore('playback-progress').put({
+        key: 'resume:x1|vod|10', updatedAt: 1, value: { ...item, position: 120, duration: 600, updatedAt: 1, ext: 'mp4' },
+      });
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+    };
+  }));
+  await page.reload();
+  await enterTab(page, 'movies');
+  const movies = page.locator('#view-movies');
+  const badge = (rail: string) => movies.locator(`[data-rail-key="${rail}"] [data-item-id="10"] .lock-badge.is-locked`);
+  await expect(badge('continue')).toBeVisible();
+  await expect(badge('watchlist')).toBeVisible();
+  await scrollAndRender(movies.locator('.catalog-rails'), 2000);
+  await expect(badge('cat:1')).toBeVisible();
+  await expect(badge('cat:2')).toBeVisible();
+  await page.locator('#view-movies [data-watchlist-item="10"]').click();
+  await page.locator('#view-movies [data-action="play"]').click();
+  await expect(page.locator('.parental-pin-prompt')).toBeVisible();
+});
+
+test('a saved title missing from the checked catalog still requires a PIN', async ({ page }) => {
+  await neuterVideo(page);
+  await seedVodAccount(page);
+  await page.addInitScript(() => localStorage.setItem('iptv_watchlist', JSON.stringify({
+    'x1|vod|99': {
+      accountId: 'x1', kind: 'vod', itemId: '99', name: 'Saved Title', poster: '', rating: '',
+      categoryId: '1', containerExtension: 'mp4', addedAt: 1,
+    },
+  })));
+  await page.goto('/');
+  await createPinFromSettings(page);
+  const view = page.locator('#view-parental-controls');
+  await view.locator('#parental-kind [data-value="vod"]').click();
+  const group = view.locator('[data-parental-group]', { hasText: 'Cat B' });
+  await group.click();
+  await group.click();
+  await leaveLocked(page);
+  await enterTab(page, 'movies');
+  const saved = page.locator('#view-movies [data-watchlist-item="99"]');
+  await expect(saved.locator('.lock-badge.is-locked')).toBeVisible();
+  await saved.click();
+  await page.locator('#view-movies [data-action="play"]').click();
+  await expect(page.locator('.parental-pin-prompt')).toBeVisible();
+});
+
+test('an explicit exception in one category follows the title into another in hide mode', async ({ page }) => {
+  const shared = { name: 'Movie Shared', category_id: '1', category_ids: [1, 2], container_extension: 'mp4' };
+  await routeVodCatalog(page, [
+    { category_id: '1', category_name: 'Cat A' },
+    { category_id: '2', category_name: 'Cat B' },
+  ], () => [{ ...shared, stream_id: 10 }, { ...shared, name: 'Movie Other', stream_id: 11 }]);
+  await page.goto('/');
+  await createPinFromSettings(page);
+  const view = page.locator('#view-parental-controls');
+  await view.locator('#parental-kind [data-value="vod"]').click();
+  const group = view.locator('[data-parental-group]', { hasText: 'Cat B' });
+  await group.click();
+  await group.click();
+  const item = view.locator('[data-parental-item]', { hasText: 'Movie Shared' });
+  await expect(item).toContainText('Locked');
+  await item.click();
+  await expect(item).toContainText('Not locked');
+  await chooseOption(page, 'parental-conceal', 'hide-locked');
+  await leaveLocked(page);
+  await enterTab(page, 'movies');
+  const rail = page.locator('#view-movies [data-rail-key="cat:1"]');
+  await expect(rail.locator('[data-item-id="10"]')).toBeVisible();
+  await expect(rail.locator('[data-item-id="11"]')).toHaveCount(0);
+});
+
 test('keeps a catalog category Partly locked after the manager is reopened', async ({ page }) => {
   await neuterVideo(page);
   await routeLiveManifest(page);

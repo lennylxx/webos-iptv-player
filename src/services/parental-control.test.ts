@@ -47,6 +47,7 @@ vi.mock('./parental-pin', () => ({
 
 import {
   isResumeConcealed,
+  isWatchlistConcealed,
   isVodConcealed,
   ParentalControlService,
   liveParentalRequest,
@@ -620,6 +621,37 @@ describe('ParentalControlService', () => {
 
     ParentalControlService.disable();
     expect(ParentalControlService.isConcealed(request())).toBe(false);
+  });
+
+  it.each(['vod', 'series'] as const)('inherits any %s category across playback, saved entries and search', kind => {
+    ParentalControlService.setConcealMode('hide-locked');
+    const item = {
+      accountId: 'a1', categoryId: 'c1', categoryIds: ['c1', 'c2'], name: 'Title 1', itemId: 'i1',
+      poster: '', rating: '', addedAt: 1, kind, isAdult: true,
+    };
+    const playback: VodQueueItem = {
+      ...item, kind: kind === 'series' ? 'episode' : 'vod', url: 'http://host/a', title: item.name, subtitles: [],
+      ...(kind === 'series' ? { itemId: 'e1', watchlistOwner: { kind: 'series', itemId: item.itemId } } : {}),
+    };
+    const request = vodParentalRequest(playback);
+    const check = (locked: boolean) => {
+      expect(ParentalControlService.decision(request).allowed).toBe(!locked);
+      expect(isWatchlistConcealed(item)).toBe(locked);
+      expect(isResumeConcealed({ ...playback, name: item.name, ext: 'mp4', position: 1, duration: 90, updatedAt: 1 }))
+        .toBe(locked);
+      const hidden = catalogConcealmentTest(ParentalControlService.catalogConcealment(kind, item.accountId));
+      expect(hidden(item.itemId, item.categoryId, item.categoryIds)).toBe(locked);
+    };
+    check(false);
+    ParentalControlService.setGroupProtected({
+      kind: kind === 'vod' ? 'vod-category' : 'series-category', accountId: 'a1', categoryId: 'c2',
+    }, true);
+    check(true);
+    expect(isWatchlistConcealed({ ...item, accountId: 'a2' })).toBe(false);
+    ParentalControlService.setItemLocked(request.target, request.parents, false);
+    check(false);
+    ParentalControlService.setItemRule(request.target, 'protect');
+    check(true);
   });
 
   it('exports catalog concealment rules that match isVodConcealed', () => {

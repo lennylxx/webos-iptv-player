@@ -669,6 +669,15 @@ describe('xtream-catalog whole-catalog (search)', () => {
       });
     });
 
+    it.each(['1', '2'])('merges membership when the second partition reports category %s', async reported => {
+      items.mockImplementation(async (id: string) => id === '1' ? [first] : id === '2'
+        ? [{ ...first, categoryId: reported }] : [third]);
+      expect(await load(account)).toEqual([{ ...first, categoryIds: ['1', '2'] }, third]);
+      expect(cacheStore.get(partitionKey('1'))?.data).toEqual([first]);
+      expect(cacheStore.get(partitionKey('2'))?.data).toEqual([{ ...first, categoryId: reported }]);
+      expect(first).not.toHaveProperty('categoryIds');
+    });
+
     it('shares category and item requests between a cold browser and per-category search', async () => {
       const names = resource === 'vod_all' ? loadVodCategories : loadSeriesCategories;
       const browse = resource === 'vod_all' ? loadVodStreams : loadSeries;
@@ -751,15 +760,16 @@ describe('xtream-catalog whole-catalog (search)', () => {
       expect(cacheStore.has(key)).toBe(false);
       releaseFirst();
 
-      expect(await pending).toEqual({ data: [first, second, third] });
+      const merged = [{ ...first, categoryIds: ['1', '2'] }, second, third];
+      expect(await pending).toEqual({ data: merged });
       expect(items.mock.calls.map(([id]) => id)).toEqual(['1', '2', '3']);
       expect(items.mock.calls.every(([, signal]) => signal instanceof AbortSignal)).toBe(true);
       expect(cacheStore.get(key)).toMatchObject({
-        data: [first, second, third], state: { complete: true },
+        data: merged, state: { complete: true },
       });
       expect(cacheStore.get(partitionKey('1'))?.data).toEqual([first]);
 
-      expect(await load(account)).toEqual([first, second, third]);
+      expect(await load(account)).toEqual(merged);
       expect(items).toHaveBeenCalledTimes(3);
     });
 
@@ -1820,7 +1830,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
   it('fetches the VOD catalog by category and writes the search snapshot', async () => {
     clientMock.getVodStreams.mockResolvedValue([{ accountId: 'x1', streamId: '10', name: 'Movie One' }]);
     const out = await loadAllVodStreams(account);
-    expect(out).toEqual([{ accountId: 'x1', streamId: '10', name: 'Movie One' }]);
+    expect(out).toEqual([{ accountId: 'x1', streamId: '10', name: 'Movie One', categoryId: '1' }]);
     expect(clientMock.getVodStreams).toHaveBeenCalledWith('1', expect.any(AbortSignal));
     expect(setCachedCatalog).toHaveBeenCalledWith(
       'x1|vod_all',
@@ -1844,7 +1854,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
     expect(await loadAllVodStreams(account)).toEqual([{ accountId: 'x1', streamId: 'old' }]);
     await settle();
     expect(clientMock.getVodStreams).toHaveBeenCalledWith('1', expect.any(AbortSignal));
-    expect(await loadAllVodStreams(account)).toEqual([{ accountId: 'x1', streamId: '10' }]);
+    expect(await loadAllVodStreams(account)).toEqual([{ accountId: 'x1', streamId: '10', categoryId: '1' }]);
   });
 
   it('clears a stale VOD snapshot after its category successfully becomes empty', async () => {
@@ -1867,7 +1877,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
   it('fetches the series catalog by category and writes the search snapshot', async () => {
     clientMock.getSeries.mockResolvedValue([{ accountId: 'x1', seriesId: 's1', name: 'Series One' }]);
     const out = await loadAllSeries(account);
-    expect(out).toEqual([{ accountId: 'x1', seriesId: 's1', name: 'Series One' }]);
+    expect(out).toEqual([{ accountId: 'x1', seriesId: 's1', name: 'Series One', categoryId: '1' }]);
     expect(clientMock.getSeries).toHaveBeenCalledWith('1', expect.any(AbortSignal));
     expect(setCachedCatalog).toHaveBeenCalledWith(
       'x1|series_all',
@@ -1891,7 +1901,7 @@ describe('xtream-catalog whole-catalog (search)', () => {
     expect(await loadAllSeries(account)).toEqual([{ accountId: 'x1', seriesId: 'old' }]);
     await settle();
     expect(await loadAllSeries(account))
-      .toEqual([{ accountId: 'x1', seriesId: 's1', name: 'Series One' }]);
+      .toEqual([{ accountId: 'x1', seriesId: 's1', name: 'Series One', categoryId: '1' }]);
   });
 
   it('clears a stale series snapshot after its category successfully becomes empty', async () => {

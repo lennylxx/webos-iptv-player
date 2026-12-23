@@ -23,7 +23,7 @@ import { CATALOG_STORE } from './idb-schema';
 import { wholeCatalogKey } from './catalog-chunks';
 import { heldRecord, releaseHeldRecord, type HeldRecord } from './held-records';
 import type { SearchCacheRecord } from '../workers/tasks';
-import { sameCatalogItems } from '../utils/catalog-items';
+import { mergeMembership, sameCatalogItems } from '../utils/catalog-items';
 import { CONFIG } from '../config';
 import { createLogger } from '../utils/logger';
 import { StorageService } from './storage-service';
@@ -1621,7 +1621,7 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
     }
   }
   const result: T[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   let freshSince = categories.ok ? categories.freshSince : 0;
   let failure = categories.ok ? null : { error: categories.error };
   let stale = 0;
@@ -1643,9 +1643,16 @@ async function fetchCatalogPartitions<T extends { categoryId: string }>(
     }
     for (const item of partition.data) {
       const id = itemId(item);
-      if (seen.has(id)) continue;
-      seen.add(id);
-      result.push(item);
+      // Some panels repeat the primary ID even in a secondary category's response.
+      const member = item.categoryId === categoryId ? item
+        : item.categoryId ? mergeMembership(item, { categoryId }) : { ...item, categoryId };
+      const position = seen.get(id);
+      if (position !== undefined) {
+        result[position] = mergeMembership(result[position], member);
+        continue;
+      }
+      seen.set(id, result.length);
+      result.push(member);
     }
   }
   if (failure) {

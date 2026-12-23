@@ -22,6 +22,7 @@ import type {
 } from '../types';
 import { CONFIG } from '../config';
 import type { CatalogConcealment } from '../utils/catalog-concealment';
+import { catalogCategoryIds } from '../utils/catalog-items';
 import { LIVE_GROUP_SEPARATOR } from '../utils/live-protection';
 import { StorageService } from './storage-service';
 import { createParentalPin, verifyParentalPin } from './parental-pin';
@@ -165,7 +166,7 @@ export function liveParentalRequest(
 
 export function catalogParentalRequest(
   kind: 'vod' | 'series',
-  item: Pick<VodItem, 'accountId' | 'categoryId' | 'name'> & { id: string },
+  item: Pick<VodItem, 'accountId' | 'categoryId' | 'categoryIds' | 'name'> & { id: string },
 ): Pick<ParentalAccessRequest, 'target' | 'parents'> {
   return {
     target: {
@@ -173,11 +174,11 @@ export function catalogParentalRequest(
       accountId: item.accountId,
       itemId: item.id,
     },
-    parents: [{
+    parents: catalogCategoryIds(item).map((categoryId): CatalogCategoryTarget => ({
       kind: kind === 'vod' ? 'vod-category' : 'series-category',
       accountId: item.accountId,
-      categoryId: item.categoryId,
-    }],
+      categoryId,
+    })),
   };
 }
 
@@ -198,6 +199,7 @@ export function isResumeConcealed(entry: ResumeEntry): boolean {
   return ParentalControlService.isConcealed(catalogParentalRequest(series ? 'series' : 'vod', {
     accountId: entry.accountId,
     categoryId: entry.categoryId ?? '',
+    categoryIds: entry.categoryIds,
     name: entry.name,
     id: series ? entry.watchlistOwner?.itemId ?? entry.itemId : entry.itemId,
   }));
@@ -207,6 +209,7 @@ export function isWatchlistConcealed(entry: WatchlistEntry): boolean {
   return ParentalControlService.isConcealed(catalogParentalRequest(entry.kind, {
     accountId: entry.accountId,
     categoryId: entry.categoryId,
+    categoryIds: entry.categoryIds,
     name: entry.name,
     id: entry.itemId,
   }));
@@ -217,18 +220,14 @@ export function vodParentalRequest(
   intent: ParentalAccessRequest['intent'] = 'play',
 ): ParentalAccessRequest {
   const series = item.kind === 'episode';
-  const parents: CatalogCategoryTarget[] = [{
-    kind: series ? 'series-category' : 'vod-category',
-    accountId: item.accountId,
-    categoryId: item.categoryId ?? '',
-  }];
   return {
-    target: {
-      kind: series ? 'series-item' : 'vod-item',
+    ...catalogParentalRequest(series ? 'series' : 'vod', {
       accountId: item.accountId,
-      itemId: item.parentalItemId ?? item.itemId,
-    },
-    parents,
+      categoryId: item.categoryId ?? '',
+      categoryIds: item.categoryIds,
+      id: item.parentalItemId ?? item.watchlistOwner?.itemId ?? item.itemId,
+      name: item.title,
+    }),
     intent,
     label: item.title,
   };

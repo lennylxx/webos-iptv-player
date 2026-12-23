@@ -9,7 +9,7 @@ export interface CatalogConcealment {
   uncategorizedLocked: boolean;
 }
 
-export type CatalogConcealmentTest = (id: string, categoryId: string) => boolean;
+export type CatalogConcealmentTest = (id: string, categoryId: string, categoryIds?: string[]) => boolean;
 
 // Mirrors ParentalControlService.ruleDecision for a catalog item.
 export function catalogConcealmentTest(rules: CatalogConcealment | null): CatalogConcealmentTest {
@@ -17,11 +17,11 @@ export function catalogConcealmentTest(rules: CatalogConcealment | null): Catalo
   const locked = new Set(rules.lockedCategories);
   const allowed = new Set(rules.allowedItems);
   const protectedItems = new Set(rules.protectedItems);
-  return (id, categoryId) => {
+  return (id, categoryId, categoryIds) => {
     if (allowed.has(id)) return false;
     if (protectedItems.has(id)) return true;
-    if (!categoryId) return rules.uncategorizedLocked;
-    return !rules.sourceApproved || locked.has(categoryId);
+    if (!categoryId && !categoryIds?.length) return rules.uncategorizedLocked;
+    return !rules.sourceApproved || locked.has(categoryId) || !!categoryIds?.some(category => locked.has(category));
   };
 }
 

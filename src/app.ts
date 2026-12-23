@@ -1539,6 +1539,7 @@ class App {
       poster: item.poster,
       rating: item.rating,
       categoryId: item.categoryId,
+      categoryIds: item.categoryIds,
       ...(kind === 'movie' ? { containerExtension: (item as VodItem).containerExtension } : {}),
       addedAt: Date.now(),
     });

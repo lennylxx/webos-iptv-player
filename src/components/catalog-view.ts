@@ -25,6 +25,7 @@ import { showToast } from './toast';
 import { dropdown, toggleDropdown, closeDropdown, commitDropdownOption } from './dropdown';
 import { morph } from '../utils/morph';
 import { StorageService } from '../services/storage-service';
+import { loadCatalogMemberships } from '../services/catalog-memberships';
 import {
   hasCategoryFilter, type CategoryItem, type CategorySource, type CategoryFilter, type CategoryOptions,
 } from '../services/category-source';
@@ -210,6 +211,8 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   private railAccountId: string | null = null;
   private railRequests: Record<string, { promise: Promise<CategorySource<I>>; signal: AbortSignal }> = {};
   protected readonly sources = new Map<string, CategorySource<I>>();
+  private memberships?: Map<string, string[]>;
+  private uncheckedSaved?: Set<string>;
   private pendingGridFocus = false;
   private gridDirty = false;
   // A rail settled while browse was hidden or its sort menu open.
@@ -924,6 +927,8 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   // browseStale is set), so a left section keeps no category lists or DOM.
   private dropBrowse(): void {
     this.closeSources();
+    this.memberships = undefined;
+    this.uncheckedSaved = undefined;
     if (this.filterTimer) clearTimeout(this.filterTimer);
     this.filterTimer = null;
     this.railGeneration++;
@@ -974,10 +979,17 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     this.resetBrowseRailOffsets = false;
     this.gridCategory = null;
     this.gridVirtualizer.setScrollOffset(0);
-    this.resume = this.visibleResume(account.id);
+    this.memberships = undefined;
+    this.uncheckedSaved = undefined;
+    this.resume = [];
     this.clearLayer('browse');
     this.renderLoading('browse');
     try {
+      if (ParentalControlService.catalogProtection(this.parentalKind, account.id)?.lockedCategories.length) {
+        await this.checkMemberships(account, signal);
+        if (signal.aborted) return;
+      }
+      this.resume = this.visibleResume(account.id);
       const categories = await this.loadCategories(account, signal);
       if (signal.aborted || this.account?.id !== account.id) return;
       this.categories = categories.filter(category => !ParentalControlService.isCategoryConcealed({
@@ -1004,10 +1016,28 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     }
   }
 
+  private async checkMemberships(account: PlaylistEntry, signal: AbortSignal): Promise<void> {
+    const saved = new Set(StorageService.getWatchlist(account.id, this.parentalKind).map(entry => entry.itemId));
+    for (const entry of StorageService.getResumeList(account.id)) {
+      if (entry.kind !== this.resumeKind) continue;
+      saved.add(entry.watchlistOwner?.itemId ?? entry.itemId);
+    }
+    this.uncheckedSaved = saved;
+    const summary = await loadCatalogMemberships(account, this.parentalKind, Array.from(saved), signal, true)
+      .catch(() => null);
+    if (!summary || signal.aborted) return;
+    this.memberships = summary.members;
+    if (summary.complete) for (const id of this.memberships.keys()) saved.delete(id);
+  }
+
   // Deep-link entry (from Search): open this item's detail directly. Back returns
   // to the caller via onDetailBack (no browse is loaded underneath).
   async openItem(account: PlaylistEntry, item: I, onDetailBack: () => void): Promise<void> {
     this.beginRequests();
+    if (this.account?.id !== account.id) {
+      this.memberships = undefined;
+      this.uncheckedSaved = undefined;
+    }
     // Showing this detail; deep-link Back recomputes whether browse is stale.
     this.browseStale = false;
     if (this.account && this.account.id !== account.id
@@ -1619,8 +1649,11 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       style="--icon-count:${shown.length}${width}">${shown}</div>`;
   }
 
-  protected translationSource(categoryId: string, id: string, name: string): TranslationSource | null {
-    return this.account ? catalogSource(this.parentalKind, { accountId: this.account.id, categoryId, name, id }) : null;
+  protected translationSource(item: I): TranslationSource | null {
+    return this.account ? catalogSource(this.parentalKind, {
+      accountId: this.account.id, categoryId: item.categoryId, categoryIds: item.categoryIds,
+      name: item.name, id: this.itemId(item),
+    }) : null;
   }
 
   // A translation label without a plot to lead, on a line of its own below the
@@ -1773,6 +1806,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
 
   private categoryOptions(id: string): CategoryOptions {
     return {
+      memberships: this.memberships,
       sort: this.sort, hidden: this.hiddenIds, watched: this.watchedIds,
       filter: this.gridCategory?.id === id ? this.filter : undefined,
     };
@@ -1994,13 +2028,24 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
 
   private visibleResume(accountId: string): ResumeEntry[] {
     return StorageService.getResumeList(accountId)
+      .map(entry => this.checkedEntry(entry, entry.watchlistOwner?.itemId ?? entry.itemId))
       .filter(entry => entry.kind === this.resumeKind && !isResumeConcealed(entry)
         && !this.hiddenIds.has((this.resumeKind === 'vod' ? entry.itemId : entry.watchlistOwner?.itemId) ?? ''));
   }
 
   protected visibleWatchlist(kind: WatchlistKind): WatchlistEntry[] {
     return StorageService.getWatchlist(this.account!.id, kind)
+      .map(entry => this.checkedEntry(entry, entry.itemId))
       .filter(entry => !isWatchlistConcealed(entry) && !this.hiddenIds.has(entry.itemId));
+  }
+
+  private checkedEntry<T extends ResumeEntry | WatchlistEntry>(entry: T, id: string): T {
+    // Unknown membership inherits the existing uncategorized-content guard.
+    if (this.uncheckedSaved?.has(id)) return { ...entry, categoryId: '', categoryIds: undefined };
+    const ids = this.memberships?.get(id);
+    if (!ids?.length) return entry;
+    if (entry.categoryIds && ids.every(category => entry.categoryIds!.includes(category))) return entry;
+    return { ...entry, categoryIds: entry.categoryIds ? Array.from(new Set([...entry.categoryIds, ...ids])) : ids };
   }
 
   private findItem(tile: HTMLElement, id: string): I | null {
@@ -2289,11 +2334,12 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     return this.posters.cell(name, poster);
   }
 
-  protected itemLockBadge(categoryId: string, id: string): Safe {
+  protected itemLockBadge(item: { categoryId?: string; categoryIds?: string[] }, id: string): Safe {
     return raw(lockBadge(ParentalControlService.lockState(
       catalogParentalRequest(this.parentalKind, {
         accountId: this.account?.id ?? '',
-        categoryId,
+        categoryId: item.categoryId ?? '',
+        categoryIds: item.categoryIds,
         name: '',
         id,
       }),
@@ -2316,7 +2362,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       <div class="catalog-tile" ${raw(managing ? '' : 'data-focusable')} data-key="i:${cat}:${id}"
            data-item-id="${id}" data-category-id="${cat}">
         <div class="catalog-poster-wrap">${this.posterCell(this.itemName(item), this.itemPoster(item))}${
-          this.itemLockBadge(cat, id)}${this.watchedBadge(id)}${overlay}</div>
+          this.itemLockBadge(item, id)}${this.watchedBadge(id)}${overlay}</div>
         <div class="catalog-tile-name">${this.itemName(item)}</div>
       </div>
     `;

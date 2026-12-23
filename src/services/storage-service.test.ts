@@ -646,6 +646,24 @@ describe('StorageService Watchlist store', () => {
     localStorage.clear();
   });
 
+  it('backfills category locks for saved titles and episodes without changing another account or progress', () => {
+    StorageService.toggleWatchlist(watchlist({ kind: 'series' }));
+    StorageService.toggleWatchlist(watchlist({ kind: 'series', accountId: 'x2' }));
+    StorageService.toggleWatchlist(watchlist());
+    StorageService.setResume(resume({
+      kind: 'episode', itemId: 'e1', categoryId: '1', watchlistOwner: { kind: 'series', itemId: '10' },
+      episodeQueue: [{ accountId: 'x1', kind: 'episode', itemId: 'e2', parentalItemId: '10',
+        categoryId: '1', url: 'http://host/a', title: 'Episode 2', poster: '', subtitles: [] }],
+    }));
+    StorageService.rememberCatalogMemberships('x1', 'series', new Map([['10', ['1', '2']]]));
+    expect(StorageService.getWatchlist('x1', 'series')[0]).toMatchObject({ categoryIds: ['1', '2'], addedAt: 1000 });
+    expect(StorageService.getWatchlist('x2', 'series')[0].categoryIds).toBeUndefined();
+    expect(StorageService.getWatchlist('x1', 'vod')[0].categoryIds).toBeUndefined();
+    expect(StorageService.getResume('x1', 'episode', 'e1')).toMatchObject({
+      position: 100, updatedAt: 1000, categoryIds: ['1', '2'], episodeQueue: [{ categoryIds: ['1', '2'] }],
+    });
+  });
+
   it('toggles entries and lists them newest first', () => {
     expect(StorageService.toggleWatchlist(watchlist({ itemId: '10', addedAt: 1000 }))).toBe('added');
     expect(StorageService.toggleWatchlist(watchlist({ itemId: '11', addedAt: 2000 }))).toBe('added');

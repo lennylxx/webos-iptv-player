@@ -1,6 +1,6 @@
 import { JsonArrayStream, JsonArrayStreamError } from '../parsers/json-array-stream';
 import { holdValue } from '../workers/held-values';
-import { sameCatalogItems } from '../utils/catalog-items';
+import { mergeMembership, sameCatalogItems } from '../utils/catalog-items';
 import { categoryId } from '../utils/xtream-normalize';
 import { catalogListBytes } from './catalog-chunks';
 import { FetchSession } from '../utils/fetch-session';
@@ -68,13 +68,17 @@ function mergeCatalog(
   count: number,
 ): Array<VodItem | SeriesItem> {
   const result = new Array<VodItem | SeriesItem>(count);
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   let end = 0;
   const append = (bucket: Array<VodItem | SeriesItem>): void => {
     for (const item of bucket) {
       const id = itemIdOf(item);
-      if (seen.has(id)) continue;
-      seen.add(id);
+      const position = seen.get(id);
+      if (position !== undefined) {
+        result[position] = mergeMembership(result[position], item);
+        continue;
+      }
+      seen.set(id, end);
       result[end++] = item;
     }
     bucket.length = 0;

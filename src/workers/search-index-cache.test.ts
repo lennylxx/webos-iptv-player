@@ -1028,15 +1028,24 @@ describe('SearchWorkerIndex with catalog records', () => {
     expect(answer?.items).toBeUndefined();
   });
 
-  it('returns the categories of only the requested catalog items', async () => {
+  it('returns ruled and multi-category memberships without exposing title text', async () => {
     const index = new SearchWorkerIndex(catalogReader());
-    expect(await index.catalogMembers({ record: VOD_REF, idField: 'streamId', ids: ['3', '9'] }))
-      .toEqual({ members: [['3', 'c1']], adultCategories: [] });
+    expect(await index.catalogMembers({ record: VOD_REF, idField: 'streamId', ids: ['1', '9'] }))
+      .toEqual({ members: [['1', ['c1']], ['3', ['c1', 'c3']]], adultCategories: [], complete: true });
     expect(await index.catalogMembers({
       record: { ...VOD_REF, key: 'a|series_all' },
       idField: 'streamId',
       ids: ['3'],
     })).toBeNull();
+  });
+
+  it('hides a title in search when only its secondary category is locked', async () => {
+    const index = new SearchWorkerIndex(catalogReader());
+    index.index({ owner: 'search', sessionId: 1, reset: true });
+    await index.index({ owner: 'search', sessionId: 1, catalogMovies: {
+      record: VOD_REF, concealment: { ...concealment, lockedCategories: ['c3'] },
+    } });
+    expect((await index.query(query(1, 'bravo')))?.movies.indices).toEqual([]);
   });
 
   it.each(['read', 'written'] as const)('delivers %s record items with exactly their stored fields', async (path) => {

@@ -385,9 +385,10 @@ export class SharedSearchSources {
   }
 
   async catalogMembers(request: CatalogMembersRequest): Promise<CatalogMembersResponse | null> {
-    const list = await this.catalogList(request.record);
-    if (!list) return null;
-    return catalogMemberships(list, request.idField, request.ids);
+    const record = await this.catalogRecord(request.record).catch(() => null);
+    if (!record || !Array.isArray(record.data)) return null;
+    const complete = (record.state as { complete?: boolean } | undefined)?.complete !== false;
+    return { ...catalogMemberships(record.data, request.idField, request.ids), complete };
   }
 
   /** Keeps a catalog record the worker just wrote, so search need not read it back. */
@@ -649,7 +650,8 @@ function filteredView(
   const items: unknown[] = [];
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
-    if (concealed(String(item[rules.idField]), String(item.categoryId ?? ''))) continue;
+    if (concealed(String(item[rules.idField]), String(item.categoryId ?? ''),
+      Array.isArray(item.categoryIds) ? item.categoryIds : undefined)) continue;
     names.push(sourceIndexValue(index, i, 0));
     items.push(item);
   }

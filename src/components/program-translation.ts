@@ -53,7 +53,7 @@ export function liveSource(channel: Channel | null | undefined): TranslationSour
 /** A movie or series and its episodes, in their detail page. */
 export function catalogSource(
   kind: 'vod' | 'series',
-  item: { accountId: string; categoryId: string; name: string; id: string },
+  item: { accountId: string; categoryId: string; categoryIds?: string[]; name: string; id: string },
 ): TranslationSource {
   return {
     kind: 'vod',

@@ -28,18 +28,13 @@ import { PlaylistService } from '../services/playlist-service';
 import { channelKey, groupDisplayLabel } from '../utils/channel';
 import { isEnabledXtreamAccount, isSourceEnabled, selectedXtreamAccount } from '../utils/playlist';
 import {
-  loadAllSeries,
-  loadAllVodStreams,
   loadSeries,
   loadSeriesCategories,
   loadVodCategories,
   loadVodStreams,
-  syncAllSeries,
-  syncAllVodStreams,
 } from '../services/xtream-catalog';
-import { runAppWorkerTask } from '../workers/app-worker-client';
-import type { CatalogMembersResponse } from '../workers/tasks';
-import { catalogCategoryIds, catalogMemberships } from '../utils/catalog-items';
+import { loadCatalogMemberships } from '../services/catalog-memberships';
+import { catalogCategoryIds } from '../utils/catalog-items';
 import { ParentalControlService, liveParentalRequest, parentalTargetKey } from '../services/parental-control';
 import { t, tp } from '../i18n';
 import { createLogger } from '../utils/logger';
@@ -104,7 +99,7 @@ interface ItemEntry {
   name: string;
   target: ParentalItemTarget;
   ruleKey?: string;
-  // A channel merged from several sources is locked by any of its groups.
+  // A channel or title inherits protection from any of its groups.
   parents?: Array<LiveGroupTarget | CatalogCategoryTarget>;
 }
 
@@ -180,9 +175,9 @@ export class ParentalControls {
   private itemsTimer: ReturnType<typeof setTimeout> | null = null;
   private itemsController: AbortController | null = null;
   private requestController: AbortController | null = null;
-  // Item rule key -> owning group key, so "Mixed" holds for every group, not
+  // Item rule key -> owning group keys, so "Mixed" holds for every group, not
   // only the one whose items are loaded.
-  private memberGroups = new Map<string, string>();
+  private memberGroups = new Map<string, string[]>();
   private memberGroupsRevision = 0;
   private groupSummaryCache: (Omit<RuleSummary, 'exceptions'> & { inputs: unknown[] }) | null = null;
   private exceptionCache: { inputs: unknown[]; exceptions: number } | null = null;
@@ -377,7 +372,7 @@ export class ParentalControls {
       this.colorAction(action);
       return;
     }
-    if (action === 'blue') {
+    if (action === 'blue' && this.ruleSummary().exceptions) {
       void this.clearCurrentExceptions();
     }
   }
@@ -573,7 +568,7 @@ export class ParentalControls {
           const channels = PlaylistService.getByGroup(`source:${name}`, source.account.id);
           const key = `live:${source.account.id}:${groupKey}`;
           const members = this.liveItems(channels);
-          for (const member of members) this.setMemberGroup(ruleKey(member), key);
+          for (const member of members) this.setMemberGroups(ruleKey(member), [key]);
           const target: LiveGroupTarget = { kind: 'live-group', playlistId: source.account.id, groupKey };
           return {
             key,
@@ -630,20 +625,16 @@ export class ParentalControls {
       .map(([key]) => decodeURIComponent(key.slice(prefix.length)));
     if (!this.groups.length) return;
     try {
-      let summary = await this.catalogSummary(source, ids, signal);
-      if (signal.aborted) return;
-      if (!summary) {
-        // Suggestions alone must not trigger a fan-out of category downloads.
-        if (!ids.length) return;
-        const movies = source.kind === 'vod';
-        const rows = movies ? await loadAllVodStreams(source.account, signal) : await loadAllSeries(source.account, signal);
-        summary = catalogMemberships(rows, movies ? 'streamId' : 'seriesId', ids);
-      }
-      if (signal.aborted) return;
+      const summary = await loadCatalogMemberships(
+        source.account, source.kind === 'vod' ? 'vod' : 'series', ids, signal, ids.length > 0,
+      );
+      if (!summary || signal.aborted) return;
       this.suggestCategories(new Set(summary.adultCategories));
-      for (const [itemId, categoryId] of summary.members) {
+      for (const [itemId, categoryIds] of summary.members) {
         const key = parentalTargetKey({ kind, accountId, itemId });
-        if (!this.memberGroups.has(key)) this.setMemberGroup(key, `${source.kind}:${accountId}:${categoryId}`);
+        if (!this.memberGroups.has(key) || categoryIds.length > 1) {
+          this.setMemberGroups(key, categoryIds.map(id => `${source.kind}:${accountId}:${id}`));
+        }
       }
       this.render();
     } catch (err) {
@@ -651,30 +642,6 @@ export class ParentalControls {
         log.error('Parental catalog mapping failed', 'event=parental.manager.load.failed',
           'stage=mapping', `source=${source.key}`, err);
       }
-    }
-  }
-
-  // null: no worker holds the catalog record, so the caller loads the list.
-  private async catalogSummary(
-    source: SourceEntry,
-    ids: string[],
-    signal: AbortSignal,
-  ): Promise<CatalogMembersResponse | null> {
-    if (!ids.length && typeof Worker === 'undefined') return null;
-    const gate = ids.length ? undefined : null;
-    const record = source.kind === 'vod'
-      ? await syncAllVodStreams(source.account, signal, gate)
-      : await syncAllSeries(source.account, signal, gate);
-    if (!record || signal.aborted) return null;
-    try {
-      const response = await runAppWorkerTask('catalog.members', {
-        record,
-        idField: source.kind === 'vod' ? 'streamId' : 'seriesId',
-        ids,
-      });
-      return response;
-    } catch {
-      return null;
     }
   }
 
@@ -886,14 +853,27 @@ export class ParentalControls {
             : await loadSeries(source.account, categoryId, controller.signal);
           if (controller.signal.aborted) return;
           const adult = new Set<string>();
+          const memberships = new Map<string, string[]>();
           items = rows.map(row => {
             if (row.isAdult) {
               adult.add(categoryId);
               for (const id of catalogCategoryIds(row)) adult.add(id);
             }
-            return 'streamId' in row ? this.vodItem(row) : this.seriesItem(row);
+            const item = 'streamId' in row ? this.vodItem(row) : this.seriesItem(row);
+            if (row.categoryIds?.length || (row.categoryId && row.categoryId !== categoryId)) {
+              const ids = catalogCategoryIds(row);
+              const categories = ids.includes(categoryId) ? ids : [...ids, categoryId];
+              memberships.set('streamId' in row ? row.streamId : row.seriesId, categories);
+              item.parents = categories.map(id => ({
+                kind: source.kind === 'vod' ? 'vod-category' : 'series-category',
+                accountId: source.account.id, categoryId: id,
+              }));
+              this.recordMember(item, group);
+            }
+            return item;
           });
           this.suggestCategories(adult);
+          StorageService.rememberCatalogMemberships(source.account.id, source.kind, memberships);
         }
         if (!controller.signal.aborted) {
           log.info('Parental items loaded', 'event=parental.manager.items',
@@ -904,7 +884,7 @@ export class ParentalControls {
           if (ParentalControlService.hasItemRules()) {
             for (const item of items) {
               const key = ruleKey(item);
-              if (ParentalControlService.itemRuleByKey(key)) this.setMemberGroup(key, group.key);
+              if (ParentalControlService.itemRuleByKey(key)) this.recordMember(item, group);
             }
           }
         }
@@ -1056,7 +1036,7 @@ export class ParentalControls {
         this.itemParents(item, group),
         !this.isItemLocked(item, group),
       );
-      this.setMemberGroup(ruleKey(item), group.key);
+      this.recordMember(item, group);
       this.render();
       // A keyed morph keeps the row; a late refocus would undo keys pressed since.
       const key = rowKey('item', item.key);
@@ -1106,11 +1086,24 @@ export class ParentalControls {
     this.render();
   }
 
-  // Only items with a rule feed the summary, so only they invalidate it.
-  private setMemberGroup(itemKey: string, groupKey: string): void {
-    if (this.memberGroups.get(itemKey) === groupKey) return;
-    this.memberGroups.set(itemKey, groupKey);
-    if (ParentalControlService.itemRuleByKey(itemKey)) this.memberGroupsRevision++;
+  private recordMember(item: ItemEntry, group: GroupEntry): void {
+    const keys = item.parents && group.target.kind !== 'live-group'
+      ? item.parents.map(parent => parent.kind === 'live-group' ? group.key
+        : `${parent.kind === 'vod-category' ? 'vod' : 'series'}:${parent.accountId}:${parent.categoryId}`)
+      : [group.key];
+    this.setMemberGroups(ruleKey(item), keys);
+  }
+
+  private setMemberGroups(itemKey: string, groupKeys: string[]): void {
+    const previous = this.memberGroups.get(itemKey);
+    if (previous && (previous.length > 1 || groupKeys.length > 1)) {
+      groupKeys = Array.from(new Set([...previous, ...groupKeys]));
+    }
+    if (previous && sameInputs(previous, groupKeys)) return;
+    this.memberGroups.set(itemKey, groupKeys);
+    if (previous || groupKeys.length > 1 || ParentalControlService.itemRuleByKey(itemKey)) {
+      this.memberGroupsRevision++;
+    }
   }
 
   private pendingSuggestions(): GroupEntry[] {
@@ -1136,7 +1129,7 @@ export class ParentalControls {
       this.groupSummaryCache = groups;
     }
     const currentGroup = this.groups[this.groupIndex];
-    const itemInputs: unknown[] = [this.items, currentGroup, this.itemsLoading, revision];
+    const itemInputs: unknown[] = [this.items, currentGroup, this.itemsLoading, revision, this.memberGroupsRevision];
     let items = this.exceptionCache;
     if (!items || !sameInputs(items.inputs, itemInputs)) {
       items = { inputs: itemInputs, exceptions: this.countExceptions(currentGroup) };
@@ -1147,28 +1140,15 @@ export class ParentalControls {
 
   private countExceptions(group: GroupEntry | undefined): number {
     if (!group || this.itemsLoading) return 0;
-    const groupLocked = this.isGroupLocked(group);
-    const inherited = ParentalControlService.parentsLocked([groupTarget(group)]);
-    if (!group.members) {
-      // Catalog items inherit only from this category, so only their rules
-      // (and every loaded item maps to it) can differ from it.
-      let ruled = 0;
-      let count = 0;
-      for (const [key, rule] of ParentalControlService.itemRuleEntries()) {
-        if (this.memberGroups.get(key) !== group.key) continue;
-        ruled++;
-        if ((rule === 'protect') !== groupLocked) count++;
-      }
-      return inherited === groupLocked ? count : count + this.items.length - ruled;
-    }
+    if (!ParentalControlService.hasItemRules()) return 0;
     let count = 0;
-    for (const item of this.items) {
-      const rule = ParentalControlService.itemRuleByKey(ruleKey(item));
-      const locked = rule ? rule === 'protect'
-        : item.parents ? ParentalControlService.parentsLocked(item.parents) : inherited;
-      if (locked !== groupLocked) count++;
-    }
+    for (const item of this.items) if (this.hasItemException(item, group)) count++;
     return count;
+  }
+
+  private hasItemException(item: ItemEntry, group: GroupEntry): boolean {
+    const rule = ParentalControlService.itemRuleByKey(ruleKey(item));
+    return !!rule && (rule === 'protect') !== ParentalControlService.parentsLocked(this.itemParents(item, group));
   }
 
   // Rules or the AI flagged the group, and the parent hasn't dismissed it.
@@ -1401,21 +1381,23 @@ export class ParentalControls {
     this.render();
   }
 
-  // Exceptions are item rules that differ from their group's lock; a stale
-  // rule matching the group is harmless and doesn't count.
+  // Other categories can make a group mixed without any per-item exception.
   private computeMixedGroups(): Set<string> {
     const mixed = new Set<string>();
-    const rules = ParentalControlService.itemRuleEntries();
-    if (!rules.length) return mixed;
     if (this.groupsByKeyFor !== this.groups) {
       this.groupsByKeyFor = this.groups;
       this.groupsByKey = new Map(this.groups.map(group => [group.key, group]));
     }
-    for (const [key, rule] of rules) {
-      const groupKey = this.memberGroups.get(key);
-      const group = groupKey === undefined ? undefined : this.groupsByKey.get(groupKey);
-      if (group && !mixed.has(group.key) && (rule === 'allow') === this.isGroupLocked(group)) {
-        mixed.add(group.key);
+    for (const [key, groupKeys] of this.memberGroups) {
+      const rule = ParentalControlService.itemRuleByKey(key);
+      if (!rule && groupKeys.length === 1) continue;
+      const locked = rule ? rule === 'protect' : groupKeys.some(groupKey => {
+        const group = this.groupsByKey.get(groupKey);
+        return group && this.isGroupLocked(group);
+      });
+      for (const groupKey of groupKeys) {
+        const group = this.groupsByKey.get(groupKey);
+        if (group && locked !== this.isGroupLocked(group)) mixed.add(group.key);
       }
     }
     return mixed;
@@ -1454,6 +1436,14 @@ export class ParentalControls {
     item: ItemEntry,
     group: GroupEntry | undefined,
   ): Array<LiveGroupTarget | CatalogCategoryTarget> {
+    if (group && group.target.kind !== 'live-group') {
+      const keys = this.memberGroups.get(ruleKey(item));
+      if (keys && keys.length > 1) {
+        const parents = keys.map(key => this.groupsByKey.get(key)?.target)
+          .filter((target): target is CatalogCategoryTarget => !!target && target.kind !== 'live-group');
+        if (parents.length === keys.length) return parents;
+      }
+    }
     return item.parents ?? (group ? [groupTarget(group)] : []);
   }
 
@@ -1490,7 +1480,7 @@ export class ParentalControls {
               'parental:red', { 'data-parental-action': 'red' })}
             ${keyHint('green', inItems ? t('parental.unlockAllIn', { name: currentGroup.name }) : t('parental.unlockAll'),
               'parental:green', { 'data-parental-action': 'green' })}
-            ${currentGroup && this.hasExceptions(currentGroup)
+            ${currentGroup && this.ruleSummary().exceptions
               ? keyHint('blue', t('parental.clearSeparate', { name: currentGroup.name }),
                 'parental:blue', { 'data-parental-action': 'blue' })
               : ''}
@@ -1641,7 +1631,7 @@ export class ParentalControls {
                         data-parental-item="${index}">
                   ${raw(lockBadge(locked ? 'locked' : 'unlocked'))}
                   <span>${item.name}</span>
-                  ${currentGroup && locked !== groupLocked
+                  ${currentGroup && this.hasItemException(item, currentGroup)
                     ? html`<em class="parental-exception">${t('parental.setSeparately')}</em>`
                     : ''}
                   <strong class="${locked ? 'is-locked' : ''}">${

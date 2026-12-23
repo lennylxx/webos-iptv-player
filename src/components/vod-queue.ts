@@ -54,6 +54,7 @@ export function advanceSeriesResume(finished: VodPlayback): void {
     imdbId: next.searchMeta?.imdbId,
     tmdbId: next.searchMeta?.tmdbId,
     categoryId: next.categoryId,
+    categoryIds: next.categoryIds,
   }, { keepStart: true });
 }
 
@@ -97,13 +98,16 @@ export function skippedEpisode(v: VodPlayback, step: 1 | -1): VodPlayback | null
 
 export function sameParentalItem(a: VodQueueItem, b: VodQueueItem): boolean {
   return a.accountId === b.accountId && a.kind === b.kind && !!a.parentalItemId
-    && a.parentalItemId === b.parentalItemId && a.categoryId === b.categoryId;
+    && a.parentalItemId === b.parentalItemId && a.categoryId === b.categoryId
+    && (a.categoryIds === b.categoryIds || (!!a.categoryIds && a.categoryIds.length === b.categoryIds?.length
+      && a.categoryIds.every((id, index) => id === b.categoryIds![index])));
 }
 
 function queueItem(v: VodPlayback): VodQueueItem {
   return {
     url: v.url, title: v.title, poster: v.poster, accountId: v.accountId, itemId: v.itemId,
     kind: v.kind, categoryId: v.categoryId, parentalItemId: v.parentalItemId,
+    categoryIds: v.categoryIds,
     subtitles: v.subtitles, searchMeta: v.searchMeta, episodeTitle: v.episodeTitle,
     watchlistOwner: v.watchlistOwner,
   };

@@ -4,6 +4,7 @@ import { getLocale } from '../i18n';
 import { catalogGenres, splitGenres } from '../utils/catalog-genres';
 import { sortCatalogItems, type CatalogSortPreference } from '../utils/catalog-sort';
 import { foldSearchText } from '../utils/channel-search';
+import { mergeMembership } from '../utils/catalog-items';
 import { createLogger } from '../utils/logger';
 import { CATEGORY_PAGE_THRESHOLD, categoryWriteVersion } from './catalog-chunks';
 import { CATALOG_PAGE_SIZE, openMovieCategory, openSeriesCategory, type CategoryOpen } from './catalog-pages';
@@ -22,6 +23,7 @@ export interface CategoryFilter {
 }
 
 export interface CategoryOptions {
+  memberships?: ReadonlyMap<string, string[]>;
   sort: CatalogSortPreference;
   hidden: ReadonlySet<string>;
   watched: ReadonlySet<string>;
@@ -104,7 +106,12 @@ export class CategorySource<T extends CategoryItem> {
   }
 
   // The mapper escapes into the window. Never capture the full download in it.
-  private readonly normalize = (item: T): T => item.categoryId ? item : { ...item, categoryId: this.id };
+  private readonly normalize = (item: T): T => {
+    const normalized = item.categoryId ? item : { ...item, categoryId: this.id };
+    const ids = this.options.memberships?.get(idOf(item));
+    if (!ids && normalized.categoryId === this.id) return normalized;
+    return mergeMembership(normalized, { categoryId: this.id, categoryIds: ids });
+  };
 
   private async openWindow(signal: AbortSignal, rows?: T[], excluded?: string): Promise<CategoryWindow<T> | null> {
     if (typeof indexedDB === 'undefined' || !this.canPage()) return null;
@@ -183,7 +190,8 @@ export class CategorySource<T extends CategoryItem> {
     const normalized = rows!.map(this.normalize);
     this.full = !ParentalControlService.concealing ? normalized : normalized.filter(item =>
       !ParentalControlService.isConcealed(catalogParentalRequest(this.kind, {
-        accountId: this.account.id, categoryId: item.categoryId, name: item.name, id: idOf(item),
+        accountId: this.account.id, categoryId: item.categoryId, categoryIds: item.categoryIds,
+        name: item.name, id: idOf(item),
       })));
     this.rebuild(true);
   }

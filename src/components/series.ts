@@ -171,6 +171,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
       poster: owner.poster || entry.poster,
       rating: '',
       categoryId: entry.categoryId ?? '',
+      categoryIds: entry.categoryIds,
     };
   }
 
@@ -193,6 +194,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
       poster: entry.poster,
       rating: entry.rating,
       categoryId: entry.categoryId,
+      categoryIds: entry.categoryIds,
     };
   }
 
@@ -321,6 +323,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
       poster: this.currentInfo?.poster || series.poster,
       rating: this.currentInfo?.rating || series.rating,
       categoryId: series.categoryId,
+      categoryIds: series.categoryIds,
       addedAt: Date.now(),
     });
     showToast(t(result === 'full' ? 'catalog.watchlistFull'
@@ -426,6 +429,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
       itemId: ep.id,
       kind: 'episode',
       categoryId: series.categoryId,
+      categoryIds: series.categoryIds,
       parentalItemId: series.seriesId,
       subtitles: ep.subtitles,
       searchMeta: {
@@ -514,6 +518,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
       itemId: r.itemId,
       kind: 'episode',
       categoryId: r.categoryId,
+      categoryIds: r.categoryIds,
       parentalItemId: r.watchlistOwner?.itemId,
       resumeSecs: r.position,
       holdsSeriesPlace: !!r.watchlistOwner,
@@ -528,7 +533,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
     return html`
       <div class="catalog-tile" ${raw(managing ? '' : 'data-focusable')} data-key="r:${r.itemId}" data-resume-episode="${r.itemId}">
         <div class="catalog-poster-wrap">${this.posterCell(r.name, r.poster)}${
-          this.itemLockBadge(r.categoryId ?? '', r.watchlistOwner?.itemId ?? r.itemId)}${
+          this.itemLockBadge(r, r.watchlistOwner?.itemId ?? r.itemId)}${
           this.progressBar(r.position, r.duration)}${this.removeMark(managing, `r:${r.itemId}`)}</div>
         <div class="catalog-tile-name">${r.name}</div>
       </div>
@@ -543,7 +548,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
       <div class="catalog-tile catalog-tile-stack" ${raw(managing ? '' : 'data-focusable')} data-key="${key}"
            data-item-id="${series.seriesId}" data-category-id="${series.categoryId}">
         <div class="catalog-poster-wrap">${this.posterCell(series.name, series.poster)}${
-          this.itemLockBadge(series.categoryId, series.seriesId)}${
+          this.itemLockBadge(series, series.seriesId)}${
           this.progressBar(r.position, r.duration)}${this.removeMark(managing, key)}</div>
         <div class="catalog-tile-name">${series.name}</div>
         ${code ? html`<div class="catalog-tile-sub">${code}</div>` : ''}
@@ -553,7 +558,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
 
   private seriesSource(): TranslationSource | null {
     const series = this.currentSeries;
-    return series ? this.translationSource(series.categoryId, series.seriesId, series.name) : null;
+    return series ? this.translationSource(series) : null;
   }
 
   // The series' own text once its info has come, or failed to: then its name alone.

@@ -84,6 +84,15 @@ describe('streamXtreamCatalogInWorker', () => {
     expect(result.unchanged).toBe(true);
   });
 
+  it('retains membership and adult hints from a second copy of a title', async () => {
+    serve(JSON.stringify([movie(10, '1'), { ...movie(10, '2'), name: 'Other', is_adult: '1' }]));
+    const { chunks, ids } = await run(['1', '2']);
+    expect(ids).toEqual(['10']);
+    expect(chunks[0].items[0]).toMatchObject({
+      name: 'Movie 10', categoryId: '1', categoryIds: ['1', '2'], isAdult: true,
+    });
+  });
+
   it('orders by category, keeps the first copy of an id, and drops unknown categories', async () => {
     serve(JSON.stringify([
       movie(10, '1'), movie(20, '2'), movie(30, '9'), movie(10, '2'), movie(11, '1'), movie('', '1'),

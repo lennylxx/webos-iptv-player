@@ -15,14 +15,16 @@ export function catalogMemberships(
   rows: unknown[], idField: 'streamId' | 'seriesId', ids: string[],
 ) {
   const wanted = new Set(ids);
-  const members: Array<[string, string]> = [];
+  const members: Array<[string, string[]]> = [];
   const adultCategories = new Set<string>();
   for (const row of rows) {
     const item = row as Membership & { streamId?: string; seriesId?: string };
     const id = String(item[idField]);
     const ruled = wanted.has(id);
-    if (ruled) members.push([id, item.categoryId]);
-    if (item.isAdult) for (const category of catalogCategoryIds(item)) adultCategories.add(category);
+    if (!ruled && !item.isAdult && !item.categoryIds?.length) continue;
+    const categories = catalogCategoryIds(item);
+    if (item.isAdult) for (const category of categories) adultCategories.add(category);
+    if (ruled || categories.length > 1) members.push([id, categories]);
   }
   return { members, adultCategories: Array.from(adultCategories) };
 }
@@ -49,4 +51,15 @@ export function sameCatalogItems<T extends object>(left: T[], right: T[]): boole
     }
   }
   return true;
+}
+
+// Preserve the winning title's metadata without losing other copies' locks.
+export function mergeMembership<T extends Membership>(first: T, other: Membership): T {
+  const ids = catalogCategoryIds(first);
+  const extra = catalogCategoryIds(other).filter(id => id && !ids.includes(id));
+  if (!extra.length && (!other.isAdult || first.isAdult)) return first;
+  const result = { ...first };
+  if (extra.length) result.categoryIds = ids.concat(extra);
+  if (other.isAdult) result.isAdult = true;
+  return result;
 }

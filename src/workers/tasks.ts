@@ -247,9 +247,10 @@ export interface CatalogMembersRequest {
   ids: string[];
 }
 
-/** [itemId, categoryId] for each requested id in the record; null: unreadable. */
+/** Only ruled and multi-category items need per-title membership on the page. */
 export interface CatalogMembersResponse {
-  members: Array<[string, string]>;
+  complete: boolean;
+  members: Array<[string, string[]]>;
   adultCategories: string[];
 }
 

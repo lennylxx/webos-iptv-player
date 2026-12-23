@@ -69,7 +69,10 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
   private resumeToVod(streamId: string): VodItem | null {
     const r = this.resume.find((e) => e.itemId === streamId);
     if (!r) return null;
-    return { accountId: r.accountId, streamId: r.itemId, name: r.name, poster: r.poster, rating: '', categoryId: r.categoryId ?? '', containerExtension: r.ext };
+    return {
+      accountId: r.accountId, streamId: r.itemId, name: r.name, poster: r.poster, rating: '',
+      categoryId: r.categoryId ?? '', categoryIds: r.categoryIds, containerExtension: r.ext,
+    };
   }
 
   protected collectionEntries(kind: CollectionKind): CollectionEntry[] {
@@ -98,7 +101,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
            data-item-id="${vod.streamId}" data-category-id="${vod.categoryId}"
            data-watchlist-item="${vod.streamId}">
         <div class="catalog-poster-wrap">${this.posterCell(vod.name, vod.poster)}${
-          this.itemLockBadge(vod.categoryId, vod.streamId)}${this.watchedBadge(vod.streamId)}${
+          this.itemLockBadge(vod, vod.streamId)}${this.watchedBadge(vod.streamId)}${
           this.removeMark(managing, `w:${vod.streamId}`)}</div>
         <div class="catalog-tile-name">${vod.name}</div>
       </div>
@@ -119,6 +122,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
       poster: entry.poster,
       rating: entry.rating,
       categoryId: entry.categoryId,
+      categoryIds: entry.categoryIds,
       containerExtension: entry.containerExtension ?? 'mp4',
     };
   }
@@ -172,6 +176,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
       poster: this.currentInfo?.poster || vod.poster,
       rating: vod.rating || this.currentInfo?.rating || '',
       categoryId: vod.categoryId,
+      categoryIds: vod.categoryIds,
       containerExtension: vod.containerExtension || this.currentInfo?.containerExtension || '',
       addedAt: Date.now(),
     });
@@ -240,6 +245,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
       itemId: vod.streamId,
       kind: 'vod',
       categoryId: vod.categoryId,
+      categoryIds: vod.categoryIds,
       resumeSecs: resume && saved ? saved.position : 0,
       subtitles: this.currentInfo?.subtitles ?? [],
       watchlistQueue: this.openedFromWatchlist ? this.movieWatchlistQueue(vod.streamId) : undefined,
@@ -265,6 +271,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
         itemId: vod.streamId,
         kind: 'vod',
         categoryId: vod.categoryId,
+        categoryIds: vod.categoryIds,
         subtitles: [],
       };
     });
@@ -281,7 +288,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
 
   private vodSource(): TranslationSource | null {
     const vod = this.currentVod;
-    return vod ? this.translationSource(vod.categoryId, vod.streamId, vod.name) : null;
+    return vod ? this.translationSource(vod) : null;
   }
 
   // The movie's text, once its info has come: its title alone would be sent apart.

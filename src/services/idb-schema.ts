@@ -5,7 +5,7 @@ export const DB_VERSION = 8;
 // Change only the affected cache format. DB_VERSION is for IndexedDB schema changes.
 export const CACHE_FORMAT = {
   playlist: 6,
-  catalog: 2,
+  catalog: 3, // Older lists discarded secondary memberships during deduplication.
   epg: 3,
   search: 5,
 } as const;

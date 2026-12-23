@@ -6587,7 +6587,7 @@ describe('Player VOD mode', () => {
     expect(player.isVod()).toBe(true);
   });
 
-  it('continues to the next episode of an unlocked series without the PIN', () => {
+  it.each([false, true])('only skips reauthorization for unchanged episode categories (changed: %s)', changed => {
     HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
     HTMLMediaElement.prototype.pause = vi.fn();
     HTMLMediaElement.prototype.load = vi.fn();
@@ -6607,6 +6607,7 @@ describe('Player VOD mode', () => {
     const next = {
       url: 'http://host:8080/series/u/p/e2.mp4', title: 'Series One — S1E2',
       poster: '', accountId: 'x1', itemId: 'e2', subtitles: [], ...series,
+      categoryIds: changed ? ['c1', 'c2'] : undefined,
     };
     player.playVod(req({ itemId: 'e1', episodeQueue: [next], ...series }));
     video.dispatchEvent(new Event('ended'));
@@ -6615,8 +6616,8 @@ describe('Player VOD mode', () => {
 
     player.handleAction('select');
 
-    expect(authorize).not.toHaveBeenCalled();
-    expect(player.isVod()).toBe(true);
+    expect(authorize).toHaveBeenCalledTimes(changed ? 1 : 0);
+    expect(player.isVod()).toBe(!changed);
   });
 
   it('offers playback speed only once the queued item starts playing', async () => {

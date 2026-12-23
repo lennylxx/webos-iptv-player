@@ -1452,6 +1452,44 @@ export const StorageService = {
     return loadedSources(this.getPlaylists(), this.getSelectedXtreamAccountId());
   },
 
+  // Older saves carry only the primary category. Enrich them without replaying
+  // a toggle or changing their position in Watchlist or Continue Watching.
+  rememberCatalogMemberships(accountId: string, kind: WatchlistKind, members: Map<string, string[]>): void {
+    if (!members.size) return;
+    const watchlist = userData ? userData.watchlist : get<Record<string, WatchlistEntry>>('watchlist', {});
+    const resume = userData ? userData.resume : fallbackResume();
+    const watchWrites: UserDataRecord[] = [];
+    const progressWrites: UserDataRecord[] = [];
+    const update = (entry: { categoryIds?: string[] }, id: string) => {
+      const ids = members.get(id);
+      if (!ids || ids.length < 2 || ids.every(value => entry.categoryIds?.includes(value))) return false;
+      entry.categoryIds = Array.from(new Set([...(entry.categoryIds ?? []), ...ids]));
+      return true;
+    };
+    for (const entry of Object.values(watchlist)) {
+      if (entry.accountId !== accountId || entry.kind !== kind || !update(entry, entry.itemId)) continue;
+      watchWrites.push(record(watchlistKey(entry), entry, { scope: `${accountId}|${kind}`, updatedAt: entry.addedAt }));
+    }
+    for (const entry of Object.values(resume)) {
+      if (entry.accountId !== accountId || entry.kind !== (kind === 'series' ? 'episode' : 'vod')) continue;
+      const id = kind === 'series' ? entry.watchlistOwner?.itemId : entry.itemId;
+      if (!id) continue;
+      let changed = update(entry, id);
+      for (const next of entry.episodeQueue ?? []) {
+        if (next.accountId === accountId && (next.parentalItemId ?? next.watchlistOwner?.itemId) === id
+            && update(next, id)) changed = true;
+      }
+      if (changed) progressWrites.push(record(resumeKey(entry), entry, { updatedAt: entry.updatedAt }));
+    }
+    if (userData) {
+      if (watchWrites.length) persistUserChanges('watchlist', watchWrites);
+      if (progressWrites.length) persistUserChanges('playback-progress', progressWrites);
+    } else {
+      if (watchWrites.length) set('watchlist', watchlist);
+      if (progressWrites.length) set('resume', resume);
+    }
+  },
+
   getWatchlist(accountId: string, kind: WatchlistKind): WatchlistEntry[] {
     const all = userData ? userData.watchlist : get<Record<string, WatchlistEntry>>('watchlist', {});
     return Object.keys(all)

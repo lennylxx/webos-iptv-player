@@ -666,6 +666,7 @@ export interface CatalogMark {
 }
 
 export interface WatchlistEntry {
+  categoryIds?: string[];
   accountId: string;
   kind: WatchlistKind;
   itemId: string;
@@ -684,6 +685,7 @@ export interface WatchlistEntry {
 export type ResumeKind = 'vod' | 'episode';
 
 export interface ResumeEntry {
+  categoryIds?: string[];
   accountId: string;
   kind: ResumeKind;
   itemId: string;
@@ -747,6 +749,7 @@ export interface RecentlyWatchedLiveEntry {
 }
 
 export interface VodQueueItem {
+  categoryIds?: string[];
   url: string;
   title: string;
   poster: string;
