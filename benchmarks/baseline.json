@@ -11,6 +11,100 @@
     "unsupported": [
       "memory.highWaterMiB"
     ],
+    "logos": {
+      "live": {
+        "none": {
+          "frameP95": 18,
+          "handlerP95": 1,
+          "slowFrames": 0,
+          "requests": 0,
+          "fillMs": 29
+        },
+        "png": {
+          "frameP95": 17,
+          "handlerP95": 1,
+          "slowFrames": 0,
+          "requests": 12,
+          "fillMs": 271
+        },
+        "broken": {
+          "frameP95": 17,
+          "handlerP95": 1,
+          "slowFrames": 0,
+          "requests": 12,
+          "fillMs": 29
+        }
+      },
+      "sidebar": {
+        "none": {
+          "frameP95": 18,
+          "handlerP95": 1,
+          "slowFrames": 0,
+          "requests": 0,
+          "fillMs": 32
+        },
+        "png": {
+          "frameP95": 17,
+          "handlerP95": 1,
+          "slowFrames": 0,
+          "requests": 11,
+          "fillMs": 335
+        },
+        "broken": {
+          "frameP95": 18,
+          "handlerP95": 1,
+          "slowFrames": 0,
+          "requests": 11,
+          "fillMs": 30
+        }
+      },
+      "schedule": {
+        "none": {
+          "frameP95": 17,
+          "handlerP95": 2,
+          "slowFrames": 0,
+          "requests": 0,
+          "fillMs": 32
+        },
+        "png": {
+          "frameP95": 17,
+          "handlerP95": 2,
+          "slowFrames": 0,
+          "requests": 13,
+          "fillMs": 369
+        },
+        "broken": {
+          "frameP95": 17,
+          "handlerP95": 2,
+          "slowFrames": 0,
+          "requests": 13,
+          "fillMs": 31
+        }
+      },
+      "timeline": {
+        "none": {
+          "frameP95": 17,
+          "handlerP95": 2,
+          "slowFrames": 0,
+          "requests": 0,
+          "fillMs": 31
+        },
+        "png": {
+          "frameP95": 17,
+          "handlerP95": 1,
+          "slowFrames": 0,
+          "requests": 10,
+          "fillMs": 320
+        },
+        "broken": {
+          "frameP95": 17,
+          "handlerP95": 1,
+          "slowFrames": 0,
+          "requests": 10,
+          "fillMs": 32
+        }
+      }
+    },
     "startup": {
       "readyMs": 741,
       "hoverFrameMs": 2,
@@ -1447,6 +1541,16 @@
       "nativeMs": 6.3,
       "measuredMs": 134.7,
       "idleDuring": 0.755
+    },
+    "logos": {
+      "policy": "default",
+      "platform": "darwin",
+      "arch": "arm64",
+      "rate": 1,
+      "idleBefore": 0.819,
+      "nativeMs": 6.5,
+      "measuredMs": 6.5,
+      "idleDuring": 0.789
     }
   },
   "memoryGrowth": {
@@ -2591,6 +2695,14 @@
         }
       ]
     }
+  },
+  "logos": {
+    "channels": 1000,
+    "keys": 48,
+    "delayMs": 40,
+    "rounds": 3,
+    "browser": "159.0.8154.6",
+    "pngBytes": 59626
   },
   "profileDefaults": {
     "useEnvironment": true,

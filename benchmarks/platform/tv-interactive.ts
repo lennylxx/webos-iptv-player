@@ -11,6 +11,8 @@ import { writeBenchmarkReport } from '../report/writer.ts';
 import type { runTvBenchmark, TvProfileIo } from './tv-environment.ts';
 import { searchPlaylist, withProfilePreload, withTvProfile } from './tv-profiles.ts';
 import type { TvClient } from './tv-runner.ts';
+import { sceneNames } from '../cli/scenes.ts';
+import { logoPng, measureLogoScroll, runLogos } from '../suites/logos.ts';
 
 const native = { cpuRate: 1, idbReadMs: 0, idbCommitMs: 0, fsyncMs: 0 };
 
@@ -80,6 +82,34 @@ export function tvInteractivePage(client: TvClient, io: TvProfileIo, url: string
         }));
     },
   };
+}
+
+function isolateLogoPlayback() {
+  // Native playback can start on src assignment even with play() disabled.
+  const media = HTMLMediaElement.prototype;
+  Object.defineProperty(media, 'src', { configurable: true, set() {}, get: () => '' });
+  Object.defineProperty(media, 'readyState', { configurable: true, get: () => 4 });
+}
+
+export async function runTvLogos(runBenchmark: typeof runTvBenchmark) {
+  const report = await withTvProfile(runBenchmark, async (client, io, { device, setup, network }) => {
+    const png = Buffer.from(await io.evaluate(client, logoPng, undefined, 30_000), 'base64');
+    const scenes = process.env.BENCHMARK_SCENE?.split(',') ?? sceneNames.logos;
+    let keepBackup = false;
+    const result = await runLogos(device.userAgent, png, scenes, async (origin, scene, mode, keys) => {
+      const playlist = { id: 'benchmark-logos', name: 'Test', url: origin + '/list.m3u', epgUrl: origin + '/guide.xml' };
+      await io.prepare({ keepBackup, profilePlaylist: playlist });
+      keepBackup = true;
+      await io.evaluate(client, layout => localStorage.setItem('iptv_guide_layout', JSON.stringify(layout)),
+        scene === 'timeline' ? 'timeline' : 'schedule', 10_000);
+      await withProfilePreload(client, setup.url, `(${disableInteractivePlayback})(); (${isolateLogoPlayback})();`,
+        () => navigateWithoutCache(client, setup.url));
+      return io.evaluate(client, measureLogoScroll, { origin, scene, mode, keys }, 180_000);
+    }, network);
+    return { ...result, device, ...io.build };
+  });
+  if (!report || process.exitCode) throw new Error('TV logos did not finish or restore');
+  return report;
 }
 
 export async function runTvInteractive(runBenchmark: typeof runTvBenchmark, suite: 'interactive' | 'catalog') {

@@ -55,12 +55,12 @@ it.each(['desktop-chromium', 'webos-tv'])('publishes only a complete %s update a
       version: 2, target,
       suites: {
         startup: { readyMs: 2 }, coldLoad: { readyMs: 4 }, groups: { startupMs: 5 },
-        memory: { footprint: { pageHeapMiB: 1, workerHeapMiB: 1 } }, interactive: { link: {} },
+        memory: { footprint: { pageHeapMiB: 1, workerHeapMiB: 1 } }, interactive: { link: {} }, logos: { live: {} },
       },
       memoryGrowth: profiles(suites['memory-growth'].cases), cacheWrites: profiles(suites['cache-writes'].cases),
       catalog: profiles('movies'), render: { version: 2, scenes: { live: {} } },
     });
-    for (const key of ['catalog', 'interactive']) {
+    for (const key of ['catalog', 'interactive', 'logos']) {
       expect(() => publishBaseline(file, target, candidate => {
         writeFileSync(candidate, ready.replace(`"${key}"`, '"missing"'));
         return true;

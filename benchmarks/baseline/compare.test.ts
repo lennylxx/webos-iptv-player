@@ -44,6 +44,35 @@ afterEach(async () => {
   temporary.clear();
 });
 
+it.each(['', 'tv-'])('updates only %slogos and catches regressions in both scroll and load costs', async prefix => {
+  dir = await workspace();
+  const target = prefix ? television : desktop;
+  const file = path.join(dir, 'benchmarks', prefix + 'baseline.json');
+  const latest = path.join(dir, 'test-output', 'benchmarks', prefix + 'logos-latest.json');
+  const run = (...args: string[]) => promisify(execFile)(process.execPath,
+    [compare, '--logos', ...args, ...(prefix ? ['--tv'] : [])], { cwd: dir });
+  await writeFile(file, formatBaseline({ ...target, suites: { nodes: 50 } }));
+  const row = { frameP95: 17, handlerP95: 1, slowFrames: 0, requests: 12, fillMs: 300 };
+  const logos = Object.fromEntries(['live', 'sidebar', 'schedule', 'timeline'].map(scene =>
+    [scene, { none: { ...row, requests: 0 }, png: { ...row }, broken: { ...row } }]));
+  const save = () => writeFile(latest, JSON.stringify({
+    ...target, browser: '1', ...(!prefix && { host }),
+    logos: { channels: 1000, keys: 48, delayMs: 40, rounds: 3, browser: '1', pngBytes: 50000 },
+    suites: { logos },
+  }));
+  await save();
+  await run('--update');
+  expect((await readBaseline(file)).suites).toEqual({ nodes: 50, logos });
+  await run();
+  logos.live.png.requests = 37;
+  logos.timeline.png.frameP95 = 30;
+  await save();
+  await expect(run()).rejects.toMatchObject({ stdout: expect.stringMatching(/logos.live.png.requests.*REGRESSION/) });
+  delete logos.sidebar;
+  await save();
+  await expect(run('--update')).rejects.toThrow(/Incomplete logos/);
+});
+
 it.each(['', 'tv-'])('keeps independent measurements on a full %sbaseline update', async prefix => {
   dir = await workspace();
   const file = path.join(dir, 'benchmarks', `${prefix}baseline.json`);

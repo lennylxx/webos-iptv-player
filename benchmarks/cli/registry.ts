@@ -15,6 +15,7 @@ export const suites = {
   catalog: { mode: 'report', prefix: 'catalog-' },
   'after-leave': { mode: 'report', prefix: 'after-leave-', included: true },
   'large-playlist': { mode: 'print', prefix: 'large-playlist-', included: true },
+  logos: { mode: 'report', prefix: 'logos-' },
   render: { mode: 'render', prefix: 'render-' },
 } as const;
 

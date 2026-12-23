@@ -18,6 +18,7 @@ export const sceneNames: Record<Suite, readonly string[]> = {
   catalog: ['pages', 'renewals'],
   'after-leave': AFTER_LEAVE_SCENARIOS,
   'large-playlist': ['full', 'filtered', 'refresh'],
+  logos: ['live', 'sidebar', 'schedule', 'timeline'],
   render: scenes,
 };
 

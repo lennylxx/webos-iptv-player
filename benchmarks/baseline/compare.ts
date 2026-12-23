@@ -9,6 +9,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { formatBaseline, parseBaseline } from './format.ts';
 import { checkVersion } from '../report/version.ts';
 import { reportDirectory } from '../report/writer.ts';
+import { modes, workload } from '../fixtures/logos.ts';
+import { sceneNames } from '../cli/scenes.ts';
 import { checkHost, compareHosts, type DesktopHost } from '../metrics/desktop-host.ts';
 import { selectedSuite, reportName, suites } from '../cli/registry.ts';
 import { budgetFails, budgetRows, formatBudget, type BudgetSuites } from '../metrics/memory-budget.ts';
@@ -37,7 +39,9 @@ interface Report {
   memoryGrowth?: ProfileCases;
   cacheWrites?: ProfileCases;
   catalog?: ProfileCases;
+  logos?: typeof workload & { browser: string; pngBytes: number };
   suites: BudgetSuites & {
+    logos?: object;
     unsupported?: string[];
     memory?: {
       footprint?: {
@@ -60,6 +64,7 @@ const afterLeave = suite === 'after-leave';
 const growth = suite === 'memory-growth';
 const writes = suite === 'cache-writes';
 const catalog = suite === 'catalog';
+const logos = suite === 'logos';
 const footprintOnly = suite === 'footprint';
 const section = growth ? 'memoryGrowth' : writes ? 'cacheWrites' : catalog ? 'catalog' : null;
 const latestPath = path.join(root, reportDirectory(), reportName(tv ? 'tv' : 'desktop', suite));
@@ -99,6 +104,12 @@ const isFrame = (metricPath: string) => !isInteractive(metricPath)
   && /\.frame\.|FrameMs$|FrameGapMs$/.test(metricPath);
 // Cold launches jitter by tens of milliseconds, so a 3ms floor would be noise.
 const allowance = (metricPath: string, diagnostic: boolean) => {
+  if (logos) {
+    if (metricPath.endsWith('.requests')) return 1;
+    if (metricPath.endsWith('.fillMs')) return frameToleranceMs;
+    if (metricPath.endsWith('.slowFrames')) return countAllowance;
+    return absoluteToleranceMs;
+  }
   if (diagnostic) {
     if (metricPath.endsWith('Bytes')) return heapAllowanceMiB * 1048576;
     if (/(?:workersHeld|peakRendererProcesses)$/.test(metricPath)) return 0;
@@ -196,11 +207,27 @@ if ((all || update) && interactive) {
 }
 const interactiveMetricPaths = interactivePaths(latest.interactive, interactiveMetrics);
 const scenes = process.env.BENCHMARK_SCENE?.split(',');
+const logoPaths = (fields: string[]) => (scenes ?? sceneNames.logos).flatMap(scene =>
+  modes.flatMap(mode => fields.map(field => `logos.${scene}.${mode}.${field}`)));
+if (logos) {
+  const profile = latest.logos;
+  if (!profile || !profile.browser || profile.browser !== latest.browser || !(profile.pngBytes > 0)
+    || !isDeepStrictEqual(profile, { ...workload, browser: latest.browser, pngBytes: profile.pngBytes })) {
+    throw new Error('Invalid logos workload');
+  }
+  for (const key of logoPaths(['frameP95', 'handlerP95', 'requests', 'fillMs', 'slowFrames'])) {
+    const value = metric(latest, key);
+    if (value === null || value < 0 || (key.endsWith('.requests') && !key.includes('.none.') && !value)) {
+      throw new Error(`Incomplete logos report: missing or invalid ${key}`);
+    }
+  }
+}
 const selectedPaths = (paths: string[]) => scenes ? scenePaths(paths, scenes, afterLeave) : paths;
-const diagnostics = new Set(suite === 'core' ? selectedPaths(coreDiagnostics) : afterLeave ? selectedPaths(leaveDiagnostics)
+const diagnostics = new Set(logos ? logoPaths(['slowFrames']) : suite === 'core' ? selectedPaths(coreDiagnostics) : afterLeave ? selectedPaths(leaveDiagnostics)
   : interactive ? interactivePaths(latest.interactive, interactiveDiagnostics) : []);
 // A run limited to some scenarios (BENCHMARK_AFTER_LEAVE_SCENARIOS) gates those.
-const metricPaths = footprintOnly ? [...footprintLimits.keys()] : profiles ? profiles.paths : interactive ? interactiveMetricPaths
+const metricPaths = logos ? logoPaths(['frameP95', 'handlerP95', 'requests', 'fillMs'])
+  : footprintOnly ? [...footprintLimits.keys()] : profiles ? profiles.paths : interactive ? interactiveMetricPaths
   : afterLeave ? scenes ? selectedPaths(afterLeaveMetricPaths) : afterLeaveMetricPaths.filter(metricPath =>
     latest.suites?.memory?.afterLeave?.[metricPath.split('.')[2]])
     : scenes ? selectedPaths(performanceMetricPaths) : [...performanceMetricPaths, ...footprintLimits.keys()];
@@ -258,8 +285,8 @@ if (update && partialSuites) {
       + 'update the baseline from a full run without --phases',
   );
 }
-const reference = profiles || interactive || afterLeave ? await readBaseline() : null;
-if (reference && (interactive || afterLeave)) {
+const reference = profiles || interactive || afterLeave || logos ? await readBaseline() : null;
+if (reference && (interactive || afterLeave || logos)) {
   if (reference.target !== latest.target) throw new Error('Baseline target mismatch');
   if (tv && (!latest.device || !isDeepStrictEqual(reference.device, latest.device))) {
     throw new Error('TV device mismatch');
@@ -285,6 +312,10 @@ if (update) {
     if (report.target !== latest.target) throw new Error('Memory footprint target mismatch');
     if (tv && report.device?.modelName !== footprint.profile.modelName) throw new Error('TV model mismatch');
     report.suites.memory = { ...report.suites.memory, footprint };
+  } else if (logos && reference) {
+    report = reference;
+    report.logos = latest.logos;
+    report.suites.logos = latest.suites.logos;
   } else if (interactive && reference) {
     report = reference;
     report.unsupported = [...unsupported].sort();
@@ -328,6 +359,10 @@ if (update) {
     if (previous.memoryGrowth) report.memoryGrowth = previous.memoryGrowth;
     if (previous.cacheWrites) report.cacheWrites = previous.cacheWrites;
     if (previous.catalog) report.catalog = previous.catalog;
+    if (previous.logos) {
+      report.logos = previous.logos;
+      report.suites.logos = previous.suites?.logos;
+    }
   }
   if (!tv && !profiles) {
     const hosts = { ...savedHosts };
@@ -366,6 +401,9 @@ function tvContext(runs: ProfileCases[string]['diagnostics']) {
 
 const baseline: Report = profiles && section && reference
   ? { target: profileTarget, suites: { [section]: reference[section] } } : reference ?? await readBaseline();
+if (logos && !isDeepStrictEqual(baseline.logos, latest.logos)) {
+  throw new Error('Missing or incompatible logos baseline; run update logos for this target');
+}
 if (!tv && !profiles) {
   const keys = new Set(metricPaths.map(key => isAfterLeave(key) ? `after-leave.${key.split('.')[2]}`
     : key.startsWith('memory.footprint.') ? 'footprint' : suite));
@@ -436,13 +474,13 @@ if (interactive && (!baseline.interactive || !isDeepStrictEqual(baseline.interac
       + `latest=${JSON.stringify(latest.interactive)}`,
   );
 }
-if (!interactive && !footprintOnly && baseline.scale !== latest.scale) {
+if (!logos && !interactive && !footprintOnly && baseline.scale !== latest.scale) {
   throw new Error(`Benchmark scale mismatch: baseline=${baseline.scale}, latest=${latest.scale}`);
 }
-if (!interactive && !footprintOnly && baseline.cpuRate !== latest.cpuRate) {
+if (!logos && !interactive && !footprintOnly && baseline.cpuRate !== latest.cpuRate) {
   throw new Error(`CPU rate mismatch: baseline=${baseline.cpuRate}, latest=${latest.cpuRate}`);
 }
-const compatibilityFields = profiles || footprintOnly ? [] : interactive
+const compatibilityFields = profiles || footprintOnly ? [] : interactive || logos
   ? ['version']
   : [
     'version',
@@ -556,7 +594,7 @@ for (const metricPath of [...metricPaths, ...diagnostics]) {
 
 // A core report merged with a baseline does not own the interactive samples.
 const budget = budgetRows(interactive ? latest : { ...latest, suites: { ...latest.suites, interactive: undefined } });
-if (!writes && !catalog && !footprintOnly) console.log(['', ...formatBudget(budget)].join('\n'));
+if (!writes && !catalog && !footprintOnly && !logos) console.log(['', ...formatBudget(budget)].join('\n'));
 if (budgetFails(budget)) failed = true;
 
 if (failed) process.exitCode = 1;

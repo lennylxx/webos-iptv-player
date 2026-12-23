@@ -16,6 +16,100 @@
   },
   "suites": {
     "unsupported": [],
+    "logos": {
+      "live": {
+        "none": {
+          "frameP95": 75.1,
+          "handlerP95": 3.6,
+          "slowFrames": 90,
+          "requests": 0,
+          "fillMs": 22.5
+        },
+        "png": {
+          "frameP95": 71.4,
+          "handlerP95": 3.6,
+          "slowFrames": 106,
+          "requests": 12,
+          "fillMs": 366.2
+        },
+        "broken": {
+          "frameP95": 72.2,
+          "handlerP95": 3.8,
+          "slowFrames": 102,
+          "requests": 12,
+          "fillMs": 34.5
+        }
+      },
+      "sidebar": {
+        "none": {
+          "frameP95": 38.4,
+          "handlerP95": 6.3,
+          "slowFrames": 115,
+          "requests": 0,
+          "fillMs": 56.4
+        },
+        "png": {
+          "frameP95": 37.8,
+          "handlerP95": 5.8,
+          "slowFrames": 111,
+          "requests": 11,
+          "fillMs": 550.9
+        },
+        "broken": {
+          "frameP95": 38.4,
+          "handlerP95": 9.1,
+          "slowFrames": 125,
+          "requests": 11,
+          "fillMs": 57.6
+        }
+      },
+      "schedule": {
+        "none": {
+          "frameP95": 43.6,
+          "handlerP95": 35.1,
+          "slowFrames": 13,
+          "requests": 0,
+          "fillMs": 25.7
+        },
+        "png": {
+          "frameP95": 39.5,
+          "handlerP95": 32.5,
+          "slowFrames": 10,
+          "requests": 13,
+          "fillMs": 464.7
+        },
+        "broken": {
+          "frameP95": 41.3,
+          "handlerP95": 33.1,
+          "slowFrames": 15,
+          "requests": 13,
+          "fillMs": 27.2
+        }
+      },
+      "timeline": {
+        "none": {
+          "frameP95": 46,
+          "handlerP95": 13.6,
+          "slowFrames": 110,
+          "requests": 0,
+          "fillMs": 68.8
+        },
+        "png": {
+          "frameP95": 40.1,
+          "handlerP95": 12.5,
+          "slowFrames": 103,
+          "requests": 10,
+          "fillMs": 401.8
+        },
+        "broken": {
+          "frameP95": 43.3,
+          "handlerP95": 15.4,
+          "slowFrames": 103,
+          "requests": 11,
+          "fillMs": 66.8
+        }
+      }
+    },
     "startup": {
       "readyMs": 1461,
       "hoverFrameMs": 3.9,
@@ -2831,6 +2925,14 @@
         }
       ]
     }
+  },
+  "logos": {
+    "channels": 1000,
+    "keys": 48,
+    "delayMs": 40,
+    "rounds": 3,
+    "browser": "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.6834.207 Safari/537.36 WebAppManager",
+    "pngBytes": 32573
   },
   "profileDefaults": {
     "useEnvironment": true,

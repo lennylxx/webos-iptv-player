@@ -269,13 +269,13 @@ export const runBenchmarkSuites = pageProbe(searchTools, async function runBench
   await waitFor('#player-sidebar:not(.hidden)');
   const sidebarOpenMs = round(performance.now() - sidebarStarted);
   const initialLogoSpacers = document.querySelectorAll(
-    '#player-sidebar .ch-logo-wrap[data-logo-src]',
+    '#player-sidebar .channel-logo-wrap[data-logo-src]',
   ).length;
   const initialLogoImages = document.querySelectorAll(
-    '#player-sidebar img.ch-logo[src]',
+    '#player-sidebar img.channel-logo[src]',
   ).length;
   const invalidLogoImages = document.querySelectorAll(
-    '#player-sidebar img.ch-logo:not([src])',
+    '#player-sidebar img.channel-logo:not([src])',
   ).length;
   const sidebarElement = document.querySelector('#player-sidebar')!;
   const transitionEnd = new Event('transitionend', { bubbles: true });
@@ -283,14 +283,14 @@ export const runBenchmarkSuites = pageProbe(searchTools, async function runBench
   sidebarElement.dispatchEvent(transitionEnd);
   const logoFrameValues = [];
   const logoCounts = [document.querySelectorAll(
-    '#player-sidebar img.ch-logo[src]',
+    '#player-sidebar img.channel-logo[src]',
   ).length];
   for (let frameIndex = 0; frameIndex < 120; frameIndex++) {
     const started = performance.now();
     await frame();
     logoFrameValues.push(performance.now() - started);
     logoCounts.push(document.querySelectorAll(
-      '#player-sidebar img.ch-logo[src]',
+      '#player-sidebar img.channel-logo[src]',
     ).length);
     if (frameIndex >= 23 && logoCounts[logoCounts.length - 1] >= 2) break;
   }

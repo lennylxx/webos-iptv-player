@@ -232,7 +232,9 @@ async function hasBenchmarkBackup({ backupKey }: { backupKey: string }) {
 
 interface FixtureOptions {
   keepBackup?: boolean;
-  profilePlaylist?: { id: string; url: string; xtream: { username: string; password: string } };
+  profilePlaylist?: { id: string; url: string } & (
+    { xtream: { username: string; password: string } } | { epgUrl: string }
+  );
 }
 
 async function installFixture(client: TvClient, { keepBackup = false, profilePlaylist }: FixtureOptions = {}) {
@@ -240,7 +242,8 @@ async function installFixture(client: TvClient, { keepBackup = false, profilePla
     scale: SCALE,
     ...FIXTURE_FORMATS,
     accountId: profilePlaylist ? profilePlaylist.id : ACCOUNT_ID,
-    epgUrl: profilePlaylist ? xtreamEpgUrl({ baseUrl: profilePlaylist.url, ...profilePlaylist.xtream }) : EPG_URL,
+    epgUrl: !profilePlaylist ? EPG_URL : 'epgUrl' in profilePlaylist ? profilePlaylist.epgUrl
+      : xtreamEpgUrl({ baseUrl: profilePlaylist.url, ...profilePlaylist.xtream }),
     backupKey: BACKUP_KEY,
     keepBackup,
     profilePlaylist,

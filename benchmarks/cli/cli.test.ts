@@ -7,6 +7,13 @@ import { reportDirectory } from '../report/writer.ts';
 const steps = (...args: string[]) => parseConfig(args).flatMap(plan);
 
 describe('benchmark selection', () => {
+  it('routes logo checks to each target and forbids partial updates', () => {
+    const [config] = parseConfig(['run', 'logos', '--scene', 'timeline,live']);
+    expect(config.scene).toBe('live,timeline');
+    expect(steps('check', 'logos', '--tv').slice(-1)[0].args).toEqual(['benchmarks/baseline/compare.ts', '--tv']);
+    expect(() => parseConfig(['update', 'logos', '--scene', 'live'])).toThrow(/update/);
+  });
+
   it.each(['desktop', 'tv'])('routes a scene to the %s collector without running other suites', platform => {
     const target = platform === 'tv' ? ['--tv'] : [];
     const selected = (suite: string, scene: string, ...options: string[]) =>
@@ -67,7 +74,7 @@ describe('benchmark selection', () => {
   it('selects supported suites once, without rerunning phases included in core', () => {
     expect(parseConfig(['run', 'all', '--tv']).map(c => c.suite)).toEqual(parseConfig(['run', 'all']).map(c => c.suite));
     expect(parseConfig(['check', 'all']).map(c => c.suite)).toEqual([
-      'core', 'memory-growth', 'cache-writes', 'interactive', 'catalog', 'render',
+      'core', 'memory-growth', 'cache-writes', 'interactive', 'catalog', 'logos', 'render',
     ]);
     expect(() => parseConfig(['update', 'core', '--tv', '--phases', 'groups'])).toThrow(/phases/);
     const all = parseConfig(['compare', 'all']);

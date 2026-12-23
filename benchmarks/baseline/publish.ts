@@ -14,7 +14,7 @@ function complete(report: Record<string, unknown>, target: string) {
   const required = [
     ...suites['memory-growth'].cases.split(',').map(label => `memoryGrowth.${label}.profile`),
     ...suites['cache-writes'].cases.split(',').map(label => `cacheWrites.${label}.profile`),
-    'catalog.movies.profile', 'suites.interactive', 'render.scenes',
+    'catalog.movies.profile', 'suites.interactive', 'suites.logos', 'render.scenes',
   ];
   return report.target === target && !report.partialSuites
     && levels.every(key => Number.isFinite(value(report.suites, key)))

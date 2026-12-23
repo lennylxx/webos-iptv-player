@@ -20,6 +20,7 @@ function validate(report: Fields) {
 function measured(suites: Fields) {
   const paths = [
     'unsupported',
+    'logos',
     ...performanceMetricPaths,
     ...coreDiagnostics,
     'memory.footprint',

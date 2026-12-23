@@ -25,6 +25,7 @@ npm run bench -- run core --scene timeline --tv
 npm run bench -- run core --scene parental.vod
 npm run bench -- run interactive --scene searchCold --network 50mbps
 npm run bench -- run render --scene live,sidebar
+npm run bench -- run logos --scene schedule,timeline
 npm run bench -- run footprint --scene xmltv
 npm run bench -- run catalog --scene renewals
 npm run bench -- run after-leave --scene guide
@@ -40,7 +41,7 @@ for each selected account. `--network` selects interactive links only.
 
 Scene reports go under `test-output/benchmarks/scenes/`, separate from
 full reports. Use the same flags with `check` or `compare` for `core`,
-`interactive`, `after-leave`, `memory-growth` and `cache-writes`. Only
+`interactive`, `logos`, `after-leave`, `memory-growth` and `cache-writes`. Only
 compare network/flow pairs present in the reference. A focused run may
 have different warm-up costs. `render`, `catalog`, `footprint` and
 `large-playlist` scene selections are run-only, as is `core`'s functional
@@ -83,6 +84,7 @@ TV do not have the same timing or process overhead.
 | `cache-writes` | Report | IndexedDB writes on cold, warm, unchanged, renewed and changed launches |
 | `interactive` | Report | First usable input across cold and warm launches and network profiles |
 | `catalog` | Report | Paging, retention and category renewals |
+| `logos` | Report | Scrolling and logo loading in Live, the player sidebar and both Guide layouts |
 | `render` | Report | CPU and frame costs across eight scenes, three to five rounds of 60 keys per scene at 150 ms intervals |
 
 `all` runs every supported independent suite. `core` already includes

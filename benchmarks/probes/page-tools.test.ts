@@ -16,6 +16,18 @@ it('serializes nested page probes without references to the host module', () => 
   expect(lint.verify(`(${probe.toString()})(1.23)`, { rules: { 'no-undef': 'error' } })).toEqual([]);
 });
 
+it('times out a missing view even when the guide clock is fixed', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(Date, 'now').mockReturnValue(0);
+    const result = pageTools().waitFor('#missing', 50).then(() => 'found', (error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(75);
+    expect(await Promise.race([result, Promise.resolve('still waiting')])).toBe('Timed out waiting for #missing');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('separates work inside the Guide opening window from full overlapping tasks', () => {
   const tasks = [
     { startTime: 10, duration: 90 }, { startTime: 70, duration: 90 },

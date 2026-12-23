@@ -22,6 +22,7 @@ interface Collection {
   profiles(name: 'memory-growth' | 'cache-writes', selection: string): Promise<unknown>;
   interactive(): Promise<object>;
   catalog(): Promise<object>;
+  logos(): Promise<object>;
 }
 
 export async function collect(platform: Platform, suite: Suite, io: Collection) {
@@ -36,7 +37,7 @@ export async function collect(platform: Platform, suite: Suite, io: Collection) 
     await io.profiles(suite, selection);
     return;
   }
-  if (suite === 'interactive' || suite === 'catalog') {
+  if (suite === 'interactive' || suite === 'catalog' || suite === 'logos') {
     await publish(await io[suite]());
     return;
   }

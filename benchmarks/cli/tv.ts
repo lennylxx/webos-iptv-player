@@ -1,7 +1,7 @@
 import { collect } from './collect.ts';
 import { selected, cleanupOnly, runTvBenchmark } from '../platform/tv-environment.ts';
 import { runTvProfiles } from '../platform/tv-profiles.ts';
-import { runTvInteractive } from '../platform/tv-interactive.ts';
+import { runTvInteractive, runTvLogos } from '../platform/tv-interactive.ts';
 
 const args = process.argv.slice(2);
 if (args[0] === '--render') {
@@ -26,6 +26,7 @@ if (args[0] === '--render') {
     core: () => runTvBenchmark(),
     interactive: () => runTvInteractive(runTvBenchmark, 'interactive'),
     catalog: () => runTvInteractive(runTvBenchmark, 'catalog'),
+    logos: () => runTvLogos(runTvBenchmark),
     profiles: (name, selection) => runTvProfiles(runTvBenchmark, name, selection),
     async footprint() {
       const report = await runTvProfiles(runTvBenchmark, 'footprint');

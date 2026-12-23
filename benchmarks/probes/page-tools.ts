@@ -27,8 +27,8 @@ export function pageTools() {
   const settle = () => new Promise<number>((resolve) =>
     requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const waitFor = async (selector: string, timeout = 30_000) => {
-    const started = Date.now();
-    while (Date.now() - started < timeout) {
+    const started = performance.now();
+    while (performance.now() - started < timeout) {
       const element = document.querySelector<HTMLElement>(selector);
       if (element && !element.classList.contains('hidden')) return element;
       await sleep(25);

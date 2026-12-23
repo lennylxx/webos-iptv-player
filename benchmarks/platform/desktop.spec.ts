@@ -2,6 +2,8 @@ import { test, type Browser, type CDPSession, type Page } from '@playwright/test
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { selectedSuite } from '../cli/registry.ts';
+import { sceneNames } from '../cli/scenes.ts';
+import { measureLogoScroll, runLogos, logoPng } from '../suites/logos.ts';
 import { collect } from '../cli/collect.ts';
 import { browserDriver } from '../driver/cdp.ts';
 import { watchWarmCache } from '../driver/warm-cache.ts';
@@ -80,6 +82,24 @@ test(`desktop benchmark: ${selected}`, async ({
   await collect('desktop', selected, {
     host,
     core: () => desktopCore(browser, page),
+    async logos() {
+      const png = Buffer.from(await page.evaluate(logoPng), 'base64');
+      return runLogos(browser.version(), png, process.env.BENCHMARK_SCENE?.split(',') ?? sceneNames.logos,
+        async (origin, scene, mode, keys) => {
+          const tab = await browser.newPage({ viewport: { width: 1920, height: 1080 }, timezoneId: 'UTC' });
+          try {
+            await tab.clock.setFixedTime(new Date('2024-03-09T12:10:00Z'));
+            await tab.addInitScript(({ origin, scene }) => {
+              localStorage.setItem('iptv_playlists', JSON.stringify([{ id: 'p1', name: 'Test', url: origin + '/list.m3u' }]));
+              localStorage.setItem('iptv_guide_layout', JSON.stringify(scene === 'timeline' ? 'timeline' : 'schedule'));
+            }, { origin, scene });
+            await tab.goto('/');
+            return await tab.evaluate(measureLogoScroll, { scene, mode, keys, origin });
+          } finally {
+            await tab.close();
+          }
+        });
+    },
     async footprint() {
       await page.close();
       return { suites: { memory: { footprint: await runFootprint(browser) } } };
