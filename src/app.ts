@@ -1183,7 +1183,8 @@ class App {
       XtreamEpg.release(owner);
       return Infinity;
     }
-    const missing = () => EpgService.needsNowNext(channel);
+    // The focused Live row shows only the current program; preview and OSD show both.
+    const missing = () => EpgService.needsNowNext(channel, owner === 'osd');
     const cached = XtreamEpg.cached(channel, 'short');
     const next = Date.now() + CONFIG.XTREAM.SHORT_EPG_TTL_MS;
     if (cached || !missing()) {

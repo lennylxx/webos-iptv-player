@@ -605,20 +605,26 @@ function catalogCategory(row: Record<string, unknown>): VodCategory {
 }
 
 function parseLiveStreams(value: unknown): XtreamLiveStream[] {
-  return asArray(value)
-    .map((stream) => ({
-      ...(panelFlag(stream.is_adult) ? { isAdult: true } : {}),
-      streamId: toStr(stream.stream_id),
+  const streams: XtreamLiveStream[] = [];
+  for (const stream of asArray(value)) {
+    const streamId = toStr(stream.stream_id);
+    if (!streamId) continue;
+    const primary = categoryId(stream.category_id);
+    const item: XtreamLiveStream = {
+      streamId,
       name: toStr(stream.name),
       icon: toStr(stream.stream_icon),
       epgChannelId: toStr(stream.epg_channel_id),
-      categoryId: categoryId(stream.category_id),
-      categoryIds: categoryIds(stream),
+      categoryId: primary,
+      categoryIds: Array.isArray(stream.category_ids) ? categoryIds(stream) : primary ? [primary] : [],
       directSource: toStr(stream.direct_source),
       archive: panelFlag(stream.tv_archive) === true,
       archiveDurationDays: Math.max(0, toNumber(stream.tv_archive_duration)),
-    }))
-    .filter(stream => stream.streamId !== '');
+    };
+    if (panelFlag(stream.is_adult)) item.isAdult = true;
+    streams.push(item);
+  }
+  return streams;
 }
 
 // Sidecar subtitles from a VOD / episode info block. Only entries with an

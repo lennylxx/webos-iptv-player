@@ -413,10 +413,11 @@ class EpgServiceImpl {
     return this.pendingWork !== null;
   }
 
-  needsNowNext(channel: Channel): boolean {
+  needsNowNext(channel: Channel, includeNext = true): boolean {
     const id = this.findChannelId(channel, true);
     const current = id && this.getNowPlaying(id);
     if (!current) return true;
+    if (!includeNext) return false;
     const next = this.getUpcoming(id, 1)[0];
     return !next || next.start.getTime() > current.stop.getTime();
   }

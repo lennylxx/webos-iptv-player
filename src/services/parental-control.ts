@@ -860,6 +860,10 @@ class ParentalControlServiceImpl {
   }
 
   // Rule tables are replaced, never mutated, so identity marks a change.
+  get groupRules(): Readonly<ParentalControlConfig['groupRules']> {
+    return this.config.groupRules;
+  }
+
   get rulesRevision(): number {
     const tables = this.ruleTables;
     if (!tables || tables[0] !== this.config.groupRules || tables[1] !== this.config.itemRules) {
@@ -951,6 +955,10 @@ class ParentalControlServiceImpl {
     if (dismissed) set.push(...keys);
     this.config = { ...this.config, dismissedSuggestions: set };
     this.persist('suggestions-dismissed', `count=${keys.length}`, `dismissed=${String(dismissed)}`);
+  }
+
+  hasAiSuggestions(): boolean {
+    return Object.keys(this.config.aiSuggestions).length > 0;
   }
 
   aiSuggestion(key: string): ParentalAiVerdict | null {

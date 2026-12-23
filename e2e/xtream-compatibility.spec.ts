@@ -164,7 +164,7 @@ test('fills a gap before a later XMLTV program in the OSD and non-archive Guide'
 
 test('keeps XMLTV over conflicting JSON and fills the uncovered next slot', async ({ page }) => {
   const server = await startServer('full');
-  await pinClock(page);
+  await startClock(page);
   await seedAccount(page, server);
   await page.route('**/xmltv.php*', route => route.fulfill({
     contentType: 'application/xml',
@@ -174,6 +174,8 @@ test('keeps XMLTV over conflicting JSON and fills the uncovered next slot', asyn
   }));
   await page.goto('/');
   await expect(page.locator('.channel-main .channel-now').first()).toHaveText('Preferred Show');
+  await runTimers(page, CONFIG.XTREAM.EPG_SETTLE_MS * 2);
+  expect(server.actions()).not.toContain('get_short_epg');
   await key(page, 403);
   const list = page.locator('#epg-programmes');
   await expect(list.locator('.state-future')).toContainText('Next Show');

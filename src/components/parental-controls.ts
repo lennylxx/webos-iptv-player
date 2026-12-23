@@ -179,11 +179,12 @@ export class ParentalControls {
   // only the one whose items are loaded.
   private memberGroups = new Map<string, string[]>();
   private memberGroupsRevision = 0;
-  private groupSummaryCache: (Omit<RuleSummary, 'exceptions'> & { inputs: unknown[] }) | null = null;
+  private groupSummaryCache: (Pick<RuleSummary, 'lockedGroups' | 'suggestions'> & { inputs: unknown[] }) | null = null;
+  private mixedCache: { inputs: unknown[]; mixedGroups: Set<string> } | null = null;
+  private readonly ruledItems = new Map<string, ItemEntry>();
   private exceptionCache: { inputs: unknown[]; exceptions: number } | null = null;
   private lockedCounts = new WeakMap<ItemEntry[], { revision: number; locked: number }>();
-  private groupsByKeyFor: GroupEntry[] | null = null;
-  private groupsByKey = new Map<string, GroupEntry>();
+  private readonly groupsByKey = new Map<string, GroupEntry>();
   private tab: 'rules' | 'options' = 'rules';
   private readonly confirmationPrompt = new ConfirmationPrompt('prompt.parental');
   private readonly review = new SuggestionReview('prompt.parental-review');
@@ -556,6 +557,8 @@ export class ParentalControls {
     this.groups = [];
     this.groupVirtualizer.setScrollOffset(0);
     this.memberGroups = new Map();
+    this.groupsByKey.clear();
+    this.ruledItems.clear();
     this.memberGroupsRevision++;
     this.resetItems();
     this.groupsLoading = true;
@@ -563,14 +566,14 @@ export class ParentalControls {
     if (source.kind === 'live' && this.accountLoading && source.account === this.currentAccount()) return;
     try {
       if (source.kind === 'live') {
+        const hasRules = ParentalControlService.hasItemRules();
         this.groups = PlaylistService.getGroupsForPlaylist(source.account.id).map(name => {
           const groupKey = PlaylistService.getGroupKeyForDisplay(name);
           const channels = PlaylistService.getByGroup(`source:${name}`, source.account.id);
           const key = `live:${source.account.id}:${groupKey}`;
           const members = this.liveItems(channels);
-          for (const member of members) this.setMemberGroups(ruleKey(member), [key]);
           const target: LiveGroupTarget = { kind: 'live-group', playlistId: source.account.id, groupKey };
-          return {
+          const group = {
             key,
             name: groupDisplayLabel(name),
             count: members.length,
@@ -578,6 +581,12 @@ export class ParentalControls {
             target,
             members,
           };
+          if (hasRules) {
+            for (const member of members) {
+              if (ParentalControlService.itemRuleByKey(ruleKey(member))) this.recordMember(member, group);
+            }
+          }
+          return group;
         });
         this.adoptLiveSource(source.account, this.groupTargets());
       } else {
@@ -629,6 +638,8 @@ export class ParentalControls {
         source.account, source.kind === 'vod' ? 'vod' : 'series', ids, signal, ids.length > 0,
       );
       if (!summary || signal.aborted) return;
+      if (!summary.members.size && !summary.adultCategories.length) return;
+      if (summary.members.size) this.indexGroups();
       this.suggestCategories(new Set(summary.adultCategories));
       for (const [itemId, categoryIds] of summary.members) {
         const key = parentalTargetKey({ kind, accountId, itemId });
@@ -831,6 +842,7 @@ export class ParentalControls {
     this.itemsController = controller;
     this.itemsGroupKey = group.key;
     this.items = [];
+    this.ruledItems.clear();
     this.itemVirtualizer.setScrollOffset(0);
     this.itemsLoading = true;
     this.render();
@@ -884,7 +896,10 @@ export class ParentalControls {
           if (ParentalControlService.hasItemRules()) {
             for (const item of items) {
               const key = ruleKey(item);
-              if (ParentalControlService.itemRuleByKey(key)) this.recordMember(item, group);
+              if (ParentalControlService.itemRuleByKey(key)) {
+                this.ruledItems.set(key, item);
+                this.recordMember(item, group);
+              }
             }
           }
         }
@@ -1037,6 +1052,8 @@ export class ParentalControls {
         !this.isItemLocked(item, group),
       );
       this.recordMember(item, group);
+      if (ParentalControlService.itemRuleByKey(ruleKey(item))) this.ruledItems.set(ruleKey(item), item);
+      else this.ruledItems.delete(ruleKey(item));
       this.render();
       // A keyed morph keeps the row; a late refocus would undo keys pressed since.
       const key = rowKey('item', item.key);
@@ -1087,11 +1104,18 @@ export class ParentalControls {
   }
 
   private recordMember(item: ItemEntry, group: GroupEntry): void {
+    this.groupsByKey.set(group.key, group);
+    if (item.parents && group.target.kind !== 'live-group') this.indexGroups();
     const keys = item.parents && group.target.kind !== 'live-group'
       ? item.parents.map(parent => parent.kind === 'live-group' ? group.key
         : `${parent.kind === 'vod-category' ? 'vod' : 'series'}:${parent.accountId}:${parent.categoryId}`)
       : [group.key];
     this.setMemberGroups(ruleKey(item), keys);
+  }
+
+  private indexGroups(): void {
+    if (this.groupsByKey.size === this.groups.length) return;
+    for (const group of this.groups) this.groupsByKey.set(group.key, group);
   }
 
   private setMemberGroups(itemKey: string, groupKeys: string[]): void {
@@ -1115,18 +1139,25 @@ export class ParentalControls {
   private ruleSummary(): RuleSummary {
     const revision = ParentalControlService.rulesRevision;
     const groupInputs: unknown[] = [
-      this.groups, this.memberGroupsRevision, revision, ParentalControlService.suggestionsRevision,
+      this.groups, ParentalControlService.groupRules, ParentalControlService.suggestionsRevision,
     ];
     let groups = this.groupSummaryCache;
     if (!groups || !sameInputs(groups.inputs, groupInputs)) {
       let lockedGroups = 0;
       const suggestions: GroupEntry[] = [];
+      // Keep rule keys lazy on a fresh account, even for a large catalog.
+      const hasLocks = ParentalControlService.groupRuleKeys().length > 0;
+      const hasAi = ParentalControlService.hasAiSuggestions();
       for (const group of this.groups) {
-        if (this.isGroupLocked(group)) lockedGroups++;
-        else if (this.suggestedFor(group)) suggestions.push(group);
+        if (hasLocks && this.isGroupLocked(group)) lockedGroups++;
+        else if ((group.suggested || hasAi) && this.suggestedFor(group)) suggestions.push(group);
       }
-      groups = { inputs: groupInputs, lockedGroups, suggestions, mixedGroups: this.computeMixedGroups() };
+      groups = { inputs: groupInputs, lockedGroups, suggestions };
       this.groupSummaryCache = groups;
+    }
+    const mixedInputs = [this.groups, this.memberGroupsRevision, revision];
+    if (!this.mixedCache || !sameInputs(this.mixedCache.inputs, mixedInputs)) {
+      this.mixedCache = { inputs: mixedInputs, mixedGroups: this.computeMixedGroups() };
     }
     const currentGroup = this.groups[this.groupIndex];
     const itemInputs: unknown[] = [this.items, currentGroup, this.itemsLoading, revision, this.memberGroupsRevision];
@@ -1135,14 +1166,14 @@ export class ParentalControls {
       items = { inputs: itemInputs, exceptions: this.countExceptions(currentGroup) };
       this.exceptionCache = items;
     }
-    return { ...groups, exceptions: items.exceptions };
+    return { ...groups, mixedGroups: this.mixedCache.mixedGroups, exceptions: items.exceptions };
   }
 
   private countExceptions(group: GroupEntry | undefined): number {
     if (!group || this.itemsLoading) return 0;
     if (!ParentalControlService.hasItemRules()) return 0;
     let count = 0;
-    for (const item of this.items) if (this.hasItemException(item, group)) count++;
+    for (const item of this.ruledItems.values()) if (this.hasItemException(item, group)) count++;
     return count;
   }
 
@@ -1384,10 +1415,7 @@ export class ParentalControls {
   // Other categories can make a group mixed without any per-item exception.
   private computeMixedGroups(): Set<string> {
     const mixed = new Set<string>();
-    if (this.groupsByKeyFor !== this.groups) {
-      this.groupsByKeyFor = this.groups;
-      this.groupsByKey = new Map(this.groups.map(group => [group.key, group]));
-    }
+    if (!this.memberGroups.size) return mixed;
     for (const [key, groupKeys] of this.memberGroups) {
       const rule = ParentalControlService.itemRuleByKey(key);
       if (!rule && groupKeys.length === 1) continue;
@@ -1403,16 +1431,12 @@ export class ParentalControls {
     return mixed;
   }
 
-  private hasExceptions(group: GroupEntry): boolean {
-    return this.ruleSummary().mixedGroups.has(group.key);
-  }
-
-  private groupState(group: GroupEntry): string {
-    if (this.hasExceptions(group)) {
+  private groupState(group: GroupEntry, locked: boolean, mixed: boolean): string {
+    if (mixed) {
       if (!group.members) return t('parental.partlyLocked');
       return t('parental.lockedOf', { locked: this.lockedCount(group, group.members), total: group.members.length });
     }
-    return t(this.isGroupLocked(group) ? 'parental.locked' : 'parental.notLocked');
+    return t(locked ? 'parental.locked' : 'parental.notLocked');
   }
 
   private lockedCount(group: GroupEntry, members: ItemEntry[]): number {
@@ -1549,7 +1573,7 @@ export class ParentalControls {
       .map((source, index) => ({ source, index }))
       .filter(({ source }) => source.kind === 'live');
     const groupRules = ParentalControlService.groupRuleKeys();
-    const { lockedGroups, exceptions } = this.ruleSummary();
+    const { lockedGroups, exceptions, mixedGroups } = this.ruleSummary();
     const groupLocked = !!currentGroup && this.isGroupLocked(currentGroup);
     return html`
       <div class="parental-toolbar">
@@ -1596,6 +1620,7 @@ export class ParentalControls {
             : this.groups.length
               ? [this.suggestionRow(), this.aiRow(), this.virtualRows('group', this.groups, (group, index, top) => {
                 const locked = this.isGroupLocked(group);
+                const mixed = mixedGroups.has(group.key);
                 return html`
                 <button class="parental-row ${index === this.groupIndex ? 'active' : ''}"
                         style="top:${top}px" data-focusable data-key="${group.key}"
@@ -1606,8 +1631,8 @@ export class ParentalControls {
                   ${!locked && this.suggestedFor(group)
                     ? html`<em class="parental-suggested">${t('parental.suggested')}</em>`
                     : ''}
-                  <strong class="${locked || this.hasExceptions(group) ? 'is-locked' : ''}">${
-                    this.groupState(group)}</strong>
+                  <strong class="${locked || mixed ? 'is-locked' : ''}">${
+                    this.groupState(group, locked, mixed)}</strong>
                 </button>`;
               })]
               : [html`<div class="parental-empty">${t('parental.noGroups')}</div>`],
