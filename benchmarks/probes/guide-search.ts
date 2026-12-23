@@ -1,3 +1,4 @@
+import { prepareSearchDocuments } from '../../src/utils/channel-search.ts';
 import { GuideProgrammes } from '../../src/workers/programme-search-index.ts';
 import { buildSourceIndex } from '../../src/workers/search-source-index.ts';
 
@@ -25,11 +26,12 @@ export function measureGuideSearch(scope: Pick<typeof window, 'Int8Array' | 'Int
   for (const id of ids) programmes[id] = rows;
   const record = { store: 'epg-cache' as const, key: 'http://host/a', timestamp: 1 };
   const index = buildSourceIndex(record, { url: record.key, timestamp: 1, data: { programmes } });
+  const channels = ids.map(id => [id, '']);
   const list = GuideProgrammes.from([index], {
     records: [record], runIds: ids, runChannels: Uint32Array.from(ids, (_, i) => i),
     runRecords: new Uint32Array(ids.length), runCounts: new Uint32Array(ids.length).fill(rows.length),
     samples: { indices: [], documents: [] },
-  }, ids.map(id => [id, '']));
+  }, channels, prepareSearchDocuments(channels, 'folded'));
   const visible = list.visible(new Uint8Array(ids.length).fill(1, 1));
   const options = { limit: 3, strict: false, multilingual: false, byScript: false, fuzzyFill: 200 };
   visible.rank('bravo', options);

@@ -8,7 +8,6 @@ import {
   foldSearchText,
   fuzzyTerm,
   preparedHaveScript,
-  prepareSearchDocuments,
   queryVariants,
   rankPreparedTopK,
   SCRIPT_CLASS,
@@ -326,7 +325,10 @@ export class GuideProgrammes implements ProgrammeList {
     this.length = length;
   }
 
-  static from(indexes: SourceIndex[], request: SearchCachedProgrammes, documents: string[][]): GuideProgrammes {
+  static from(
+    indexes: SourceIndex[], request: SearchCachedProgrammes, documents: string[][],
+    prepared: PreparedSearchItem<number>[],
+  ): GuideProgrammes {
     const total = request.runChannels.length;
     const blockOf = new Uint32Array(total);
     const firsts = new Uint32Array(total);
@@ -336,7 +338,7 @@ export class GuideProgrammes implements ProgrammeList {
     const positions: number[] = [];
     const counts: number[] = [];
     const places = new Map<number, number>();
-    const names: string[][] = [];
+    const channels: PreparedSearchItem<number>[] = [];
     let first = 0;
     for (let run = 0; run < total; run++) {
       const record = request.runRecords[run];
@@ -364,9 +366,17 @@ export class GuideProgrammes implements ProgrammeList {
       first += request.runCounts[run];
       let place = places.get(channel);
       if (place === undefined) {
-        place = names.length;
+        place = channels.length;
         places.set(channel, place);
-        names.push([document[0], document[1]]);
+        const entry = prepared[channel];
+        // Only channel search matches the original name. Empty fields were skipped during preparation.
+        const fields = Number(!!document[0]) + Number(!!document[1]);
+        channels.push(entry.values.length === fields ? entry : {
+          item: entry.item,
+          values: entry.values.slice(0, fields),
+          fieldTokens: entry.fieldTokens,
+          fieldTokenOffsets: entry.fieldTokenOffsets.slice(0, fields + 1),
+        });
       }
       channelAt[run] = place;
     }
@@ -380,7 +390,7 @@ export class GuideProgrammes implements ProgrammeList {
       counts: request.runCounts,
       channelOf: request.runChannels,
       channelAt,
-      channels: prepareSearchDocuments(names, 'folded'),
+      channels,
     }, Uint32Array.from(firsts, (_first, run) => run));
     verifySamples((programme) => {
       if (programme >= programmes.length) return undefined;

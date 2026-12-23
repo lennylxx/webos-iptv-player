@@ -48,8 +48,9 @@ describe('GuideProgrammes', () => {
     const rows = (title: string) => Array.from({ length: count }, () => ({ title, category: '', description: '' }));
     const guide = { e1: rows('Alpha'), e2: rows('Bravo') };
     const runs = ['e1', 'e2', 'e1'].map((id, channel) => ({ id, channel, record: 0 }));
+    const channels = [['ch1', ''], ['ch2', ''], ['ch3', '']];
     return GuideProgrammes.from([guideIndex('http://host/0', guide)], request([guide], runs),
-      [['ch1', ''], ['ch2', ''], ['ch3', '']]);
+      channels, prepareSearchDocuments(channels, 'folded'));
   }
 
   it('only tokenizes visible blocks and reuses them when the mask changes', () => {
@@ -159,7 +160,7 @@ describe('GuideProgrammes', () => {
     const list = GuideProgrammes.from(
       guides.map((guide, at) => guideIndex(`http://host/${String(at)}`, guide)),
       request(guides, runs, { indices: documents.map((_document, at) => at), documents }),
-      channels,
+      channels, prepareSearchDocuments(channels, 'folded'),
     );
     return {
       list, documents, channels,
@@ -206,7 +207,8 @@ describe('GuideProgrammes', () => {
     const runs = [{ channel: 0, record: 0, id: 'e1' }];
     const channels = [['ch1', 'group', '']];
     const samples = (title: string, at = 0) => ({ indices: [at], documents: [[title, 'News', '', 'ch1', 'group']] });
-    const build = (request: SearchCachedProgrammes) => () => GuideProgrammes.from(indexes, request, channels);
+    const prepared = prepareSearchDocuments(channels, 'folded');
+    const build = (request: SearchCachedProgrammes) => () => GuideProgrammes.from(indexes, request, channels, prepared);
     expect(build(request([guide], runs, samples('Alpha')))).not.toThrow();
     expect(build(request([guide], runs, samples('Bravo')))).toThrow('sample_mismatch');
     expect(build(request([guide], runs, samples('Alpha', 1)))).toThrow('sample_mismatch');
@@ -217,8 +219,10 @@ describe('GuideProgrammes', () => {
 
   it('matches no programme for a keyword of punctuation alone, as ranking does', () => {
     const guide = { e1: [{ title: '- alpha', category: '', description: '' }] };
+    const channels = [['ch1', '', '']];
     const guided = GuideProgrammes.from(
-      [guideIndex('http://host/0', guide)], request([guide], [{ channel: 0, record: 0, id: 'e1' }]), [['ch1', '', '']],
+      [guideIndex('http://host/0', guide)], request([guide], [{ channel: 0, record: 0, id: 'e1' }]),
+      channels, prepareSearchDocuments(channels, 'folded'),
     );
     const posted = new PostedProgrammes(prepareSearchDocuments([['- alpha', '', '', 'ch1', '']], 'folded'));
     for (const list of [guided, posted]) {
@@ -229,6 +233,45 @@ describe('GuideProgrammes', () => {
 });
 
 describe('SearchWorkerIndex memory', () => {
+  it('reuses channel tokens without including original names in programme matches', async () => {
+    const guide = { e1: [{ title: 'Alpha', category: '', description: '' }] };
+    const channels = [
+      { name: 'Bravo', group: 'Group', id: 'e1' },
+      { name: 'Charlie', group: '', id: 'e1' },
+    ];
+    const reader: SearchCacheReader = {
+      read: ref => Promise.resolve(ref.store === 'playlist-cache'
+        ? { key: ref.key, timestamp: 1, data: { channels } }
+        : ref.store === 'epg-cache' ? { url: ref.key, timestamp: 1, data: { programmes: guide } } : null),
+      count: () => Promise.resolve(0),
+      write: () => Promise.resolve(),
+    };
+    const index = new SearchWorkerIndex(reader);
+    const session = { owner: 'search' as const, sessionId: 1 };
+    const runs = [1, 0].map(channel => ({ channel, record: 0, id: 'e1' }));
+    const result = await index.index({
+      ...session, reset: true,
+      cachedChannels: {
+        record: { store: 'playlist-cache', key: 'combined', timestamp: 1 },
+        length: 2, selection: new Uint32Array([0, 1]), overrideIndices: [1],
+        overrides: [['Delta', '', 'Charlie']], samples: { indices: [], documents: [] },
+      },
+      cachedProgrammes: request([guide], runs),
+    });
+    expect(result.unresolved).toBeUndefined();
+    const worker = index['sessions'].get(session.owner)!;
+    const list = worker['programmes'] as GuideProgrammes;
+    const entries = list['data'].channels;
+    expect(entries[1]).toBe(worker['channels'][0]);
+    expect(entries[0].fieldTokens).toBe(worker['channels'][1].fieldTokens);
+    const search = (query: string) => index.query({ ...session, query, limit: 3, includeCatalog: false });
+    expect(await search('charlie')).toMatchObject({ channels: { indices: [1] }, programmes: { indices: [] } });
+    expect((await search('charlie alpha'))?.programmes.indices).toEqual([]);
+    expect((await search('delta alpha'))?.programmes.indices).toEqual([0]);
+    expect((await search('group alpha'))?.programmes.indices).toEqual([1]);
+    await index.release(session);
+  });
+
   setFlagsFromString('--expose-gc');
   const gc = runInNewContext('gc') as () => void;
   // Typed arrays keep their contents outside the heap.

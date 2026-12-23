@@ -523,7 +523,7 @@ class SearchWorkerSession {
     const channelDocuments = this.channelDocuments;
     const deps = [versionToken(channelDocuments), ...guides.map(guide => guide.key), ...indexes.map(index => index.key)];
     return this.shared.take<SharedProgrammes>(deps, request, () => ({
-      list: GuideProgrammes.from(indexes, runsRequest, channelDocuments),
+      list: GuideProgrammes.from(indexes, runsRequest, channelDocuments, this.channels),
       runs,
       table: programmeTable(indexes, runsRequest),
     }));

@@ -1959,53 +1959,53 @@
         "epgChannels": 10000
       },
       "runs": 3,
-      "revision": "287fd57e6e3a0132437d4c8b41fc0ff3a4d2a48d04802979bb7725a592a3427b",
+      "revision": "a82b53cd0257ae70bdee0db5089731c2f289474d615e251ff93077e71696d416",
       "diagnostics": [
         {
           "preceding": [],
           "startCache": {
-            "bytes": 1897822,
-            "entries": 5
+            "bytes": 1961365,
+            "entries": 27
           },
-          "startRssMiB": 84.91,
-          "peakRssDeltaMiB": 111.07
+          "startRssMiB": 91.17,
+          "peakRssDeltaMiB": 107.79
         },
         {
           "preceding": [],
           "startCache": {
-            "bytes": 1897822,
-            "entries": 5
+            "bytes": 1961365,
+            "entries": 27
           },
-          "startRssMiB": 107.16,
-          "peakRssDeltaMiB": 80.25
+          "startRssMiB": 116.38,
+          "peakRssDeltaMiB": 82.46
         },
         {
           "preceding": [],
           "startCache": {
-            "bytes": 1897822,
-            "entries": 5
+            "bytes": 1961365,
+            "entries": 27
           },
-          "startRssMiB": 99.93,
-          "peakRssDeltaMiB": 93.38
+          "startRssMiB": 111.31,
+          "peakRssDeltaMiB": 74.08
         }
       ],
-      "maxHighWaterMiB": 212.5,
+      "maxHighWaterMiB": 199.13,
       "indexedProgrammes": 250000,
       "programmesKept": 100000,
       "dropped": 0,
-      "heapPeakMiB": 73.31,
-      "heapRetainedMiB": 42.41,
-      "peakRssMiB": 193.3,
-      "retainedRssMiB": 125.1,
-      "firstCandidateMs": 944.5,
-      "allResultsMs": 2962.4,
+      "heapPeakMiB": 71.91,
+      "heapRetainedMiB": 39.26,
+      "peakRssMiB": 198.85,
+      "retainedRssMiB": 128,
+      "firstCandidateMs": 635.3,
+      "allResultsMs": 2632.2,
       "unsupported": [
         "combinedPeakMiB",
         "combinedRetainedMiB"
       ],
       "combinedPeakMiB": null,
       "combinedRetainedMiB": null,
-      "maxPeakRssMiB": 195.98
+      "maxPeakRssMiB": 198.96
     },
     "epg-shared-heavy": {
       "profile": {
@@ -2020,59 +2020,53 @@
         "epgChannels": 10000
       },
       "runs": 3,
-      "revision": "287fd57e6e3a0132437d4c8b41fc0ff3a4d2a48d04802979bb7725a592a3427b",
+      "revision": "a82b53cd0257ae70bdee0db5089731c2f289474d615e251ff93077e71696d416",
       "diagnostics": [
         {
-          "preceding": [
-            "epg-shared"
-          ],
+          "preceding": [],
           "startCache": {
-            "bytes": 1897822,
-            "entries": 5
+            "bytes": 1961377,
+            "entries": 27
           },
-          "startRssMiB": 101.06,
-          "peakRssDeltaMiB": 105.14
+          "startRssMiB": 98.57,
+          "peakRssDeltaMiB": 107.7
         },
         {
-          "preceding": [
-            "epg-shared"
-          ],
+          "preceding": [],
           "startCache": {
-            "bytes": 1897822,
-            "entries": 5
+            "bytes": 1961377,
+            "entries": 27
           },
-          "startRssMiB": 101.16,
-          "peakRssDeltaMiB": 105.36
+          "startRssMiB": 108.6,
+          "peakRssDeltaMiB": 100.63
         },
         {
-          "preceding": [
-            "epg-shared"
-          ],
+          "preceding": [],
           "startCache": {
-            "bytes": 1897822,
-            "entries": 5
+            "bytes": 1961377,
+            "entries": 27
           },
-          "startRssMiB": 96.8,
-          "peakRssDeltaMiB": 102.36
+          "startRssMiB": 103.36,
+          "peakRssDeltaMiB": 93.89
         }
       ],
-      "maxHighWaterMiB": 212.5,
+      "maxHighWaterMiB": 221.5,
       "indexedProgrammes": 500000,
       "programmesKept": 100000,
       "dropped": 0,
-      "heapPeakMiB": 80.37,
-      "heapRetainedMiB": 59.56,
-      "peakRssMiB": 206.2,
-      "retainedRssMiB": 141,
-      "firstCandidateMs": 1000.9,
-      "allResultsMs": 3737.2,
+      "heapPeakMiB": 79.17,
+      "heapRetainedMiB": 53.19,
+      "peakRssMiB": 206.27,
+      "retainedRssMiB": 138,
+      "firstCandidateMs": 1096.5,
+      "allResultsMs": 3362.8,
       "unsupported": [
         "combinedPeakMiB",
         "combinedRetainedMiB"
       ],
       "combinedPeakMiB": null,
       "combinedRetainedMiB": null,
-      "maxPeakRssMiB": 206.52
+      "maxPeakRssMiB": 209.23
     },
     "epg-sparse": {
       "profile": {
@@ -2087,65 +2081,62 @@
         "epgChannels": 10000
       },
       "runs": 3,
-      "revision": "287fd57e6e3a0132437d4c8b41fc0ff3a4d2a48d04802979bb7725a592a3427b",
+      "revision": "a82b53cd0257ae70bdee0db5089731c2f289474d615e251ff93077e71696d416",
       "diagnostics": [
         {
           "preceding": [
-            "epg-shared",
             "epg-shared-heavy"
           ],
           "startCache": {
-            "bytes": 1897822,
-            "entries": 5
+            "bytes": 1961377,
+            "entries": 27
           },
-          "startRssMiB": 105.61,
-          "peakRssDeltaMiB": 77.86
+          "startRssMiB": 113.26,
+          "peakRssDeltaMiB": 85.81
         },
         {
           "preceding": [
-            "epg-shared",
             "epg-shared-heavy"
           ],
           "startCache": {
-            "bytes": 1897822,
-            "entries": 5
+            "bytes": 1961377,
+            "entries": 27
           },
-          "startRssMiB": 102.61,
-          "peakRssDeltaMiB": 87.75
+          "startRssMiB": 106.57,
+          "peakRssDeltaMiB": 76.19
         },
         {
           "preceding": [
-            "epg-shared",
             "epg-shared-heavy"
           ],
           "startCache": {
-            "bytes": 1897822,
-            "entries": 5
+            "bytes": 1961377,
+            "entries": 27
           },
-          "startRssMiB": 101.91,
-          "peakRssDeltaMiB": 85.18
+          "startRssMiB": 106.63,
+          "peakRssDeltaMiB": 84.86
         }
       ],
-      "maxHighWaterMiB": 212.5,
+      "maxHighWaterMiB": 221.5,
       "indexedProgrammes": 1000,
       "programmesKept": 100000,
       "dropped": 0,
-      "heapPeakMiB": 70.4,
-      "heapRetainedMiB": 22.31,
-      "peakRssMiB": 187.08,
-      "retainedRssMiB": 91.8,
-      "firstCandidateMs": 702,
-      "allResultsMs": 1347.7,
+      "heapPeakMiB": 70.85,
+      "heapRetainedMiB": 22.26,
+      "peakRssMiB": 191.5,
+      "retainedRssMiB": 94.4,
+      "firstCandidateMs": 473.5,
+      "allResultsMs": 1374.7,
       "visibleTokenBytes": 16800,
       "longQueryScoreBytes": 404100,
-      "ask1000Ms": 3.5,
+      "ask1000Ms": 4.099999999976717,
       "unsupported": [
         "combinedPeakMiB",
         "combinedRetainedMiB"
       ],
       "combinedPeakMiB": null,
       "combinedRetainedMiB": null,
-      "maxPeakRssMiB": 190.36
+      "maxPeakRssMiB": 199.07
     }
   },
   "cacheWrites": {
