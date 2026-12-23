@@ -464,6 +464,8 @@ export interface ManifestAudio {
  *  row the menu prepends; real tracks index into the player's track list. */
 export interface SubtitleTrackOption {
   index: number;
+  // Keep the same menu row when native playback takes over an MKV track.
+  menuIndex?: number;
   label: string;
   active: boolean;
   /** False = shown but not switchable — a rendition the platform didn't expose
@@ -489,6 +491,9 @@ export interface TranslationLanguageOption {
  *  HTMLMediaElement.textTracks list so one selection routine serves both. */
 export interface SubtitleOption {
   index: number;
+  menuIndex?: number;
+  // The generated name saved before an unnamed native track replaced its MKV twin.
+  matchName?: string;
   name: string;
   lang: string;
   isDefault: boolean;

@@ -51,10 +51,14 @@ never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedde
    Cues (about 150 KB for a feature film). Muxers such as mkvmerge index every subtitle block with
    its Cluster and relative position, so each block can be read alone.
 2. The tracks join the picker as text sidecars (`VodSubtitles.addProgressive`); the menu and OSD
-   refresh. A TV that lists the file's subtitles as native tracks keeps them instead, since it may
-   read formats this reader doesn't (`event=vod.subtitle.embedded outcome=native native=<n>`), so a
-   track never shows twice. The saved pick is applied once they exist, and a subtitle already shown
-   for the pick's language alone gives way to an embedded track matching the pick by name.
+   refresh. Native tracks stay available even if the TV exposes only some tracks or adds them
+   later. A native track replaces one regular MKV entry with the same name and language, unless
+   that entry is already playing. Forced tracks stay separate because native tracks lack the flag.
+   A paired row keeps its menu focus when the playback source changes. Once the probe finishes,
+   a saved pick is matched again, preferring the same forced status and then the name and
+   normalized language. Track matching preserves regions and scripts even when the language
+   picker groups them. A late native track replaces a provisional match only if it better matches
+   the saved pick. A manual choice during playback takes precedence over late arrivals.
 3. **Loading** starts only when a track is shown and follows playback: one small range read per
    block, from 10 s before the playback position (on the cue clock, so the sync offset counts) to
    180 s after it, and more as playback moves on (`timeupdate`). A seek moves the window. Cues

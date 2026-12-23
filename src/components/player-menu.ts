@@ -12,6 +12,7 @@ import {
   type PlaybackRateState,
 } from '../services/playback-rate';
 import { Focus, type FocusScope, type Via } from '../navigation/focus-scope';
+import { InputMode } from '../navigation/input-mode';
 import { positionRowRing, rowFocusLayer } from '../navigation/row-focus-band';
 import { ASPECT_RATIOS, type AspectRatio } from '../services/aspect-ratio';
 import { tierRate, type QualityOverride, type QualityTier, type VideoQuality } from '../utils/video-quality';
@@ -268,7 +269,15 @@ export class PlayerMenu {
       const focusedKey = this.keyAt(this.focusIdx);
       this.render();
       const rows = this.rows();
-      const idx = rows.findIndex(row => row.dataset.key === focusedKey);
+      let idx = rows.findIndex(row => row.dataset.key === focusedKey);
+      if (idx < 0 && this.mode === 'subtitles') {
+        // A native row already on screen can acquire its MKV key after the probe.
+        idx = rows.findIndex(row => row.dataset.trackIndex !== undefined && `sub:${row.dataset.trackIndex}` === focusedKey);
+      }
+      if (this.mode === 'subtitles' && idx >= 0 && idx !== this.focusIdx && InputMode.current === 'keys') {
+        this.openAt(idx);
+        return;
+      }
       this.focusIdx = idx >= 0 ? idx : Math.max(0, Math.min(this.focusIdx, rows.length - 1));
       this.scope?.track(this.keyAt(this.focusIdx));
       Focus.flush();
@@ -830,7 +839,7 @@ export class PlayerMenu {
           <span class="menu-track-label">${t('common.off')}</span>
         </div>
         ${tracks.map((t) => html`
-          <div class="menu-item ${t.available === false ? 'unavailable' : ''}" data-key="sub:${t.index}"
+          <div class="menu-item ${t.available === false ? 'unavailable' : ''}" data-key="sub:${t.menuIndex ?? t.index}"
                data-focusable data-menu-action="${PICK_SUB}" data-track-index="${t.index}">
             <span class="menu-check">${t.active ? '✓' : ''}</span>
             ${t.aiSource !== undefined && t.aiCode ? aiTranslationLabel(t.aiSource, t.aiCode) : html`

@@ -52,7 +52,7 @@ import {
   nativeSubtitleOptions,
   shiftForeignTrack,
   subtitleLanguageName,
-  subtitleTag,
+  subtitleTrackLanguage,
   subtitleLabel,
 } from '../utils/subtitle-tracks';
 import { playbackPreferenceKey } from '../utils/channel';
@@ -157,6 +157,8 @@ export class PlayerTracks {
   // Reads the subtitles muxed into an MKV, which the native pipeline doesn't surface.
   private embeddedProbe: AbortController | null = null;
   private embeddedSubtitles = false;
+  // undefined: automatic/restored; null: explicit Off or an app-rendered track.
+  private manualVodTrack: TextTrack | null | undefined;
   // The file's tracks and the cues they loaded, kept across a reload of the same file.
   private embedded: { url: string; tracks: MkvTrackCues[]; audioTracks: MkvAudioTrack[] } | null = null;
   private embeddedAudio: MkvAudioTrack[] = [];
@@ -232,9 +234,7 @@ export class PlayerTracks {
     this.embedded = null;
   }
 
-  // The tracks join the picker as text sidecars, and a saved pick is applied
-  // again now they exist. A TV that lists the file's subtitles itself keeps
-  // its own: it may read formats this reader doesn't.
+  // Keep every entry indexed: the TV can expose native tracks after the probe.
   private async loadEmbeddedSubtitles(vod: VodPlayback, video: HTMLVideoElement): Promise<void> {
     let found = this.embedded?.url === vod.url ? this.embedded.tracks : null;
     let audioTracks = this.embedded?.url === vod.url ? this.embedded.audioTracks : [];
@@ -252,17 +252,10 @@ export class PlayerTracks {
       audioTracks = result.audioTracks;
       this.embedded = { url: vod.url, tracks: found, audioTracks };
     }
-    const list = video.textTracks;
-    const native = list ? nativeSubtitleOptions(list).filter(option => !this.ownsTextTrack(list[option.index])).length : 0;
-    if (native > 0) {
-      log.info('Embedded subtitles left to the TV', 'event=vod.subtitle.embedded', 'outcome=native',
-        `native=${native}`);
-      return;
-    }
     this.embeddedAudio = audioTracks;
     for (const cues of found) cues.onPaused = () => this.embeddedLoadFailed(cues);
     for (const cues of found) {
-      const lang = subtitleTag(cues.track.language);
+      const lang = subtitleTrackLanguage(cues.track.language);
       const subtitle: SidecarSubtitle = {
         id: `mkv:${cues.track.number}`,
         name: cues.track.name || subtitleLanguageName(lang),
@@ -274,7 +267,7 @@ export class PlayerTracks {
       this.vodSubs.addProgressive(video, subtitle, cues);
     }
     this.embeddedSubtitles = true;
-    this.applyEmbeddedSelection();
+    this.applyNativeSubtitleSelection();
     this.options.onChanged?.();
   }
 
@@ -302,6 +295,7 @@ export class PlayerTracks {
    *  track follows the audio's language. */
   refreshAutoSubtitle(): void {
     if (!this.embeddedSubtitles || !this.options.getVod()) return;
+    if (this.manualVodTrack !== undefined) return;
     if (StorageService.getSubtitlePref(this.preferenceKey())) return;
     const options = this.subtitleOptions();
     const index = chooseSubtitleIndex(options, null, this.audioLanguage());
@@ -310,27 +304,6 @@ export class PlayerTracks {
     this.logSubtitleChoice('vod-native', options, null, index);
     this.applySubtitleChoice(index);
     this.options.onChanged?.();
-  }
-
-  // The saved pick, now that the embedded tracks exist. A subtitle already
-  // shown stays, unless it only matched the pick by language and an embedded
-  // track matches it by name.
-  private applyEmbeddedSelection(): void {
-    if (this.vodSubs.activeIndex < 0) {
-      this.applyNativeSubtitleSelection();
-      return;
-    }
-    const pref = StorageService.getSubtitlePref(this.preferenceKey());
-    if (!pref || pref.off || !pref.name) return;
-    const name = pref.name.toLowerCase();
-    const options = this.subtitleOptions();
-    const shown = options.find(option => option.active);
-    if (shown && shown.name.toLowerCase() === name) return;
-    const byName = options.find(option => option.name.toLowerCase() === name);
-    if (!byName) return;
-    const index = this.restoreTranslation(options, byName.index, pref);
-    this.logSubtitleChoice('vod-native', options, pref, index);
-    this.applySubtitleChoice(index);
   }
 
   suspend(): void {
@@ -362,6 +335,7 @@ export class PlayerTracks {
     this.embeddedProbe?.abort();
     this.embeddedProbe = null;
     this.embeddedSubtitles = false;
+    this.manualVodTrack = undefined;
     this.embeddedAudio = [];
     this.vodSubs.clear();
     this.assSubs.destroy();
@@ -1209,6 +1183,12 @@ export class PlayerTracks {
   applyNativeAudioSelection(): void {
     if (this.pipeline.isMseActive()) return; // hls.js owns the rendition; videoEl exposes only the active one
     if (this.pipeline.isLunaActive()) return; // the element holds only the placeholder clip
+    this.restoreNativeAudio();
+    // An already enabled track can arrive without a change event.
+    this.refreshAutoSubtitle();
+  }
+
+  private restoreNativeAudio(): void {
     const list = this.options.getVideoElement()?.audioTracks;
     if (!list || list.length < 2) return;
     const options = this.audioOptions();
@@ -1217,7 +1197,6 @@ export class PlayerTracks {
     this.logAudioChoice('native', options, pref, index);
     if (index < 0 || list[index].enabled) return; // already active — don't disturb playback
     for (let i = 0; i < list.length; i++) list[i].enabled = (i === index);
-    this.refreshAutoSubtitle();
   }
 
   /**
@@ -1232,7 +1211,7 @@ export class PlayerTracks {
     // options because their reusable addTextTrack renderer must stay hidden.
     if (this.options.getVod()) {
       const list = this.options.getVideoElement()?.textTracks;
-      const native = list && !this.embeddedSubtitles
+      const native = list
         ? nativeSubtitleOptions(list)
           .filter(option => !this.ownsTextTrack(list[option.index]))
         : [];
@@ -1252,7 +1231,29 @@ export class PlayerTracks {
         isForced: false,
         active: this.activeAssIndex === index,
       })).filter(option => !this.assUnreadable.has(this.assSources.get(option.index - ASS_SUBTITLE_BASE) ?? -1)));
-      return native.concat(sidecars, ass);
+      if (!this.embeddedSubtitles || !native.length) return native.concat(sidecars, ass);
+      // Pair one-to-one. Native tracks lack forced metadata, and a language
+      // alone cannot distinguish different editions of the same subtitle.
+      const unmatched = native.slice();
+      const distinct = sidecars.filter(option => {
+        if (option.isForced || !option.lang || !unmatched.length) return true;
+        const source = this.vodSubs.progressiveOf(option.index - VOD_SUBTITLE_BASE);
+        const embedded = source && this.embedded?.tracks.find(cues => cues === source);
+        if (!embedded) return true;
+        const name = embedded.track.name.trim().toLowerCase();
+        const match = unmatched.findIndex(track => track.name.trim().toLowerCase() === name
+          && subtitleTrackLanguage(track.lang) === option.lang);
+        if (match < 0) return true;
+        const [duplicate] = unmatched.splice(match, 1);
+        // Don't interrupt playback when a native duplicate arrives late.
+        if (option.active) native.splice(native.indexOf(duplicate), 1);
+        else {
+          duplicate.menuIndex = option.index;
+          if (!name) duplicate.matchName = option.name;
+        }
+        return option.active;
+      });
+      return native.concat(distinct, ass);
     }
     // webOS native live/catch-up: in-manifest WebVTT is self-rendered (not surfaced
     // as switchable textTracks), so the choices are the parsed master renditions and
@@ -1284,6 +1285,7 @@ export class PlayerTracks {
       const aiSource = this.translationSource(option.index);
       return {
         index: option.index,
+        menuIndex: option.menuIndex,
         label: subtitleLabel(option),
         active: option.active,
         available: option.available,
@@ -1347,7 +1349,7 @@ export class PlayerTracks {
       const sidecar = this.sidecarsOf(at.kind)[source];
       this.rememberSubtitle({ off: false, name: this.optionName(at.kind, sidecar), lang: sidecar.lang, translateTo: option.lang, ...forced });
     } else {
-      this.rememberSubtitle({ off: false, name: option.name, lang: option.lang, ...forced });
+      this.rememberSubtitle({ off: false, name: option.name, lang: option.lang, ...forced }, index);
     }
     if (announce) showToast(t('player.subtitlesTrack', { name: subtitleLabel(option) }));
   }
@@ -1410,6 +1412,15 @@ export class PlayerTracks {
     });
   }
 
+  private disableNativeSubtitles(list: TextTrackList | undefined, keep?: TextTrack | null): void {
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+      const track = list[i];
+      if (this.ownsTextTrack(track)) continue;
+      if (track.kind === 'subtitles' || track.kind === 'captions') track.mode = track === keep ? 'showing' : 'disabled';
+    }
+  }
+
   // Route a subtitle pick to the active engine (index -1 = off). stpp and wvtt
   // use the native compositor; the webOS native path self-renders the chosen WebVTT
   // rendition. selectTrack is never used — it decode-freezes the video on webOS.
@@ -1434,14 +1445,7 @@ export class PlayerTracks {
       if (this.assParsed && this.assParsed.source !== assSource) this.assParsed = null;
       const list = this.options.getVideoElement()?.textTracks;
       if (index >= VOD_SUBTITLE_BASE) {
-        if (list) for (let i = 0; i < list.length; i++) {
-          const track = list[i];
-          // The renderer's own track lists no cues once disabled, so show() could not clear it.
-          if (this.ownsTextTrack(track)) continue;
-          if (track.kind === 'subtitles' || track.kind === 'captions') {
-            track.mode = 'disabled';
-          }
-        }
+        this.disableNativeSubtitles(list);
         this.activeAssIndex = -1;
         this.assSubs.hide();
         void this.vodSubs.show(shownEntry);
@@ -1450,13 +1454,7 @@ export class PlayerTracks {
       }
       if (index >= ASS_SUBTITLE_BASE) {
         this.vodSubs.hide();
-        if (list) for (let i = 0; i < list.length; i++) {
-          const track = list[i];
-          if (this.ownsTextTrack(track)) continue;
-          if (track.kind === 'subtitles' || track.kind === 'captions') {
-            track.mode = 'disabled';
-          }
-        }
+        this.disableNativeSubtitles(list);
         const entry = index - ASS_SUBTITLE_BASE;
         // A repeated pick (each addtrack re-applies the saved one) would rebuild assjs for nothing.
         if (this.activeAssIndex === entry && this.assSubs.isShowing(entry)) {
@@ -1610,7 +1608,11 @@ export class PlayerTracks {
     this.applySubtitleChoice(index);
   }
 
-  private rememberSubtitle(pref: SubtitlePref): void {
+  private rememberSubtitle(pref: SubtitlePref, index = -1): void {
+    if (this.options.getVod()) {
+      this.manualVodTrack = index >= 0 && index < ASS_SUBTITLE_BASE
+        ? this.options.getVideoElement()?.textTracks?.[index] ?? null : null;
+    }
     const key = this.preferenceKey();
     if (key) StorageService.setSubtitlePref(key, pref);
     log.info('subtitle: user picked',
@@ -1663,13 +1665,29 @@ export class PlayerTracks {
     if (this.pipeline.isMseActive()) return; // hls.js owns the rendition and its native text tracks
     const pref = StorageService.getSubtitlePref(this.preferenceKey());
     if (this.options.getVod()) {
-      // addTextTrack fires addtrack while the reusable sidecar renderer is being
-      // created. Its selection is already authoritative; reapplying here can
-      // mistake that internal track for an in-container option on older engines.
-      if (this.vodSubs.activeIndex >= 0) return;
+      if (this.manualVodTrack !== undefined) {
+        this.disableNativeSubtitles(this.options.getVideoElement()?.textTracks, this.manualVodTrack);
+        return;
+      }
+      const active = this.vodSubs.activeIndex >= 0 ? VOD_SUBTITLE_BASE + this.vodSubs.activeIndex
+        : this.activeAssIndex >= 0 ? ASS_SUBTITLE_BASE + this.activeAssIndex : -1;
+      if (active >= 0) {
+        this.disableNativeSubtitles(this.options.getVideoElement()?.textTracks);
+        const sidecar = this.sidecarEntry(active);
+        if (!pref || pref.off || (pref.translateTo && sidecar && this.sourceOf(sidecar.kind, sidecar.entry) >= 0)) return;
+      }
       const options = this.subtitleOptions();
       if (!options.length) return;
-      const index = this.restoreTranslation(options, chooseSubtitleIndex(options, pref, this.audioLanguage()), pref);
+      const pick = chooseSubtitleIndex(options, pref, this.audioLanguage());
+      if (active >= 0) {
+        // A late arrival must beat the provisional match, not just tie it.
+        if (pick === active) return;
+        const candidate = options.find(o => o.index === pick);
+        const current = options.find(o => o.index === active);
+        if (!candidate || !current || !isSubtitlePrefMatch(candidate, pref)
+          || chooseSubtitleIndex([current, candidate], pref) !== pick) return;
+      }
+      const index = this.restoreTranslation(options, pick, pref);
       this.logSubtitleChoice('vod-native', options, pref, index);
       this.applySubtitleChoice(index);
       this.loadSubtitleOffset();

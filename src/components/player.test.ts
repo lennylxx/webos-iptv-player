@@ -6429,6 +6429,21 @@ describe('Player VOD mode', () => {
     expect(vodTrackEvents(log)).toEqual([expect.stringContaining('mse=1')]);
   });
 
+  it('refreshes the VOD menu for late native subtitles but not the renderer', () => {
+    const video = fakeVideo(3600);
+    const textTracks = trackList<unknown>([]);
+    Object.defineProperty(video, 'textTracks', { value: textTracks });
+    player.init(video);
+    player.playVod(req());
+    const renderer = { kind: 'subtitles', label: '', language: '', mode: 'disabled' };
+    vi.spyOn(VodSubtitles.prototype, 'owns').mockImplementation(track => track === renderer as unknown);
+    const changed = vi.spyOn(player as unknown as { onPlaybackStateChanged(): void }, 'onPlaybackStateChanged');
+    textTracks.add(renderer);
+    expect(changed).not.toHaveBeenCalled();
+    textTracks.add({ kind: 'subtitles', label: 'Track 1', language: 'l1', mode: 'disabled' });
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
   it('logs the first native track added after metadata once per load', () => {
     const video = fakeVideo(3600);
     const audio = () => ({ enabled: false, label: '', language: '', id: '', kind: 'main' });

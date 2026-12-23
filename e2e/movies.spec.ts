@@ -1,5 +1,6 @@
 import { dismissPlayerOsd, test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, settled, CONFIG } from './helpers';
 import { seedXtream } from './fixtures/xtream';
+import { buildMkv } from '../src/test/mkv-builder';
 
 const FOCUS_REPEAT_WINDOW_MS = CONFIG.NAVIGATION.FOCUS_REPEAT_WINDOW_MS;
 
@@ -27,7 +28,7 @@ const SAMPLE_ASS = [
 // .srt/.ass URLs serve small bodies.
 async function seedMovies(
   page: import('@playwright/test').Page,
-  opts: { subtitles?: boolean; ass?: boolean; streams?: number; backdrop?: boolean; name?: string } = {},
+  opts: { subtitles?: boolean; ass?: boolean; streams?: number; backdrop?: boolean; name?: string; mkv?: Uint8Array } = {},
 ): Promise<void> {
   await page.route('**/get.php*', (route) =>
     route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: SAMPLE_M3U }));
@@ -42,7 +43,7 @@ async function seedMovies(
       const streams = opts.streams
         ? Array.from({ length: opts.streams }, (_, i) => (
           { stream_id: 100 + i, name: `Movie ${String(i)}`, stream_icon: '', container_extension: 'mp4', category_id: '1' }))
-        : [{ stream_id: 10, name: opts.name ?? 'Movie One', stream_icon: '', container_extension: 'mp4', category_id: '1' }];
+        : [{ stream_id: 10, name: opts.name ?? 'Movie One', stream_icon: '', container_extension: opts.mkv ? 'mkv' : 'mp4', category_id: '1' }];
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(streams) });
     }
     if (url.includes('get_vod_info')) {
@@ -73,8 +74,17 @@ async function seedMovies(
       body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64') }));
   }
   // The movie file itself: a small response so play() doesn't hang the test.
-  await page.route('**/movie/**', (route) =>
-    route.fulfill({ status: 200, contentType: 'video/mp4', body: '' }));
+  await page.route('**/movie/**', (route) => {
+    const range = /bytes=(\d+)-(\d+)/.exec(route.request().headers().range ?? '');
+    if (opts.mkv && range) {
+      const start = Number(range[1]);
+      const end = Math.min(Number(range[2]) + 1, opts.mkv.length);
+      return route.fulfill({ status: 206, contentType: 'video/x-matroska',
+        headers: { 'Content-Range': `bytes ${start}-${end - 1}/${opts.mkv.length}` },
+        body: Buffer.from(opts.mkv.subarray(start, end)) });
+    }
+    return route.fulfill({ status: 200, contentType: 'video/mp4', body: '' });
+  });
   await page.addInitScript(() => {
     localStorage.setItem('iptv_playlists', JSON.stringify([
       { id: 'x1', name: 'X Account', url: 'http://host.example.com:8080',
@@ -737,8 +747,8 @@ test('VOD Right opens the menu while the OSD is hidden and seeks while it shows'
   await expect(menu).toBeHidden();
 });
 
-async function startFakeVod(page: Page): Promise<void> {
-  await seedMovies(page);
+async function startFakeVod(page: Page, mkv?: Uint8Array): Promise<void> {
+  await seedMovies(page, { mkv });
   await routeLiveManifest(page);
   await neuterVideo(page);
   await page.goto('/');
@@ -963,6 +973,51 @@ test('VOD Back hides a paused OSD, so Right reaches the menu, then leaves', asyn
   expect(closed).toMatchObject({ menu: false, player: true });
   expect(left.player).toBe(false);
   await expect(page.locator('#view-movies')).toBeVisible();
+});
+
+test('a late native duplicate keeps MKV subtitle focus and OK selects its new playback index', async ({ page }) => {
+  const ids = Array.from({ length: 25 }, (_, i) => i + 1);
+  const file = buildMkv(
+    ids.map(number => ({ number, type: 17, codec: 'S_TEXT/UTF8', language: 'l1', name: `Track ${number}` })),
+    ids.map(track => ({ track, time: 0, duration: 1000, text: 'Cue' })),
+  );
+  const found = page.waitForEvent('console', msg => msg.text().includes('event=vod.subtitle.embedded outcome=found'));
+  await startFakeVod(page, file.bytes);
+  await found;
+  await page.mouse.move(1900, 540);
+  const menu = page.locator('#player-menu');
+  await expect(menu).toBeVisible();
+  await menu.getByText('Subtitles', { exact: true }).click();
+  const row = menu.locator('.menu-item').filter({ hasText: 'Track 24' });
+  await row.hover();
+  await expect(row).toHaveClass(/focused/);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowUp');
+  await expect(row).toHaveClass(/focused/);
+  await expect(row).toBeInViewport({ ratio: 0.99 });
+  await page.locator('#video-player').evaluate((video: HTMLVideoElement) => {
+    video.addTextTrack('subtitles', 'Track 24', 'l1');
+  });
+  await expect(row).toHaveAttribute('data-track-index', '0');
+  await expect(row).toHaveClass(/focused/);
+  await expect(row).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
+    video.textTracks[0].mode)).toBe('showing');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await expect(row.locator('.menu-check')).toHaveText('✓');
+  const pointerRow = menu.locator('.menu-item').filter({ hasText: 'Track 23' });
+  await pointerRow.hover();
+  await expect(pointerRow).toBeInViewport({ ratio: 0.99 });
+  await page.locator('#video-player').evaluate((video: HTMLVideoElement) => {
+    video.addTextTrack('subtitles', 'Track 23', 'l1');
+  });
+  await expect(pointerRow).toHaveAttribute('data-track-index', '1');
+  await expect(pointerRow).not.toBeInViewport();
+  await expect(row.locator('.menu-check')).toHaveText('✓');
+  await pointerRow.click();
+  expect(await page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
+    Array.from(video.textTracks, track => track.mode))).toEqual(['disabled', 'showing']);
 });
 
 test('a VOD sidecar subtitle creates its application track when selected', async ({ page }) => {

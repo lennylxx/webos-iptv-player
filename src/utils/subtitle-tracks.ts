@@ -97,6 +97,18 @@ export function nativeSubtitleOptions(list: TextTrackList): SubtitleOption[] {
   return out;
 }
 
+// Unlike the language picker, track identity must retain region and script.
+export function subtitleTrackLanguage(lang: string): string {
+  if (!lang) return '';
+  const parts = lang.trim().toLowerCase().replace(/_/g, '-').split('-');
+  parts[0] = languageKey(parts[0]);
+  return parts[0] ? parts.join('-') : '';
+}
+
+function matchesSubtitleName(option: SubtitleOption, name: string): boolean {
+  return !!name && (option.name || option.matchName || '').toLowerCase() === name.toLowerCase();
+}
+
 /** Pick a subtitle index for `options`, or -1 for off. Honors an explicit "off"
  *  pref, else matches by name then language; with no usable pref the stream
  *  default is the forced track if any, otherwise off (subtitles stay off).
@@ -104,12 +116,16 @@ export function nativeSubtitleOptions(list: TextTrackList): SubtitleOption[] {
 export function chooseSubtitleIndex(options: SubtitleOption[], pref: SubtitlePref | null, audioLang?: string): number {
   if (pref) {
     if (pref.off) return -1;
-    // Of two tracks sharing a name or a language, the pick's kind wins.
-    const kind = (matches: SubtitleOption[]) => matches.find(o => o.isForced === !!pref.forced) ?? matches[0];
-    const byName = pref.name ? kind(options.filter(o => o.name.toLowerCase() === pref.name.toLowerCase())) : undefined;
-    if (byName) return byName.index;
-    const byLang = pref.lang ? kind(options.filter(o => o.lang.toLowerCase() === pref.lang.toLowerCase())) : undefined;
-    if (byLang) return byLang.index;
+    const lang = subtitleTrackLanguage(pref.lang);
+    const match = (tracks: SubtitleOption[]) => {
+      const named = tracks.filter(o => matchesSubtitleName(o, pref.name));
+      const sameLanguage = (o: SubtitleOption) => !!lang && subtitleTrackLanguage(o.lang) === lang;
+      return named.find(sameLanguage) ?? named[0] ?? tracks.find(sameLanguage);
+    };
+    // An unnamed native replacement can lose the generated MKV name. Don't
+    // let a forced track with that name outrank the regular language match.
+    const pick = match(options.filter(o => o.isForced === !!pref.forced)) ?? match(options);
+    if (pick) return pick.index;
   }
   const audio = audioLang ? languageKey(audioLang) : '';
   const forced = options.find(o => o.isForced && (!audio || languageKey(o.lang) === audio));
@@ -118,9 +134,10 @@ export function chooseSubtitleIndex(options: SubtitleOption[], pref: SubtitlePre
 
 /** Whether `pref` actually matched `opt` by name/language (vs. off / a fallback). */
 export function isSubtitlePrefMatch(opt: SubtitleOption | undefined, pref: SubtitlePref | null): boolean {
-  return !!pref && !pref.off && !!opt
-    && ((!!pref.name && opt.name.toLowerCase() === pref.name.toLowerCase())
-      || (!!pref.lang && opt.lang.toLowerCase() === pref.lang.toLowerCase()));
+  if (!pref || pref.off || !opt) return false;
+  const lang = subtitleTrackLanguage(pref.lang);
+  return matchesSubtitleName(opt, pref.name)
+    || (!!lang && subtitleTrackLanguage(opt.lang) === lang);
 }
 
 // Parse the EXT-X-MEDIA:TYPE=SUBTITLES renditions from an HLS master playlist, in

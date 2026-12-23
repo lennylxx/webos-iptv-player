@@ -40,9 +40,11 @@ describe('subtitleLabel', () => {
   });
 });
 
+const bibliographicCode = 'ger';
+
 describe('languageKey', () => {
   it('folds 3-letter codes, case, and region, and keys und as no language', () => {
-    expect(languageKey('ger')).toBe('de');
+    expect(languageKey(bibliographicCode)).toBe('de');
     expect(languageKey('DEU')).toBe('de');
     expect(languageKey('de-DE')).toBe('de');
     expect(languageKey('und')).toBe('');
@@ -167,6 +169,27 @@ describe('chooseSubtitleIndex', () => {
     expect(chooseSubtitleIndex(forced, null, 'l3')).toBe(2);
     expect(chooseSubtitleIndex(forced, null, 'l1')).toBe(-1);
     expect(chooseSubtitleIndex(forced, null, '')).toBe(1);
+  });
+
+  it('matches equivalent language tags in both directions, but not unknown or different variants', () => {
+    const long = bibliographicCode;
+    const short = languageKey(long);
+    for (const [saved, lang] of [[long, short], [short, long]]) {
+      const pref = { off: false, name: '', lang: saved };
+      const track = opt({ lang });
+      expect(chooseSubtitleIndex([track], pref)).toBe(0);
+      expect(isSubtitlePrefMatch(track, pref)).toBe(true);
+    }
+    for (const [saved, lang] of [['und', 'und'], ['l1-A', 'l1-B']]) {
+      const pref = { off: false, name: '', lang: saved };
+      expect(chooseSubtitleIndex([opt({ lang })], pref)).toBe(-1);
+      expect(isSubtitlePrefMatch(opt({ lang }), pref)).toBe(false);
+    }
+  });
+
+  it('restores the saved language among forced tracks with the same name', () => {
+    const tracks = ['l1', 'l2'].map((lang, index) => opt({ index, name: 'Track 1', lang, isForced: true }));
+    expect(chooseSubtitleIndex(tracks, { off: false, name: 'Track 1', lang: 'l2', forced: true })).toBe(1);
   });
 
   it('restores a forced pick over the full track of the same name or language', () => {

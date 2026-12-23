@@ -552,14 +552,20 @@ export class Player {
     el.audioTracks?.addEventListener?.('removetrack', refreshAudio);
     el.audioTracks?.addEventListener?.('addtrack', () => {
       if (el !== this.videoEl) return;
-      this.logLateVodTracks(el, null);
+      this.logLateVodTracks(el);
       this.tracks.applyNativeAudioSelection();
       this.refreshOsd();
     });
     el.textTracks?.addEventListener?.('addtrack', (e: TrackEvent) => {
       if (el !== this.videoEl) return;
-      this.logLateVodTracks(el, e.track as TextTrack | null);
+      const track = e.track as TextTrack | null;
+      if (this.vod && track && this.tracks.ownsTextTrack(track)) return;
+      this.logLateVodTracks(el);
       this.tracks.applyNativeSubtitleSelection();
+      if (this.vod && (track?.kind === 'subtitles' || track?.kind === 'captions')) {
+        this.refreshOsd();
+        this.onPlaybackStateChanged();
+      }
     });
     // Any unpause, the pipeline's own play() included, ends the user's pause; a
     // `play` queued before a quick re-pause finds the element paused again.
@@ -1372,9 +1378,8 @@ export class Player {
   }
 
   // Tracks can arrive after loadedmetadata; report the first such add once per load.
-  private logLateVodTracks(el: HTMLVideoElement, track: TextTrack | null): void {
+  private logLateVodTracks(el: HTMLVideoElement): void {
     if (!this.vod || !this.vodTracksLatePending) return;
-    if (track && this.tracks.ownsTextTrack(track)) return;
     this.vodTracksLatePending = false;
     this.logVodTracks(el, 'late');
   }
