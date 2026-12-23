@@ -638,16 +638,23 @@
 .osd-tooltip {
   display: none;
   position: absolute;
-  bottom: 100%;
+  bottom: calc(100% + 10px);
   right: 0;
   max-width: 800px;
   padding: 6px 12px;
   border-radius: var(--radius);
   background: var(--bg-secondary);
+  color: var(--text-primary);
   font-size: 22px;
 }
 
-.osd-translate.focused .osd-tooltip {
+.osd-transport .osd-tooltip {
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.osd-controls button.focused .osd-tooltip {
   display: block;
 }
 

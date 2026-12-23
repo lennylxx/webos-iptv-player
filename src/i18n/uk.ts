@@ -277,6 +277,8 @@ export const UK_MESSAGES = {
   'player.cannotSeek': 'Тут не можна перемотувати.',
   'player.play': 'Відтворити',
   'player.pause': 'Пауза',
+  'player.rewind': 'Перемотати назад',
+  'player.fastForward': 'Перемотати вперед',
   'player.resync': 'Синхронізувати аудіо й відео',
   'player.goLive': 'Перейти до ефіру',
   'player.now': 'ЗАРАЗ',

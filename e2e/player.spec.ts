@@ -1425,7 +1425,7 @@ test.describe('DVR', () => {
 
     await seedPointer(page);
     await osd.locator('[data-osd-translate]').hover();
-    const tooltip = osd.locator('.osd-tooltip');
+    const tooltip = osd.locator('[data-osd-translate] .osd-tooltip');
     await expect(tooltip).toBeVisible();
     await tooltip.click();
     expect(await page.locator('#video-player').evaluate((v: HTMLVideoElement) => v.currentTime)).toBe(6000);

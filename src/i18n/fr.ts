@@ -269,6 +269,8 @@ export const FR_MESSAGES = {
   'player.cannotSeek': 'Impossible d’avancer ou de reculer ici.',
   'player.play': 'Lire',
   'player.pause': 'Pause',
+  'player.rewind': 'Retour rapide',
+  'player.fastForward': 'Avance rapide',
   'player.resync': 'Resynchroniser l’audio et la vidéo',
   'player.goLive': 'Revenir au direct',
   'player.now': 'MAINTENANT',

@@ -269,6 +269,8 @@ export const DE_MESSAGES = {
   'player.cannotSeek': 'Hier kann nicht vor- oder zurückgespult werden.',
   'player.play': 'Abspielen',
   'player.pause': 'Pause',
+  'player.rewind': 'Zurückspulen',
+  'player.fastForward': 'Vorspulen',
   'player.resync': 'Audio und Video synchronisieren',
   'player.goLive': 'Zur Live-Wiedergabe',
   'player.now': 'JETZT',

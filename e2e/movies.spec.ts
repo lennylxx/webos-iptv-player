@@ -787,6 +787,33 @@ test('the pointer at the right edge opens the VOD player menu', async ({ page })
 const [ENTER, LEFT, RIGHT, DOWN, BACK, YELLOW] = [13, 37, 39, 40, 461, 405];
 const SEEK_COMMIT_DELAY_MS = CONFIG.PLAYER.SEEK_COMMIT_DELAY;
 
+test('shows only the focused or hovered OSD icon hint above its button', async ({ page }) => {
+  await startClock(page);
+  await startFakeVod(page);
+  await page.locator('#video-player').evaluate((v: HTMLVideoElement) => { v.currentTime = 60; });
+  await pressStepsAndReadPlayer(page, [[YELLOW, DOWN]]);
+  const osd = page.locator('#player-osd');
+  const hint = osd.locator('.osd-tooltip:visible');
+  await expect(hint).toHaveText('Pause');
+  const gap = await hint.evaluate(el =>
+    el.parentElement!.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
+  expect(gap).toBeGreaterThan(0);
+  await page.keyboard.press('Enter');
+  await expect(hint).toHaveText('Play');
+  await page.keyboard.press('ArrowRight');
+  await expect(hint).toHaveText('Fast forward');
+  await expect(osd.locator('[data-step="1"]')).toHaveAccessibleName('Fast forward');
+  await seedPointer(page);
+  await osd.locator('[data-step="-1"]').hover();
+  await expect(hint).toHaveText('Rewind');
+  await expect(osd.locator('[data-step="-1"]')).toHaveAccessibleName('Rewind');
+  await osd.locator('[data-osd-menu="main"]').hover();
+  await expect(hint).toHaveText('Menu');
+  await expect(hint).toBeInViewport({ ratio: 1 });
+  await page.mouse.move(960, 300);
+  await expect(hint).toHaveCount(0);
+});
+
 test('the VOD OSD keeps the seek bar and transport separate for remote and pointer', async ({ page }) => {
   await startClock(page);
   await startFakeVod(page);

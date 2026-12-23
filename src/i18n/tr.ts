@@ -265,6 +265,8 @@ export const TR_MESSAGES = {
   'player.cannotSeek': 'Burada ileri veya geri sarılamaz.',
   'player.play': 'Oynat',
   'player.pause': 'Duraklat',
+  'player.rewind': 'Geri sar',
+  'player.fastForward': 'İleri sar',
   'player.resync': 'Ses ve görüntüyü eşitle',
   'player.goLive': 'Canlıya dön',
   'player.now': 'ŞİMDİ',

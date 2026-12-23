@@ -271,6 +271,8 @@ export const EN_MESSAGES = {
   'player.cannotSeek': "This can't be skipped through.",
   'player.play': 'Play',
   'player.pause': 'Pause',
+  'player.rewind': 'Rewind',
+  'player.fastForward': 'Fast forward',
   'player.resync': 'Resync audio and video',
   'player.goLive': 'Go to live',
   'player.now': 'NOW',

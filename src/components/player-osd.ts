@@ -154,6 +154,10 @@ function programsShown(state: PlayerOsdSnapshot): { current: ProgramText | null;
   return { current: state.nowPlaying, next: state.upcoming };
 }
 
+function controlIcon(icon: string, label: string): Safe {
+  return html`${raw(icon)}<span class="osd-tooltip" aria-hidden="true">${label}</span>`;
+}
+
 function audioTrackText(name: string): string {
   const label = t('player.audioTrack');
   return name === label || name.startsWith(`${label} `) ? name : `${label}: ${name}`;
@@ -252,7 +256,7 @@ export class PlayerOsd {
       this.repeated = false;
       if (e.button !== 0 || !this.visible || !(e.target instanceof Element)) return;
       const button = e.target.closest<HTMLButtonElement>('.osd-controls [data-step]');
-      if (!button || button.disabled) return;
+      if (!button || button.disabled || e.target.closest('.osd-tooltip')) return;
       const dir = button.dataset.step === '1' ? 1 : -1;
       this.repeatTimer = setInterval(() => {
         if (button.disabled || !container.contains(button) || !this.callbacks.canAutoReveal()) {
@@ -375,7 +379,7 @@ export class PlayerOsd {
     const label = t(paused ? 'player.play' : 'player.pause');
     if (button && button.getAttribute('aria-label') !== label) {
       button.setAttribute('aria-label', label);
-      morph(button, html`${raw(paused ? PLAY_ICON : PAUSE_ICON)}`);
+      morph(button, controlIcon(paused ? PLAY_ICON : PAUSE_ICON, label));
     }
     this.resetTimer();
   }
@@ -616,8 +620,8 @@ export class PlayerOsd {
     const rect = bar.getBoundingClientRect();
     const hit = rect.width > 0 && x >= rect.left && x <= rect.right &&
       y >= rect.top && y <= rect.bottom;
-    // The translation hint can cover the bar but is not part of its hit area.
-    return hit && !this.hitsControl('.osd-tooltip', x, y) ? (x - rect.left) / rect.width : null;
+    // The focused control's hint can cover the bar without being a seek target.
+    return hit && !this.hitsControl('.focused .osd-tooltip', x, y) ? (x - rect.left) / rect.width : null;
   }
 
   private scrubHost(scrub: PlayerOsdScrub | null): Safe {
@@ -751,6 +755,9 @@ export class PlayerOsd {
     const episodes = state.episodeNav;
     const steps = this.stepAvailability(state);
     const translation = ProgramTranslation.active ? t('ai.showOriginal') : t('ai.translateProgramInfo');
+    const subtitles = t('player.subtitles');
+    const audio = t('player.audioTrack');
+    const menu = t('player.menu');
     return html`
       <div class="osd-controls" data-key="controls" data-nav-container data-nav-straight>
         <div class="osd-status">
@@ -771,14 +778,14 @@ export class PlayerOsd {
           ${this.canToggleTranslation(state) ? html`
             <button class="osd-translate" data-key="osd-translate" data-focusable data-osd-translate
               aria-pressed="${ProgramTranslation.active ? 'true' : 'false'}" aria-label="${translation}">
-              <span class="edit-key key-green"></span>${raw(AI_ICON)}<span class="osd-tooltip">${translation}</span>
+              <span class="edit-key key-green"></span>${controlIcon(AI_ICON, translation)}
             </button>` : ''}
           ${!live || state.canResyncLive ? this.resyncButton() : ''}
           <button data-key="subtitles" data-osd-menu="subtitles"
-            ${raw(this.callbacks.hasSubtitles?.() ? 'data-focusable' : 'disabled')} aria-label="${t('player.subtitles')}">${raw(SUBTITLE_ICON)}</button>
+            ${raw(this.callbacks.hasSubtitles?.() ? 'data-focusable' : 'disabled')} aria-label="${subtitles}">${controlIcon(SUBTITLE_ICON, subtitles)}</button>
           <button data-key="audio" data-osd-menu="audio"
-            ${raw(this.callbacks.hasAudio?.() ? 'data-focusable' : 'disabled')} aria-label="${t('player.audioTrack')}">${raw(AUDIO_ICON)}</button>
-          <button data-key="menu" data-focusable data-osd-menu="main" aria-label="${t('player.menu')}">${raw(MORE_ICON)}</button>
+            ${raw(this.callbacks.hasAudio?.() ? 'data-focusable' : 'disabled')} aria-label="${audio}">${controlIcon(AUDIO_ICON, audio)}</button>
+          <button data-key="menu" data-focusable data-osd-menu="main" aria-label="${menu}">${controlIcon(MORE_ICON, menu)}</button>
         </div>
       </div>
     `;
@@ -819,33 +826,37 @@ export class PlayerOsd {
   }
 
   private stepButton(dir: 1 | -1, enabled: boolean): Safe {
+    const label = t(dir < 0 ? 'player.rewind' : 'player.fastForward');
     return html`<button data-key="step:${dir}" data-step="${dir}" ${raw(enabled ? 'data-focusable' : 'disabled')}
-      aria-label="${dir < 0 ? '-' : '+'}${formatPosition(CONFIG.PLAYER.SEEK_STEPS[0])}">${raw(SEEK_ICON)}</button>`;
+      aria-label="${label}">${controlIcon(SEEK_ICON, label)}</button>`;
   }
 
   private playPauseButton(paused: boolean): Safe {
+    const label = t(paused ? 'player.play' : 'player.pause');
     return html`
       <button class="osd-dvr-btn" data-key="playpause" data-focusable data-playpause
-        aria-label="${t(paused ? 'player.play' : 'player.pause')}">
-        ${paused ? raw(PLAY_ICON) : raw(PAUSE_ICON)}
+        aria-label="${label}">
+        ${controlIcon(paused ? PLAY_ICON : PAUSE_ICON, label)}
       </button>
     `;
   }
 
   // Kept, disabled, at either end of the season list so play/pause never moves.
   private episodeButton(step: 1 | -1, enabled: boolean): Safe {
+    const label = t(step > 0 ? 'player.nextEpisode' : 'player.previousEpisode');
     return html`
       <button class="osd-episode-btn" data-key="episode:${step}" data-skip-episode="${step}" ${raw(enabled ? 'data-focusable' : 'disabled')}
-        aria-label="${t(step > 0 ? 'player.nextEpisode' : 'player.previousEpisode')}">
-        ${raw(step > 0 ? NEXT_EPISODE_ICON : PREVIOUS_EPISODE_ICON)}
+        aria-label="${label}">
+        ${controlIcon(step > 0 ? NEXT_EPISODE_ICON : PREVIOUS_EPISODE_ICON, label)}
       </button>
     `;
   }
 
   private resyncButton(): Safe {
+    const label = t('player.resync');
     return html`
-      <button class="osd-resync-btn" data-key="resync" data-focusable data-resync aria-label="${t('player.resync')}">
-        ${raw(RESYNC_ICON)}
+      <button class="osd-resync-btn" data-key="resync" data-focusable data-resync aria-label="${label}">
+        ${controlIcon(RESYNC_ICON, label)}
       </button>
     `;
   }

@@ -277,6 +277,8 @@ export const RU_MESSAGES = {
   'player.cannotSeek': 'Здесь нельзя перематывать.',
   'player.play': 'Воспроизвести',
   'player.pause': 'Пауза',
+  'player.rewind': 'Перемотать назад',
+  'player.fastForward': 'Перемотать вперёд',
   'player.resync': 'Синхронизировать аудио и видео',
   'player.goLive': 'Перейти к эфиру',
   'player.now': 'СЕЙЧАС',

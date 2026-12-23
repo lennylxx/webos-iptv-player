@@ -269,6 +269,8 @@ export const PT_BR_MESSAGES = {
   'player.cannotSeek': 'Não é possível avançar ou voltar aqui.',
   'player.play': 'Reproduzir',
   'player.pause': 'Pausar',
+  'player.rewind': 'Retroceder',
+  'player.fastForward': 'Avançar rápido',
   'player.resync': 'Ressincronizar áudio e vídeo',
   'player.goLive': 'Voltar ao vivo',
   'player.now': 'AGORA',

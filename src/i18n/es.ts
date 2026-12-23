@@ -269,6 +269,8 @@ export const ES_MESSAGES = {
   'player.cannotSeek': 'Aquí no se puede adelantar ni retroceder.',
   'player.play': 'Reproducir',
   'player.pause': 'Pausar',
+  'player.rewind': 'Rebobinar',
+  'player.fastForward': 'Avanzar rápido',
   'player.resync': 'Volver a sincronizar audio y video',
   'player.goLive': 'Volver a la emisión en vivo',
   'player.now': 'AHORA',

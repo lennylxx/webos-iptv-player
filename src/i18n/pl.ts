@@ -277,6 +277,8 @@ export const PL_MESSAGES = {
   'player.cannotSeek': 'Tutaj nie można przewijać.',
   'player.play': 'Odtwórz',
   'player.pause': 'Pauza',
+  'player.rewind': 'Przewiń do tyłu',
+  'player.fastForward': 'Przewiń do przodu',
   'player.resync': 'Zsynchronizuj dźwięk i obraz',
   'player.goLive': 'Wróć do transmisji na żywo',
   'player.now': 'TERAZ',

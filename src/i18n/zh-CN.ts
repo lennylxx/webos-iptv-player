@@ -265,6 +265,8 @@ export const ZH_CN_MESSAGES = {
   'player.cannotSeek': '这个节目不能快进或快退。',
   'player.play': '播放',
   'player.pause': '暂停',
+  'player.rewind': '快退',
+  'player.fastForward': '快进',
   'player.resync': '重新同步音视频',
   'player.goLive': '返回直播',
   'player.now': '当前',
