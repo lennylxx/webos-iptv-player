@@ -128,6 +128,7 @@ class App {
   // A newer loadData() supersedes an older one still running.
   private loadGeneration = 0;
   private userActions = 0;
+  private guideTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly epgRefresher = new EpgRefresher(
     () => this.epgSources(),
     () => this.refreshEpgDependentViews(),
@@ -186,6 +187,7 @@ class App {
         authorizeEdit: proceed =>
           this.authorizeLiveEditing(t('settings.editChannelList'), proceed),
         onListFocus: () => this.livePreview?.leaveControls(false),
+        onGuideFocus: () => this.scheduleLiveGuide(),
         getPreviewHintState: () => this.livePreview?.hintState() ?? 'off',
         onEnterManagement: () => this.livePreview?.close(),
       },
@@ -195,6 +197,7 @@ class App {
       this.showView('channels');
     }, (idx, catchupStart) => {
       this.channelList.setPlaying(idx, catchupStart);
+      this.scheduleLiveGuide();
       if (this.livePreview?.isShowing) this.channelList.render(false);
     },
     () => !this.sidebar.visible && !this.menu.visible,
@@ -291,6 +294,7 @@ class App {
         this.livePreview.refresh();
         this.livePreview.refreshLayout();
       }
+      this.scheduleLiveGuide();
     });
 
     this.sidebar = new Sidebar(
@@ -828,6 +832,7 @@ class App {
     } finally {
       if (!superseded()) {
         this.loadingData = false;
+        this.scheduleLiveGuide();
         this.tabBar.endLoadProgress();
         this.channelList.setLoading(false);
         this.epgGrid.setLoading(false);
@@ -942,6 +947,8 @@ class App {
     if (section && !this.tabBar.searchOpen) this.tabBar.setActive(section);
     this.livePreview?.refresh();
     if (name === 'channels') this.showLiveCategoryNotices();
+    this.scheduleLiveGuide();
+    if (name !== 'epg') XtreamEpg.release('guide');
     this.companion?.notify();
     // Playback or Search may have stopped holding off a Search prewarm.
     this.searchPrewarm.unblocked();
@@ -1144,9 +1151,55 @@ class App {
     else this.epgGrid.releaseStaleChannels();
     this.livePreview.refresh();
     this.player.refreshOsd();
+    this.scheduleLiveGuide();
     void this.search.refreshPrograms();
     this.searchPrewarm.schedule('epg');
     ProgramGenres.schedule();
+  }
+
+  private scheduleLiveGuide(delay: number = CONFIG.XTREAM.EPG_SETTLE_MS): void {
+    if (this.guideTimer !== null) clearTimeout(this.guideTimer);
+    this.guideTimer = null;
+    if (document.hidden || (!this.isCurrentView('channels') && !this.isCurrentView('player'))) {
+      XtreamEpg.release('live');
+      XtreamEpg.release('osd');
+      return;
+    }
+    if (this.loadingData) return;
+    this.guideTimer = setTimeout(() => {
+      this.guideTimer = null;
+      if (this.loadingData || EpgService.updating) return;
+      const browsing = this.isCurrentView('channels');
+      const focused = browsing ? this.channelList.focusedChannel() : undefined;
+      const playing = (this.isCurrentView('player') || this.livePreview.isShowing)
+        && this.player.getCurrentCatchupStart() === null ? this.player.getCurrentChannel() : null;
+      const next = Math.min(this.loadLiveGuide(playing, 'osd'), this.loadLiveGuide(focused, 'live'));
+      if (Number.isFinite(next)) this.scheduleLiveGuide(Math.max(1, next - Date.now()));
+    }, delay);
+  }
+
+  private loadLiveGuide(channel: Channel | null | undefined, owner: 'live' | 'osd'): number {
+    if (!channel?.catchupStreamId) {
+      XtreamEpg.release(owner);
+      return Infinity;
+    }
+    const missing = () => EpgService.needsNowNext(channel);
+    const cached = XtreamEpg.cached(channel, 'short');
+    const next = Date.now() + CONFIG.XTREAM.SHORT_EPG_TTL_MS;
+    if (cached || !missing()) {
+      XtreamEpg.release(owner);
+      return cached?.expiresAt ?? Math.min(next, XtreamEpg.cached(channel, 'full')?.expiresAt ?? Infinity);
+    }
+    void XtreamEpg.short(channel, owner, missing).then(result => {
+      if (!result || document.hidden) return;
+      if (this.isCurrentView('channels')) {
+        if (this.channelList.focusedChannel() === channel) this.channelList.render(false);
+        if (this.player.getCurrentChannel() === channel) this.livePreview.refresh();
+      } else if (this.isCurrentView('player') && this.player.getCurrentChannel() === channel) {
+        this.player.refreshOsd();
+      }
+    });
+    return next;
   }
 
   private openReminderManager(origin: 'settings' | 'epg'): void {

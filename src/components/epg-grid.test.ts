@@ -43,6 +43,7 @@ const { state, playlistMock, epgMock, archiveMock } = vi.hoisted(() => {
         return starts.length ? { min: Math.min(...starts), max: Math.max(...starts) } : null;
       },
       findChannelId: vi.fn((ch: any) => (state.programmes[ch.name] ? ch.name : null)),
+      needsNowNext: vi.fn(() => false),
       getSourceUrl: vi.fn(() => 'http://host/epg.xml'),
       guideRevision: 0,
       mappingRevision: 0,
@@ -264,6 +265,32 @@ function clickData(attr: string, value: number): void {
 
 describe('EpgGrid.render', () => {
   beforeEach(() => grid.render());
+
+  it('keeps the selected program when a delayed guide inserts earlier rows', () => {
+    grid.handleAction('right');
+    grid.handleAction('down');
+    Focus.flush();
+    expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Noon Show');
+    state.programmes['Chan A'] = [prog(9, 0, 10, 0, 'Earlier'), ...state.programmes['Chan A']];
+    grid.render();
+    Focus.flush();
+    expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Noon Show');
+  });
+
+  it('keeps the selected calendar date through an empty channel and a longer archive', () => {
+    state.programmes = { 'Chan A': [prog(-48, 0, -47, 0, 'Old'), prog(12, 0, 13, 0, 'Today')] };
+    grid.resetDay();
+    grid.render();
+    expect(dateItems()[2].classList.contains('selected')).toBe(true);
+    state.programmes = {};
+    grid.focusChannel(1);
+    grid.render();
+    expect(dateItems()).toHaveLength(0);
+    state.programmes = { 'Chan B': [prog(-120, 0, -119, 0, 'Older'), prog(12, 0, 13, 0, 'Still today')] };
+    grid.render();
+    expect(container.querySelector('.epg-date-item.today.selected')).not.toBeNull();
+    expect(progItems()[0]?.textContent).toContain('Still today');
+  });
 
   it('lists every channel', () => {
     expect(channelItems().map(el => el.querySelector('.epg-ch-name')!.textContent)).toEqual(['Chan A', 'Chan B']);
@@ -551,6 +578,36 @@ describe('EpgGrid mouse interaction', () => {
 
 describe('EpgGrid.handleAction', () => {
   beforeEach(() => grid.render());
+
+  it('sets the reminder on the displayed program when an earlier listing expires before OK', () => {
+    state.programmes['Chan A'] = [
+      prog(11, 0, 12, 0, 'Expired'), prog(13, 0, 14, 0, 'Selected'), prog(14, 0, 15, 0, 'Later'),
+    ];
+    grid.render();
+    grid.handleAction('right');
+    grid.handleAction('down');
+    state.programmes['Chan A'] = state.programmes['Chan A'].slice(1);
+    grid.handleAction('select');
+    expect(reminderMock.add).toHaveBeenCalledWith(expect.objectContaining({ title: 'Selected' }));
+  });
+
+  it.each(['key', 'click'])('does not activate a replacement when the focused program expires before %s', via => {
+    grid.handleAction('right');
+    state.programmes['Chan A'] = [prog(13, 0, 14, 0, 'Replacement')];
+    if (via === 'key') grid.handleAction('select');
+    else clickData('data-prog-idx', 0);
+    expect(reminderMock.add).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(progItems()[0].textContent).toContain('Replacement');
+  });
+
+  it('does not set a reminder on tomorrow when the displayed day expires before OK', () => {
+    grid.handleAction('right');
+    state.programmes['Chan A'] = state.programmes['Chan A'].slice(-1);
+    grid.handleAction('select');
+    expect(reminderMock.add).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
 
   it('select on the channels column plays the channel', () => {
     grid.handleAction('select');
@@ -2331,6 +2388,17 @@ describe('EpgGrid timeline layout', () => {
     archiveMock.load.mockImplementation(() => new Promise(resolve => { loads.push(resolve); }));
     return loads;
   };
+
+  it('rechecks expired archive data on the next minute without a focus move', () => {
+    catchupRows(1);
+    archiveMock.getCached.mockReturnValue(new Set());
+    grid.render();
+    vi.advanceTimersByTime(200);
+    expect(archiveMock.load).not.toHaveBeenCalled();
+    archiveMock.getCached.mockReturnValue(undefined);
+    vi.advanceTimersByTime(60000 + 300);
+    expect(archiveMock.load).toHaveBeenCalledWith(state.channels[0], 'guide');
+  });
 
   it('asks for the archive of the row the focus rests on, not every row passed', () => {
     catchupRows(4);

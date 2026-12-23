@@ -72,6 +72,7 @@ export interface ChannelListOptions {
   onEpgOffsetChanged?: () => void;
   onEnterPreview?: () => boolean;
   onListFocus?: () => void;
+  onGuideFocus?: () => void;
   getPreviewHintState?: () => PreviewHintState;
   onEnterManagement?: () => void;
   authorizeEdit?: (proceed: () => void) => void;
@@ -209,6 +210,7 @@ export class ChannelList {
       const via = this.navVia;
       this.navVia = 'key';
       this.syncScope(via);
+      options.onGuideFocus?.();
     }, {
       onRequest: (_el, via) => {
         this.pendingRow = null;
@@ -670,6 +672,12 @@ export class ChannelList {
 
   get isEditing(): boolean {
     return this.editor.isEditing;
+  }
+
+  focusedChannel(): Channel | undefined {
+    const row = this.nav.focused;
+    if (!row || this.isEditing || !this.container.contains(row) || row.classList.contains('recent-catchup')) return;
+    return PlaylistService.channels[Number(row.dataset.channelIndex)];
   }
 
   // A pointer's way to turn translation over here; the keys turn it over in
@@ -1149,7 +1157,7 @@ export class ChannelList {
     }
     const items: TranslationItem[] = [];
     for (const channel of shown) {
-      const epgId = EpgService.findChannelId(channel);
+      const epgId = EpgService.findChannelId(channel, true);
       const now = epgId ? EpgService.getNowPlaying(epgId) : null;
       // A row shows only the title, so a program without one has nothing to translate.
       if (now && now.title.trim()) items.push({ source: liveSource(channel), text: now });
@@ -1186,7 +1194,7 @@ export class ChannelList {
 
   private renderChannel(ch: Channel, favs: string[], position: number, top: number): Safe {
     const globalIdx = PlaylistService.indexOf(ch);
-    const epgId = EpgService.findChannelId(ch);
+    const epgId = EpgService.findChannelId(ch, true);
     const nowPlaying = epgId ? EpgService.getNowPlaying(epgId) : null;
     const isPlaying = globalIdx === this.playingIndex && this.playingCatchupStart === null;
     const key = channelKey(ch);
@@ -1231,7 +1239,7 @@ export class ChannelList {
   ): Safe {
     const isFav = favs.includes(channelKey(item.channel));
     if (item.kind === 'live') {
-      const epgId = EpgService.findChannelId(item.channel);
+      const epgId = EpgService.findChannelId(item.channel, true);
       const nowPlaying = epgId ? EpgService.getNowPlaying(epgId) : null;
       const isPlaying = item.channelIndex === this.playingIndex && this.playingCatchupStart === null;
       return html`

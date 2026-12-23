@@ -12,7 +12,7 @@ interface Guide {
 }
 
 const cache = new Map<string, Guide>();
-export type Prefetch = 'guide' | 'player' | 'live';
+export type Prefetch = 'guide' | 'player' | 'live' | 'osd';
 interface Job {
   id: string;
   key: string;
@@ -136,13 +136,19 @@ export const XtreamEpg = {
   cached,
   load,
   release,
-  async short(channel: Channel, owner?: Prefetch): Promise<Guide | null> {
+  async short(channel: Channel, owner?: Prefetch, needsShort?: () => boolean): Promise<Guide | null> {
     const epoch = generation;
     const loading = pending.get(keyFor(channel, 'full'));
+    if (loading && owner) {
+      release(owner, loading.key);
+      loading.owners.add(owner);
+    }
     const full = loading ? await loading.result : cached(channel, 'full');
-    if (epoch !== generation) return null;
+    if (epoch !== generation || (loading && (!full || (owner && !loading.owners.has(owner))))) return null;
     const now = Date.now();
-    if (full?.programmes.some(p => p.start.getTime() <= now && p.stop.getTime() > now)) return full;
+    if (needsShort ? !needsShort() : full?.programmes.some(p => p.start.getTime() <= now && p.stop.getTime() > now)) {
+      return full ?? null;
+    }
     return load(channel, 'short', owner);
   },
   clear(): void {

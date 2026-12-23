@@ -2776,7 +2776,7 @@ export class Player {
 
   private liveEpgId(): string | null {
     const channel = this.currentChannel;
-    return channel && !this.catchupInfo ? EpgService.findChannelId(channel) : null;
+    return channel && !this.catchupInfo ? EpgService.findChannelId(channel, true) : null;
   }
 
   // The live bar spans the program at the playhead when the guide has it,
@@ -3201,7 +3201,7 @@ export class Player {
     const programme = this.playheadProgramme(seek, epgId);
     // A catch-up of the program on air shows what follows it, as live does.
     const onAir = this.catchupClock ? this.catchupInfo : null;
-    const guideId = epgId ?? (onAir && channel ? EpgService.findChannelId(channel) : null);
+    const guideId = epgId ?? (onAir && channel ? EpgService.findChannelId(channel, true) : null);
     // In a guide gap NEXT follows the DVR playhead, which can be hours behind live.
     const after = programme ? programme.start.getTime() : onAir ? onAir.start * 1000
       : seek?.dvr ? this.liveClockAt(seek, this.scrubTarget(seek) ?? position) : Date.now();

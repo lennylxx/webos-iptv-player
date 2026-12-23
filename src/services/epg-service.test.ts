@@ -58,6 +58,7 @@ vi.mock('../parsers/xmltv-parser', () => {
 });
 
 import { EpgService, onEpgCacheWritten } from './epg-service';
+import { XtreamEpg } from './xtream-epg';
 import { getCachedEpg, setCachedEpg } from './idb-cache';
 import { holdRecord } from './held-records';
 import { parseXMLTVWithStats, type XMLTVParseOptions } from '../parsers/xmltv-parser';
@@ -153,6 +154,51 @@ describe('EpgService programme lookup', () => {
   it('returns empty results for an unknown channel', () => {
     expect(EpgService.getNowPlaying('missing')).toBeNull();
     expect(EpgService.getUpcoming('missing')).toEqual([]);
+  });
+
+  it('fills only gaps for the selected stream without changing XMLTV or a sibling mapping', () => {
+    const ch = channel({ id: 'ch1', playlistIds: ['a'], catchupStreamId: '101' });
+    const full = [
+      prog({ title: 'Overlap', start: h(-3), stop: h(-1.5) }),
+      prog({ title: 'Later', start: h(3), stop: h(4) }),
+    ];
+    const short = [
+      prog({ title: 'Other', start: h(3), stop: h(4) }),
+      prog({ title: 'Next', start: h(4), stop: h(5) }),
+    ];
+    const cached = vi.spyOn(XtreamEpg, 'cached').mockImplementation((item, kind) =>
+      item.catchupStreamId === '101' ? {
+        programmes: kind === 'full' ? full : short, expiresAt: NOON + 60000, availability: null,
+      } : undefined);
+    try {
+      const id = EpgService.findChannelId(ch, true)!;
+      expect(EpgService.getProgrammes(id)?.map(p => p.title)).toEqual(['Past', 'Now', 'A', 'B', 'Later', 'Next']);
+      expect(EpgService.getNowPlaying(id)).toBe(EpgService.getNowPlaying(ch1));
+      expect(EpgService.findChannelId(ch)).toBe(ch1);
+      expect(EpgService.findChannelId({ ...ch, catchupStreamId: '102' }, true)).toBe(ch1);
+      expect(EpgService.getProgrammes(ch1)).toHaveLength(4);
+      cached.mockReturnValue(undefined);
+      expect(EpgService.findChannelId(ch, true)).toBe(ch1);
+    } finally {
+      cached.mockRestore();
+    }
+  });
+
+  it('applies a channel correction to JSON without moving the cached archive times', () => {
+    const ch = channel({ id: 'ch2', playlistIds: ['b'], catchupStreamId: '102' });
+    const programme = prog({ title: 'Shifted', start: h(-2), stop: h(-1) });
+    const cached = vi.spyOn(XtreamEpg, 'cached').mockReturnValue({
+      programmes: [programme], expiresAt: NOON + 60000, availability: null,
+    });
+    try {
+      channelOverrideMock.mockReturnValue({ epgOffsetDeltaMinutes: 120 });
+      const id = EpgService.findChannelId(ch, true)!;
+      expect(EpgService.getNowPlaying(id)?.start).toEqual(h(0));
+      expect(programme.start).toEqual(h(-2));
+      expect(EpgService.getSourceUrl(ch)).toBeNull();
+    } finally {
+      cached.mockRestore();
+    }
   });
 });
 

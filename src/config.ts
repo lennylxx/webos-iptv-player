@@ -258,6 +258,7 @@ export const CONFIG = {
     ARCHIVE_TTL_MS: 10 * 60 * 1000,      // per-channel get_simple_data_table freshness
     SHORT_EPG_TTL_MS: 5 * 60 * 1000,
     SHORT_EPG_LIMIT: 4,
+    EPG_SETTLE_MS: 200,
     EPG_CACHE_CHANNELS: 24,
     EPG_CONCURRENCY: 2,
     WATCHLIST_MAX_ITEMS: 200,            // per account and content type

@@ -21,6 +21,8 @@ import { catchupProgramme, findCatchupProgress, isSameCatchupProgramme } from '.
 import { themeRevision } from '../services/theme-service';
 import { ReminderService } from '../services/reminder-service';
 import { XtreamArchiveService } from '../services/xtream-archive';
+import { XtreamEpg } from '../services/xtream-epg';
+import { coversGuideWindow } from '../utils/epg-supplement';
 import { ParentalControlService } from '../services/parental-control';
 import { CatchupResumePrompt } from './catchup-resume-prompt';
 import { showToast } from './toast';
@@ -153,6 +155,7 @@ export class EpgGrid {
   private searchQuery = '';
   private selectedDay = 0;
   private dayInitialized = false;
+  private firstDay: number | null = null;
   private focusCol: FocusCol = 'channels';
   private focusProg = 0;
   private resumePrompt = new CatchupResumePrompt('prompt.epg');
@@ -404,11 +407,23 @@ export class EpgGrid {
     this.container.querySelector<HTMLInputElement>('.epg-search-input')?.blur();
   }
 
+  private guideRange(): { min: number; max: number } | null {
+    const range = EpgService.getProgrammeStartRange();
+    const channel = PlaylistService.channels[this.paneChannel()];
+    if (!channel?.catchupStreamId) return range;
+    const id = EpgService.findChannelId(channel, true);
+    const rows = id ? EpgService.getProgrammes(id) : null;
+    if (!rows?.length) return range;
+    const min = rows[0].start.getTime();
+    const max = rows[rows.length - 1].start.getTime();
+    return range ? { min: Math.min(range.min, min), max: Math.max(range.max, max) } : { min, max };
+  }
+
   private getDateOptions(): Date[] {
     // Day columns span the earliest..latest program START. Using start (not
     // stop) means a program that merely runs past midnight doesn't add an
     // empty day column for the day it spills into — it belongs to its start day.
-    const range = EpgService.getProgrammeStartRange();
+    const range = this.guideRange();
     if (!range) return [];
 
     const firstDay = startOfDisplayDay(new Date(range.min));
@@ -433,10 +448,15 @@ export class EpgGrid {
   }
 
   private getCurrentProgrammes(): Programme[] {
+    return this.programmesCache?.list ?? [];
+  }
+
+  // Only a render replaces the list whose positions the viewer can activate.
+  private readProgrammes(): Programme[] {
     const index = this.paneChannel();
     const channel = PlaylistService.channels[index];
     if (!channel) return [];
-    const epgId = EpgService.findChannelId(channel);
+    const epgId = EpgService.findChannelId(channel, true);
     if (!epgId) return [];
     const options = this.getDateOptions();
     const dayStart = options[this.selectedDay];
@@ -728,13 +748,36 @@ export class EpgGrid {
         this.selectedDay = this.findTodayIndex(dateOptions);
         this.dayInitialized = true;
       } else {
+        if (this.firstDay !== null && this.firstDay !== dateOptions[0].getTime()) {
+          const day = addDisplayDays(new Date(this.firstDay), this.selectedDay);
+          const index = dateOptions.findIndex(option => option.getTime() === day.getTime());
+          this.selectedDay = index < 0 ? this.findTodayIndex(dateOptions) : index;
+        }
         this.selectedDay = Math.max(0, Math.min(this.selectedDay, dateOptions.length - 1));
       }
+      this.firstDay = dateOptions[0].getTime();
     }
     const todayMs = startOfDisplayDay(new Date()).getTime();
-    const programmes = this.getCurrentProgrammes();
+    const previous = this.programmesCache;
+    const programmes = this.readProgrammes();
+    if (this.programmesCache?.list !== programmes) this.programmesCache = null;
+    if (this.focusCol === 'programmes' && previous && previous.index === this.paneChannel()
+        && previous.list !== programmes) {
+      const selected = previous.list[this.focusProg];
+      if (selected) {
+        const start = selected.start.getTime();
+        let index = programmes.indexOf(selected);
+        if (index < 0) index = programmes.findIndex(p => p.start.getTime() === start && p.title === selected.title);
+        if (index !== this.focusProg) {
+          this.focusProg = Math.max(0, index);
+          if (index < 0) this.focusCol = 'channels';
+          placeFocus = true;
+        }
+      }
+    }
+    if (!programmes.length && this.focusCol === 'programmes') this.focusCol = 'channels';
     this.programmeCount = programmes.length;
-    const epgId = channel ? EpgService.findChannelId(channel) : null;
+    const epgId = channel ? EpgService.findChannelId(channel, true) : null;
     const programmeSource = epgId ? EpgService.getProgrammes(epgId) : null;
     if (programmeSource !== this.programmeSource) {
       this.programmeSource = programmeSource;
@@ -977,7 +1020,7 @@ export class EpgGrid {
       },
       programmes: (index, from, to) => {
         const item = this.timelineRows()[index];
-        const epgId = item ? EpgService.findChannelId(item.channel) : null;
+        const epgId = item ? EpgService.findChannelId(item.channel, true) : null;
         return epgId ? EpgService.getProgrammesIntersectingRange(epgId, from, to) : [];
       },
       revision: () => {
@@ -998,7 +1041,7 @@ export class EpgGrid {
         }
         return this.timelineMaxNumber.max;
       },
-      bounds: () => EpgService.getProgrammeStartRange(),
+      bounds: () => this.guideRange(),
       marks: (index, programme, now) => {
         const channel = this.timelineRows()[index]?.channel;
         const start = programme.start.getTime();
@@ -1435,6 +1478,7 @@ export class EpgGrid {
       return;
     }
     this.timeline.followClock();
+    this.scheduleArchiveLoad();
     this.requestTimelineFrame();
     this.placeNowPill();
     this.refreshTimelineDetail();
@@ -1931,7 +1975,7 @@ export class EpgGrid {
         this.focusProg = parseInt(progItem.dataset.progIdx!, 10);
         this.focusCol = 'programmes';
         this.render();
-        this.activateFocusedProgramme();
+        if (this.focusCol === 'programmes') void this.activateFocusedProgramme();
         return;
       }
       if (this.groupOpen) {
@@ -2216,24 +2260,46 @@ export class EpgGrid {
   }
 
   private loadArchiveAvailability(channel: Channel | undefined): void {
-    if (!channel?.catchupAccountId || !channel.catchupStreamId) return;
-    if (XtreamArchiveService.getCached(channel) !== undefined) return;
-    const key = `${channel.catchupAccountId}:${channel.catchupStreamId}`;
+    if (!channel?.catchupStreamId) return;
+    const archive = !!channel.catchupAccountId;
+    const account = channel.catchupAccountId || (channel.playlistIds.length === 1 && channel.playlistIds[0]);
+    if (!account) return;
+    const key = JSON.stringify([account, channel.catchupStreamId]);
     if (this.archiveLoading.has(key)) return;
+    let request: Promise<unknown>;
+    if (archive && XtreamArchiveService.getCached(channel) === undefined) {
+      request = XtreamArchiveService.load(channel, 'guide');
+    } else {
+      if (EpgService.updating || this.loadingChannels) return;
+      const id = EpgService.findChannelId(channel);
+      const now = Date.now();
+      const from = this.timelineLayout ? this.timeline.windowStartMs
+        : this.getDateOptions()[this.selectedDay]?.getTime() ?? now;
+      const to = this.timelineLayout ? from + this.timeline.spanMs : addDisplayDays(new Date(from), 1).getTime();
+      const rows = id ? EpgService.getProgrammesIntersectingRange(id, from, to) : [];
+      const current = from <= now && now < to;
+      if (coversGuideWindow(rows, from, to)) return;
+      if (!archive && !XtreamEpg.cached(channel, 'full')) {
+        request = XtreamEpg.load(channel, 'full', 'guide');
+      } else {
+        if (!current || XtreamEpg.cached(channel, 'short') || !EpgService.needsNowNext(channel)) return;
+        request = XtreamEpg.load(channel, 'short', 'guide');
+      }
+    }
     this.archiveLoading.add(key);
-    void XtreamArchiveService.load(channel, 'guide').then(() => {
+    void request.then(() => {
       this.archiveLoading.delete(key);
+      if (!inShownView(this.container)) return;
       // The timeline paints replay marks on every row, not only the selected one.
       this.timelineMarksRev++;
       if (this.timelineLayout) {
+        this.timeline.sync();
         this.refreshTimelineMarks();
+        this.scheduleArchiveLoad();
         return;
       }
       const selected = PlaylistService.channels[this.selectedChannelIdx];
-      if (selected?.catchupAccountId === channel.catchupAccountId &&
-          selected.catchupStreamId === channel.catchupStreamId) {
-        this.render();
-      }
+      if (selected === channel) this.render();
     }, () => { this.archiveLoading.delete(key); });
   }
 
@@ -2558,6 +2624,14 @@ export class EpgGrid {
     const selectedVisibleIdx = visibleChannels.findIndex(
       item => item.globalIndex === this.selectedChannelIdx,
     );
+    if (this.focusCol === 'programmes' && this.programmesCache) {
+      const channel = PlaylistService.channels[this.paneChannel()];
+      const id = channel && EpgService.findChannelId(channel, true);
+      if (!id || id !== this.programmesCache.epgId || EpgService.getProgrammes(id) !== this.programmesCache.source) {
+        this.render();
+        if (this.focusCol !== 'programmes') return;
+      }
+    }
     const progCount = this.getCurrentProgrammes().length;
 
     switch (action) {
@@ -2721,8 +2795,10 @@ export class EpgGrid {
         break;
 
       case 'red': {
-        this.selectedDay = this.findTodayIndex(this.getDateOptions());
-        const programmes = this.getCurrentProgrammes();
+        const days = this.getDateOptions();
+        this.selectedDay = this.findTodayIndex(days);
+        this.firstDay = days[0]?.getTime() ?? null;
+        const programmes = this.readProgrammes();
         const now = Date.now();
         const airing = programmes.findIndex(p => p.stop.getTime() > now);
         this.focusProg = airing < 0 ? Math.max(0, programmes.length - 1) : airing;

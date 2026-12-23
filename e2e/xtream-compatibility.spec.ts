@@ -1,4 +1,4 @@
-import { test, expect, type Page, enterTab, liveLoaded, pinClock, CONFIG } from './helpers';
+import { test, expect, type Page, enterTab, liveLoaded, pinClock, holdVideoReady, startClock, runTimers, CONFIG } from './helpers';
 import { xtreamPlayerApi } from '../src/utils/xtream-url';
 import { routeFault } from './fixtures/fault-route';
 import type { AppWorkerTasks } from '../src/workers/tasks';
@@ -52,6 +52,133 @@ async function openEarlierProgramme(page: Page): Promise<void> {
 
 test.afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => server.stop()));
+});
+
+test('skips short EPG on covered channels and loads only the focused non-archive stream', async ({ page }) => {
+  const server = await startServer('full');
+  await startClock(page);
+  await seedAccount(page, server);
+  await page.goto('/');
+  const channels = page.locator('.channel-main .channel-item');
+  await expect(channels.first().locator('.channel-now')).toHaveText('Live Show');
+  await runTimers(page, CONFIG.XTREAM.EPG_SETTLE_MS * 2);
+  expect(server.actions()).not.toContain('get_short_epg');
+  server.respondOnce('get_short_epg', 200, JSON.stringify({ epg_listings: [{
+    stream_id: 102, title: 'Second Show', start_timestamp: 1709982000, stop_timestamp: 1709989200,
+  }] }));
+  await page.keyboard.press('ArrowDown');
+  await expect(channels.nth(1).locator('.channel-now')).toHaveText('Second Show');
+  const request = await server.waitForRequest(r => r.searchParams.get('action') === 'get_short_epg');
+  expect(request.searchParams.get('stream_id')).toBe('102');
+  expect(server.actions()).not.toContain('get_simple_data_table');
+});
+
+test('renews a delayed short guide at response expiry while staying on the player', async ({ page }) => {
+  const server = await startServer({ profile: 'full', epg: { xmltv: false } });
+  await startClock(page);
+  await holdVideoReady(page);
+  await seedAccount(page, server);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route('**/player_api.php*action=get_short_epg*', async route => {
+    requests++;
+    if (requests === 1) await held;
+    await route.continue();
+  });
+  await page.goto('/');
+  await page.locator('.channel-main .channel-item').first().click();
+  await expect.poll(() => requests).toBe(1);
+  await page.clock.fastForward(2000);
+  release();
+  await expect(page.locator('.osd-programme-title-text')).toHaveText('Live Show');
+  await page.clock.fastForward(CONFIG.XTREAM.SHORT_EPG_TTL_MS - 1000);
+  expect(requests).toBe(1);
+  await runTimers(page, 1500);
+  await expect.poll(() => requests).toBe(2);
+});
+
+test('fills Live and the OSD from one short guide when XMLTV is unavailable', async ({ page }) => {
+  const server = await startServer({ profile: 'full', epg: { xmltv: false } });
+  await pinClock(page);
+  await holdVideoReady(page);
+  await seedAccount(page, server);
+  await page.goto('/');
+  const first = page.locator('.channel-main .channel-item').first();
+  await expect(first.locator('.channel-now')).toHaveText('Live Show');
+  await first.click();
+  await expect(page.locator('.osd-programme-title-text')).toHaveText('Live Show');
+  await expect(page.locator('.osd-next-title')).toContainText('Next Show');
+  expect(server.actions().filter(action => action === 'get_short_epg')).toHaveLength(1);
+});
+
+for (const layout of ['schedule', 'timeline']) {
+  test('uses the shared archive in the ' + layout + ' without XMLTV', async ({ page }) => {
+    const server = await startServer({ profile: 'full', epg: { xmltv: false, plainText: true } });
+    await pinClock(page);
+    await seedAccount(page, server);
+    await page.addInitScript(value => localStorage.setItem('iptv_guide_layout', JSON.stringify(value)), layout);
+    await page.goto('/');
+    await liveLoaded(page);
+    await key(page, 403);
+    if (layout === 'timeline') {
+      await expect(page.locator('.epg-tl-detail')).toContainText('Live Show');
+    } else {
+      const list = page.locator('#epg-programmes');
+      await expect(list.locator('.epg-programme-item')).toHaveCount(3);
+      await expect(list.locator('.state-live')).toContainText('Description 2');
+      await expect(list.locator('.state-past')).toContainText('Earlier Show');
+      await key(page, 39);
+      await key(page, 13);
+      await server.waitForRequest(r => r.pathname.startsWith('/timeshift/'));
+    }
+    expect(server.actions().filter(action => action === 'get_simple_data_table')).toHaveLength(1);
+  });
+}
+
+test('fills a gap before a later XMLTV program in the OSD and non-archive Guide', async ({ page }) => {
+  const server = await startServer('full');
+  await pinClock(page);
+  await holdVideoReady(page);
+  await seedAccount(page, server);
+  server.respondOnce('get_live_streams', 200, JSON.stringify([
+    { stream_id: 101, name: 'Alpha', epg_channel_id: 'ch1', category_id: '1', tv_archive: 0 },
+  ]));
+  await page.route('**/xmltv.php*', route => route.fulfill({
+    contentType: 'application/xml',
+    body: '<tv><channel id="ch1"><display-name>Alpha</display-name></channel>'
+      + '<programme channel="ch1" start="20240309110000 +0000" stop="20240309130000 +0000">'
+      + '<title>Preferred Show</title></programme>'
+      + '<programme channel="ch1" start="20240309150000 +0000" stop="20240309160000 +0000">'
+      + '<title>Later Show</title></programme></tv>',
+  }));
+  await page.goto('/');
+  const first = page.locator('.channel-main .channel-item').first();
+  await expect(first.locator('.channel-now')).toHaveText('Preferred Show');
+  await first.click();
+  await expect(page.locator('.osd-next-title')).toContainText('Next Show');
+  await key(page, 403);
+  await expect(page.locator('#epg-programmes .state-past')).toContainText('Earlier Show');
+  await expect(page.locator('#epg-programmes .state-future')).toHaveCount(2);
+});
+
+test('keeps XMLTV over conflicting JSON and fills the uncovered next slot', async ({ page }) => {
+  const server = await startServer('full');
+  await pinClock(page);
+  await seedAccount(page, server);
+  await page.route('**/xmltv.php*', route => route.fulfill({
+    contentType: 'application/xml',
+    body: '<tv><channel id="ch1"><display-name>Alpha</display-name></channel>'
+      + '<programme channel="ch1" start="20240309110000 +0000" stop="20240309130000 +0000">'
+      + '<title>Preferred Show</title></programme></tv>',
+  }));
+  await page.goto('/');
+  await expect(page.locator('.channel-main .channel-now').first()).toHaveText('Preferred Show');
+  await key(page, 403);
+  const list = page.locator('#epg-programmes');
+  await expect(list.locator('.state-future')).toContainText('Next Show');
+  await expect(list.locator('.state-live')).toHaveCount(1);
+  await expect(list.locator('.state-live')).toContainText('Preferred Show');
 });
 
 test('the panel filters secondary categories and serves the selected movie with byte ranges', async ({ request }) => {

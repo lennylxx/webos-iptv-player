@@ -10,6 +10,8 @@ import { nameShape, rankSimilar, SAME_NAME, type NameShape } from './epg-guide-s
 import { fetchAndParseXMLTV } from '../parsers/xmltv-loader';
 import { createLogger } from '../utils/logger';
 import { EpgTimeIndex } from '../utils/epg-time-index';
+import { supplementGuide } from '../utils/epg-supplement';
+import { XtreamEpg } from './xtream-epg';
 import { yieldToEventLoop } from '../utils/yield';
 import { programmeRunsOf, type ProgrammeRuns } from './epg-programme-store';
 import { CONFIG } from '../config';
@@ -372,6 +374,9 @@ class EpgServiceImpl {
   // Recently queried channels, least recent first. A shifted copy is served
   // as the same objects for as long as its channel stays here.
   private lookups = new Map<string, ChannelLookup>();
+  private readonly displayGuides = new Map<string, {
+    xml: EpgTimeIndex | null; full?: Programme[]; short?: Programme[]; offset: number; index: EpgTimeIndex | null;
+  }>();
   private derivedOffsets = new Map<string, { id: string; baseId: string; minutes: number }>();
   private mappedChannelIds: string[] = [];
   private playlistChannels: Channel[] | null = null;
@@ -399,7 +404,21 @@ class EpgServiceImpl {
   }
 
   getProgrammes(channelId: string): Programme[] | null {
+    const display = this.displayGuides.get(channelId);
+    if (display) return display.index?.programmes ?? null;
     return this.lookup(channelId)?.programmes ?? null;
+  }
+
+  get updating(): boolean {
+    return this.pendingWork !== null;
+  }
+
+  needsNowNext(channel: Channel): boolean {
+    const id = this.findChannelId(channel, true);
+    const current = id && this.getNowPlaying(id);
+    if (!current) return true;
+    const next = this.getUpcoming(id, 1)[0];
+    return !next || next.start.getTime() > current.stop.getTime();
   }
 
   /** A channel's programmes for a walk over the whole guide: neither kept
@@ -488,6 +507,7 @@ class EpgServiceImpl {
    * playlist so stale programme data does not survive a reload.
    */
   reset(): void {
+    this.displayGuides.clear();
     this.resetEpoch++;
     this.revision++;
     this.guideRevisionValue++;
@@ -766,10 +786,28 @@ class EpgServiceImpl {
     }
   }
 
-  findChannelId(channel: Channel): string | null {
+  findChannelId(channel: Channel, display = false): string | null {
     const override = ChannelCustomizationService.overrideFor(channelKey(channel));
     const baseId = this.findBaseChannelId(channel, override);
-    return baseId ? this.applyChannelOffset(channel, baseId, override) : null;
+    const id = baseId ? this.applyChannelOffset(channel, baseId, override) : null;
+    if (!display || !channel.catchupStreamId) return id;
+    const full = XtreamEpg.cached(channel, 'full')?.programmes;
+    const short = XtreamEpg.cached(channel, 'short')?.programmes;
+    if (!full?.length && !short?.length) return id;
+    const xml = id ? this.getTimeIndex(id) : null;
+    const offset = (override?.epgOffsetDeltaMinutes ?? 0) * 60000;
+    const key = JSON.stringify(['xtream', channel.catchupAccountId || channel.playlistIds[0],
+      channel.catchupStreamId, channelKey(channel)]);
+    let entry = this.displayGuides.get(key);
+    if (!entry || entry.xml !== xml || entry.full !== full || entry.short !== short || entry.offset !== offset) {
+      const index = supplementGuide(xml, full ?? [], short ?? [], offset, Date.now());
+      entry = { xml, full, short, offset, index };
+      if (this.displayGuides.size >= CONFIG.XTREAM.EPG_CACHE_CHANNELS) {
+        this.displayGuides.delete(this.displayGuides.keys().next().value as string);
+      }
+      this.displayGuides.set(key, entry);
+    }
+    return entry.index && entry.index !== xml ? key : id;
   }
 
   // A time shift copies programmes without touching their text, so a shifted
@@ -1455,6 +1493,7 @@ class EpgServiceImpl {
     // final pass would rebuild every guide index from identical state.
     if (this.builtIndexRevision === this.indexRevision) return;
     this.builtIndexRevision = this.indexRevision;
+    this.displayGuides.clear();
     // Snapshot each source instead of copying every channel into one keyed
     // map: a large guide made that the longest task of a load.
     this.indexedSources = new Map();
@@ -1488,6 +1527,8 @@ class EpgServiceImpl {
   }
 
   private getTimeIndex(channelId: string): EpgTimeIndex | null {
+    const display = this.displayGuides.get(channelId);
+    if (display) return display.index;
     const lookup = this.lookup(channelId);
     if (!lookup) return null;
     if (!lookup.index) lookup.index = new EpgTimeIndex(lookup.programmes);

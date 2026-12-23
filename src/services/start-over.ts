@@ -16,7 +16,7 @@ export function canStartOver(channel: Channel, programme: Programme, now = Date.
 /** The program on air on the channel when it can be started over. */
 export function startOverProgramme(channel: Channel, now = Date.now()): Programme | null {
   if (!catchupStartsOver(channel)) return null;
-  const id = EpgService.findChannelId(channel);
+  const id = EpgService.findChannelId(channel, true);
   const programme = id ? EpgService.getNowPlaying(id) : null;
   return programme && canStartOver(channel, programme, now) ? programme : null;
 }

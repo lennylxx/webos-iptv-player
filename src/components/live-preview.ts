@@ -423,7 +423,7 @@ export class LivePreview {
     const state = this.state;
     if (!state) return;
     const now = new Date();
-    const epgId = EpgService.findChannelId(state.channel);
+    const epgId = EpgService.findChannelId(state.channel, true);
     const program = epgId ? EpgService.getNowPlaying(epgId) : null;
     const upcoming = epgId
       ? EpgService.getUpcoming(epgId, CONFIG.PLAYER.LIVE_PREVIEW_UPCOMING_COUNT)
