@@ -277,14 +277,13 @@ describe('SearchWorkerIndex memory', () => {
     const built = usedMB() - before;
     const answer = await index.query({ ...session, query, limit: 3, includeCatalog: false });
     const queried = usedMB() - before;
-    await index.release(session);
-    const released = usedMB() - before;
-    return { built, queried, released, found: answer?.programmes.indices };
+    return { index, session, before, built, queried, found: answer?.programmes.indices };
   }
 
   it('holds a guide many channels share once, not per channel', async () => {
     // 300,000 entries: a document each took over 200 MB.
-    const { built, queried, found } = await measure(1, 200, Array.from({ length: 1500 }, () => 0), 'bravx 7');
+    const { index, session, built, queried, found } = await measure(1, 200, Array.from({ length: 1500 }, () => 0), 'bravx 7');
+    await index.release(session);
     expect(found).toEqual([7, 207, 407]);
     expect(built).toBeLessThan(10);
     expect(queried).toBeLessThan(10);
@@ -292,7 +291,9 @@ describe('SearchWorkerIndex memory', () => {
 
   it('reads only the guide channels the playlist airs', async () => {
     // A typo search over all 100,000 programmes would locate a million words.
-    const { built, queried, released, found } = await measure(500, 200, [7], 'bravx 7');
+    const { index, session, before, built, queried, found } = await measure(500, 200, [7], 'bravx 7');
+    await index.release(session);
+    const released = usedMB() - before;
     expect(found).toEqual([7, 70, 71]);
     expect(built - released).toBeLessThan(0.5);
     expect(queried - built).toBeLessThan(0.5);
@@ -300,9 +301,20 @@ describe('SearchWorkerIndex memory', () => {
 
   it('lets the words a search located go with the session, not with the guide', async () => {
     // 20,000 programmes of 12 words: about 2 MB of word offsets.
-    const { built, queried, released, found } = await measure(1, 20000, [0], 'bravx 7');
+    const { index, session, found } = await measure(1, 20000, [0], 'bravx 7');
     expect(found).toEqual([7, 70, 71]);
-    expect(queried - built).toBeGreaterThan(1);
-    expect(released).toBeLessThan(built);
+    // Process-wide arrayBuffers accounting can lag GC. Track the actual backing stores.
+    const buffers = (() => {
+      const programmes = index['sessions'].get(session.owner)!['programmes'] as GuideProgrammes;
+      const { starts, lengths, ends } = programmes['data'].blocks['tokens'][0];
+      expect(starts.byteLength + lengths.byteLength + ends.byteLength).toBeGreaterThan(1024 * 1024);
+      return [starts, lengths, ends].map(array => new WeakRef(array.buffer));
+    })();
+    expect(await index.release(session)).toMatchObject({ accepted: true });
+    // WeakRef keeps its target alive through the current job.
+    await new Promise(resolve => setImmediate(resolve));
+    gc();
+    for (const buffer of buffers) expect(buffer.deref()).toBeUndefined();
+    expect(await index.query({ ...session, query: 'bravx 7', limit: 3, includeCatalog: false })).toBeNull();
   });
 });
