@@ -1895,6 +1895,9 @@ class App {
       const currentView = this.viewStack[this.viewStack.length - 1];
       if (currentView !== 'player') return;
 
+      // Leave room to approach and overshoot Up Next without opening either edge panel.
+      if (e.clientX >= 960 && e.clientY >= 540 && this.player.upNextPromptVisible()) return;
+
       const osd = $('#player-osd', this.views.player);
       const osdRect = osd?.getBoundingClientRect();
       const overOsd = !!osd && !osd.classList.contains('hidden') && !!osdRect

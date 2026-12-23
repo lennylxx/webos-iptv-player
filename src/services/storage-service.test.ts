@@ -45,6 +45,14 @@ describe('StorageService', () => {
       .toBe(CONFIG.PLAYER.DEFAULT_LIVE_RECONNECT_ATTEMPTS);
   });
 
+  it('persists autoplay timing and falls back to the post-playback card for invalid data', () => {
+    expect(StorageService.getUpNextTiming()).toBe('after');
+    StorageService.setUpNextTiming('180');
+    expect(StorageService.getUpNextTiming()).toBe('180');
+    StorageService.set('up_next_timing', 'invalid');
+    expect(StorageService.getUpNextTiming()).toBe('after');
+  });
+
   it('validates and persists OSD timeouts', () => {
     expect(StorageService.getNumberEntryOsdTimeoutMs())
       .toBe(CONFIG.PLAYER.DEFAULT_NUMBER_ENTRY_OSD_TIMEOUT_MS);

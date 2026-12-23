@@ -1,4 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
+import { dismissPlayerOsd } from './helpers';
+import { episodeOne } from '../src/test/xtream/series';
 import { SCOPES, type ScopeId, type SurfaceId } from '../src/navigation/scope-ids';
 
 // Shared by the D-pad navigation specs: arrow keys, a seeded random, and
@@ -54,6 +56,25 @@ export async function seedOsdPlayback(page: Page): Promise<void> {
       duration: { configurable: true, get: () => 600 },
       currentTime: { configurable: true, writable: true, value: 300 },
     });
+  });
+}
+
+export async function seedUpNext(page: Page): Promise<void> {
+  await seedOsdPlayback(page);
+  await page.addInitScript(() => localStorage.setItem('iptv_up_next_timing', JSON.stringify('180')));
+  await page.route('**/player_api.php*action=get_series_info*', route => route.fulfill({
+    json: { episodes: { 1: [episodeOne, { ...episodeOne, id: '12', title: 'Episode 2', episode_num: 2 }] } },
+  }));
+  await page.route('**/series/**', route => route.fulfill({ contentType: 'video/mp4', body: '' }));
+}
+
+export async function playIntoUpNext(page: Page): Promise<void> {
+  await hover(page.locator('#view-series .episode-row[data-episode-id="11"]'));
+  await page.keyboard.press('Enter');
+  await dismissPlayerOsd(page);
+  await page.locator('#video-player').evaluate(el => {
+    (el as HTMLVideoElement).currentTime = 480;
+    el.dispatchEvent(new Event('timeupdate'));
   });
 }
 

@@ -1,14 +1,14 @@
 import type { Action, CatchupInfo, Channel, Programme, VodQueueItem } from '../types';
-import { Focus } from '../navigation/focus-scope';
+import { Focus, Tier, type FocusScope } from '../navigation/focus-scope';
 import { StorageService } from '../services/storage-service';
-import { $, hide, html, raw, type Safe, show } from '../utils/dom';
+import { $, hide, html, inShownView, raw, type Safe, show } from '../utils/dom';
 import { type DvrState } from '../utils/dvr';
 import { morph } from '../utils/morph';
 import { formatDuration, formatPosition, formatTime, getProgress } from '../utils/time';
 import { t, tp } from '../i18n';
 import {
-  AI_ICON, AUDIO_ICON, MORE_ICON, NEXT_EPISODE_ICON, PAUSE_ICON, PLAY_ICON, PREVIOUS_EPISODE_ICON,
-  RESYNC_ICON, SEEK_ICON, SUBTITLE_ICON,
+  AI_ICON, AUDIO_ICON, CLOSE_ICON, MORE_ICON, NEXT_EPISODE_ICON, PAUSE_ICON, PLAY_ICON,
+  PREVIOUS_EPISODE_ICON, RESYNC_ICON, SEEK_ICON, SUBTITLE_ICON,
 } from './icons';
 import type { SeekThumbnail } from '../services/seek-preview';
 import { CONFIG } from '../config';
@@ -210,6 +210,9 @@ function airedFraction(catchup: CatchupInfo): number {
 
 export class PlayerOsd {
   private visible = false;
+  private promptSeconds = 0;
+  private upNextPrompt: HTMLElement | null = null;
+  private promptScope: FocusScope | null = null;
   // The start of the program the live OSD shows; a timeshift that crosses
   // into another program renders it again.
   private shownProgramme: number | null = null;
@@ -234,6 +237,7 @@ export class PlayerOsd {
     container.setAttribute('data-self-activate', '');
     // eslint-disable-next-line focus/no-raw-pointer-listener -- OSD auto-hide is an activity signal, not focus
     container.addEventListener('mousemove', (e: MouseEvent) => {
+      if (this.promptSeconds && !this.visible) return;
       // A pointer over a panel must not target the hidden seek bar.
       if (!this.visible && !this.callbacks.canAutoReveal()) return;
       this.pointerX = e.clientX;
@@ -250,7 +254,14 @@ export class PlayerOsd {
       if (this.visible) this.resetTimer();
       else this.show();
     });
-    container.addEventListener('click', (e: MouseEvent) => this.onPointerRelease(e.clientX, e.clientY));
+    container.addEventListener('click', (e: MouseEvent) => {
+      if (e.target instanceof Element && this.upNextPrompt?.contains(e.target)) {
+        if (e.target.closest('[data-next-play]')) this.callbacks.onPlayNext();
+        else if (e.target.closest('[data-next-cancel]')) this.callbacks.onCancelNext();
+        return;
+      }
+      this.onPointerRelease(e.clientX, e.clientY);
+    });
     container.addEventListener('mousedown', (e: MouseEvent) => {
       this.stopRepeat();
       this.repeated = false;
@@ -270,6 +281,14 @@ export class PlayerOsd {
     document.addEventListener('mouseup', () => this.stopRepeat());
     window.addEventListener('blur', () => this.stopRepeat());
     container.addEventListener('nav:hover', e => {
+      if (e.target instanceof Element && this.upNextPrompt?.contains(e.target)) {
+        const key = e.target.closest<HTMLElement>('button')?.dataset.key;
+        if (key && this.promptScope && Focus.owner() === this.promptScope) {
+          this.upNextPrompt.classList.remove('navigating');
+          this.promptScope.focus(key, 'pointer');
+        }
+        return;
+      }
       const button = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.osd-controls button') : null;
       const owner = Focus.owner();
       if (button && !button.disabled && owner?.id === 'view.player') {
@@ -278,9 +297,13 @@ export class PlayerOsd {
       }
     });
     container.addEventListener('nav:unhover', e => {
+      if (e.target instanceof Element && this.upNextPrompt?.contains(e.target)) this.resetPromptHover();
       if (this.pointerFocus && e.target instanceof Element && e.target.closest('.osd-controls')) this.releaseControls();
     });
-    InputMode.onPointerGone(() => this.clearPointer());
+    InputMode.onPointerGone(() => {
+      this.resetPromptHover();
+      this.clearPointer();
+    });
     // A broken programme icon: record its URL (capture — `error` doesn't bubble)
     // and re-render so morph drops it and never re-requests it.
     container.addEventListener('error', (e: Event) => {
@@ -299,6 +322,73 @@ export class PlayerOsd {
       // A translation that lands stays up long enough to read.
       this.resetTimer();
     });
+  }
+
+  setUpNextPrompt(seconds: number, next?: VodQueueItem): void {
+    if (seconds === this.promptSeconds) return;
+    this.promptSeconds = seconds;
+    if (!seconds || !next) {
+      if (this.promptScope) Focus.pop(this.promptScope);
+      this.upNextPrompt?.remove();
+      this.upNextPrompt = null;
+      return;
+    }
+    const opening = !this.upNextPrompt;
+    if (!this.upNextPrompt) {
+      this.promptScope ??= Focus.register({
+        id: 'player.up_next',
+        root: () => this.upNextPrompt,
+        tier: Tier.panel,
+        when: () => !!this.upNextPrompt && !this.visible && inShownView(this.container) && this.callbacks.canAutoReveal(),
+        defaultKey: () => 'up-next-play',
+      });
+      this.upNextPrompt = document.createElement('div');
+      this.upNextPrompt.className = 'up-next-prompt';
+      this.container.appendChild(this.upNextPrompt);
+    }
+    const { title, detail } = vodHeading(next);
+    const heading = detail && !next.episodeTitle && !LABEL_EPISODE_TITLE.test(next.title)
+      ? `${detail} · ${title}` : detail || title;
+    const clock = formatPosition(seconds).padStart(5, '0');
+    morph(this.upNextPrompt, html`
+      <button data-next-play data-key="up-next-play" data-focusable>
+        <span class="up-next-action">
+          <span class="osd-next-episode-icon">${raw(PLAY_ICON)}</span>
+          <span>${next.kind === 'episode' ? t('player.nextEpisode') : t('player.nextMovie')}</span>
+          <span class="up-next-time">${clock.split('').map(c => c === ':' ? c : html`<span>${c}</span>`)}</span>
+        </span>
+        <span class="up-next-title">${heading}</span>
+      </button>
+      <button data-next-cancel data-key="up-next-cancel" data-focusable
+        aria-label="${t('common.cancel')}">${raw(CLOSE_ICON)}</button>
+    `);
+    if (opening && this.promptScope) {
+      this.promptScope.track('up-next-play', true);
+      Focus.push(this.promptScope);
+    }
+  }
+
+  private resetPromptHover(): void {
+    if (this.upNextPrompt && !this.upNextPrompt.classList.contains('navigating')
+        && this.promptScope?.focusKey === 'up-next-cancel') {
+      this.promptScope.track('up-next-play');
+    }
+  }
+
+  upNextPromptVisible(): boolean {
+    return !!this.upNextPrompt && Focus.owner() === this.promptScope;
+  }
+
+  handlePromptKey(action: Action): boolean {
+    if (!this.promptScope || !this.upNextPromptVisible()) return false;
+    if (action === 'left' || action === 'right') {
+      this.upNextPrompt?.classList.add('navigating');
+      this.promptScope.focus(action === 'left' ? 'up-next-play' : 'up-next-cancel', 'key');
+    } else if (action === 'back' || (action === 'select' && this.promptScope.focusKey === 'up-next-cancel')) {
+      this.callbacks.onCancelNext();
+    } else if (action === 'select') this.callbacks.onPlayNext();
+    else return action === 'up' || action === 'down';
+    return true;
   }
 
   isVisible(): boolean {
@@ -370,7 +460,7 @@ export class PlayerOsd {
     this.timer = null;
     // Keep the OSD up while paused (live DVR or catch-up): nothing to fall behind.
     const state = this.callbacks.getSnapshot();
-    if (state.playback?.paused || state.failure || state.reconnecting || state.liveResyncing) return;
+    if (state.upNextSeconds || state.playback?.paused || state.failure || state.reconnecting || state.liveResyncing) return;
     this.timer = setTimeout(() => this.hide(), StorageService.getPlayerOsdTimeoutMs());
   }
 
@@ -713,8 +803,10 @@ export class PlayerOsd {
       const image = next.image && !this.failedIcons.has(next.image) ? next.image : '';
       morph(osd, html`
         <div class="osd-next-episode">
-          ${image ? html`<img class="osd-programme-icon osd-next-episode-thumb${next.poster ? ' is-poster' : ''}"
-            data-key="next-thumb:${image}" src="${image}" alt="">` : ''}
+          ${image ? html`
+            <div class="osd-programme-art${next.poster ? ' is-poster' : ''}" data-key="next-thumb:${image}">
+              <img class="osd-programme-icon osd-next-episode-thumb" src="${image}" alt="">
+            </div>` : ''}
           <div class="osd-next-episode-body">
             <div class="osd-next-episode-label">${t('player.upNext')}</div>
             <div class="osd-channel-name osd-next-episode-title">${next.title}</div>

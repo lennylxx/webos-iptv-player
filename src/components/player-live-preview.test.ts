@@ -17,6 +17,7 @@ const { pipeline, tracks, osd, playlist, health } = vi.hoisted(() => ({
     reapplyNativeSubtitleCompositor: vi.fn(),
   },
   osd: {
+    setUpNextPrompt: vi.fn(),
     show: vi.fn(), hide: vi.fn(), clearFailedIcons: vi.fn(), clearPointer: vi.fn(),
     isVisible: vi.fn(() => false), render: vi.fn(), resetTimer: vi.fn(),
     updateMessage: vi.fn(), refreshProgress: vi.fn(),

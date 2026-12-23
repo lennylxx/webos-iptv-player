@@ -538,6 +538,70 @@ test('picking up the pointer after the keys moves no round action', async ({ pag
   expect(await circleCenter(page, 'hide')).toEqual(before);
 });
 
+for (const timing of ['180', 'off']) {
+  test(`Watchlist movies honor autoplay timing: ${timing}`, async ({ page }) => {
+    await page.addInitScript(value => localStorage.setItem('iptv_up_next_timing', JSON.stringify(value)), timing);
+    await seedWatchlistCatalog(page, [
+      movieEntry('10', 'Movie One', 2000),
+      movieEntry('11', 'Movie Two', 1000),
+    ]);
+    await routeLiveManifest(page);
+    await neuterVideo(page);
+    await page.goto('/');
+    await enterTab(page, 'movies');
+    await focusAndSelect(page, '#view-movies [data-watchlist-item="10"]');
+    await focusAndSelect(page, '#view-movies [data-action="play"]');
+    await dismissPlayerOsd(page);
+    // The TV font has proportional digits even when tabular numbers are requested.
+    await page.addStyleTag({ content: '.up-next-time { font-family: system-ui; font-variant-numeric: proportional-nums; }' });
+    await page.locator('#video-player').evaluate(el => {
+      Object.defineProperty(el, 'duration', { value: 5400 });
+      Object.defineProperty(el, 'currentTime', { configurable: true, value: 5230 });
+      el.dispatchEvent(new Event('timeupdate'));
+    });
+    const prompt = page.locator('.up-next-prompt');
+    if (timing === 'off') {
+      await expect(prompt).toHaveCount(0);
+      await finishCurrentVideo(page);
+      await expect(page.locator('#view-movies')).toBeVisible();
+    } else {
+      await expect(prompt.locator('.up-next-title')).toHaveText('Movie Two');
+      await expect(prompt).toContainText('Next movie');
+      await expect(prompt).toContainText('02:50');
+      const bounds = await prompt.boundingBox();
+      const clockCenters = () => prompt.locator('.up-next-time').evaluate(clock => {
+        const walker = document.createTreeWalker(clock, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        const centers: number[] = [];
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          for (let i = 0; i < (node.textContent || '').length; i++) {
+            range.setStart(node, i);
+            range.setEnd(node, i + 1);
+            const box = range.getBoundingClientRect();
+            centers.push(box.left + box.width / 2);
+          }
+        }
+        return centers;
+      });
+      const before = await clockCenters();
+      await page.locator('#video-player').evaluate(el => {
+        Object.defineProperty(el, 'currentTime', { value: 5329 });
+        el.dispatchEvent(new Event('timeupdate'));
+      });
+      await expect(prompt.locator('.up-next-time')).toHaveText('01:11');
+      expect(await prompt.boundingBox()).toEqual(bounds);
+      const after = await clockCenters();
+      expect(after).toHaveLength(5);
+      after.forEach((center, i) => expect(Math.abs(center - before[i])).toBeLessThan(1));
+      expect(await storedWatchlist(page)).toHaveLength(2);
+      await finishCurrentVideo(page);
+      await expect(page.locator('#player-osd .osd-channel-name')).toHaveText('Movie Two');
+      await expect(prompt).toHaveCount(0);
+    }
+    await expect.poll(async () => (await storedWatchlist(page)).map(entry => entry.itemId)).toEqual(['11']);
+  });
+}
+
 test('auto-plays the next Watchlist movie and removes each completed movie', async ({ page }) => {
   await seedWatchlistCatalog(page, [
     movieEntry('10', 'Movie One', 2000),

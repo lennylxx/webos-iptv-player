@@ -1,5 +1,5 @@
 import { dismissPlayerOsd, expect, liveLoaded, routeFakeAi, type Page } from '../helpers';
-import { hover, seedOsdPlayback } from '../navigation-helpers';
+import { hover, playIntoUpNext, seedOsdPlayback, seedUpNext } from '../navigation-helpers';
 import { type Screen, openTab } from './shared';
 
 // The first channel's master: two audio renditions, two subtitles, and three
@@ -161,6 +161,20 @@ async function openSidebar(page: Page): Promise<void> {
 const sidebarRight = (page: Page) => page.locator('#player-sidebar').evaluate((el) => Math.round(el.getBoundingClientRect().right));
 
 export const playerScreens: Screen[] = [
+  {
+    name: 'Player Up Next',
+    scope: 'player.up_next',
+    root: '.up-next-prompt',
+    focusables: '[data-focusable]',
+    columns: [], tags: [], cross: [],
+    seed: seedUpNext,
+    async open(page) {
+      await openTab(page, 'series');
+      await hover(page.locator('#view-series .catalog-tile[data-item-id="20"]').first());
+      await page.keyboard.press('Enter');
+      await playIntoUpNext(page);
+    },
+  },
   {
     name: 'Player OSD controls',
     scope: 'view.player',

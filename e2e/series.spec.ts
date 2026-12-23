@@ -687,6 +687,111 @@ test('CH+ and CH- step through a series\' episodes, as the OSD skips do', async 
   await expect(title).toContainText('S1 E2');
 });
 
+for (const action of ['OK', 'pointer', 'Back', 'dismiss', 'cancel with OK'] as const) {
+  test(`early Up Next follows the video clock and handles ${action}`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('iptv_up_next_timing', JSON.stringify('180')));
+    await seedSeries(page);
+    await neuterVideo(page);
+    await routeThreeEpisodes(page);
+    await page.goto('/');
+    await playSecondEpisode(page);
+    await dismissPlayerOsd(page);
+    const video = page.locator('#video-player');
+    const remaining = (seconds: number) => video.evaluate((el, left) => {
+      Object.defineProperty(el, 'duration', { configurable: true, value: 1500 });
+      Object.defineProperty(el, 'currentTime', { configurable: true, value: 1500 - left });
+      el.dispatchEvent(new Event('timeupdate'));
+    }, seconds);
+    const prompt = page.locator('.up-next-prompt');
+    await remaining(181);
+    await expect(prompt).toBeHidden();
+    await remaining(180);
+    await expect(prompt).toBeVisible();
+    await expect(prompt).toContainText('03:00');
+    const play = prompt.locator('[data-next-play]');
+    await expect(play).toHaveClass(/focused/);
+    await expect(play).toHaveCSS('box-shadow', 'none');
+    await expect(play).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(prompt.locator('.up-next-title')).toHaveText('S1 E3 · Episode 3');
+    const label = await prompt.locator('.up-next-action .osd-next-episode-icon + span').evaluate(rect);
+    expect((await prompt.locator('.up-next-title').evaluate(rect)).left).toBe(label.left);
+    const box = await prompt.evaluate(rect);
+    expect(box.right).toBe(1840);
+    expect(box.bottom).toBe(1016);
+    await remaining(240);
+    await expect(prompt).toBeHidden();
+    await remaining(59.5);
+    await expect(prompt).toContainText('01:00');
+    await expect(play).toHaveClass(/focused/);
+    if (action === 'cancel with OK') {
+      const cancel = prompt.locator('[data-next-cancel]');
+      await page.addStyleTag({ content: '.up-next-prompt button { transition: none !important; }' });
+      for (const overlay of ['dark', 'frosted']) {
+        await page.evaluate(style => { document.documentElement.dataset.overlay = style; }, overlay);
+        const divider = await cancel.evaluate(el => getComputedStyle(el).borderLeftColor);
+        await page.keyboard.press('ArrowRight');
+        await remaining(overlay === 'dark' ? 58 : 57);
+        await expect(cancel).toHaveClass(/focused/);
+        await expect(cancel).not.toHaveCSS('box-shadow', 'none');
+        expect(await cancel.evaluate(el => getComputedStyle(el).borderLeftColor)).toBe(divider);
+        await page.keyboard.press('ArrowLeft');
+        await expect(play).toHaveClass(/focused/);
+      }
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#player-osd')).toBeHidden();
+      await expect(page.locator('#player-menu')).toBeHidden();
+      await expect(page.locator('#player-sidebar')).toBeHidden();
+    }
+    if (action === 'pointer') {
+      await page.mouse.move(960, 400);
+      await page.mouse.move(180, 980);
+      await expect(page.locator('#player-osd .osd-controls')).toBeVisible();
+      await expect(prompt).toBeHidden();
+      await dismissPlayerOsd(page);
+      await expect(prompt).toBeVisible();
+      await expect(play).toHaveClass(/focused/);
+    }
+    if (action === 'pointer' || action === 'dismiss') {
+      const button = prompt.locator(action === 'pointer' ? '[data-next-play]' : '[data-next-cancel]');
+      const target = await button.evaluate(rect);
+      const x = target.left + target.width / 2;
+      const y = target.top + target.height / 2;
+      await page.mouse.move(960, 540);
+      await page.mouse.move(x, y, { steps: 24 });
+      await expect(button).toBeVisible();
+      if (action === 'dismiss') {
+        // A Magic Remote can overshoot the close button into the right edge.
+        await page.mouse.move(1900, y, { steps: 6 });
+        await page.mouse.move(x, y, { steps: 6 });
+        await expect(page.locator('#player-menu')).not.toHaveClass(/visible/);
+      }
+      expect(await button.evaluate(el => el.matches(':hover'))).toBe(true);
+      await page.mouse.click(x, y);
+    }
+    if (action === 'OK' || action === 'pointer') {
+      if (action === 'OK') {
+        await prompt.locator('[data-next-cancel]').hover();
+        await expect(prompt.locator('[data-next-cancel]')).toHaveClass(/focused/);
+        await page.mouse.move(960, 540);
+        await expect(play).toHaveClass(/focused/);
+        await page.keyboard.press('Enter');
+      }
+      await expect(page.locator('#player-osd .osd-vod-detail')).toContainText('S1 E3');
+      await expect(prompt).toBeHidden();
+    } else {
+      if (action === 'Back') {
+        await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
+      }
+      await expect(page.locator('#view-player')).toBeVisible();
+      await remaining(10);
+      await expect(prompt).toBeHidden();
+      await video.evaluate(el => el.dispatchEvent(new Event('ended')));
+      await expect(page.locator('#view-player')).toBeHidden();
+    }
+  });
+}
+
 test('Up Next sets the next episode\'s still beside its text and spaces its actions', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('iptv_overlay_style', JSON.stringify('frosted')));
   await seedSeries(page);
@@ -704,11 +809,14 @@ test('Up Next sets the next episode\'s still beside its text and spaces its acti
   const thumb = card.locator('.osd-next-episode-thumb');
   await expect.poll(() => thumb.evaluate((img) => (img as HTMLImageElement).complete)).toBe(true);
 
-  const still = await thumb.evaluate(rect);
-  const body = await card.locator('.osd-next-episode-body').evaluate(rect);
-  expect([still.width, still.height]).toEqual([384, 216]);
-  expect(body.left - still.right).toBe(24);
-  expect(Math.abs((body.top + body.bottom) - (still.top + still.bottom))).toBeLessThanOrEqual(2);
+  for (const size of ['100', '80', '150']) {
+    await page.evaluate(value => document.documentElement.setAttribute('data-text-size', value), size);
+    const still = await thumb.evaluate(rect);
+    const label = await card.locator('.osd-next-episode-label').evaluate(rect);
+    const actions = await card.locator('.osd-next-episode-actions').evaluate(rect);
+    expect(label.left - still.right).toBe(24);
+    expect([still.top, still.bottom]).toEqual([label.top, actions.bottom]);
+  }
 
   const [playNow, cancel] = await card.locator('.osd-next-episode-actions button').evaluateAll((buttons) =>
     buttons.map((b) => { const r = b.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top }; }));

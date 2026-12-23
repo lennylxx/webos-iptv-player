@@ -46,6 +46,7 @@
 /* Player overlays use a fixed dark palette for video readability; accents still
    follow the theme. The light variant is opt-in via "Player overlay". */
 .player-osd,
+.up-next-prompt,
 .player-sidebar,
 .player-menu,
 .subs-overlay,
@@ -75,6 +76,7 @@
 
 /* Frosted — opaque light glass. Cohesive with light themes; over dark video it
    reads as a bright card. */
+[data-overlay="frosted"] .up-next-prompt,
 [data-overlay="frosted"] .player-sidebar,
 [data-overlay="frosted"] .player-menu,
 [data-overlay="frosted"] .subs-overlay,
@@ -87,6 +89,7 @@
 }
 
 [data-overlay="frosted"] .player-osd,
+[data-overlay="frosted"] .up-next-prompt,
 [data-overlay="frosted"] .player-sidebar,
 [data-overlay="frosted"] .player-menu,
 [data-overlay="frosted"] .subs-overlay,
@@ -337,7 +340,7 @@
 .osd-programme-art {
   position: relative;
   flex: 0 0 var(--art-width);
-  margin-right: var(--art-gap);
+  margin-right: var(--art-gap, 0);
 }
 
 /* Only the text sets the row height, regardless of the image's natural size. */
@@ -758,23 +761,108 @@
   margin-top: 20px;
 }
 
-.osd-next-episode {
+.up-next-prompt {
+  position: absolute;
+  right: 80px;
+  bottom: 64px;
+  display: flex;
+  background: rgba(10, 10, 15, 0.92);
+  border-radius: var(--radius);
+}
+
+.player-osd:not(.hidden) ~ .up-next-prompt,
+.player-menu.visible ~ .up-next-prompt,
+#subtitle-search:not(.hidden) ~ .up-next-prompt,
+#subtitle-offset:not(.hidden) ~ .up-next-prompt {
+  display: none;
+}
+
+.up-next-prompt button {
+  transform: none !important;
   display: flex;
   align-items: center;
+  padding: 16px 20px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  line-height: 1.25;
+  font-family: inherit;
+  font-size: 24px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.up-next-prompt [data-next-play] {
+  flex-direction: column;
+  align-items: stretch;
+  max-width: 620px;
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.up-next-prompt button.focused {
+  box-shadow: none;
+}
+
+.up-next-prompt.navigating button.focused,
+.up-next-prompt button.focused:hover {
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+
+.up-next-prompt [data-next-cancel] {
+  --focus-ring: var(--overlay-divider);
+  border-left: 1px solid var(--overlay-divider);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.up-next-action {
+  display: flex;
+  align-items: center;
+}
+
+.up-next-action > span + span {
+  margin-left: 12px;
+}
+
+.up-next-time {
+  padding-left: 8px;
+  display: flex;
+  justify-content: flex-end;
+  flex: 1 0 auto;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* LG Smart UI ignores tabular-nums; Condensed's 4 is slightly wider than 0. */
+.up-next-time > span {
+  width: calc(1ch + 0.25px);
+  flex-shrink: 0;
+}
+
+.up-next-title {
+  margin-top: 4px;
+  margin-left: calc(22px * var(--font-scale) + 12px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 22px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.osd-next-episode {
+  --art-width: calc(384px * var(--font-scale));
+  display: flex;
   gap: 24px;
 }
 
-/* The episode still, as tall as the text beside it; without one the text
-   starts at the panel's edge. */
-.osd-next-episode .osd-next-episode-thumb {
-  width: 384px;
-  height: 216px;
-  border-radius: var(--radius);
-  background: var(--overlay-chip);
+.osd-next-episode .is-poster {
+  --art-width: calc(144px * var(--font-scale));
 }
 
-.osd-next-episode .osd-next-episode-thumb.is-poster {
-  width: 144px;
+.osd-next-episode-thumb {
+  border-radius: var(--radius);
+  background: var(--overlay-chip);
 }
 
 .osd-next-episode-body {

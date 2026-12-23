@@ -43,7 +43,7 @@ import {
 import { EpgService } from '../services/epg-service';
 import { startOverCatchup, startOverProgramme } from '../services/start-over';
 import { XtreamArchiveService } from '../services/xtream-archive';
-import { StorageService } from '../services/storage-service';
+import { StorageService, type UpNextTiming } from '../services/storage-service';
 import type { AspectRatio } from '../services/aspect-ratio';
 import { PlayerAspect } from './player-aspect';
 import { CatchupSession } from './catchup-session';
@@ -53,6 +53,7 @@ import {
   advanceSeriesResume,
   EpisodeSkip,
   finishVod,
+  playbackQueue,
   sameParentalItem,
   skippedEpisode,
   UpNextCountdown,
@@ -149,6 +150,7 @@ export class Player {
   private catchupChannel: Channel | null = null;
   private vod: VodPlayback | null = null;
   private readonly upNext = new UpNextCountdown();
+  private upNextTiming: UpNextTiming = 'after';
   private readonly episodeSkip = new EpisodeSkip();
   private vodTracksLatePending = false;
   private pendingResumeSecs = 0;
@@ -646,6 +648,7 @@ export class Player {
       this.reconcileLiveDvrPosition(el);
     });
     onCurrent('durationchange', () => {
+      this.updateUpNextPrompt();
       // A length that settles after loadedmetadata still turns the channel
       // into a movie file, or back.
       const changed = this.reconcileMovieFile(el);
@@ -881,9 +884,9 @@ export class Player {
       const reload = this.vodRetry.takeResumeReload();
       // A fresh element, as after any VOD reconnect; it resumes at pendingResumeSecs.
       if (reload) this.recreateVideoEl();
-      const skipped = this.episodeSkip.origin !== null || reload;
+      const skipped = this.episodeSkip.origin !== null;
       this.episodeSkip.clear();
-      this.reauthorizeVod(this.vod, this.videoEl, skipped, outage);
+      this.reauthorizeVod(this.vod, this.videoEl, skipped || reload, outage, skipped ? undefined : this.upNextTiming);
       return;
     }
     if (!this.currentChannel) return;
@@ -917,12 +920,12 @@ export class Player {
   // A skip still pending when the app hid starts its target here. A reconnect
   // deferred while hidden keeps the movie counted as played, so it retries.
   private reauthorizeVod(
-    v: VodPlayback, el: HTMLVideoElement, skipped = false, outage: VodOutage | null = null,
+    v: VodPlayback, el: HTMLVideoElement, reload: boolean, outage: VodOutage | null, timing?: UpNextTiming,
   ): void {
     const resumeSecs = this.pendingSeekTarget ?? outage?.target ?? (el.currentTime || this.pendingResumeSecs || v.resumeSecs);
     const resumed: VodPlayback = { ...v, resumeSecs };
     if (this.authorizeVod(resumed, () => {
-      if (skipped || this.vod !== v) this.playVodResolved(resumed, outage);
+      if (reload || this.vod !== v) this.playVodResolved(resumed, outage, timing);
     })) return;
     log.info('Resume waits for the parental PIN', 'event=parental.playback.relocked',
       `kind=${v.kind}`);
@@ -1134,6 +1137,8 @@ export class Player {
   }
 
   private startPlaybackGeneration(): void {
+    this.osd.setUpNextPrompt(0);
+    this.upNextTiming = 'after';
     this.movieEnded = false;
     this.dropScrub();
     this.osd.clearPointer();
@@ -1388,7 +1393,7 @@ export class Player {
     this.authorizeVod(v, () => this.playVodResolved(v));
   }
 
-  private playVodResolved(v: VodPlayback, outage: VodOutage | null = null): void {
+  private playVodResolved(v: VodPlayback, outage: VodOutage | null = null, timing?: UpNextTiming): void {
     this.saveChannelResume();
     this.episodeSkip.clear();
     if (this.liveSessionActive) this.rememberLiveAudio();
@@ -1413,6 +1418,9 @@ export class Player {
     this.catchupSession = null;
     this.liveFailure = null;
     this.vod = v;
+    if (playbackQueue(v)?.length) {
+      this.upNextTiming = timing ?? StorageService.getUpNextTiming();
+    }
     this.lunaResume = null;
     this.lunaRestore = null;
     this.pendingResumeSecs = v.resumeSecs > 0 ? v.resumeSecs : 0;
@@ -1521,6 +1529,7 @@ export class Player {
 
   private handleVodAction(action: Action): void {
     if (this.tracks.handleAction(action)) return;
+    if (this.osd.handlePromptKey(action)) return;
     if (this.upNext.isRunning()) {
       if (action === 'select' || action === 'play') this.playNextItem();
       else if (action === 'back' || action === 'stop') this.cancelNextItem();
@@ -1643,12 +1652,13 @@ export class Player {
   private onEnded(): void {
     if (this.vod) {
       const v = this.vod;
+      const timing = this.upNextTiming;
       this.vod = null; // before stop(), so it doesn't re-save a resume point for a finished movie
       finishVod(v);
       this.stop();
-      const next = upNextPlayback(v);
+      const next = timing === 'off' ? null : upNextPlayback(v);
       if (next) {
-        this.startNextItem(next, v);
+        this.startNextItem(next, v, timing === 'after');
         return;
       }
       v.onBack();
@@ -1774,11 +1784,16 @@ export class Player {
     this.pipeline.destroy();
   }
 
-  private startNextItem(next: VodPlayback, finished: VodPlayback): void {
+  private startNextItem(next: VodPlayback, finished: VodPlayback, countdown: boolean): void {
     this.recreateVideoEl();
     this.vod = next;
+    const authorized = finished.kind === 'episode' && sameParentalItem(finished, next);
+    if (!countdown) {
+      this.startQueuedPlayback(next, authorized);
+      return;
+    }
     this.upNext.start(
-      finished.kind === 'episode' && sameParentalItem(finished, next),
+      authorized,
       () => this.osd.render(),
       () => this.playNextItem(),
     );
@@ -1787,9 +1802,16 @@ export class Player {
   }
 
   private playNextItem(): void {
+    if (this.upNextPromptVisible()) {
+      this.onEnded();
+      return;
+    }
     const next = this.vod;
     if (!next || !this.upNext.isRunning()) return;
-    const authorized = this.upNext.authorized;
+    this.startQueuedPlayback(next, this.upNext.authorized);
+  }
+
+  private startQueuedPlayback(next: VodPlayback, authorized: boolean): void {
     log.debug('Up next starting', 'event=parental.upnext', `kind=${next.kind}`,
       `sameItem=${String(authorized)}`);
     this.upNext.clear();
@@ -1816,6 +1838,7 @@ export class Player {
     }
     const next = skippedEpisode(v, step);
     if (!next) return false;
+    this.osd.setUpNextPrompt(0);
     // The first press leaves the episode at once; later ones only move the
     // target, so a run of presses opens one stream.
     if (!this.episodeSkip.isSettling()) {
@@ -1851,6 +1874,12 @@ export class Player {
   }
 
   private cancelNextItem(): void {
+    if (this.upNextPromptVisible()) {
+      this.upNextTiming = 'off';
+      this.osd.setUpNextPrompt(0);
+      return;
+    }
+    if (!this.upNext.isRunning() && this.playbackActive) return;
     const back = this.vod?.onBack;
     this.stop();
     back?.();
@@ -2262,6 +2291,7 @@ export class Player {
   }
 
   handleOsdKey(action: Action): boolean {
+    if (this.osd.handlePromptKey(action)) return true;
     // Let the player's Back path cancel the target before leaving the controls.
     if (action === 'back' && this.scrub) return false;
     // Live keeps Up/Down for channel changes. VOD has no channels.
@@ -3187,8 +3217,21 @@ export class Player {
     if (this.dvrPauseTick) { clearInterval(this.dvrPauseTick); this.dvrPauseTick = null; }
   }
 
+  upNextPromptVisible(): boolean {
+    return this.osd.upNextPromptVisible() && !this.tracks.isSubtitleSearchOpen();
+  }
+
+  private updateUpNextPrompt(): void {
+    const el = this.videoEl;
+    if (!el || !this.vod || this.upNextTiming === 'after' || this.upNextTiming === 'off') return;
+    const remaining = Math.ceil(el.duration - el.currentTime);
+    this.osd.setUpNextPrompt(!this.episodeSkip.isSettling() && !this.vodRetry.inOutage
+      && remaining > 0 && remaining <= Number(this.upNextTiming) ? remaining : 0, playbackQueue(this.vod)?.[0]);
+  }
+
   /** Live-update the bar + labels in place (on timeupdate / after a seek). */
   private refreshProgress(): void {
+    this.updateUpNextPrompt();
     const v = this.videoEl;
     if (!v) return;
     // Throttled periodic catch-up checkpoint — runs regardless of OSD visibility

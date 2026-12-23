@@ -15,6 +15,9 @@ a new term after review, add a row here.
 | Timeshift | Timeshift | 时移 |
 | Watchlist | Watchlist | 稍后观看 |
 | Current / next program | NOW / Up next | 当前 / 即将播放 |
+| Shared series and Watchlist setting | Autoplay countdown | 自动连播倒计时 |
+| Countdown trigger (not time remaining) | {duration} before playback ends / After playback ends (countdown: {duration}) | 播放结束前 {duration} / 播放结束后（倒计时 {duration}） |
+| Autoplay action by queue | Next episode / Next movie | 下一集 / 下一部 |
 | Resume playback | Resume | 继续播放 |
 | EPG time offset | EPG time correction | EPG 时间校正 |
 | Audio track | Audio track | 音轨 |

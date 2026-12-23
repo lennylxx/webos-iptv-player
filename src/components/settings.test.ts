@@ -126,6 +126,8 @@ const {
       getHeaderPlayback: vi.fn(() => state.headerPlayback),
       getVideoQuality: vi.fn(() => state.videoQuality),
       getNumberEntryOsdTimeoutMs: vi.fn(() => state.numberEntryOsdTimeoutMs),
+      getUpNextTiming: vi.fn(() => 'after'),
+      setUpNextTiming: vi.fn(),
       getPlayerOsdTimeoutMs: vi.fn(() => state.playerOsdTimeoutMs),
       getPlaylistRefreshIntervalHours: vi.fn(() => state.playlistRefreshHours),
       getEpgRefreshIntervalHours: vi.fn(() => state.epgRefreshHours),
@@ -239,6 +241,7 @@ const {
 vi.mock('../services/storage-service', () => ({
   NUMBER_ENTRY_OSD_TIMEOUT_MS_OPTIONS: [1200, 1800, 2500, 3000, 3500],
   LIVE_RECONNECT_ATTEMPT_OPTIONS: [0, 1, 2, 3, 4, 5, -1],
+  UP_NEXT_TIMING_OPTIONS: ['off', 'after', '30', '60', '120', '180', '300'],
   PLAYER_OSD_TIMEOUT_MS_OPTIONS: [3000, 5000, 8000, 10000, 12000],
   REFRESH_INTERVAL_HOUR_OPTIONS: [0, 1, 3, 6, 12, 24],
   XTREAM_CATALOG_REFRESH_HOUR_OPTIONS: [1, 3, 6, 12, 24],
@@ -708,6 +711,17 @@ describe('Settings.render', () => {
     click('#save-settings');
     expect(storageMock.setAnimationMode).toHaveBeenCalledWith('full');
     expect(motionMock.applyAnimationMode).toHaveBeenCalledWith('full');
+  });
+
+  it('defaults to the post-playback card and saves the selected autoplay lead time', () => {
+    settings.render();
+    const current = () => container.querySelector('#up-next-timing .dropdown-current')?.textContent;
+    expect(container.querySelector('#up-next-timing .dropdown-option')?.textContent).toBe('Off');
+    expect(current()).toBe('After playback ends (countdown: 10 seconds)');
+    click('#up-next-timing [data-dropdown-value="180"]');
+    expect(current()).toContain('3 min before playback ends');
+    click('#save-settings');
+    expect(storageMock.setUpNextTiming).toHaveBeenCalledWith('180');
   });
 
   it('persists the selected number entry and player OSD timeouts', () => {

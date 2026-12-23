@@ -26,6 +26,7 @@ export const SCOPES = {
     'main', 'audio', 'subtitles', 'translate', 'speed', 'aspect', 'quality', 'phone',
   ],
   'player.sidebar': [],
+  'player.up_next': [],
   'player.subtitle_offset': [],
   'player.subtitle_search': [],
   'prompt.epg': [],

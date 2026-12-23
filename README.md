@@ -73,7 +73,7 @@
 - **Category filters, watched & hidden** — narrow a category by genre or by a search within it; a movie or episode is marked watched when it plays to the end, and you can mark a movie, a whole series, a season, or one episode (Green) by hand; hide a movie or series from browsing and find it again under Show: Hidden
 - **Trailers** — when the Xtream panel lists a YouTube trailer, a movie's or series' details page opens it in the TV's YouTube app
 - **Continue Watching & Watchlist management** — remove individual titles, clear a whole list, or clear a movie's saved progress from its details page
-- **Automatic VOD queues** — continue through series episodes or remaining Watchlist movies, removing completed titles from the Watchlist; an Up Next card counts down to the next title, and the player menu jumps to the previous or next episode
+- **Automatic VOD queues** — continue through series episodes or remaining Watchlist movies, removing completed titles from the Watchlist; choose when the Up Next countdown appears or turn autoplay off, and use the playback controls or CH−/CH+ to jump to the previous or next episode
 - **Catch-up & Live DVR** — replay past programs, start the program on air over from its archive, and pause / rewind / return to the live edge on live streams; M3U catch-up supports the `default`, `append`, `shift`, `archive`, `timeshift`, `vod` (XMLTV `catchup-id`), Flussonic, and Xtream (`xc`) formats ([details](docs/catchup-formats.md))
 - **Seek-bar previews** — press or hold Left/Right to move a seek target in steps that grow while held, then seek once; the bubble shows a preview frame when the server publishes thumbnails (OTT Navigator `seek_preview`, Flussonic, Nimble, HLS/DASH image tracks) ([details](docs/seek-preview.md))
 - **Parental controls** — lock Live TV groups, movie and series categories, or individual titles with a PIN, with adult groups suggested for locking; locked content can stay listed with a lock or be hidden, and you choose when the PIN is asked again
@@ -289,9 +289,10 @@ Open with the **Blue** key or the **Settings** tab in the top bar. Sections:
 - **EPG time correction** — adjust each source independently in 15-minute steps.
 - **Program reminders** — open the date-grouped Reminder Manager to review or remove upcoming reminders.
 - **Appearance** — preview an app-wide color theme, customize your own, choose Dark or Frosted player overlays, and adjust text from 80% to 150%.
-- **Playback** — toggle auto-play and Live preview, and choose whether Channel
+- **Playback** — choose whether to play the last channel on startup, toggle Live preview, and choose whether Channel
   Up/Down cycles the global list or stays within the active group, Favorites,
   or playlist.
+  - **Autoplay countdown** — for series and Watchlist movies, the Up Next card counts down for 10 seconds after playback ends by default. You can instead show the countdown 30 seconds or 1, 2, 3, or 5 minutes before the end, or turn autoplay off.
 - **Online Subtitles** — choose a preferred subtitle language and configure SubDL, OpenSubtitles, and Assrt credentials for online search.
 - **AI Features** — turn on AI features, enter the server URL, model, and API key if needed, test the connection, choose AI-enhanced multilingual search and AI program genres, and set daily request and token limits.
 - **Advanced** — customize advanced interface, playback, and background refresh behavior.

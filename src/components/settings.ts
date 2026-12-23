@@ -5,6 +5,7 @@ import { SpatialNav, isFocusMove } from '../navigation/spatial-nav';
 import { Focus, type FocusScope, type Via } from '../navigation/focus-scope';
 import { positionRowRing, rowFocusLayer } from '../navigation/row-focus-band';
 import {
+  UP_NEXT_TIMING_OPTIONS,
   NUMBER_ENTRY_OSD_TIMEOUT_MS_OPTIONS,
   LIVE_RECONNECT_ATTEMPT_OPTIONS,
   PLAYER_OSD_TIMEOUT_MS_OPTIONS,
@@ -219,6 +220,17 @@ function animationModeOptions(): { value: AnimationMode; label: string }[] {
     value,
     label: t(ANIMATION_MODE_LABELS[value]),
   }));
+}
+
+function upNextTimingOptions(): { value: string; label: string }[] {
+  return UP_NEXT_TIMING_OPTIONS.map(value => {
+    if (value === 'off') return { value, label: t('common.off') };
+    const seconds = value === 'after' ? CONFIG.PLAYER.UP_NEXT_COUNTDOWN : Number(value);
+    const duration = value === 'after' || seconds < 60
+      ? tp('settings.durationSeconds', seconds, { seconds: formatNumber(seconds) })
+      : t('catalog.minutes', { count: seconds / 60 });
+    return { value, label: t(value === 'after' ? 'settings.afterPlayback' : 'settings.beforePlayback', { duration }) };
+  });
 }
 
 function timeoutOptions(values: readonly number[]): { value: string; label: string }[] {
@@ -1136,6 +1148,11 @@ export class Settings {
                     videoQuality,
                   )}
                   <div class="settings-item-hint">${t('settings.videoQualityHint')}</div>
+                </div>
+                <div class="settings-item">
+                  <div class="settings-item-title">${t('settings.autoplayCountdown')}</div>
+                  ${dropdown('up-next-timing', upNextTimingOptions(), StorageService.getUpNextTiming())}
+                  <div class="settings-item-hint">${t('settings.autoplayCountdownHint')}</div>
                 </div>
                 <div class="settings-item">
                   <div class="settings-item-title">${t('settings.autoPlay')}</div>
@@ -3648,6 +3665,10 @@ export class Settings {
       ($('#number-entry-osd-timeout', this.container) as HTMLElement | null)?.dataset.value,
     );
     StorageService.setNumberEntryOsdTimeoutMs(numberEntryOsdTimeoutMs);
+
+    const upNext = $('#up-next-timing', this.container)?.dataset.value;
+    const timing = UP_NEXT_TIMING_OPTIONS.find(value => value === upNext);
+    if (timing) StorageService.setUpNextTiming(timing);
 
     const playerOsdTimeoutMs = Number(
       ($('#player-osd-timeout', this.container) as HTMLElement | null)?.dataset.value,

@@ -40,6 +40,9 @@ export const LIVE_RECONNECT_ATTEMPT_OPTIONS: readonly number[] = [
   0, 1, 2, 3, 4, 5, CONFIG.PLAYER.LIVE_RECONNECT_UNLIMITED,
 ];
 export const NUMBER_ENTRY_OSD_TIMEOUT_MS_OPTIONS: readonly number[] = [1200, 1800, 2500, 3000, 3500];
+export const UP_NEXT_TIMING_OPTIONS = ['off', 'after', '30', '60', '120', '180', '300'] as const;
+export type UpNextTiming = typeof UP_NEXT_TIMING_OPTIONS[number];
+
 export const PLAYER_OSD_TIMEOUT_MS_OPTIONS: readonly number[] = [3000, 5000, 8000, 10000, 12000];
 export const REFRESH_INTERVAL_HOUR_OPTIONS: readonly number[] = [0, 1, 3, 6, 12, 24];
 export const XTREAM_CATALOG_REFRESH_HOUR_OPTIONS: readonly number[] = [1, 3, 6, 12, 24];
@@ -814,6 +817,15 @@ export const StorageService = {
       throw new RangeError(`Invalid Number Entry OSD timeout: ${String(timeout)}`);
     }
     set('number_entry_osd_timeout_ms', timeout);
+  },
+
+  getUpNextTiming(): UpNextTiming {
+    const value = get<UpNextTiming>('up_next_timing', 'after');
+    return UP_NEXT_TIMING_OPTIONS.includes(value) ? value : 'after';
+  },
+  setUpNextTiming(value: UpNextTiming): void {
+    if (!UP_NEXT_TIMING_OPTIONS.includes(value)) throw new RangeError('Invalid Up Next option');
+    set('up_next_timing', value);
   },
 
   getPlayerOsdTimeoutMs(): number {

@@ -1,5 +1,5 @@
 import { dismissPlayerOsd, routeFakeAi, type Page } from '../helpers';
-import { hover, seedOsdPlayback } from '../navigation-helpers';
+import { hover, playIntoUpNext, seedOsdPlayback, seedUpNext } from '../navigation-helpers';
 import { TAB_BAR, type Surface, clickAt, clickStill, enterDetail, openTab, pressRemote, waitShown } from './shared';
 
 // Every channel's master: two audio renditions, two subtitles, and three
@@ -228,6 +228,16 @@ export const playerFuzzSurfaces: Record<string, Surface> = {
     from: TAB_BAR, player: true, needs: [], seed: seedTracks, avoid: [],
     async enter(page) {
       if (await playLive(page)) await closeOverlays(page);
+    },
+  },
+  'player-up-next': {
+    scope: 'player.up_next',
+    shows: '.up-next-prompt',
+    from: FROM, player: true, needs: [], seed: seedUpNext, avoid: [],
+    async enter(page) {
+      await leavePlayer(page);
+      if (!await shown(page, '#view-series .episode-row')) await enterDetail(page, 'series');
+      await playIntoUpNext(page);
     },
   },
   'player-osd': {

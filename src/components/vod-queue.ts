@@ -58,11 +58,15 @@ export function advanceSeriesResume(finished: VodPlayback): void {
   }, { keepStart: true });
 }
 
+export function playbackQueue(v: VodPlayback): VodQueueItem[] | undefined {
+  return v.kind === 'episode' ? v.episodeQueue : v.watchlistQueue;
+}
+
 // What plays after a finished title: a series' next episode, or a Watchlist's
 // next title, from the start.
 export function upNextPlayback(finished: VodPlayback): VodPlayback | null {
   const isEpisodeQueue = finished.kind === 'episode';
-  const queue = isEpisodeQueue ? finished.episodeQueue : finished.watchlistQueue;
+  const queue = playbackQueue(finished);
   const next = queue?.[0];
   if (!next) return null;
   const remaining = queue.slice(1);

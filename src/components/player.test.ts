@@ -50,6 +50,7 @@ vi.mock('../services/storage-service', () => ({
     getVideoQuality: vi.fn(() => 'auto'),
     getQualityOverride: vi.fn(() => null),
     setQualityOverride: vi.fn(),
+    getUpNextTiming: vi.fn(() => 'after'),
     getPlayerOsdTimeoutMs: vi.fn(() => 5000),
     getPlaylists: vi.fn(() => [{
       id: 'x',
@@ -6904,6 +6905,58 @@ describe('Player VOD mode', () => {
 
     await vi.advanceTimersByTimeAsync(10_000);
     expect(player.getPlaybackRateState().available).toBe(true);
+  });
+
+  function episodeVideo(): HTMLVideoElement {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const video = document.createElement('video');
+    Object.defineProperty(video, 'duration', { value: 1800 });
+    container.appendChild(video);
+    player.init(video);
+    return video;
+  }
+
+  it('keeps an episode dismissal through deferred reauthorization', () => {
+    vi.mocked(StorageService.getUpNextTiming).mockReturnValueOnce('180');
+    const authorize = vi.fn((_item, action: () => void) => { action(); return true; });
+    player = new Player(
+      container, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, authorize,
+    );
+    const video = episodeVideo();
+    const next = { ...req(), kind: 'episode', itemId: 'e2', url: 'http://host/e2.mp4' };
+    const current = req({ kind: 'episode', itemId: 'e1', episodeQueue: [next] });
+    player.playVod(current);
+    player.hideOSD();
+    video.currentTime = 1700;
+    video.dispatchEvent(new Event('timeupdate'));
+    player.handleAction('back');
+    expect(player.isVod()).toBe(true);
+    player.suspend();
+    authorize.mockImplementationOnce(() => false);
+    player.resume();
+    authorize.mock.calls[1][1]();
+    expect(player.isVod()).toBe(true);
+    container.querySelector('video')!.dispatchEvent(new Event('ended'));
+    expect(player.isVod()).toBe(false);
+  });
+
+  it.each(['180', 'off'] as const)('handles episode timing %s without a second countdown', timing => {
+    vi.mocked(StorageService.getUpNextTiming).mockReturnValueOnce(timing);
+    const video = episodeVideo();
+    const next = { ...req(), kind: 'episode', itemId: 'e2', url: 'http://host/e2.mp4' };
+    const current = req({ kind: 'episode', itemId: 'e1', episodeQueue: [next] });
+    player.playVod(current);
+    vi.mocked(probeMedia).mockClear();
+    video.dispatchEvent(new Event('ended'));
+    expect(container.textContent).not.toContain('Starts in');
+    if (timing === 'off') {
+      expect(current.onBack).toHaveBeenCalledOnce();
+      expect(probeMedia).not.toHaveBeenCalled();
+    } else {
+      expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|episode|e2');
+    }
   });
 
   it('counts down and automatically starts the next episode', async () => {

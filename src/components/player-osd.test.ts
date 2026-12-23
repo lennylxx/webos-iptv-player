@@ -647,7 +647,7 @@ describe('PlayerOsd', () => {
     expect(thumb?.getAttribute('src')).toBe('http://host/still');
     expect(container.querySelector('.osd-next-episode-title')?.textContent).toBe('Series One');
     expect(container.querySelector('.osd-vod-detail')?.textContent).toBe('S1 E2 · Episode Two');
-    expect(container.querySelector('.osd-next-episode')?.firstElementChild).toBe(thumb);
+    expect(container.querySelector('.osd-next-episode')?.firstElementChild).toBe(thumb?.parentElement);
 
     thumb?.dispatchEvent(new Event('error'));
     expect(container.querySelector('.osd-next-episode-thumb')).toBeNull();
