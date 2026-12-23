@@ -32,6 +32,12 @@ describe('subtitleLabel', () => {
     expect(subtitleLabel(opt({ index: 0, name: '', lang: 'de-DE' }))).toBe('Deutsch'); // region subtag tolerated
     expect(subtitleLabel(opt({ index: 0, name: 'Deutsch', lang: 'de' }))).toBe('Deutsch'); // an explicit name still wins
   });
+
+  it('marks a forced track, unless its name already says so', () => {
+    expect(subtitleLabel(opt({ name: 'Track 1', isForced: true }))).toBe('Track 1 (Forced)');
+    expect(subtitleLabel(opt({ lang: 'l2', isForced: true }))).toBe('l2 (Forced)');
+    expect(subtitleLabel(opt({ name: 'Track 1 Forced', isForced: true }))).toBe('Track 1 Forced');
+  });
 });
 
 describe('languageKey', () => {
@@ -136,6 +142,14 @@ describe('chooseSubtitleIndex', () => {
     expect(chooseSubtitleIndex(opts, { off: false, name: 'gone', lang: 'l3' })).toBe(2);
   });
 
+  it('matches a language to the full track over a forced one listed first', () => {
+    const tracks = [
+      opt({ index: 0, name: 'Track 1', lang: 'l1', isForced: true }),
+      opt({ index: 1, name: 'Track 2', lang: 'l1' }),
+    ];
+    expect(chooseSubtitleIndex(tracks, { off: false, name: 'gone', lang: 'l1' })).toBe(1);
+  });
+
   it('prefers a name match over a language match', () => {
     const collide = [
       opt({ index: 0, name: 'Track 1', lang: 'shared' }),
@@ -146,6 +160,23 @@ describe('chooseSubtitleIndex', () => {
 
   it('falls back to off when the pref matches nothing and nothing is forced', () => {
     expect(chooseSubtitleIndex(opts, { off: false, name: 'gone', lang: 'gone' })).toBe(-1);
+  });
+
+  it('given the audio\'s language, defaults to the forced track in it, else off', () => {
+    const forced = opts.map(o => ({ ...o, isForced: o.index > 0 }));
+    expect(chooseSubtitleIndex(forced, null, 'l3')).toBe(2);
+    expect(chooseSubtitleIndex(forced, null, 'l1')).toBe(-1);
+    expect(chooseSubtitleIndex(forced, null, '')).toBe(1);
+  });
+
+  it('restores a forced pick over the full track of the same name or language', () => {
+    const twins = [
+      opt({ index: 0, name: 'Track 1', lang: 'l1' }),
+      opt({ index: 1, name: 'Track 1', lang: 'l1', isForced: true }),
+    ];
+    expect(chooseSubtitleIndex(twins, { off: false, name: 'Track 1', lang: 'l1', forced: true })).toBe(1);
+    expect(chooseSubtitleIndex(twins, { off: false, name: 'gone', lang: 'l1', forced: true })).toBe(1);
+    expect(chooseSubtitleIndex(twins, { off: false, name: 'Track 1', lang: 'l1' })).toBe(0);
   });
 });
 

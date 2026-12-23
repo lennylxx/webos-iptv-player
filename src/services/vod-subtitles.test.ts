@@ -4,7 +4,8 @@ const { fetchTextMock } = vi.hoisted(() => ({ fetchTextMock: vi.fn() }));
 vi.mock('../utils/fetch-helper', () => ({ fetchText: fetchTextMock }));
 
 import type { SidecarSubtitle } from '../types';
-import { VodSubtitles } from './vod-subtitles';
+import { VodSubtitles, type ProgressiveCueSource } from './vod-subtitles';
+import type { VttCue } from '../utils/webvtt';
 
 class FakeVTTCue {
   line?: number;
@@ -311,5 +312,123 @@ describe('VodSubtitles', () => {
     subs.setCueTexts(index, [1], ['Delta']);
     expect(log).toEqual(['hidden', 'showing']);
     expect(mode).toBe('showing');
+  });
+
+  describe('progressive sources', () => {
+    function fakeSource() {
+      const listeners = new Set<(added: VttCue[]) => void>();
+      let settle: (cues: VttCue[]) => void = () => {};
+      let fail: (error: Error) => void = () => {};
+      const source = {
+        loaded: [] as VttCue[],
+        done: new Promise<VttCue[]>((resolve, reject) => { settle = resolve; fail = reject; }),
+        subscribe: vi.fn((listener: (added: VttCue[]) => void) => {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        }),
+        focus: vi.fn<(time: number) => void>(),
+        advance: vi.fn<(time: number) => void>(),
+        pause: vi.fn<() => void>(),
+      };
+      source.done.catch(() => {});
+      return {
+        source: source as ProgressiveCueSource & typeof source,
+        emit: (cue: VttCue) => {
+          source.loaded.push(cue);
+          listeners.forEach(listener => listener([cue]));
+        },
+        settle: (cues: VttCue[]) => settle(cues),
+        fail: (error: Error) => fail(error),
+        listeners,
+      };
+    }
+
+    let seeking: (() => void) | null;
+    let timeupdate: (() => void) | null;
+
+    beforeEach(() => {
+      seeking = null;
+      timeupdate = null;
+      video = {
+        addTextTrack,
+        currentTime: 42,
+        addEventListener: vi.fn((type: string, fn: () => void) => {
+          if (type === 'seeking') seeking = fn;
+          if (type === 'timeupdate') timeupdate = fn;
+        }),
+        removeEventListener: vi.fn((type: string) => {
+          if (type === 'seeking') seeking = null;
+          if (type === 'timeupdate') timeupdate = null;
+        }),
+      } as unknown as HTMLVideoElement;
+    });
+
+    it('shows cues as they arrive, from the playback position', async () => {
+      const fake = fakeSource();
+      fake.source.loaded.push({ start: 40, end: 41, text: 'Alpha' });
+      subs.attach(video, []);
+      const index = subs.addProgressive(video, sidecar({ url: '' }), fake.source);
+
+      await subs.show(index);
+      fake.emit({ start: 43, end: 44, text: 'Bravo' });
+
+      expect(fake.source.focus).toHaveBeenCalledWith(42);
+      expect(track.mode).toBe('showing');
+      expect(track.cues.map(cue => cue.text)).toEqual(['Alpha', 'Bravo']);
+      expect(subs.activeIndex).toBe(index);
+    });
+
+    it('loads from where a seek lands', async () => {
+      const fake = fakeSource();
+      subs.attach(video, []);
+      await subs.show(subs.addProgressive(video, sidecar({ url: '' }), fake.source));
+
+      (video as { currentTime: number }).currentTime = 600;
+      seeking?.();
+
+      expect(fake.source.focus).toHaveBeenLastCalledWith(600);
+    });
+
+    it('moves the window along with playback, on the cue clock', async () => {
+      const fake = fakeSource();
+      subs.attach(video, []);
+      subs.setOffset(20);
+      await subs.show(subs.addProgressive(video, sidecar({ url: '' }), fake.source));
+      expect(fake.source.focus).toHaveBeenCalledWith(22);
+
+      (video as { currentTime: number }).currentTime = 100;
+      timeupdate?.();
+
+      expect(fake.source.advance).toHaveBeenLastCalledWith(80);
+    });
+
+    it('pauses the source when another subtitle shows or on clear', async () => {
+      const fake = fakeSource();
+      subs.attach(video, []);
+      await subs.show(subs.addProgressive(video, sidecar({ url: '' }), fake.source));
+
+      subs.hide();
+      expect(fake.source.pause).toHaveBeenCalledTimes(1);
+      expect(fake.listeners.size).toBe(0);
+      expect(timeupdate).toBeNull();
+      expect(track.mode).toBe('disabled');
+
+      subs.clear();
+      expect(fake.source.pause).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the cues it has when the source fails', async () => {
+      const fake = fakeSource();
+      subs.attach(video, []);
+      const index = subs.addProgressive(video, sidecar({ url: '' }), fake.source);
+      await subs.show(index);
+      fake.emit({ start: 43, end: 44, text: 'Bravo' });
+
+      fake.fail(new Error('Load failed'));
+      await expect(subs.cuesOf(index)).rejects.toThrow('Load failed');
+
+      expect(track.cues.map(cue => cue.text)).toEqual(['Bravo']);
+      expect(subs.activeIndex).toBe(index);
+    });
   });
 });

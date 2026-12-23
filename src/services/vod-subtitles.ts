@@ -8,6 +8,20 @@ import type { VttCue } from '../utils/webvtt';
 
 const log = createLogger('VodSubs');
 
+/** Cues that arrive over time, such as a subtitle track read out of the video file. */
+export interface ProgressiveCueSource {
+  /** Cues loaded so far, in no particular order. */
+  readonly loaded: VttCue[];
+  /** Every cue in time order, once all have loaded. */
+  readonly done: Promise<VttCue[]>;
+  subscribe(listener: (added: VttCue[]) => void): () => void;
+  /** Load from this cue time on first (a show or a seek). */
+  focus(time: number): void;
+  /** Playback reached this cue time. */
+  advance(time: number): void;
+  pause(): void;
+}
+
 /**
  * Loads Xtream sidecar subtitle files (SRT / WebVTT) into one reusable
  * application-created TextTrack. Empty `<track>` elements accept cues but do not
@@ -21,6 +35,7 @@ export class VodSubtitles {
     text?: string;
     cues?: VttCue[];
     loading?: Promise<VttCue[]>;
+    progressive?: ProgressiveCueSource;
     // A translation of this entry index; its cues start as copies of the source's.
     source?: number;
   }> = [];
@@ -30,6 +45,15 @@ export class VodSubtitles {
   private cueTrack = new WebVttCueTrack();
   private gen = 0;
   private _activeIndex = -1;
+  // The progressive source being shown, and how its live cues stop.
+  private streaming: { source: ProgressiveCueSource; unsubscribe: () => void } | null = null;
+  private offset = 0;
+  private readonly onSeeking = (): void => {
+    if (this.streaming && this.video) this.streaming.source.focus(this.cueTime(this.video));
+  };
+  private readonly onTimeUpdate = (): void => {
+    if (this.streaming && this.video) this.streaming.source.advance(this.cueTime(this.video));
+  };
 
   get activeIndex(): number {
     return this._activeIndex;
@@ -58,7 +82,12 @@ export class VodSubtitles {
     const gen = ++this.gen;
     this._activeIndex = index;
     this.shownCues = [];
+    this.stopStreaming();
     this.cueTrack.disable();
+    if (entry.progressive && !entry.cues) {
+      this.stream(entry, entry.progressive, video, gen);
+      return;
+    }
     try {
       const cues = await this.load(entry);
       if (gen !== this.gen) return;
@@ -79,6 +108,50 @@ export class VodSubtitles {
     }
   }
 
+  // Show a progressive source's cues as they arrive, then all of them in order
+  // once complete, so a translation's cue indices match the shown cues.
+  private stream(
+    entry: typeof this.entries[number],
+    source: ProgressiveCueSource,
+    video: HTMLVideoElement,
+    gen: number,
+  ): void {
+    this.cueTrack.attach(video, entry.name, entry.lang);
+    const add = (cues: VttCue[]): void => {
+      for (const cue of cues) this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings);
+    };
+    add(source.loaded);
+    this.streaming = { source, unsubscribe: source.subscribe(add) };
+    video.addEventListener('seeking', this.onSeeking);
+    video.addEventListener('timeupdate', this.onTimeUpdate);
+    source.focus(this.cueTime(video));
+    this.load(entry).then((cues) => {
+      if (gen !== this.gen) return;
+      this.stopStreaming();
+      this.cueTrack.clear();
+      this.shownCues = cues.map(cue => this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings));
+      this.cueTrack.redraw();
+      log.info('loaded', cues.length, 'embedded cues');
+    }, () => {
+      // The source logged why; the cues loaded so far stay on screen.
+      if (gen === this.gen) this.stopStreaming();
+    });
+  }
+
+  private stopStreaming(): void {
+    if (!this.streaming) return;
+    this.streaming.unsubscribe();
+    this.streaming.source.pause();
+    this.streaming = null;
+    this.video?.removeEventListener('seeking', this.onSeeking);
+    this.video?.removeEventListener('timeupdate', this.onTimeUpdate);
+  }
+
+  // Cues are timed on media time less the sync offset.
+  private cueTime(video: HTMLVideoElement): number {
+    return video.currentTime - this.offset;
+  }
+
   /** The cues of entry `index`, loading them on first use. */
   cuesOf(index: number): Promise<VttCue[]> {
     const entry = this.entries[index];
@@ -87,6 +160,16 @@ export class VodSubtitles {
 
   private load(entry: typeof this.entries[number]): Promise<VttCue[]> {
     if (entry.cues) return Promise.resolve(entry.cues);
+    if (entry.progressive && !entry.loading) {
+      entry.loading = entry.progressive.done.then((cues) => {
+        entry.cues = cues;
+        entry.loading = undefined;
+        return cues;
+      }, (error: unknown) => {
+        entry.loading = undefined;
+        throw error;
+      });
+    }
     if (entry.source !== undefined && !entry.loading) {
       entry.loading = this.cuesOf(entry.source).then((cues) => {
         entry.cues = cues.map(cue => ({ ...cue }));
@@ -129,6 +212,31 @@ export class VodSubtitles {
     return this.entries.length - 1;
   }
 
+  /** Append a subtitle whose cues load over time and return its picker index. */
+  addProgressive(video: HTMLVideoElement, sub: SidecarSubtitle, source: ProgressiveCueSource): number {
+    if (this.video !== video) {
+      this.clear();
+      this.video = video;
+    }
+    this.entries.push({
+      name: sub.name || sub.lang || t('player.subtitles'),
+      lang: sub.lang,
+      url: '',
+      progressive: source,
+    });
+    return this.entries.length - 1;
+  }
+
+  /** Entry `index`'s source when its cues load along with playback. */
+  progressiveOf(index: number): ProgressiveCueSource | null {
+    return this.entries[index]?.progressive ?? null;
+  }
+
+  /** Whether entry `index` loads its cues along with playback, so it never has them all up front. */
+  isProgressive(index: number): boolean {
+    return !!this.entries[index]?.progressive;
+  }
+
   /** Add a translation of entry `source` and return its picker index. */
   addTranslation(source: number, name: string, lang: string): number {
     this.entries.push({ name, lang, url: '', source });
@@ -165,12 +273,14 @@ export class VodSubtitles {
 
   hide(): void {
     this.gen++;
+    this.stopStreaming();
     this.shownCues = [];
     this._activeIndex = -1;
     this.cueTrack.disable();
   }
 
   setOffset(seconds: number): void {
+    this.offset = seconds;
     this.cueTrack.setOffset(seconds);
   }
 
@@ -180,6 +290,8 @@ export class VodSubtitles {
 
   clear(): void {
     this.hide();
+    // The sources belong to the caller, which may hand them back after a reload.
+    this.entries.forEach(entry => entry.progressive?.pause());
     this.entries = [];
     this.video = null;
   }

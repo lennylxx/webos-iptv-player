@@ -505,6 +505,8 @@ export interface SubtitlePref {
   name: string;
   lang: string;
   cc?: boolean;
+  // The pick was a forced track, which can share its name with the full one.
+  forced?: boolean;
   // The pick was an AI translation of the subtitle named above into this language.
   translateTo?: string;
 }
@@ -579,6 +581,7 @@ export interface SidecarSubtitle {
   lang: string;
   url: string;
   text?: string;
+  forced?: boolean;
 }
 
 export interface VodInfo {
