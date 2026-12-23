@@ -8,6 +8,7 @@ import {
   type RankedSearchResult,
 } from '../utils/channel-search';
 import { baseName, compactName, untaggedBaseName } from '../utils/compact-name';
+import { matchesCatalogCategory } from '../utils/catalog-items';
 import { liveProtectionTest, type LiveProtection } from '../utils/live-protection';
 import { cleanSearchTitle } from '../services/subtitle-search/title-cleanup';
 import { interleave, namesByCount } from '../services/ask-search/execute';
@@ -554,7 +555,7 @@ function isItem(item: PreparedSearchItem<number> | undefined): item is PreparedS
   return !!item;
 }
 
-type Title = Record<string, unknown> & { name: string };
+type Title = Record<string, unknown> & { name: string; categoryId?: string; categoryIds?: string[] };
 
 // A whole catalog's names stay packed in its source index; a filtered one
 // keeps each visible item's position.
@@ -671,7 +672,7 @@ function inList(items: Title[], ids: string[]): number[] {
   const wanted = new Set(ids);
   const positions: number[] = [];
   for (let position = 0; position < items.length; position++) {
-    if (wanted.has(String(items[position].categoryId ?? ''))) positions.push(position);
+    if (matchesCatalogCategory(items[position], wanted)) positions.push(position);
   }
   return positions;
 }
@@ -682,7 +683,14 @@ function inCategories(items: Title[], ids: string[], idField: string): number[] 
   ids.forEach((id, position) => { if (!order.has(id)) order.set(id, position); });
   const buckets: number[][] = ids.map((): number[] => []);
   for (let position = 0; position < items.length; position++) {
-    const at = order.get(String(items[position].categoryId ?? ''));
+    const item = items[position];
+    let at = order.get(item.categoryId ?? '');
+    if (item.categoryIds) {
+      for (const id of item.categoryIds) {
+        const candidate = order.get(id);
+        if (candidate !== undefined && (at === undefined || candidate < at)) at = candidate;
+      }
+    }
     if (at !== undefined) buckets[at].push(position);
   }
   const seen = new Set<string>();

@@ -2021,7 +2021,9 @@ describe('xtream-catalog one-request catalog', () => {
   it('asks for the stale list\'s categories when the category request fails', async () => {
     const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
     cacheStore.set('x1|vod_all', {
-      key: 'x1|vod_all', timestamp: stale, data: [movie('30', '3'), movie('10', '1')],
+      key: 'x1|vod_all', timestamp: stale, data: [
+        { ...movie('30', '3'), categoryIds: ['3', '2', '1'] }, movie('10', '1'),
+      ],
       state: { complete: true, refreshAfter: stale, freshSince: stale },
     });
     clientMock.getVodCategories.mockRejectedValue(new XtreamRequestError('request_failed', 'down'));
@@ -2029,7 +2031,7 @@ describe('xtream-catalog one-request catalog', () => {
 
     await loadAllVodStreams(account);
     await vi.waitFor(() => expect(cacheStore.get('x1|vod_all')?.state?.complete).toBe(false));
-    expect(clientMock.syncAllVodStreams.mock.calls[0][0]).toEqual(['3', '1']);
+    expect(clientMock.syncAllVodStreams.mock.calls[0][0]).toEqual(['3', '1', '2']);
   });
 
   it('fails a worker-backed refresh whose failed category had to fall back to a record evicted since', async () => {

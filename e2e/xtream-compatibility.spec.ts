@@ -93,7 +93,8 @@ test('the short guide starts on air and shares its listings with both archive sp
 
 test('checks and saves a new account, then tunes its only advertised format after reload', async ({ page }) => {
   const server = await startServer({
-    profile: 'full', account: { allowed_output_formats: ['m3u8'] }, playback: { redirect: true },
+    profile: 'full', account: { allowed_output_formats: ' M3U8, ', auth: 'true', exp_date: '1893456000000' },
+    playback: { redirect: true },
   });
   await page.goto('/');
   await enterTab(page, 'settings');
@@ -104,6 +105,7 @@ test('checks and saves a new account, then tunes its only advertised format afte
   await card.locator('.xtream-password').fill('p1');
   await card.locator('.check-xtream').click();
   await expect(card.locator('.xtream-status.ok')).toContainText('Connections: 1/3');
+  await expect(card.locator('.xtream-status.ok')).toContainText('2030-01-01');
   await card.locator('.xtream-output .dropdown-trigger').click();
   await card.locator('[data-dropdown-value="auto"]').click();
   await page.click('#save-settings');
@@ -152,6 +154,17 @@ async function checkCatalogRecovery(page: Page, failure: string): Promise<void> 
   await expect(page.locator('.channel-main .channel-item').first()).toContainText('Alpha');
 }
 
+test('shows movie_data when the panel omits the info block', async ({ page }) => {
+  const server = await startServer({ profile: 'full', catalog: { movieDataOnly: true } });
+  await seedAccount(page, server);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'movies');
+  const view = page.locator('#view-movies');
+  await view.locator('.catalog-tile[data-item-id="10"]').first().click();
+  await expect(view.locator('.detail-plot')).toContainText('Alternate movie plot 10');
+});
+
 for (const section of ['movies', 'series'] as const) {
   test('opens ' + section + ' details and follows the local media redirect', async ({ page }) => {
     const server = await startServer({
@@ -165,6 +178,7 @@ for (const section of ['movies', 'series'] as const) {
     const movie = section === 'movies';
     const id = movie ? '10' : '20';
     await view.locator('.catalog-tile[data-item-id="' + id + '"]').first().click();
+    await expect(view.locator('.detail-meta')).toContainText('8.4');
     if (movie) {
       await expect(view.locator('.detail-plot')).toContainText('Full movie plot 10');
       await view.locator('[data-action="play"]').click();

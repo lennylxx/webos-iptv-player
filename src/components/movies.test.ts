@@ -2852,6 +2852,22 @@ describe('Movies detail', () => {
     expect(detail).not.toContain('0 min');
   });
 
+  it('uses detail rating and extension when the movie listing lacks them', async () => {
+    catalogMock.loadVodInfo.mockResolvedValue({
+      plot: 'Plot', releaseDate: '', durationSecs: 0, rating: '8.4', containerExtension: 'mkv',
+    });
+    const item = { ...vod('10', 'Movie One'), containerExtension: '' };
+    const { view, handlers } = await openWith([{ id: '1', name: 'Cat A' }], [item]);
+    await view.openItem(account, item, vi.fn());
+    expect(container.querySelector('.detail-meta')?.textContent).toContain('8.4');
+    const play = container.querySelector<HTMLElement>('[data-action="play"]')!;
+    play.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+    view.handleAction('select');
+    expect(handlers.onPlayVod).toHaveBeenCalledWith(expect.objectContaining({
+      url: 'http://host:8080/movie/u/p/10.mkv',
+    }));
+  });
+
   it('renders plot/meta and a Play button, and plays from the start', async () => {
     catalogMock.loadVodInfo.mockResolvedValue({
       plot: 'A plot.', cast: 'Actor A', director: 'Dir A', genre: 'Drama',

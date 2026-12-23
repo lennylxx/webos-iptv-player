@@ -1,5 +1,6 @@
 import type { PlaylistEntry, SeriesItem, VodItem } from '../../types';
 import { CONFIG } from '../../config';
+import { matchesCatalogCategory } from '../../utils/catalog-items';
 import {
   loadSeries,
   loadSeriesCategories,
@@ -110,7 +111,7 @@ async function itemsIn<T extends { categoryId: string }>(
 ): Promise<T[]> {
   if (held) {
     const wanted = new Set(ids);
-    return held.filter(item => wanted.has(item.categoryId));
+    return held.filter(item => matchesCatalogCategory(item, wanted));
   }
   const lists = await loadEach(ids, load);
   const concealing = ParentalControlService.concealing;

@@ -144,12 +144,20 @@ function matchingVersion<T extends object>(
   return { timestamp: previous.timestamp, state: previous.state };
 }
 
-function previousCategories<T extends { categoryId: string }>(previous: PreviousList<T>) {
+function previousCategories<T extends { categoryId: string; categoryIds?: string[] }>(previous: PreviousList<T>) {
   return async () => {
-    const ids = new Set<string>();
     const list = await previous(true);
     if (!list) return undefined;
-    for (const item of list.data) if (item.categoryId) ids.add(item.categoryId);
+    const ids = new Set<string>();
+    let secondary: Set<string> | undefined;
+    for (const item of list.data) {
+      if (item.categoryId) ids.add(item.categoryId);
+      if (!item.categoryIds) continue;
+      if (!secondary) secondary = new Set<string>();
+      for (const id of item.categoryIds) if (id !== item.categoryId) secondary.add(id);
+    }
+    // Primary categories decide which copy of a duplicate title survives.
+    if (secondary) for (const id of secondary) ids.add(id);
     return ids.size ? Array.from(ids, id => ({ id })) : undefined;
   };
 }

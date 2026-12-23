@@ -768,6 +768,7 @@ describe('catalog pages', () => {
 
   it('walks both catalogs page by page in exactly the stored order', async () => {
     const data = movies(size + 3);
+    data[1].categoryIds = ['c1', 'c2'];
     const series: SeriesItem[] = data.map(({ streamId, accountId, name, categoryId, rating, poster }) =>
       ({ seriesId: streamId, accountId, name, categoryId, rating, poster, genre: 'g1', year: 2020 }));
     await setCachedCatalog(key, data);

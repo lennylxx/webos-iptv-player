@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { faultFetch } from '../test/fault-fetch';
 import { XtreamPanel, type FullPanelOptions } from '../test/xtream/panel';
 import type { XtreamReferenceProfile } from '../test/xtream/live';
+import { parseM3U } from '../parsers/m3u-parser';
+import { parseXMLTVWithStats } from '../parsers/xmltv-parser';
+import { xtreamEpgUrl, xtreamPlaylistUrl } from '../utils/xtream-url';
 import { LegacyAbortController } from '../test/legacy-fetch';
 import type { Fault } from '../test/fault-plan';
 import { createXtreamClient } from './xtream-client';
@@ -46,6 +49,45 @@ function usePanel(config: XtreamReferenceProfile | FullPanelOptions, delayMs = 0
     return reply && { status: reply.status, headers: { 'content-type': reply.contentType }, body: reply.body, delayMs };
   }));
 }
+
+describe('XtreamClient over the shared reference panel', () => {
+  it('matches the live catalog and archive with the playlist and XMLTV guide', async () => {
+    usePanel({ profile: 'full', account: { allowed_output_formats: ' TS, M3U8 ' } });
+    const client = createXtreamClient(creds);
+    const account = await client.getAccountInfo();
+    expect(account?.allowedOutputFormats).toEqual(['ts', 'm3u8']);
+    const [channel] = await client.getLiveStreams();
+    const playlist = await fetch(xtreamPlaylistUrl(creds));
+    expect(parseM3U(await playlist.text()).channels[0]).toMatchObject({
+      id: channel.epgChannelId, name: channel.name,
+    });
+    const xml = await fetch(xtreamEpgUrl(creds));
+    const guide = parseXMLTVWithStats(await xml.text(), { nowMs: Date.UTC(2024, 2, 9, 12) }).data;
+    const programs = guide.programmes[channel.epgChannelId];
+    expect(programs).toHaveLength(3);
+    const archive = await client.getArchiveListings(channel.streamId);
+    expect(archive).toEqual(programs.map((program, index) => ({
+      start: program.start.getTime() / 1000, stop: program.stop.getTime() / 1000, hasArchive: index === 0,
+    })));
+  });
+
+  it('resolves secondary-category titles to movie_data and season details', async () => {
+    usePanel({ profile: 'full', catalog: { ratings: 'five-based', movieDataOnly: true } });
+    const client = createXtreamClient(creds);
+    const [movie] = await client.getVodStreams('3');
+    expect(movie).toMatchObject({ categoryIds: ['1', '3'], rating: '8.4' });
+    expect(await client.getVodInfo(movie.streamId)).toMatchObject({
+      plot: 'Alternate movie plot 10', rating: '8.4', containerExtension: 'mp4',
+    });
+    const [series] = await client.getSeries('4');
+    expect(series.categoryIds).toEqual(['2', '4']);
+    const detail = await client.getSeriesInfo(series.seriesId);
+    expect(detail?.seasons).toEqual([1, 2]);
+    expect(detail?.episodesBySeason[2][0]).toMatchObject({
+      id: '21', season: 2, subtitles: [{ url: creds.baseUrl + '/sub1.srt' }],
+    });
+  });
+});
 
 describe('XtreamClient over a failing panel', () => {
   it.each([401, 403, 503])('gives no account info for a %i', async (status) => {

@@ -45,6 +45,8 @@ function isTitle(value: unknown, accountId: string): value is Omit<SeriesItem, '
   const item = value as Partial<SeriesItem>;
   return item.accountId === accountId
     && typeof item.name === 'string' && typeof item.categoryId === 'string'
+    && (item.categoryIds === undefined || (Array.isArray(item.categoryIds)
+      && item.categoryIds.every(id => typeof id === 'string')))
     && typeof item.rating === 'string' && typeof item.poster === 'string'
     && (item.year === undefined || Number.isFinite(item.year))
     && (item.addedAt === undefined || Number.isFinite(item.addedAt))

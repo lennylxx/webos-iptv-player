@@ -38,8 +38,10 @@ describe('catalog-source', () => {
 
   it('filters the catalog Search holds without loading it again', async () => {
     const categories = { names: ['Cat A'], movies: new Map([['Cat A', ['1']]]), series: new Map() };
-    const movies = await askMovies(account, categories, ['Cat A'], [vod('10', '1'), vod('11', '2')], signal);
-    expect(movies.map(item => item.streamId)).toEqual(['10']);
+    const movies = await askMovies(account, categories, ['Cat A'], [
+      vod('10', '1'), vod('11', '2'), { ...vod('12', '2'), categoryIds: ['2', '1'] },
+    ], signal);
+    expect(movies.map(item => item.streamId)).toEqual(['10', '12']);
     expect(catalogMock.loadVodStreams).not.toHaveBeenCalled();
   });
 

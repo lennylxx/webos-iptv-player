@@ -776,7 +776,7 @@ describe('SearchWorkerIndex with catalog records', () => {
   const items = [
     { streamId: 1, name: 'Alpha Movie', categoryId: 'c1' },
     { streamId: 2, name: 'Hidden Alpha', categoryId: 'c2' },
-    { streamId: 3, name: 'Bravo Alpha', categoryId: 'c1' },
+    { streamId: 3, name: 'Bravo Alpha', categoryId: 'c1', categoryIds: ['c1', 'c3'] },
   ];
 
   function catalogReader(): MemoryReader {
@@ -836,6 +836,13 @@ describe('SearchWorkerIndex with catalog records', () => {
     });
     expect(categories?.movies).toEqual([[items[2], items[0]]]);
     expect(categories?.matched).toEqual({ movies: 1, series: 0 });
+    for (const order of ['list', 'category'] as const) {
+      const secondary = await index.catalog({
+        owner: 'search', sessionId: 1, movies: true, series: false,
+        op: { kind: 'categories', movies: ['c3'], series: [], keywords: [], limit: 5, order },
+      });
+      expect(secondary?.movies).toEqual([[items[2]]]);
+    }
   });
 
   it('answers queries while a catalog record is still being read', async () => {

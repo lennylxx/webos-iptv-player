@@ -170,9 +170,9 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
       itemId: vod.streamId,
       name: vod.name,
       poster: this.currentInfo?.poster || vod.poster,
-      rating: vod.rating,
+      rating: vod.rating || this.currentInfo?.rating || '',
       categoryId: vod.categoryId,
-      containerExtension: vod.containerExtension,
+      containerExtension: vod.containerExtension || this.currentInfo?.containerExtension || '',
       addedAt: Date.now(),
     });
     showToast(t(result === 'full' ? 'catalog.watchlistFull'
@@ -233,7 +233,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
     const saved = StorageService.getResume(a.id, 'vod', vod.streamId);
     ProgramTranslation.release(this);
     this.handlers.onPlayVod({
-      url: this.vodUrl(vod),
+      url: this.vodUrl(vod, this.currentInfo?.containerExtension),
       title: vod.name,
       poster: this.currentInfo?.poster || vod.poster,
       accountId: a.id,
@@ -270,12 +270,12 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
     });
   }
 
-  private vodUrl(vod: VodItem): string {
+  private vodUrl(vod: VodItem, fallbackExtension?: string): string {
     const a = this.account!;
     return xtreamVodUrl(
       { baseUrl: a.url, username: a.xtream!.username, password: a.xtream!.password },
       vod.streamId,
-      vod.containerExtension || 'mp4',
+      vod.containerExtension || fallbackExtension || 'mp4',
     );
   }
 
@@ -311,7 +311,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
     const mins = info && info.durationSecs > 0
       ? t('catalog.minutes', { count: runtimeMinutes(info.durationSecs) })
       : '';
-    const meta = [year, mins, info?.genre, vod.rating].filter((s) => !!s);
+    const meta = [year, mins, info?.genre, vod.rating || info?.rating].filter((s) => !!s);
     const watchlisted = StorageService.isWatchlisted(a.id, 'vod', vod.streamId);
     const watched = this.watchedIds.has(vod.streamId);
     const hidden = this.hiddenIds.has(vod.streamId);

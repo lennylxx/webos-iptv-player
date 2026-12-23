@@ -8,6 +8,7 @@ import {
 import { writeHeldValue } from '../workers/held-values';
 import type { CacheWrite } from '../workers/search-cache-reader';
 import { serializedBytes } from '../utils/serialized-bytes';
+import { catalogConcealmentTest } from '../utils/catalog-concealment';
 import type { SeriesItem, VodItem } from '../types';
 
 const request = (categoryIds: string[]): XtreamCatalogStreamRequest => ({
@@ -44,6 +45,44 @@ const movie = (id: string | number, category: string) => ({ stream_id: id, name:
 
 describe('streamXtreamCatalogInWorker', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { category_id: '9', category_ids: [9, 2] },
+    { category_ids: [2] },
+    { category_id: '', category_ids: [2, 3] },
+  ])('prefers a locked primary copy over a secondary match %j', async fields => {
+    serve(JSON.stringify([{ stream_id: 10, ...fields }, movie(10, '1')]));
+    const { chunks, ids } = await run(['2', '1']);
+    expect(ids).toEqual(['10']);
+    const concealed = catalogConcealmentTest({
+      sourceApproved: true, lockedCategories: ['1'], allowedItems: [], protectedItems: [], uncategorizedLocked: false,
+    });
+    expect(concealed(ids[0], chunks[0].items[0].categoryId)).toBe(true);
+  });
+
+  it('retains a lone inferred category and the exact ID of a previously locked category', async () => {
+    serve(JSON.stringify([{ stream_id: 10, category_ids: [2] }, movie(11, ' 1 ')]));
+    const { chunks, ids } = await run(['2', ' 1 ']);
+    expect(ids).toEqual(['11', '10']);
+    const concealed = catalogConcealmentTest({
+      sourceApproved: true, lockedCategories: [' 1 '], allowedItems: [], protectedItems: [], uncategorizedLocked: false,
+    });
+    expect(concealed(ids[0], chunks[0].items[0].categoryId)).toBe(true);
+    expect(chunks[0].items[1].categoryId).toBe('2');
+  });
+
+  it('keeps a movie through a secondary category and recognizes it on refresh', async () => {
+    const body = JSON.stringify([{ ...movie(10, '9'), category_ids: [9, 2, 3] }]);
+    serve(body);
+    const { chunks, ids } = await run(['2', '3']);
+    expect(ids).toEqual(['10']);
+    expect(chunks[0].items[0]).toMatchObject({ categoryId: '9', categoryIds: ['9', '2', '3'] });
+    serve(body);
+    const result = await streamXtreamCatalogInWorker({
+      ...request(['2', '3']), previous: { key: 'x1|vod_all', timestamp: 1 },
+    }, vi.fn(), async () => chunks[0].items);
+    expect(result.unchanged).toBe(true);
+  });
 
   it('orders by category, keeps the first copy of an id, and drops unknown categories', async () => {
     serve(JSON.stringify([

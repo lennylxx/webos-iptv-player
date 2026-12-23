@@ -1,6 +1,7 @@
 import { JsonArrayStream, JsonArrayStreamError } from '../parsers/json-array-stream';
 import { holdValue } from '../workers/held-values';
 import { sameCatalogItems } from '../utils/catalog-items';
+import { categoryId } from '../utils/xtream-normalize';
 import { catalogListBytes } from './catalog-chunks';
 import { FetchSession } from '../utils/fetch-session';
 import type { SeriesItem, VodItem } from '../types';
@@ -59,9 +60,10 @@ function itemIdOf(item: VodItem | SeriesItem): string {
   return 'streamId' in item ? item.streamId : item.seriesId;
 }
 
-// The first copy in category order wins, even if a stale category arrived first.
+// A secondary match must not displace a primary copy and its parental lock.
 function mergeCatalog(
   categories: Map<string, Array<VodItem | SeriesItem>>,
+  secondary: Array<VodItem | SeriesItem>,
   unknown: Array<VodItem | SeriesItem>,
   count: number,
 ): Array<VodItem | SeriesItem> {
@@ -78,6 +80,7 @@ function mergeCatalog(
     bucket.length = 0;
   };
   categories.forEach(append);
+  append(secondary);
   append(unknown);
   result.length = end;
   return result;
@@ -103,6 +106,7 @@ export async function streamXtreamCatalogInWorker(
   // Partition as items arrive so no second, unordered list survives until the merge.
   const categories = new Map<string, Array<VodItem | SeriesItem>>();
   for (const id of request.categoryIds) categories.set(id, []);
+  const secondary: Array<VodItem | SeriesItem> = [];
   const unknown: Array<VodItem | SeriesItem> = [];
   let kept = 0;
   const parser = new JsonArrayStream(value => {
@@ -115,7 +119,8 @@ export async function streamXtreamCatalogInWorker(
     if (itemIdOf(item) === '') return;
     items++;
     const bucket = categories.get(item.categoryId);
-    if (bucket) bucket.push(item);
+    if (bucket && categoryId(source.category_id)) bucket.push(item);
+    else if (bucket || item.categoryIds?.some(id => categories.has(id))) secondary.push(item);
     else if (request.keepUnknownCategories && item.categoryId) unknown.push(item);
     else return;
     kept++;
@@ -148,7 +153,7 @@ export async function streamXtreamCatalogInWorker(
     parser.finish();
     // Mirrors the per-category check: a list with no usable ids is an error page.
     if (elements && !items) return fail('request_failed');
-    const merged = mergeCatalog(categories, unknown, kept);
+    const merged = mergeCatalog(categories, secondary, unknown, kept);
     if (request.previous) {
       const previous = await previousList(request.previous);
       if (session.stopReason) return fail(session.stopReason);

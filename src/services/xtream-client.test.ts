@@ -94,6 +94,18 @@ describe('XtreamClient.getAccountInfo', () => {
       .toEqual(['ts', 'm3u8']);
   });
 
+  it('normalizes panel formats, boolean strings and millisecond expiry without guessing auth', async () => {
+    const client = createXtreamClient(creds);
+    fetchTextMock.mockResolvedValue(JSON.stringify({ user_info: {
+      auth: ' TRUE ', exp_date: '1700000000123', allowed_output_formats: ' TS, M3U8, ,ts ',
+    } }));
+    expect(await client.getAccountInfo()).toMatchObject({
+      auth: true, expiresAt: 1700000000, allowedOutputFormats: ['ts', 'm3u8'],
+    });
+    fetchTextMock.mockResolvedValue(JSON.stringify({ user_info: { status: 'Active', exp_date: -1 } }));
+    expect(await client.getAccountInfo()).toMatchObject({ auth: false, expiresAt: null });
+  });
+
   it('reports auth:0 as a failed login (not null)', async () => {
     fetchTextMock.mockResolvedValue(JSON.stringify({ user_info: { auth: 0 } }));
     const info = await createXtreamClient(creds).getAccountInfo();
@@ -420,6 +432,17 @@ describe('whole Xtream catalog in the app worker', () => {
 });
 
 describe('XtreamClient program archive listings', () => {
+  it('keeps unknown flags distinct from explicit false and normalizes archive times to seconds', async () => {
+    const client = createXtreamClient(creds);
+    fetchTextMock.mockResolvedValue(JSON.stringify([{ stream_id: 1, tv_archive: 'true' }]));
+    expect((await client.getLiveStreams())[0].archive).toBe(true);
+    fetchTextMock.mockResolvedValue(JSON.stringify({ epg_listings: ['True', 'false', '', 'unknown'].map(flag => ({
+      start_timestamp: 1709978400000, stop_timestamp: '1709982000000', has_archive: flag,
+    })) }));
+    const listings = await client.getArchiveListings('1');
+    expect(listings?.map(entry => entry.hasArchive)).toEqual([true, false, null, null]);
+    expect(listings?.[0]).toMatchObject({ start: 1709978400, stop: 1709982000 });
+  });
   it('parses timestamps and explicit has_archive flags', async () => {
     fetchTextMock.mockResolvedValue(JSON.stringify({
       epg_listings: [
@@ -604,6 +627,48 @@ describe('XtreamClient VOD', () => {
     const noCatUrl = fetchTextMock.mock.calls[fetchTextMock.mock.calls.length - 1][0];
     expect(noCatUrl).toContain('action=get_vod_streams');
     expect(noCatUrl).not.toContain('category_id');
+  });
+
+  it('uses five-star scores only as a fallback and preserves distinct category memberships', async () => {
+    const client = createXtreamClient(creds);
+    fetchTextMock.mockResolvedValue(JSON.stringify([
+      { rating: ' ', rating_5based: '4.2', category_id: 1, category_ids: ['1', ' 2 ', 2, '2', ' ', null, {}] },
+      { rating: 0, rating_5based: 3, category_ids: [4, 5] },
+      { rating: '7.5', rating_5based: 1, category_ids: ['6'] },
+      { rating_5based: 7 },
+    ].map((row, i) => ({ ...row, stream_id: i + 1, series_id: i + 1 }))));
+    for (const rows of [await client.getVodStreams(), await client.getSeries()]) {
+      expect(rows.map(row => row.rating)).toEqual(['8.4', '0', '7.5', '']);
+      expect(rows[0]).toMatchObject({ categoryId: '1', categoryIds: ['1', ' 2 ', '2'] });
+      expect(rows[1]).toMatchObject({ categoryId: '4', categoryIds: ['4', '5'] });
+      expect(rows[2].categoryId).toBe('6');
+      expect(rows[2]).not.toHaveProperty('categoryIds');
+    }
+  });
+
+  it('fills missing details from matching movie_data without overriding info', async () => {
+    fetchTextMock.mockResolvedValue(JSON.stringify({
+      info: { plot: 'Detail', movie_image: ' ', genre: null, duration_secs: 0, release_date: '' },
+      movie_data: {
+        stream_id: 10, plot: 'List', stream_icon: 'http://host/a', genre: 'g1', duration: '01:02:03',
+        releaseDate: '2021-04-05', rating_5based: 4, container_extension: 'mkv',
+      },
+    }));
+    expect(await createXtreamClient(creds).getVodInfo('10')).toMatchObject({
+      plot: 'Detail', poster: 'http://host/a', genre: 'g1', durationSecs: 3723,
+      releaseDate: '2021-04-05', year: 2021, rating: '8', containerExtension: 'mkv',
+    });
+  });
+
+  it('accepts movie_data alone but ignores a different movie and invalid extensions', async () => {
+    const client = createXtreamClient(creds);
+    fetchTextMock.mockResolvedValue(JSON.stringify({
+      movie_data: { stream_id: 10, plot: 'List', container_extension: 'a/b' },
+    }));
+    const info = await client.getVodInfo('10');
+    expect(info?.plot).toBe('List');
+    expect(info?.containerExtension).toBeUndefined();
+    expect(await client.getVodInfo('11')).toBeNull();
   });
 
   it('parses VOD info, tolerating alternate field names', async () => {
@@ -899,7 +964,7 @@ describe('XtreamClient Series', () => {
     expect(info).toMatchObject({
       releaseDate: '',
       poster: 'http://host/series-big.png',
-      rating: '4.2',
+      rating: '8.4',
       imdbId: '1234567',
       tmdbId: '7654',
       year: 2022,

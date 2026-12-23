@@ -560,6 +560,7 @@ export interface VodItem {
   poster: string;
   rating: string;
   categoryId: string;
+  categoryIds?: string[];
   containerExtension: string;
   addedAt?: number;
   year?: number;
@@ -579,6 +580,8 @@ export interface SidecarSubtitle {
 }
 
 export interface VodInfo {
+  rating?: string;
+  containerExtension?: string;
   plot: string;
   cast: string;
   director: string;
@@ -607,6 +610,7 @@ export interface SeriesItem {
   poster: string;
   rating: string;
   categoryId: string;
+  categoryIds?: string[];
   addedAt?: number;
   year?: number;
   genre?: string;

@@ -7,6 +7,9 @@ import { CONFIG } from '../config';
 import { runAppWorkerTask } from '../workers/app-worker-client';
 import type { XtreamCatalogStreamResponse } from './xtream-catalog-stream';
 import { holdWorkerValue } from './worker-held-records';
+import {
+  categoryId, categoryIds, durationSeconds, outputFormats, panelFlag, panelRating, timestampMs, timestampSeconds,
+} from '../utils/xtream-normalize';
 
 const log = createLogger('Xtream');
 
@@ -92,20 +95,6 @@ function toStr(v: unknown): string {
   return v === null || v === undefined ? '' : String(v);
 }
 
-function catalogTimestamp(value: unknown): number | null {
-  if (value == null) return null;
-  const text = toStr(value).trim();
-  let timestamp = NaN;
-  if (/^\d+(?:\.\d+)?$/.test(text)) {
-    const number = Number(text);
-    // Xtream sends Unix seconds; larger values are already milliseconds.
-    timestamp = number < 1e12 ? number * 1000 : number;
-  } else if (/^\d{4}-\d{2}-\d{2}/.test(text)) {
-    timestamp = Date.parse(text);
-  }
-  return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null;
-}
-
 function catalogYear(value: unknown): number | null {
   if (value == null) return null;
   const match = /^(\d{4})(?:$|[-/.T ])/.exec(toStr(value).trim());
@@ -115,8 +104,13 @@ function catalogYear(value: unknown): number | null {
 
 // Fill the final record directly instead of spreading temporary objects per title.
 function addCatalogMetadata(item: VodItem | SeriesItem, source: Record<string, unknown>): void {
-  const addedAt = catalogTimestamp(source.added)
-    ?? ('seriesId' in item ? catalogTimestamp(source.last_modified) : null);
+  if (Array.isArray(source.category_ids)) {
+    const ids = categoryIds(source);
+    item.categoryId = ids[0] || '';
+    if (ids.length > 1) item.categoryIds = ids;
+  }
+  const addedAt = timestampMs(source.added)
+    ?? ('seriesId' in item ? timestampMs(source.last_modified) : null);
   if (addedAt !== null) item.addedAt = addedAt;
   const year = catalogYear(source.year) ?? catalogYear(source.releaseDate)
     ?? catalogYear(source.release_date) ?? catalogYear(source.releasedate);
@@ -133,6 +127,7 @@ function addCatalogMetadata(item: VodItem | SeriesItem, source: Record<string, u
 
 function firstNonEmptyString(...values: unknown[]): string {
   for (const value of values) {
+    if (typeof value !== 'number' && typeof value !== 'string') continue;
     const text = toStr(value);
     if (text.trim()) return text;
   }
@@ -504,8 +499,8 @@ export function vodItemFrom(s: Record<string, unknown>, accountId: string): VodI
     streamId: toStr(s.stream_id),
     name: toStr(s.name),
     poster: toStr(s.stream_icon),
-    rating: toStr(s.rating),
-    categoryId: toStr(s.category_id),
+    rating: panelRating(s),
+    categoryId: categoryId(s.category_id),
     containerExtension: toStr(s.container_extension),
   };
   addCatalogMetadata(item, s);
@@ -518,15 +513,55 @@ export function seriesItemFrom(s: Record<string, unknown>, accountId: string): S
     seriesId: toStr(s.series_id),
     name: toStr(s.name),
     poster: toStr(s.cover),
-    rating: toStr(s.rating),
-    categoryId: toStr(s.category_id),
+    rating: panelRating(s),
+    categoryId: categoryId(s.category_id),
   };
   addCatalogMetadata(item, s);
   return item;
 }
 
 function firstBackdrop(value: unknown): string {
-  return Array.isArray(value) ? firstNonEmptyString(...value).trim() : toStr(value).trim();
+  if (Array.isArray(value)) {
+    for (const entry of value) if (typeof entry === 'string' && entry.trim()) return entry.trim();
+  }
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function vodInfoFrom(data: unknown, vodId: string): VodInfo | null {
+  const response = record(data);
+  const info = record(response?.info);
+  const movie = record(response?.movie_data);
+  const matching = movie && (movie.stream_id == null || toStr(movie.stream_id) === vodId) ? movie : null;
+  if (!info && (!matching || !Object.keys(matching).length)) return null;
+  const i = info ?? {};
+  const m = matching ?? {};
+  const text = (...keys: string[]) => firstNonEmptyString(...keys.map(key => i[key]), ...keys.map(key => m[key]));
+  const releaseDate = text('releasedate', 'release_date', 'releaseDate');
+  const result: VodInfo = {
+    plot: text('plot'),
+    cast: text('cast'),
+    director: text('director'),
+    genre: text('genre'),
+    releaseDate,
+    durationSecs: durationSeconds(i) || durationSeconds(m),
+    poster: text('movie_image', 'cover_big', 'stream_icon', 'cover'),
+    backdrop: firstBackdrop(i.backdrop_path) || firstBackdrop(m.backdrop_path),
+    subtitles: parseSubtitles(i.subtitles ?? m.subtitles),
+    imdbId: text('imdb_id', 'imdb').replace(/^tt/i, ''),
+    tmdbId: text('tmdb_id', 'tmdb'),
+    year: catalogYear(i.year) ?? catalogYear(releaseDate) ?? catalogYear(m.year) ?? 0,
+    trailer: firstYoutubeVideoId(i.youtube_trailer, i.trailer, i.trailer_url,
+      m.youtube_trailer, m.trailer, m.trailer_url),
+  };
+  const rating = panelRating(i) || panelRating(m);
+  if (rating) result.rating = rating;
+  const ext = text('container_extension').trim();
+  if (/^[a-z0-9]+$/i.test(ext)) result.containerExtension = ext;
+  return result;
 }
 
 // Coerce an unknown JSON value to an array of plain objects (empty if not an array).
@@ -536,17 +571,6 @@ function asArray(v: unknown): Record<string, unknown>[] {
     : [];
 }
 
-function liveCategoryIds(stream: Record<string, unknown>): string[] {
-  const ids: string[] = [];
-  const add = (value: unknown): void => {
-    const id = toStr(value);
-    if (id && ids.indexOf(id) < 0) ids.push(id);
-  };
-  add(stream.category_id);
-  if (Array.isArray(stream.category_ids)) stream.category_ids.forEach(add);
-  return ids;
-}
-
 function parseLiveStreams(value: unknown): XtreamLiveStream[] {
   return asArray(value)
     .map((stream) => ({
@@ -554,11 +578,10 @@ function parseLiveStreams(value: unknown): XtreamLiveStream[] {
       name: toStr(stream.name),
       icon: toStr(stream.stream_icon),
       epgChannelId: toStr(stream.epg_channel_id),
-      categoryId: toStr(stream.category_id),
-      categoryIds: liveCategoryIds(stream),
+      categoryId: categoryId(stream.category_id),
+      categoryIds: categoryIds(stream),
       directSource: toStr(stream.direct_source),
-      archive: stream.tv_archive === 1 || stream.tv_archive === '1'
-        || stream.tv_archive === true,
+      archive: panelFlag(stream.tv_archive) === true,
       archiveDurationDays: Math.max(0, toNumber(stream.tv_archive_duration)),
     }))
     .filter(stream => stream.streamId !== '');
@@ -579,7 +602,7 @@ function parseSubtitles(v: unknown): SidecarSubtitle[] {
 }
 
 function parseServerOffset(server: Record<string, unknown>): number | null {
-  const timestamp = toNumber(server.timestamp_now);
+  const timestamp = timestampSeconds(server.timestamp_now);
   const timeNow = toStr(server.time_now);
   const match = timeNow.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
   if (!timestamp || !match) return null;
@@ -608,16 +631,13 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
       ) as { user_info?: Record<string, unknown> } | null;
       const u = data?.user_info;
       if (!u) return null;
-      const exp = u.exp_date;
       return {
-        auth: u.auth === 1 || u.auth === '1' || u.auth === true,
+        auth: panelFlag(u.auth) === true,
         status: typeof u.status === 'string' ? u.status : '',
-        expiresAt: exp === null || exp === undefined || exp === '' ? null : toNumber(exp) || null,
+        expiresAt: timestampSeconds(u.exp_date) || null,
         maxConnections: toNumber(u.max_connections),
         activeConnections: toNumber(u.active_cons),
-        allowedOutputFormats: Array.isArray(u.allowed_output_formats)
-          ? u.allowed_output_formats.filter((format): format is string => typeof format === 'string')
-          : [],
+        allowedOutputFormats: outputFormats(u.allowed_output_formats),
       };
     },
 
@@ -702,9 +722,9 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
       ));
       return arr
         .map((category) => ({
-          id: toStr(category.category_id),
+          id: categoryId(category.category_id),
           name: toStr(category.category_name),
-          parentId: toStr(category.parent_id),
+          parentId: categoryId(category.parent_id),
         }))
         .filter(category => category.id !== '');
     },
@@ -737,15 +757,10 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
       if (!Array.isArray(raw)) return null;
       return asArray(raw)
         .map((listing) => {
-          const start = toNumber(listing.start_timestamp);
-          const stop = toNumber(listing.stop_timestamp);
-          const flag = listing.has_archive;
           return {
-            start,
-            stop,
-            hasArchive: flag === undefined || flag === null
-              ? null
-              : flag === 1 || flag === '1' || flag === true,
+            start: timestampSeconds(listing.start_timestamp),
+            stop: timestampSeconds(listing.stop_timestamp),
+            hasArchive: panelFlag(listing.has_archive),
           };
         })
         .filter(listing => listing.start > 0 && listing.stop > listing.start);
@@ -759,7 +774,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         signal,
       );
       return arr
-        .map((c) => ({ id: toStr(c.category_id), name: toStr(c.category_name) }))
+        .map((c) => ({ id: categoryId(c.category_id), name: toStr(c.category_name) }))
         .filter((c) => c.id !== '');
     },
 
@@ -805,25 +820,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         CONFIG.XTREAM.DETAIL_MAX_BYTES,
         signal,
       );
-      if (!data || typeof data !== 'object') return null;
-      const info = (data as { info?: unknown }).info;
-      if (!info || typeof info !== 'object') return null;
-      const i = info as Record<string, unknown>;
-      return {
-        plot: toStr(i.plot),
-        cast: toStr(i.cast),
-        director: toStr(i.director),
-        genre: toStr(i.genre),
-        releaseDate: toStr(i.releasedate ?? i.release_date),
-        durationSecs: toNumber(i.duration_secs),
-        poster: toStr(i.movie_image ?? i.cover_big),
-        backdrop: firstBackdrop(i.backdrop_path),
-        subtitles: parseSubtitles(i.subtitles),
-        imdbId: toStr(i.imdb_id ?? i.imdb).replace(/^tt/i, ''),
-        tmdbId: toStr(i.tmdb_id ?? i.tmdb),
-        year: Number(toStr(i.releasedate ?? i.release_date).slice(0, 4)) || 0,
-        trailer: firstYoutubeVideoId(i.youtube_trailer, i.trailer, i.trailer_url),
-      };
+      return vodInfoFrom(data, vodId);
     },
 
     async getSeriesCategories(signal?: AbortSignal): Promise<SeriesCategory[]> {
@@ -834,7 +831,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         signal,
       );
       return arr
-        .map((c) => ({ id: toStr(c.category_id), name: toStr(c.category_name) }))
+        .map((c) => ({ id: categoryId(c.category_id), name: toStr(c.category_name) }))
         .filter((c) => c.id !== '');
     },
 
@@ -908,7 +905,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
                 season: toNumber(e.season) || seasonNum,
                 episode: toNumber(e.episode_num),
                 containerExtension: toStr(e.container_extension),
-                durationSecs: toNumber(einfo.duration_secs),
+                durationSecs: durationSeconds(einfo),
                 plot: toStr(einfo.plot),
                 poster: toStr(einfo.movie_image),
                 subtitles: parseSubtitles(e.subtitles ?? einfo.subtitles),
@@ -930,7 +927,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         ),
         poster: firstNonEmptyString(info.cover, info.movie_image, info.cover_big),
         backdrop: firstBackdrop(info.backdrop_path),
-        rating: firstNonEmptyString(info.rating, info.rating_5based),
+        rating: panelRating(info),
         imdbId: firstNonEmptyString(info.imdb_id, info.imdb).replace(/^tt/i, ''),
         tmdbId: firstNonEmptyString(info.tmdb_id, info.tmdb),
         year: yearMatch ? Number(yearMatch[0]) : 0,
