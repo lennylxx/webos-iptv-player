@@ -775,6 +775,27 @@ class EpgServiceImpl {
     return !!raw && raw.runs.carriesCatchupIds(raw.id);
   }
 
+  getChannelIcon(channel: Channel, failed?: ReadonlySet<string>): string {
+    const override = ChannelCustomizationService.overrideFor(channelKey(channel));
+    const id = this.findBaseChannelId(channel, override);
+    const icon = id && this.channelOf(id)?.icon;
+    if (icon && !failed?.has(icon)) return icon;
+    // Another applicable guide can carry the icon even without listings.
+    const hasIcon = (key: string): boolean => {
+      const src = this.channelOf(key)?.icon;
+      return !!src && !failed?.has(src);
+    };
+    const fallback = matchGuideChannel(channel, override?.epgChannelId, {
+      ...this.matchLookup,
+      hasChannel: hasIcon,
+      programmeKey: (url, channelId) => {
+        const key = guideChannelKey(url, channelId);
+        return hasIcon(key) ? key : null;
+      },
+    });
+    return fallback ? this.channelOf(fallback)?.icon ?? '' : '';
+  }
+
   getSourceUrl(channel: Channel): string | null {
     const channelId = this.findChannelId(channel);
     if (!channelId) return null;

@@ -274,8 +274,11 @@ describe('EpgService multi-source matching', () => {
   });
 
   it('keeps colliding XMLTV ids isolated and uses the channel owning playlist', async () => {
-    parseXMLTVMock.mockImplementation((text) =>
-      text === 'http://a' ? parsed('shared', 'Alpha', 'From A') : parsed('shared', 'Bravo', 'From B'));
+    parseXMLTVMock.mockImplementation((text) => {
+      const data = text === 'http://a' ? parsed('shared', 'Alpha', 'From A') : parsed('shared', 'Bravo', 'From B');
+      data.channels.shared.icon = text + '/logo';
+      return data;
+    });
 
     await EpgService.load([source('http://a', ['a']), source('http://b', ['b'], 'xtream')]);
 
@@ -284,8 +287,29 @@ describe('EpgService multi-source matching', () => {
     const bId = EpgService.findChannelId(channel({ id: 'shared', name: 'Bravo', playlistIds: ['b'] }));
     expect(aId).not.toBe(bId);
     expect(EpgService.getSourceUrl(alpha)).toBe('http://a');
+    expect(EpgService.getChannelIcon(alpha)).toBe('http://a/logo');
     expect(EpgService.getNowPlaying(aId!)?.title).toBe('From A');
     expect(EpgService.getNowPlaying(bId!)?.title).toBe('From B');
+  });
+
+  it('borrows a missing icon from another applicable guide without switching programs', async () => {
+    parseXMLTVMock.mockImplementation(text => {
+      const data = parsed('shared', 'Alpha', text === 'http://a' ? 'From A' : 'From B');
+      if (text === 'http://b') data.channels.shared.icon = 'http://b/logo';
+      return data;
+    });
+    await EpgService.load([source('http://a', ['p1', 'p2']), source('http://b', ['p1'])]);
+
+    const ch = channel({ id: 'shared', name: 'Alpha', playlistIds: ['p1'] });
+    expect(EpgService.getChannelIcon(ch)).toBe('http://b/logo');
+    expect(EpgService.getNowPlaying(EpgService.findChannelId(ch)!)?.title).toBe('From A');
+    expect(EpgService.getChannelIcon({ ...ch, playlistIds: ['p2'] })).toBe('');
+
+    const mappedId = EpgService.findChannelId(ch)!;
+    channelOverrideMock.mockReturnValue({ epgChannelId: mappedId });
+    expect(EpgService.getChannelIcon(ch)).toBe('http://b/logo');
+    expect(EpgService.getChannelIcon(ch, new Set(['http://b/logo']))).toBe('');
+    expect(EpgService.findChannelId(ch)).toBe(mappedId);
   });
 
   it('falls back to a case-insensitive name match within the owning feed', async () => {

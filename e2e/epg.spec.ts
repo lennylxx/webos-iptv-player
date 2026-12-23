@@ -1008,6 +1008,84 @@ test.describe('Guide pointer and keys', () => {
   });
 });
 
+for (const layout of ['schedule', 'timeline']) {
+  test(`${layout} aligns playlist and mapped guide logos without moving names`, async ({ page }) => {
+    await pinClock(page);
+    await seedPlaylist(page);
+    await page.addInitScript(() => localStorage.setItem('iptv_manual_epg_sources', JSON.stringify([
+      { url: 'http://host/guide.xml', playlistIds: [] },
+      { url: 'http://host/backup.xml', playlistIds: [] },
+    ])));
+    await routePlaylist(page, `#EXTM3U
+#EXTINF:-1 tvg-id="ch1" tvg-logo="http://host/a.png",Alpha
+http://host/a
+#EXTINF:-1 tvg-id="ch2",Bravo
+http://host/b
+#EXTINF:-1 tvg-id="ch3" tvg-logo="http://host/missing.png",Charlie
+http://host/c
+#EXTINF:-1 tvg-id="ch4",Delta
+http://host/d
+#EXTINF:-1 tvg-id="ch5" tvg-logo="http://host/missing.png",Echo
+http://host/e
+#EXTINF:-1 tvg-id="ch6" tvg-logo="http://host/missing.png",Foxtrot
+http://host/f`);
+    await page.route('**/guide.xml', route => route.fulfill({
+      contentType: 'application/xml',
+      body: `<tv>
+        <channel id="ch1"><display-name>Alpha</display-name><icon src="http://host/c.png"/></channel>
+        <channel id="ch2"><display-name>Bravo</display-name><icon src="http://host/broken.png"/></channel>
+        <channel id="ch3"><display-name>Charlie</display-name><icon src="http://host/missing.png"/></channel>
+        <channel id="ch5"><display-name>Echo</display-name><icon src="http://host/other.png"/></channel>
+        <channel id="ch6"><display-name>Foxtrot</display-name><icon src="http://host/other.png"/></channel>
+        <programme channel="ch2" start="20240309110000 +0000" stop="20240309123000 +0000"><title>P</title></programme>
+        <programme channel="ch3" start="20240309110000 +0000" stop="20240309123000 +0000"><title>Q</title></programme>
+      </tv>`,
+    }));
+    await page.route('**/backup.xml', route => route.fulfill({
+      contentType: 'application/xml',
+      body: `<tv>
+        <channel id="ch2"><display-name>Bravo</display-name><icon src="http://host/b.png"/></channel>
+        <channel id="ch3"><display-name>Charlie</display-name><icon src="http://host/d.png"/></channel>
+        <channel id="ch5"><display-name>Echo</display-name><icon src="http://host/e.png"/></channel>
+        <programme channel="ch2" start="20240309110000 +0000" stop="20240309123000 +0000"><title>R</title></programme>
+      </tv>`,
+    }));
+    await page.route('http://host/*.png', route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="20" fill="orange"/></svg>',
+    }));
+    await page.route('http://host/missing.png', route => route.fulfill({ status: 404, body: '' }));
+    await page.route('http://host/broken.png', route => route.fulfill({ status: 404, body: '' }));
+    await page.route('http://host/other.png', route => route.fulfill({ status: 404, body: '' }));
+    if (layout === 'timeline') {
+      await page.addInitScript(() => localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline')));
+    }
+    await page.goto('/');
+    await liveLoaded(page);
+    await enterTab(page, 'epg');
+    const rows = page.locator(layout === 'timeline' ? '.tl-row' : '.epg-channel-item');
+    const initial = rows.nth(3).locator('.channel-logo-placeholder');
+    await expect(initial).toHaveText('D');
+    await expect(initial).toHaveCSS('width', '40px');
+    await expect(rows.nth(4).locator('img.channel-logo')).toHaveAttribute('src', 'http://host/e.png');
+    const blank = rows.nth(5).locator('.channel-logo-wrap');
+    await expect(blank).toBeEmpty();
+    await expect(blank).not.toHaveClass(/channel-logo-placeholder/);
+    await expect(blank).toHaveCSS('width', '40px');
+    await expect(blank).toHaveCSS('height', '40px');
+    for (const [index, src] of ['http://host/a.png', 'http://host/b.png', 'http://host/d.png'].entries()) {
+      const row = rows.nth(index);
+      const logo = row.locator('img.channel-logo');
+      await expect(logo).toHaveAttribute('src', src);
+      const box = (await logo.boundingBox())!;
+      expect([box.width, box.height]).toEqual([40, 40]);
+      const name = (await row.locator('.tl-name, .epg-ch-name').boundingBox())!;
+      expect(box.x + box.width).toBeLessThan(name.x);
+      expect(Math.abs(box.y + box.height / 2 - name.y - name.height / 2)).toBeLessThanOrEqual(1);
+    }
+  });
+}
+
 async function openTimelineGuide(page: Page): Promise<void> {
   await routePlaylist(page);
   await seedPlaylist(page);

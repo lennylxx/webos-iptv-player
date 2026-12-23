@@ -44,6 +44,7 @@ import {
   type TimelineSource,
 } from './epg-timeline';
 import { TimelineView } from './epg-timeline-view';
+import { ChannelLogoLoader } from './channel-logo-loader';
 import { rankByName } from '../utils/channel-search';
 import { CONFIG } from '../config';
 import { bellIcon, CHEVRON_LEFT_ICON, CHEVRON_RIGHT_ICON, REPLAY_ICON, SEARCH_ICON } from './icons';
@@ -227,6 +228,7 @@ export class EpgGrid {
   } | null = null;
   private readonly timeline: GuideTimeline;
   private readonly timelineView: TimelineView;
+  private readonly logos = new ChannelLogoLoader();
   private layout: GuideLayout = 'schedule';
   private get timelineLayout(): boolean { return this.layout === 'timeline'; }
   private timelineReady = false;
@@ -308,7 +310,11 @@ export class EpgGrid {
       },
     });
     this.timeline = new GuideTimeline(this.timelineSource());
-    this.timelineView = new TimelineView(this.timeline, this.container);
+    this.timelineView = new TimelineView(this.timeline, this.container, {
+      revision: () => `${this.timeline.rowsKey()}|${EpgService.guideRevision}|${EpgService.mappingRevision}`,
+      source: index => this.timelineRows()[index].channel.logo,
+      fallback: (index, failed) => EpgService.getChannelIcon(this.timelineRows()[index].channel, failed),
+    });
     this.timelineView.setTitles({
       revision: () => ProgramTranslation.revision,
       title: (row, programme) => programView(liveSource(this.timelineRows()[row]?.channel), programme).title,
@@ -733,6 +739,7 @@ export class EpgGrid {
     if (this.timelineLayout) {
       // The schedule's rows are gone; the timeline asks for its own cells.
       ProgramTranslation.release(this);
+      this.logos.cancel();
       this.renderTimeline(tabs, groups, placeFocus);
       return;
     }
@@ -879,6 +886,7 @@ export class EpgGrid {
                      data-channel-pos="${itemIndex}" data-hover-target
                      style="top:${this.channelVirtualizer.getItemOffset(itemIndex)}px">
                   <span class="epg-ch-num">${globalIndex + 1}</span>
+                  ${this.logos.slot(ch.logo || EpgService.getChannelIcon(ch), ch.name)}
                   <span class="epg-ch-name">${raw(channelLockBadge(ch))}${ch.name}</span>
                 </div>
               `;
@@ -993,7 +1001,21 @@ export class EpgGrid {
       this.render(true);
       return;
     }
+    if (channelList) this.loadScheduleLogos(channelList);
     this.syncFocus();
+  }
+
+  private loadScheduleLogos(list: HTMLElement): void {
+    if (!inShownView(list)) return;
+    const visible = this.channelVirtualizer.getVisibleRange(
+      this.getVisibleChannels().length, list.clientHeight || EPG_VIEWPORT_FALLBACK);
+    this.logos.update(list, row => {
+      const index = Number(row.dataset.channelPos);
+      return index >= visible.start && index < visible.end;
+    }, (row, failed) => {
+      const ch = PlaylistService.channels[Number(row.dataset.channelIdx)];
+      return ch ? EpgService.getChannelIcon(ch, failed) : '';
+    });
   }
 
   // ---- timeline layout ----
@@ -1066,12 +1088,16 @@ export class EpgGrid {
     return this.reminderKeys.keys.has(`${channelKey(channel)}|${String(startMs)}`);
   }
 
-  // The schedule layout drops the timeline's nodes; holding them would keep them alive.
-  private releaseTimeline(): void {
+  private cancelTimelineFrame(): void {
     if (this.timelineFrame !== null) {
       cancelAnimationFrame(this.timelineFrame);
       this.timelineFrame = null;
     }
+  }
+
+  // The schedule layout drops the timeline's nodes; holding them would keep them alive.
+  private releaseTimeline(): void {
+    this.cancelTimelineFrame();
     if (this.timelineTick !== null) {
       clearTimeout(this.timelineTick);
       this.timelineTick = null;
@@ -1346,12 +1372,9 @@ export class EpgGrid {
   }
 
   private drawTimeline(): void {
-    if (this.timelineFrame !== null) {
-      cancelAnimationFrame(this.timelineFrame);
-      this.timelineFrame = null;
-    }
+    this.cancelTimelineFrame();
     const host = this.timelineHost();
-    if (!host) return;
+    if (!host || !inShownView(host)) return;
     this.timelineDrawnKey = `${this.timeline.row}|${this.timeline.windowStartMs}`;
     const now = Date.now();
     const animating = this.timelineView.draw(host, now, performance.now());
@@ -2225,6 +2248,7 @@ export class EpgGrid {
       : virtualizer === this.programmeVirtualizer
         && virtualizer.coversViewport(this.mountedProgrammes, this.programmeCount, list.clientHeight);
     if (!covered) this.render();
+    else if (virtualizer === this.channelVirtualizer) this.loadScheduleLogos(list);
     else if (virtualizer === this.programmeVirtualizer && ProgramTranslation.active) {
       this.showScheduleTranslations(PlaylistService.channels[this.paneChannel()], this.getCurrentProgrammes(), list.clientHeight);
     }
@@ -2496,8 +2520,11 @@ export class EpgGrid {
     return ProgramTranslation.translatable(liveSource(ring.channel), ring.programme);
   }
 
-  /** The Guide no longer shows: what it showed is not sent. */
-  releaseTranslation(): void {
+  leaveView(): void {
+    this.cancelTimelineFrame();
+    this.logos.cancel();
+    this.timelineView.cancelLogos();
+    this.timelineDrawnStamp = '';
     ProgramTranslation.release(this);
     ProgramTranslation.release(this.timelineView);
   }

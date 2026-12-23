@@ -34,6 +34,7 @@ const { state, playlistMock, epgMock, archiveMock } = vi.hoisted(() => {
       },
     },
     epgMock: {
+      getChannelIcon: vi.fn(() => ''),
       get programmes() { return state.programmes; },
       getProgrammes: (id: string) => state.programmes[id] ?? null,
       getProgrammeStartRange() {
@@ -128,6 +129,7 @@ vi.mock('../workers/app-worker-client', async () => {
 import { formatTime } from '../utils/time';
 import { EpgGrid } from './epg-grid';
 import { TimelineView } from './epg-timeline-view';
+import { ChannelLogoLoader } from './channel-logo-loader';
 import { installCustomThemes } from '../services/theme-service';
 import { setLocale } from '../i18n';
 import { Focus } from '../navigation/focus-scope';
@@ -2024,6 +2026,22 @@ describe('EpgGrid timeline layout', () => {
     Focus.flush();
   });
 
+  it('resumes missing logos when a queued frame runs after leaving the timeline', async () => {
+    const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(true);
+    onTestFinished(() => { preload.mockRestore(); });
+    state.channels = [{ ...state.channels[0], logo: 'http://host/a.png' }];
+    grid.render();
+    for (const listener of reminderMock.listeners) listener();
+    grid.leaveView();
+    container.classList.add('view', 'hidden');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(container.querySelector('.channel-logo')).toBeNull();
+    container.classList.remove('hidden');
+    grid.render();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(container.querySelector('.channel-logo')?.getAttribute('src')).toBe('http://host/a.png');
+  });
+
   it('shows the guide in one surface and opens on the program airing now', () => {
     expect(container.querySelector('.epg-tl-surface .tl-row')).not.toBeNull();
     expect(container.querySelector('.epg-channel-list')).toBeNull();
@@ -3076,7 +3094,7 @@ describe('EpgGrid timeline layout', () => {
     state.channels = state.channels.slice();
     grid.render();
 
-    expect(container.style.getPropertyValue('--tl-name-left')).toBe('136px');
+    expect(container.style.getPropertyValue('--tl-name-left')).toBe('192px');
     expect(container.querySelector<HTMLElement>('.epg-tl-when')!.style.paddingLeft).toBe('');
   });
 

@@ -434,6 +434,12 @@
   color: var(--accent);
 }
 
+.tl-row .channel-logo-wrap {
+  position: absolute;
+  left: calc(var(--tl-num-w, 44px) + 34px);
+  top: calc(50% - var(--logo-size) / 2);
+}
+
 .epg-ch-name {
   font-size: 20px;
   font-weight: var(--font-weight-text);

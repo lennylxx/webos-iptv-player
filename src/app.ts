@@ -909,8 +909,8 @@ class App {
     this.player.closeSubtitleSearch(); // never let the subtitle overlay linger across a view change
     this.player.closeSubtitleOffset(); // never let the subtitle-sync overlay linger across a view change
     this.epgGrid.dismissPrompt(); // never let the catch-up prompt linger across a view change
-    if (name !== 'epg') this.epgGrid.releaseTranslation();
-    if (name !== 'channels') this.channelList.releaseTranslation();
+    if (name !== 'epg') this.epgGrid.leaveView();
+    if (name !== 'channels') this.channelList.leaveView();
     if (name !== 'search') this.search.releaseTranslation();
     this.search.dismissPrompt();
     this.settings.dismissPrompt();
@@ -921,6 +921,7 @@ class App {
     }
     syncTabBarOverArt();
     if (name === 'search') this.search.syncTranslation();
+    if (name === 'channels') this.channelList.loadVisibleLogos();
 
     if (name === 'player') {
       if (this.viewStack[this.viewStack.length - 1] !== name) this.viewStack.push(name);

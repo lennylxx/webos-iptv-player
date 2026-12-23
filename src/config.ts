@@ -34,6 +34,8 @@ export const CONFIG = {
   DEFAULT_EPG_REFRESH_INTERVAL_MS: 6 * 60 * 60 * 1000,
   REMINDER_SCAN_INTERVAL: 30 * 1000,
   CHANNEL_SCROLLBAR_HIDE_MS: 900,
+  // Longer than a held remote's roughly 80 ms repeat interval.
+  CHANNEL_LOGO_SETTLE_MS: 120,
   NAVIGATION: {
     // Treat fast successive focus changes as held-key navigation. The repeat
     // interval measured on LG remotes is around 80 ms; leave room for load.

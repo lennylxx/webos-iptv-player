@@ -60,6 +60,34 @@
   --focus-glow: var(--accent-glow);
 }
 
+.channel-logo-wrap {
+  --logo-size: 40px;
+  width: var(--logo-size);
+  height: var(--logo-size);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.channel-logo,
+.channel-logo-placeholder {
+  border-radius: calc(var(--radius) * 0.5);
+}
+
+.channel-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.channel-logo-placeholder {
+  background: var(--bg-tertiary);
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
 .channel-health-status {
   color: var(--text-muted);
 }

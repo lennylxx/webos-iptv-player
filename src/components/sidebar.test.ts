@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ChannelLogoLoader } from './channel-logo-loader';
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import type { Channel } from '../types';
 import type { RecentlyWatchedItem } from '../services/recently-watched';
@@ -133,6 +134,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   Focus.uninstall();
   vi.useRealTimers();
   setInputMode('pointer');
@@ -285,22 +287,21 @@ describe('Sidebar', () => {
       channels[0].logo = 'http://host/a.png';
       channels[1].logo = 'http://host/b.png';
       try {
-        const target = sidebar as unknown as { preloadLogo(src: string): Promise<boolean> };
-        vi.spyOn(target, 'preloadLogo').mockResolvedValue(true);
+        vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(true);
 
         sidebar.show();
-        expect(el.querySelectorAll('.ch-logo[src]')).toHaveLength(0);
-        expect(el.querySelectorAll('.ch-logo-wrap[data-logo-src]')).toHaveLength(2);
+        expect(el.querySelectorAll('.channel-logo[src]')).toHaveLength(0);
+        expect(el.querySelectorAll('.channel-logo-wrap[data-logo-src]')).toHaveLength(2);
 
         finishOpening();
         await Promise.resolve();
         await Promise.resolve();
-        expect(el.querySelectorAll('.ch-logo[src]')).toHaveLength(0);
+        expect(el.querySelectorAll('.channel-logo[src]')).toHaveLength(0);
 
         vi.advanceTimersByTime(20);
-        expect(el.querySelectorAll('.ch-logo[src]')).toHaveLength(1);
+        expect(el.querySelectorAll('.channel-logo[src]')).toHaveLength(1);
         vi.advanceTimersByTime(20);
-        expect(el.querySelectorAll('.ch-logo[src]')).toHaveLength(2);
+        expect(el.querySelectorAll('.channel-logo[src]')).toHaveLength(2);
       } finally {
         channels[0].logo = '';
         channels[1].logo = '';
@@ -311,30 +312,29 @@ describe('Sidebar', () => {
       channels[0].logo = 'http://host/a.png';
       channels[1].logo = 'http://host/b.png';
       try {
-        const target = sidebar as unknown as { preloadLogo(src: string): Promise<boolean> };
-        const preload = vi.spyOn(target, 'preloadLogo').mockResolvedValue(true);
+        const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(true);
 
         sidebar.show();
         finishOpening();
         await Promise.resolve();
         await Promise.resolve();
         vi.advanceTimersByTime(40);
-        expect(el.querySelectorAll('.ch-logo[src]')).toHaveLength(2);
+        expect(el.querySelectorAll('.channel-logo[src]')).toHaveLength(2);
 
         sidebar.hide();
         preload.mockClear();
         sidebar.show();
-        expect(el.querySelectorAll('.ch-logo[src]')).toHaveLength(0);
-        expect(el.querySelectorAll('.ch-logo-wrap[data-logo-src]')).toHaveLength(2);
+        expect(el.querySelectorAll('.channel-logo[src]')).toHaveLength(0);
+        expect(el.querySelectorAll('.channel-logo-wrap[data-logo-src]')).toHaveLength(2);
 
         finishOpening();
         await Promise.resolve();
         await Promise.resolve();
         expect(preload).toHaveBeenCalledTimes(2);
         vi.advanceTimersByTime(20);
-        expect(el.querySelectorAll('.ch-logo[src]')).toHaveLength(1);
+        expect(el.querySelectorAll('.channel-logo[src]')).toHaveLength(1);
         vi.advanceTimersByTime(20);
-        expect(el.querySelectorAll('.ch-logo[src]')).toHaveLength(2);
+        expect(el.querySelectorAll('.channel-logo[src]')).toHaveLength(2);
       } finally {
         channels[0].logo = '';
         channels[1].logo = '';
@@ -344,21 +344,20 @@ describe('Sidebar', () => {
     it('removes a failed channel logo and does not restore it on later renders', async () => {
       channels[0].logo = 'http://host/broken.png';
       try {
-        const target = sidebar as unknown as { preloadLogo(src: string): Promise<boolean> };
-        vi.spyOn(target, 'preloadLogo').mockResolvedValue(false);
+        vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(false);
         sidebar.show();
-        expect(items()[0].querySelector('.ch-logo-wrap[data-logo-src]')).not.toBeNull();
+        expect(items()[0].querySelector('.channel-logo-wrap[data-logo-src]')).not.toBeNull();
 
         finishOpening();
         await Promise.resolve();
         await Promise.resolve();
-        expect(items()[0].querySelector('.ch-logo')).toBeNull();
-        expect(items()[0].querySelector('.ch-logo-placeholder')).toBeNull();
-        expect(items()[0].querySelector('.ch-logo-wrap')).not.toBeNull();
+        expect(items()[0].querySelector('.channel-logo')).toBeNull();
+        expect(items()[0].querySelector('.channel-logo-placeholder')).toBeNull();
+        expect(items()[0].querySelector('.channel-logo-wrap')).not.toBeNull();
 
         sidebar.refresh();
-        expect(items()[0].querySelector('.ch-logo')).toBeNull();
-        expect(items()[0].querySelector('.ch-logo-wrap')).not.toBeNull();
+        expect(items()[0].querySelector('.channel-logo')).toBeNull();
+        expect(items()[0].querySelector('.channel-logo-wrap')).not.toBeNull();
       } finally {
         channels[0].logo = '';
       }
@@ -677,7 +676,7 @@ describe('Sidebar', () => {
       it('a logo error render keeps the scrolled group list in place', () => {
         const list = scrollGroups(6400);
         const logo = document.createElement('img');
-        logo.className = 'ch-logo';
+        logo.className = 'channel-logo';
         logo.setAttribute('src', 'http://host/a.png');
         el.querySelector('.sidebar-ch-item')!.appendChild(logo);
         logo.dispatchEvent(new Event('error'));
@@ -1568,8 +1567,7 @@ describe('Sidebar', () => {
 
     it('decodes a shared logo once and reveals only visible rows, one per frame', async () => {
       for (const ch of channels.slice(0, 5)) ch.logo = 'http://host/a.png';
-      const target = sidebar as unknown as { preloadLogo(src: string): Promise<boolean> };
-      const preload = vi.spyOn(target, 'preloadLogo').mockResolvedValue(true);
+      const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(true);
       sidebar.show();
       const list = el.querySelector<HTMLElement>('.sidebar-channel-list')!;
       Object.defineProperty(list, 'clientHeight', { value: 3 * 88 });
@@ -1577,18 +1575,18 @@ describe('Sidebar', () => {
       await Promise.resolve();
       for (let i = 1; i <= 3; i++) {
         vi.advanceTimersToNextFrame();
-        expect(list.querySelectorAll('.ch-logo[src]')).toHaveLength(i);
+        expect(list.querySelectorAll('.channel-logo[src]')).toHaveLength(i);
         if (i === 1) {
           sidebar.refresh(true);
           await Promise.resolve();
-          expect(list.querySelectorAll('.ch-logo[src]')).toHaveLength(1);
+          expect(list.querySelectorAll('.channel-logo[src]')).toHaveLength(1);
         }
       }
       for (let i = 0; i < 3; i++) sidebar.handleAction('down');
       await Promise.resolve();
       vi.advanceTimersToNextFrame();
-      expect(items()[3].querySelector('.ch-logo[src]')).not.toBeNull();
-      expect(items()[4].querySelector('.ch-logo[src]')).toBeNull();
+      expect(items()[3].querySelector('.channel-logo[src]')).not.toBeNull();
+      expect(items()[4].querySelector('.channel-logo[src]')).toBeNull();
       expect(preload).toHaveBeenCalledTimes(1);
     });
 

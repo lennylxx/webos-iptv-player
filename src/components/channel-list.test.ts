@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ChannelLogoLoader } from './channel-logo-loader';
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import type { Channel } from '../types';
 import type { RecentlyWatchedItem } from '../services/recently-watched';
@@ -484,6 +485,7 @@ describe('ChannelList.render', () => {
       }
       playlistMock.applyCustomization();
       list.setPlaying(0);
+      vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(true);
       list.render();
       main = container.querySelector<HTMLElement>('.channel-main')!;
       expect(ringed(main.querySelector('[data-list-position="0"]'))).toBe(true);
@@ -496,12 +498,27 @@ describe('ChannelList.render', () => {
     }
 
     afterEach(() => {
+      vi.mocked(ChannelLogoLoader.prototype.preload).mockRestore();
       data.raw.splice(0, data.raw.length, ...original);
       playlistMock.applyCustomization();
     });
 
-    it('a failed logo keeps a focused row scrolled just out of view where it is', () => {
+    it('shows two logos per frame and keeps the images across renders', async () => {
+      await Promise.resolve();
+      await new Promise(requestAnimationFrame);
+      const images = main.querySelectorAll('img.channel-logo');
+      expect(images).toHaveLength(2);
+      list.render(false);
+      expect(main.querySelector('img.channel-logo')).toBe(images[0]);
+      await Promise.resolve();
+      await new Promise(requestAnimationFrame);
+      expect(main.querySelectorAll('img.channel-logo')).toHaveLength(4);
+    });
+
+    it('a failed logo keeps a focused row scrolled just out of view where it is', async () => {
       scrollTo(200);
+      await Promise.resolve();
+      await new Promise(requestAnimationFrame);
       const row0 = main.querySelector('[data-list-position="0"]');
       expect(ringed(row0)).toBe(true);
       main.querySelector<HTMLImageElement>('img.channel-logo')!.dispatchEvent(new Event('error'));
@@ -509,9 +526,11 @@ describe('ChannelList.render', () => {
       expect(main.scrollTop).toBe(200);
     });
 
-    it('a failed logo keeps the scroll position and the detached focus', () => {
+    it('a failed logo keeps the scroll position and the detached focus', async () => {
       scrollTo(3000);
       expect(main.querySelector('[data-list-position="0"]')).toBeNull();
+      await Promise.resolve();
+      await new Promise(requestAnimationFrame);
       const logo = main.querySelector<HTMLImageElement>('img.channel-logo')!;
       logo.dispatchEvent(new Event('error'));
 
@@ -944,10 +963,36 @@ describe('ChannelList.render', () => {
     }
   });
 
-  it('removes a failed channel logo and does not restore it on later renders', () => {
+  it('does not blacklist a logo after its old image has been replaced', async () => {
+    const ch = playlistMock.channels[0];
+    const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(true);
+    try {
+      ch.logo = 'http://host/a.png';
+      list.render();
+      await Promise.resolve();
+      await new Promise(requestAnimationFrame);
+      const old = channelItems()[0].querySelector('img')!;
+      ch.logo = 'http://host/b.png';
+      list.render();
+      old.dispatchEvent(new Event('error'));
+      ch.logo = 'http://host/a.png';
+      list.render();
+      await Promise.resolve();
+      await new Promise(requestAnimationFrame);
+      expect(channelItems()[0].querySelector('img')?.getAttribute('src')).toBe(ch.logo);
+    } finally {
+      preload.mockRestore();
+      ch.logo = '';
+    }
+  });
+
+  it('removes a failed channel logo and does not restore it on later renders', async () => {
     playlistMock.channels[0].logo = 'http://host/broken.png';
+    const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(true);
     try {
       list.render();
+      await Promise.resolve();
+      await new Promise(requestAnimationFrame);
       const logo = container.querySelector<HTMLImageElement>('.channel-logo');
       expect(logo).not.toBeNull();
 
@@ -959,6 +1004,7 @@ describe('ChannelList.render', () => {
       list.render();
       expect(channelItems()[0].querySelector('.channel-logo')).toBeNull();
     } finally {
+      preload.mockRestore();
       playlistMock.channels[0].logo = '';
     }
   });

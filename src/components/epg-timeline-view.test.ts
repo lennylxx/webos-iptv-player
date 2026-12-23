@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { Programme } from '../types';
 import { GuideTimeline, type CellMarks, type TimelineRow, type TimelineSource } from './epg-timeline';
 import { TimelineView } from './epg-timeline-view';
+import { ChannelLogoLoader } from './channel-logo-loader';
 
 const DAY = new Date(2024, 5, 15);
 const at = (h: number, m = 0) => new Date(DAY.getFullYear(), DAY.getMonth(), DAY.getDate(), h, m).getTime();
@@ -33,12 +34,12 @@ const source: TimelineSource = {
 
 let host: HTMLElement;
 
-function setup(height = 52 + 80 * 4, fontScale = 1): { tl: GuideTimeline; view: TimelineView; draw: () => void } {
+function setup(height = 52 + 80 * 4, fontScale = 1, icons?: ConstructorParameters<typeof TimelineView>[2]) {
   const tl = new GuideTimeline(source);
   tl.setFontScale(fontScale);
   tl.setHeight(height);
   tl.reset(Date.now());
-  const view = new TimelineView(tl);
+  const view = new TimelineView(tl, null, icons);
   view.setStyle({ fontFamily: 'sans-serif', emptyLabel: 'No information' });
   return { tl, view, draw: () => { view.draw(host, Date.now(), 0); } };
 }
@@ -276,6 +277,52 @@ describe('TimelineView', () => {
       .toBe(`translate3d(0px, ${-tl.scrollOffset}px, 0px)`);
   });
 
+  it('loads only visible logos, ignores horizontal moves and drops late results from recycled rows', async () => {
+    rows = Array.from({ length: 100 }, () => []);
+    const source = vi.fn((i: number) => `http://host/${i}`);
+    const { tl, view, draw } = setup(undefined, 1, { revision: () => 'a', source, fallback: () => '' });
+    let finish!: (ok: boolean) => void;
+    const first = new Promise<boolean>(resolve => { finish = resolve; });
+    const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockReturnValue(first);
+    draw();
+    expect(source).toHaveBeenCalledTimes(4);
+    tl.move('right', false);
+    draw();
+    expect(source).toHaveBeenCalledTimes(4);
+
+    preload.mockResolvedValue(true);
+    tl.setRow(80);
+    draw();
+    finish(true);
+    await vi.advanceTimersByTimeAsync(100);
+    const [start, end] = view.visibleRows();
+    expect(host.querySelectorAll('.channel-logo')).toHaveLength(end - start + 1);
+    for (let i = start; i <= end; i++) {
+      expect(rowAt(i).querySelector('img')?.getAttribute('src')).toBe(`http://host/${i}`);
+    }
+  });
+
+  it('leaves a failed logo blank and skips failed URLs when scrolling back', async () => {
+    rows = Array.from({ length: 100 }, () => []);
+    const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(false);
+    const { tl, draw } = setup(undefined, 1, {
+      revision: () => 'a',
+      source: i => i === 0 ? 'http://host/a' : '',
+      fallback: (i, failed) => i === 0 && !failed?.has('http://host/b') ? 'http://host/b' : '',
+    });
+    draw();
+    await vi.advanceTimersByTimeAsync(50);
+    tl.setRow(80);
+    draw();
+    tl.setRow(0);
+    draw();
+    await vi.advanceTimersByTimeAsync(50);
+    const slot = rowAt(0).querySelector('.channel-logo-wrap')!;
+    expect(slot.firstElementChild).toBeNull();
+    expect(slot.textContent).toBe('');
+    expect(preload.mock.calls).toEqual([['http://host/a'], ['http://host/b']]);
+  });
+
   it('fits the names again at another text size', () => {
     names = ['A channel with a rather long name that runs on and on'];
     rows = [[prog(12, 0, 13, 0, 'P')]];
@@ -377,7 +424,7 @@ describe('TimelineView', () => {
 
     // Five digits of 24px text, 12px each, outgrow the 44px column.
     expect(host.style.getPropertyValue('--tl-num-w')).toBe('62px');
-    expect(host.style.getPropertyValue('--tl-name-left')).toBe('96px');
+    expect(host.style.getPropertyValue('--tl-name-left')).toBe('152px');
   });
 
   it('sizes the number column for the whole list, so scrolling never moves the names', () => {
@@ -385,7 +432,7 @@ describe('TimelineView', () => {
     const { tl, draw } = setup(52 + 80 * 4, 1.5);
     draw();
     const open = host.style.getPropertyValue('--tl-name-left');
-    expect(open).toBe('84px');
+    expect(open).toBe('140px');
 
     tl.setRow(1000);
     draw();
@@ -396,12 +443,12 @@ describe('TimelineView', () => {
     rows = Array.from({ length: 1000 }, () => []);
     const { draw } = setup(52 + 80 * 4, 1.5);
     draw();
-    expect(host.style.getPropertyValue('--tl-name-left')).toBe('84px');
+    expect(host.style.getPropertyValue('--tl-name-left')).toBe('140px');
 
     rows = Array.from({ length: 99 }, () => []);
     draw();
     expect(host.style.getPropertyValue('--tl-num-w')).toBe('44px');
-    expect(host.style.getPropertyValue('--tl-name-left')).toBe('78px');
+    expect(host.style.getPropertyValue('--tl-name-left')).toBe('134px');
   });
 
   it('builds its nodes again in a new host', () => {

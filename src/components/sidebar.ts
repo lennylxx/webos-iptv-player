@@ -1,3 +1,4 @@
+import { ChannelLogoLoader } from './channel-logo-loader';
 import type {
   Action,
   BuiltinChannelGroup,
@@ -110,7 +111,7 @@ export class Sidebar {
   private pointerAtGroupEdge = false;
   private pointerExitTimer: ReturnType<typeof setTimeout> | null = null;
   private pointerExitPending = false;
-  private failedLogos = new Set<string>();
+  private readonly logos = new ChannelLogoLoader();
   private channelSource: SidebarSource | null = null;
   private channelSearchResults: Channel[] | null = null;
   private channelSearchResultSource: Channel[] | null = null;
@@ -134,12 +135,7 @@ export class Sidebar {
   private groupSourceLocale: SupportedLocale | null = null;
   private groupLanguage: SupportedLocale | null = null;
   private groupWidthProbe: SidebarGroup | null = null;
-  private decodedLogos = new Set<string>();
-  private logoDecodePromises = new Map<string, Promise<boolean>>();
-  private logoLoadGeneration = 0;
-  private logoRevealQueue: HTMLElement[] = [];
   private marqueeMeasurePending = false;
-  private logoRevealFrame: number | null = null;
 
   constructor(
     container: HTMLElement,
@@ -295,7 +291,7 @@ export class Sidebar {
     this.channelSearchPending = false;
     this.keyboardOn = false;
     this.opening = false;
-    this.cancelLogoLoads();
+    this.logos.cancel();
     this.pointerAtGroupEdge = false;
     this.clearGroupDwell();
     this.clearPointerExit();
@@ -979,15 +975,7 @@ export class Sidebar {
     const searchPlaceholder = currentTab
       ? t('search.sidebarPlaylist', { name: currentTab.name })
       : t('search.sidebarAll');
-    // A decoded URL may still be waiting for its turn on another row.
-    const shownLogos = new Map<string, string>();
-    if (!this.opening && this.decodedLogos.size) {
-      el.querySelectorAll<HTMLImageElement>('.sidebar-ch-item .ch-logo[src]').forEach(image => {
-        const key = image.closest<HTMLElement>('.sidebar-ch-item')?.dataset.key;
-        if (key) shownLogos.set(key, image.getAttribute('src')!);
-      });
-    }
-
+    if (this.opening) el.querySelectorAll('.channel-logo').forEach(image => image.remove());
     morph(el, html`
       <div class="sidebar-group-panel" data-key="group-panel">
         <div class="sidebar-group-width-probe" aria-hidden="true">
@@ -1065,7 +1053,7 @@ export class Sidebar {
                    data-focusable data-sidebar-index="${globalIdx}" data-sidebar-pos="${i}"
                    style="top:${this.channelVirtualizer.getItemOffset(i)}px">
                 <span class="ch-num">${globalIdx + 1}</span>
-                ${this.renderLogo(ch, shownLogos.get(key))}
+                ${this.logos.slot(ch.logo, ch.name)}
                 <div class="ch-info">${this.channelInfo(ch, title, subtitle)}</div>
                 ${catchup
                   ? html`<span class="sidebar-recent-kind">${t('common.catchup')}</span>`
@@ -1115,26 +1103,6 @@ export class Sidebar {
     `;
   }
 
-  private renderLogo(ch: Channel, shown: string | undefined): Safe {
-    if (!ch.logo) {
-      return html`
-        <div class="ch-logo-wrap">
-          <div class="ch-logo-placeholder">${ch.name.charAt(0)}</div>
-        </div>
-      `;
-    }
-
-    if (this.failedLogos.has(ch.logo)) return html`<div class="ch-logo-wrap"></div>`;
-    if (shown === ch.logo) {
-      return html`
-        <div class="ch-logo-wrap">
-          <img class="ch-logo" src="${ch.logo}" alt="">
-        </div>
-      `;
-    }
-    return html`<div class="ch-logo-wrap" data-logo-src="${ch.logo}"></div>`;
-  }
-
   private renderHealthDot(ch: Channel): Safe | string {
     const status = ChannelHealthService.getRecord(ch)?.status;
     if (!status) return '';
@@ -1149,106 +1117,18 @@ export class Sidebar {
     `;
   }
 
-  private preloadLogo(src: string): Promise<boolean> {
-    const existing = this.logoDecodePromises.get(src);
-    if (existing) return existing;
-
-    const promise = new Promise<boolean>((resolve) => {
-      const image = new Image();
-      const finish = (decoded: boolean) => {
-        image.onload = null;
-        image.onerror = null;
-        resolve(decoded);
-      };
-      image.decoding = 'async';
-      image.onload = () => {
-        const decoded = typeof image.decode === 'function' ? image.decode() : Promise.resolve();
-        decoded.then(() => finish(true), () => finish(false));
-      };
-      image.onerror = () => finish(false);
-      image.src = src;
-    });
-    this.logoDecodePromises.set(src, promise);
-    void promise.then(() => {
-      if (this.logoDecodePromises.get(src) === promise) this.logoDecodePromises.delete(src);
-    });
-    return promise;
-  }
-
   private scheduleVisibleLogoLoads(): void {
     const el = this.el;
     if (!el || !this.isVisible || this.opening) return;
     const list = el.querySelector<HTMLElement>('.sidebar-channel-list');
     if (!list) return;
 
-    const generation = ++this.logoLoadGeneration;
-    this.logoRevealQueue = [];
-    if (this.logoRevealFrame !== null) {
-      cancelAnimationFrame(this.logoRevealFrame);
-      this.logoRevealFrame = null;
-    }
-
     const viewportStart = list.scrollTop - (parseFloat(getComputedStyle(list).paddingTop) || 0);
     const viewportEnd = viewportStart + (list.clientHeight || FALLBACK_LIST_HEIGHT);
-    const sources = new Map<string, HTMLElement[]>();
-    list.querySelectorAll<HTMLElement>('.ch-logo-wrap[data-logo-src]').forEach((spacer) => {
-      const item = spacer.closest<HTMLElement>('.sidebar-ch-item');
-      const position = item?.dataset.sidebarPos ? parseInt(item.dataset.sidebarPos, 10) : -1;
-      if (position < 0) return;
-      const rowStart = this.channelVirtualizer.getItemOffset(position);
-      if (rowStart + CHANNEL_ROW_STRIDE - CHANNEL_ROW_GAP <= viewportStart || rowStart >= viewportEnd) return;
-      const src = spacer.dataset.logoSrc;
-      if (!src) return;
-      const targets = sources.get(src);
-      if (targets) targets.push(spacer);
-      else sources.set(src, [spacer]);
+    this.logos.update(list, row => {
+      const rowStart = this.channelVirtualizer.getItemOffset(Number(row.dataset.sidebarPos));
+      return rowStart + CHANNEL_ROW_STRIDE - CHANNEL_ROW_GAP > viewportStart && rowStart < viewportEnd;
     });
-
-    sources.forEach((targets, src) => {
-      const ready = this.decodedLogos.has(src) ? Promise.resolve(true) : this.preloadLogo(src);
-      void ready.then((decoded) => {
-        if (generation !== this.logoLoadGeneration || !this.isVisible) return;
-        if (!decoded) {
-          this.failedLogos.add(src);
-          el.querySelectorAll<HTMLElement>('.ch-logo-wrap[data-logo-src]').forEach((spacer) => {
-            if (spacer.dataset.logoSrc === src) spacer.removeAttribute('data-logo-src');
-          });
-          return;
-        }
-        this.decodedLogos.add(src);
-        this.logoRevealQueue.push(...targets);
-        this.scheduleLogoReveal(generation);
-      });
-    });
-  }
-
-  private scheduleLogoReveal(generation: number): void {
-    if (this.logoRevealFrame !== null) return;
-    this.logoRevealFrame = requestAnimationFrame(() => {
-      this.logoRevealFrame = null;
-      if (generation !== this.logoLoadGeneration || !this.isVisible) return;
-      const target = this.logoRevealQueue.shift();
-      const src = target?.dataset.logoSrc;
-      if (target && src && this.el?.contains(target)) {
-        target.removeAttribute('data-logo-src');
-        const image = document.createElement('img');
-        image.className = 'ch-logo';
-        image.alt = '';
-        image.src = src;
-        target.appendChild(image);
-      }
-      if (this.logoRevealQueue.length) this.scheduleLogoReveal(generation);
-    });
-  }
-
-  private cancelLogoLoads(): void {
-    this.logoLoadGeneration++;
-    this.decodedLogos.clear();
-    this.logoRevealQueue = [];
-    if (this.logoRevealFrame !== null) {
-      cancelAnimationFrame(this.logoRevealFrame);
-      this.logoRevealFrame = null;
-    }
   }
 
   private measureMarquees(el = this.el): void {
@@ -1287,17 +1167,6 @@ export class Sidebar {
       this.measureMarquees();
       this.scheduleVisibleLogoLoads();
     });
-
-    el.addEventListener('error', (e: Event) => {
-      const target = e.target;
-      if (!(target instanceof HTMLImageElement)
-          || !target.classList.contains('ch-logo')) return;
-      const src = target.getAttribute('src');
-      if (src && !this.failedLogos.has(src)) {
-        this.failedLogos.add(src);
-        this.render();
-      }
-    }, true);
 
     el.addEventListener('input', (e: Event) => {
       if (!(e.target as HTMLElement).classList.contains('sidebar-search-input')) return;

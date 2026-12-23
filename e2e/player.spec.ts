@@ -264,6 +264,11 @@ test('large sidebar decodes visible logos before revealing one per frame', async
   await seedPlaylist(page);
   await page.goto('/');
   await liveLoaded(page);
+  // Live uses the same decoder. Drain its requests before measuring the sidebar.
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { resolveSidebarLogoDecodes: () => number })
+      .resolveSidebarLogoDecodes())).toBeGreaterThan(1);
+  await expect(page.locator('.channel-main img.channel-logo').first()).toHaveCSS('width', '48px');
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
   await dismissPlayerOsd(page);
@@ -271,10 +276,10 @@ test('large sidebar decodes visible logos before revealing one per frame', async
 
   const sidebar = page.locator('#player-sidebar');
   await expect(sidebar).toBeVisible();
-  const pending = sidebar.locator('.ch-logo-wrap[data-logo-src]');
+  const pending = sidebar.locator('.channel-logo-wrap[data-logo-src]');
   expect(await pending.count()).toBeGreaterThan(0);
-  await expect(sidebar.locator('img.ch-logo:not([src])')).toHaveCount(0);
-  await expect(sidebar.locator('.ch-logo-placeholder')).toHaveCount(0);
+  await expect(sidebar.locator('img.channel-logo:not([src])')).toHaveCount(0);
+  await expect(sidebar.locator('.channel-logo-placeholder')).toHaveCount(0);
   expect(await sidebar.locator('.sidebar-ch-item').count()).toBeLessThan(60);
   expect(await sidebar.locator('.sidebar-channel-spacer').evaluate(
     element => parseFloat((element as HTMLElement).style.height),
@@ -289,23 +294,24 @@ test('large sidebar decodes visible logos before revealing one per frame', async
     const shown: number[] = [];
     for (let frame = 0; frame < 6; frame++) {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-      shown.push(document.querySelectorAll('#player-sidebar img.ch-logo[src]').length);
+      shown.push(document.querySelectorAll('#player-sidebar img.channel-logo[src]').length);
     }
     return { resolved, shown };
   });
   expect(counts.resolved).toBeGreaterThan(1);
   expect(counts.shown[counts.shown.length - 1]).toBeGreaterThan(1);
+  await expect(sidebar.locator('img.channel-logo').first()).toHaveCSS('width', '40px');
   for (let index = 1; index < counts.shown.length; index++) {
     expect(counts.shown[index] - counts.shown[index - 1]).toBeLessThanOrEqual(1);
   }
 
   await page.keyboard.press('Escape');
   await expect(sidebar).toBeHidden();
-  expect(await sidebar.locator('img.ch-logo[src]').count()).toBeGreaterThan(1);
+  expect(await sidebar.locator('img.channel-logo[src]').count()).toBeGreaterThan(1);
 
   await page.keyboard.press('ArrowLeft');
   await expect(sidebar).toBeVisible();
-  await expect(sidebar.locator('img.ch-logo[src]')).toHaveCount(0);
+  await expect(sidebar.locator('img.channel-logo[src]')).toHaveCount(0);
   expect(await pending.count()).toBeGreaterThan(0);
 
   await expect.poll(() => page.evaluate(() =>
@@ -317,7 +323,7 @@ test('large sidebar decodes visible logos before revealing one per frame', async
     const shown: number[] = [];
     for (let frame = 0; frame < 6; frame++) {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-      shown.push(document.querySelectorAll('#player-sidebar img.ch-logo[src]').length);
+      shown.push(document.querySelectorAll('#player-sidebar img.channel-logo[src]').length);
     }
     return shown;
   });

@@ -333,33 +333,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-.channel-logo-wrap {
-  width: 48px;
-  height: 48px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.channel-main .channel-logo-wrap {
+  --logo-size: 48px;
 }
 
-.channel-logo {
-  max-width: 48px;
-  max-height: 48px;
-  border-radius: calc(var(--radius) * 0.5);
-  object-fit: contain;
-}
-
-.channel-logo-placeholder {
-  width: 48px;
-  height: 48px;
-  border-radius: calc(var(--radius) * 0.5);
-  background: var(--bg-tertiary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.channel-main .channel-logo-placeholder {
   font-size: 24px;
-  font-weight: 600;
-  color: var(--accent);
 }
 
 .channel-info {

@@ -1,10 +1,11 @@
 import { displayTzRevision, formatTime } from '../utils/time';
-import { html, raw, type Safe } from '../utils/dom';
+import { html, inShownView, raw, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { CELL_GAP, CELLS_X, type Cell, type GuideTimeline, type TimelineRow } from './epg-timeline';
 import { BELL_PATH, REPLAY_PATH } from './icons';
 import { graphemeEnds } from '../utils/graphemes';
 import { lockBadge } from './parental-badge';
+import { ChannelLogoLoader } from './channel-logo-loader';
 import type { Programme } from '../types';
 
 // Shows a GuideTimeline with pooled, absolutely positioned elements: rows are
@@ -31,6 +32,7 @@ const STATE_BAR = 3;
 const CH_PAD = 18;
 const CH_NUM_W = 44;
 const CH_GAP = 16;
+const LOGO_WIDTH = 40;
 // Canvas ignores tabular-nums, so the widest number gets some room.
 const CH_NUM_SLACK = 2;
 
@@ -68,6 +70,8 @@ interface CellNode {
 
 interface RowNode {
   el: HTMLElement;
+  logo: HTMLElement;
+  logoText: Text;
   num: HTMLElement;
   numText: Text;
   name: HTMLElement;
@@ -122,7 +126,7 @@ function template(): Templates {
     const slots = [0, 1, 2, 3, 4, 5].map(() => html`<i class="tl-ruler-tick"></i><span class="tl-ruler-label"> </span>`);
     templates = {
       root: parse(html`<div class="tl-root"><i class="tl-column"></i><div class="tl-ruler"><span class="tl-ruler-day"> </span>${slots}<i class="tl-ruler-now"></i></div><div class="tl-viewport"><div class="tl-layer"><i class="tl-band"></i></div><i class="tl-now-line"></i></div></div>`),
-      row: parse(html`<div class="tl-row"><span class="tl-num"> </span><span class="tl-name"> </span></div>`),
+      row: parse(html`<div class="tl-row"><span class="tl-num"> </span><div class="channel-logo-wrap" aria-hidden="true"> </div><span class="tl-name"> </span></div>`),
       cell: parse(html`<div class="tl-cell"><span class="tl-title"> </span><span class="tl-time"> </span></div>`),
       prog: parse(html`<i class="tl-prog"></i>`),
       bell: parse(icon('tl-bell', BELL_PATH)),
@@ -176,6 +180,8 @@ export class TimelineView {
   private titles: TimelineTitles | null = null;
   // The rows on screen at the last draw, overscan aside.
   private shownRows: [number, number] = [0, -1];
+  private readonly logos = new ChannelLogoLoader();
+  private logoKey = '';
   private style: TimelineTextStyle | null = null;
   private fonts = { title: '', time: '', name: '', ruler: '', num: '' };
   private numW = CH_NUM_W;
@@ -190,7 +196,15 @@ export class TimelineView {
 
   // scope holds the number column's custom properties, for text outside the
   // view that aligns with the names; the host when not given.
-  constructor(private readonly tl: GuideTimeline, private readonly scope: HTMLElement | null = null) {}
+  constructor(
+    private readonly tl: GuideTimeline,
+    private readonly scope: HTMLElement | null = null,
+    private readonly icons?: {
+      revision(): string;
+      source(index: number): string;
+      fallback(index: number, failed?: ReadonlySet<string>): string;
+    },
+  ) {}
 
   setStyle(style: TimelineTextStyle): void {
     this.style = style;
@@ -203,6 +217,31 @@ export class TimelineView {
   /** The first and last rows the last draw showed; last < first when none. */
   visibleRows(): [number, number] {
     return this.shownRows;
+  }
+
+  private loadLogos(host: HTMLElement): void {
+    const icons = this.icons;
+    if (!icons) return;
+    const [first, last] = this.shownRows;
+    const key = `${first}|${last}|${icons.revision()}`;
+    if (key === this.logoKey || !inShownView(host)) return;
+    this.logoKey = key;
+    const targets: HTMLElement[] = [];
+    for (let index = first; index <= last; index++) {
+      const node = this.active.get(index)!;
+      const src = icons.source(index) || icons.fallback(index);
+      node.logo.classList.toggle('channel-logo-placeholder', !src);
+      setText(node.logoText, src ? '' : this.tl.rowLabel(index).name.charAt(0));
+      if (!src) node.logo.firstElementChild?.remove();
+      if (node.logo.dataset.logoSrc !== src) node.logo.dataset.logoSrc = src;
+      if (src) targets.push(node.logo);
+    }
+    this.logos.load(targets, first, (row, failed) => icons.fallback(Number(row.dataset.logoRow), failed));
+  }
+
+  cancelLogos(): void {
+    this.logoKey = '';
+    this.logos.cancel();
   }
 
   // Shows a frame in host; true while the scroll still needs frames.
@@ -274,12 +313,17 @@ export class TimelineView {
         node.el.style.visibility = 'hidden';
       }
     }
+    this.loadLogos(host);
     return animating;
   }
 
   // Up to the column's right border.
   private nameWidth(): number {
-    return CELLS_X - 1 - CH_PAD - (CH_PAD + this.numW + CH_GAP);
+    return CELLS_X - 1 - CH_PAD - this.nameLeft();
+  }
+
+  private nameLeft(): number {
+    return CH_PAD + this.numW + CH_GAP + LOGO_WIDTH + CH_GAP;
   }
 
   // Sizes the number column for the longest number in the whole list, as the
@@ -302,7 +346,7 @@ export class TimelineView {
     this.publishedNum = published;
     const scope = this.scope ?? n.host;
     scope.style.setProperty('--tl-num-w', `${this.numW}px`);
-    scope.style.setProperty('--tl-name-left', `${CH_PAD + this.numW + CH_GAP}px`);
+    scope.style.setProperty('--tl-name-left', `${this.nameLeft()}px`);
   }
 
   // Hides the ruler's times that the span of x cover lies over; true when it changed.
@@ -315,6 +359,7 @@ export class TimelineView {
 
   // Lets go of the nodes once the host leaves the page.
   detach(): void {
+    this.cancelLogos();
     this.nodes = null;
     this.active.clear();
     this.free.length = 0;
@@ -436,11 +481,13 @@ export class TimelineView {
     const row = clone<HTMLElement>(template().row);
     const num = row.firstElementChild as HTMLElement;
     const numText = textOf(num);
+    const logo = num.nextElementSibling as HTMLElement;
     const name = row.lastElementChild as HTMLElement;
     const nameText = textOf(name);
     n.layer.appendChild(row);
     return {
-      el: row, num, numText, name, nameText, cells: [], focused: false, cellsRef: null, stamp: '', shown: true, bound: '',
+      el: row, num, numText, logo, logoText: textOf(logo), name, nameText,
+      cells: [], focused: false, cellsRef: null, stamp: '', shown: true, bound: '',
       locks: { locked: null, unlocked: null, shown: null },
     };
   }
@@ -453,6 +500,7 @@ export class TimelineView {
       node.el.style.visibility = '';
     }
     node.el.style.top = `${index * this.rowH}px`;
+    node.el.dataset.logoRow = String(index);
     node.bound = boundKey(label);
     setText(node.numText, String(label.number));
     this.setLock(node, label.lock);

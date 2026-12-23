@@ -1,3 +1,4 @@
+import { ChannelLogoLoader } from './channel-logo-loader';
 import type {
   Action,
   BuiltinChannelGroup,
@@ -102,7 +103,7 @@ export class ChannelList {
   private playingCatchupStart: number | null = null;
   private recentItems: RecentlyWatchedItem[] = [];
   private footerReturnRow: string | null = null;
-  private failedLogos = new Set<string>();
+  private readonly logos = new ChannelLogoLoader(2);
   // What the visible rows and the preview show, sent as one surface so one
   // request translates both.
   private rowTranslations: TranslationItem[] = [];
@@ -272,16 +273,6 @@ export class ChannelList {
       if (this.editor.consumePointerClick()) return;
       this.onPointerRelease(e.clientX, e.clientY);
     });
-    this.container.addEventListener('error', (e: Event) => {
-      const target = e.target;
-      if (!(target instanceof HTMLImageElement)
-          || !target.classList.contains('channel-logo')) return;
-      const src = target.getAttribute('src');
-      if (src && !this.failedLogos.has(src)) {
-        this.failedLogos.add(src);
-        this.render(false);
-      }
-    }, true);
     this.container.addEventListener('scroll', (e: Event) => {
       const target = e.target as HTMLElement;
       if (target.classList.contains('group-list')) {
@@ -301,6 +292,7 @@ export class ChannelList {
         if (this.recentTranslationFrame !== null) return;
         this.recentTranslationFrame = requestAnimationFrame(() => {
           this.recentTranslationFrame = null;
+          this.loadVisibleLogos();
           this.gatherRowTranslations(true, []);
         });
         return;
@@ -566,6 +558,7 @@ export class ChannelList {
     if (this.previewFocused) this.ringHidden = true;
     if (ensureFocus && showingRecent) this.recentToReveal = this.nav.focused?.dataset.key ?? null;
     this.syncScope(ensureFocus || pending ? 'key' : 'render');
+    this.loadVisibleLogos();
     this.gatherRowTranslations(showingRecent, filteredChannels);
   }
 
@@ -662,6 +655,7 @@ export class ChannelList {
 
   // Release the scope id and the listeners kept outside the container.
   dispose(): void {
+    this.logos.cancel();
     if (this.scrollFrame !== null) cancelAnimationFrame(this.scrollFrame);
     if (liveList === this) liveList = null;
     this.stopTranslationUpdates();
@@ -1131,8 +1125,8 @@ export class ChannelList {
     return row?.dataset.key ?? null;
   }
 
-  /** Live no longer shows: what its rows showed is not sent. */
-  releaseTranslation(): void {
+  leaveView(): void {
+    this.logos.cancel();
     ProgramTranslation.release(this);
   }
 
@@ -1140,6 +1134,22 @@ export class ChannelList {
   showPreviewTranslations(items: TranslationItem[]): void {
     this.previewTranslations = items;
     this.publishTranslations();
+  }
+
+  loadVisibleLogos(): void {
+    const main = this.container.querySelector<HTMLElement>('.channel-main');
+    if (!main || !inShownView(main)) return;
+    const view = this.listViewport(main, 'channel');
+    const origin = main.querySelector('.channel-list-spacer')?.getBoundingClientRect().top;
+    this.logos.update(main, row => {
+      if (view.bottom <= view.top) return true;
+      if (origin !== undefined) {
+        const top = origin + this.channelVirtualizer.getItemOffset(Number(row.dataset.listPosition));
+        return top + CHANNEL_ROW_STRIDE - 4 > view.top && top < view.bottom;
+      }
+      const box = row.getBoundingClientRect();
+      return box.bottom > view.top && box.top < view.bottom;
+    });
   }
 
   // The rows on screen show what airs now on each channel, which translation translates.
@@ -1292,18 +1302,7 @@ export class ChannelList {
   }
 
   private renderLogo(ch: Channel): Safe {
-    let logo: Safe | string = '';
-    if (!ch.logo) {
-      logo = html`<div class="channel-logo-placeholder">${ch.name.charAt(0)}</div>`;
-    } else if (!this.failedLogos.has(ch.logo)) {
-      logo = html`<img class="channel-logo" src="${ch.logo}" alt="" loading="lazy">`;
-    }
-
-    return html`
-      <div class="channel-logo-wrap">
-        ${logo}
-      </div>
-    `;
+    return this.logos.slot(ch.logo, ch.name);
   }
 
   private renderHealth(ch: Channel): Safe | string {
