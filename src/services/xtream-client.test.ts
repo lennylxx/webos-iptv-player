@@ -24,6 +24,7 @@ import { FetchTextError } from '../utils/fetch-helper';
 import { CONFIG } from '../config';
 import { cancelLiveStreamsCatalog, createXtreamClient, loadLiveStreamsCatalog } from './xtream-client';
 import { heldRecord, releaseHeldRecord } from './held-records';
+import { legacyListings } from '../test/xtream/epg';
 
 const creds = { baseUrl: 'http://host:8080', username: 'u1', password: 'p1' };
 
@@ -463,14 +464,10 @@ describe('XtreamClient program archive listings', () => {
   it('falls back to the historical get_simple_date_table spelling', async () => {
     fetchTextMock
       .mockResolvedValueOnce(JSON.stringify({ server_info: {} }))
-      .mockResolvedValueOnce(JSON.stringify({
-        epg_listings: [
-          { start_timestamp: 100, stop_timestamp: 200, has_archive: 1 },
-        ],
-      }));
+      .mockResolvedValueOnce(JSON.stringify(legacyListings()));
 
     expect(await createXtreamClient(creds).getArchiveListings('101')).toEqual([
-      { start: 100, stop: 200, hasArchive: true },
+      { start: 1709978400, stop: 1709982000, hasArchive: true },
     ]);
     expect(fetchTextMock.mock.calls.map(([url]) => new URL(url).searchParams.get('action')))
       .toEqual(['get_simple_data_table', 'get_simple_date_table']);

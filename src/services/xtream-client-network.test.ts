@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { faultFetch } from '../test/fault-fetch';
+import { XtreamPanel, type FullPanelOptions } from '../test/xtream/panel';
+import type { XtreamReferenceProfile } from '../test/xtream/live';
 import { LegacyAbortController } from '../test/legacy-fetch';
 import type { Fault } from '../test/fault-plan';
 import { createXtreamClient } from './xtream-client';
 
-// The client over the real download stack, with the panel's failures played by
-// faultFetch: what each failure becomes, and that none leaves a caller waiting.
+// Exercise the real download stack without starting the Playwright HTTP server.
 
 const creds = { baseUrl: 'http://host:8080', username: 'u1', password: 'p1' };
 const ACCOUNT = 'http://host:8080/player_api.php?username=u1&password=p1';
@@ -37,6 +38,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+function usePanel(config: XtreamReferenceProfile | FullPanelOptions, delayMs = 0): void {
+  const panel = new XtreamPanel(creds.baseUrl, config);
+  vi.stubGlobal('fetch', faultFetch(url => {
+    const reply = panel.response(new URL(url));
+    return reply && { status: reply.status, headers: { 'content-type': reply.contentType }, body: reply.body, delayMs };
+  }));
+}
 
 describe('XtreamClient over a failing panel', () => {
   it.each([401, 403, 503])('gives no account info for a %i', async (status) => {
@@ -85,10 +94,10 @@ describe('XtreamClient over a failing panel', () => {
   });
 
   it('loads a Live catalog once the panel answers after a slow start', async () => {
-    vi.stubGlobal('fetch', faultFetch({ [LIVE]: { delayMs: 5000, body: '[{"stream_id":1,"name":"Alpha"}]' } }));
+    usePanel('uncategorized-hls', 5000);
 
     const result = await settle(createXtreamClient(creds).getLiveStreamsResult(), 6000);
 
-    expect(result).toMatchObject({ available: true, streams: [{ streamId: '1', name: 'Alpha' }] });
+    expect(result).toMatchObject({ available: true, streams: [{ streamId: '201', name: 'Alpha' }] });
   });
 });

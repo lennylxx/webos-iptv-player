@@ -1,14 +1,14 @@
-import { test, expect, type Page, liveLoaded, pinClock, CONFIG } from './helpers';
+import { test, expect, type Page, enterTab, liveLoaded, pinClock, CONFIG } from './helpers';
 import { xtreamPlayerApi } from '../src/utils/xtream-url';
+import { routeFault } from './fixtures/fault-route';
 import type { AppWorkerTasks } from '../src/workers/tasks';
 import {
   XtreamReferenceServer,
-  type XtreamReferenceProfile,
 } from './fixtures/xtream-reference-server';
 
 const servers: XtreamReferenceServer[] = [];
 
-async function startServer(profile: XtreamReferenceProfile): Promise<XtreamReferenceServer> {
+async function startServer(profile: ConstructorParameters<typeof XtreamReferenceServer>[0]): Promise<XtreamReferenceServer> {
   const server = new XtreamReferenceServer(profile);
   await server.start();
   servers.push(server);
@@ -18,7 +18,7 @@ async function startServer(profile: XtreamReferenceProfile): Promise<XtreamRefer
 async function seedAccount(
   page: Page,
   server: XtreamReferenceServer,
-  liveOutput: 'ts' | 'm3u8' = 'ts',
+  liveOutput: 'ts' | 'm3u8' | 'auto' = 'ts',
 ): Promise<void> {
   await page.addInitScript(({ baseUrl, output }) => {
     localStorage.setItem('iptv_playlists', JSON.stringify([{
@@ -53,6 +53,130 @@ async function openEarlierProgramme(page: Page): Promise<void> {
 test.afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => server.stop()));
 });
+
+test('the panel filters secondary categories and serves the selected movie with byte ranges', async ({ request }) => {
+  const server = await startServer({ profile: 'full', catalog: { ratings: 'five-based' } });
+  const api = server.origin + '/player_api.php?username=u1&password=p1&action=';
+  const movies = await (await request.get(api + 'get_vod_streams&category_id=3')).json();
+  expect(movies.map((m: { stream_id: number }) => m.stream_id)).toEqual([10, 13, 14, 15]);
+  expect(movies[0]).not.toHaveProperty('rating');
+  expect(movies[0]).toHaveProperty('rating_5based');
+  const detail = await (await request.get(api + 'get_vod_info&vod_id=12')).json();
+  expect(detail.info).not.toHaveProperty('rating');
+  expect(detail.info.rating_5based).toBe(detail.movie_data.rating_5based);
+  expect(detail).toMatchObject({
+    movie_data: { stream_id: 12, container_extension: 'mp4' },
+    info: { video: { width: 3840, color_transfer: 'smpte2084' }, audio: { channels: 8 } },
+  });
+  const path = server.origin + '/movie/u1/p1/12.mp4';
+  const partial = await request.get(path, { headers: { Range: 'bytes=4-7' } });
+  expect(partial.status()).toBe(206);
+  expect((await partial.body()).toString()).toBe('ftyp');
+  expect((await request.get(path, { headers: { Range: 'bytes=999999-' } })).status()).toBe(416);
+  expect((await request.get(api + 'get_vod_info&vod_id=99')).status()).toBe(404);
+  expect((await request.get(server.origin + '/movie/u1/p1/99.mp4')).status()).toBe(404);
+});
+
+test('the short guide starts on air and shares its listings with both archive spellings', async ({ request }) => {
+  const server = await startServer({ profile: 'full', epg: { xmltv: false } });
+  const api = server.origin + '/player_api.php?username=u1&password=p1&stream_id=101&action=';
+  const full = await (await request.get(api + 'get_simple_data_table')).json();
+  const legacy = await (await request.get(api + 'get_simple_date_table')).json();
+  const short = await (await request.get(api + 'get_short_epg&limit=1')).json();
+  expect(legacy).toEqual(full);
+  expect(full.epg_listings[0].has_archive).toBe(1);
+  expect(short.epg_listings).toEqual([full.epg_listings[1]]);
+  expect(short.epg_listings[0].now_playing).toBe(1);
+  expect(Buffer.from(short.epg_listings[0].title, 'base64').toString()).toBe('Live Show');
+  expect((await request.get(server.origin + '/xmltv.php?username=u1&password=p1')).status()).toBe(404);
+});
+
+test('checks and saves a new account, then tunes its only advertised format after reload', async ({ page }) => {
+  const server = await startServer({
+    profile: 'full', account: { allowed_output_formats: ['m3u8'] }, playback: { redirect: true },
+  });
+  await page.goto('/');
+  await enterTab(page, 'settings');
+  await page.click('#add-xtream');
+  const card = page.locator('#xtream-entries .xtream-card');
+  await card.locator('.xtream-url').fill(server.origin);
+  await card.locator('.xtream-username').fill('u1');
+  await card.locator('.xtream-password').fill('p1');
+  await card.locator('.check-xtream').click();
+  await expect(card.locator('.xtream-status.ok')).toContainText('Connections: 1/3');
+  await card.locator('.xtream-output .dropdown-trigger').click();
+  await card.locator('[data-dropdown-value="auto"]').click();
+  await page.click('#save-settings');
+  await liveLoaded(page);
+  await page.reload();
+  const first = page.locator('.channel-main .channel-item').first();
+  await expect(first).toContainText('Alpha');
+  await first.click();
+  await server.waitForRequest(r => r.pathname === '/media/live/u1/p1/101.m3u8');
+});
+
+for (const failure of ['malformed', 'stalled']) {
+  test('keeps live TV usable after a ' + failure + ' catalog and retries on refresh', async ({ page }) => {
+    await checkCatalogRecovery(page, failure);
+  });
+}
+
+async function checkCatalogRecovery(page: Page, failure: string): Promise<void> {
+  const server = await startServer({ profile: 'full', account: { allowed_output_formats: ['ts'] } });
+  const catalog = /player_api\.php\?.*action=get_live_streams\b/;
+  if (failure === 'stalled') {
+    test.slow();
+    await routeFault(page, catalog, { hang: true });
+  } else {
+    server.respondOnce('get_live_streams', 200, '[{');
+  }
+  await seedAccount(page, server, 'auto');
+  const outcomes: string[] = [];
+  page.on('console', message => {
+    if (message.text().includes('event=xtream.live_catalog.completed')) outcomes.push(message.text());
+  });
+  await page.goto('/');
+  await expect(page.locator('.channel-main .channel-item')).toHaveCount(2, {
+    timeout: CONFIG.XTREAM.CATALOG_LOAD_BUDGET_MS,
+  });
+  expect(outcomes[0]).toContain('available=0');
+  if (failure === 'stalled') await page.unroute(catalog);
+  await server.waitForRequest(r => r.pathname === '/get.php' && r.searchParams.get('output') === 'ts');
+  await enterTab(page, 'settings');
+  const refreshed = page.waitForResponse(r => r.url().includes('action=get_live_streams'));
+  await page.click('#refresh-data');
+  expect(await (await refreshed).json()).toMatchObject([{ stream_id: 101 }, { stream_id: 102 }]);
+  await expect.poll(() => outcomes.some(line => line.includes('available=1'))).toBe(true);
+  await enterTab(page, 'live');
+  await liveLoaded(page);
+  await expect(page.locator('.channel-main .channel-item').first()).toContainText('Alpha');
+}
+
+for (const section of ['movies', 'series'] as const) {
+  test('opens ' + section + ' details and follows the local media redirect', async ({ page }) => {
+    const server = await startServer({
+      profile: 'full', catalog: { ratings: 'five-based' }, playback: { redirect: true },
+    });
+    await seedAccount(page, server);
+    await page.goto('/');
+    await liveLoaded(page);
+    await enterTab(page, section);
+    const view = page.locator('#view-' + section);
+    const movie = section === 'movies';
+    const id = movie ? '10' : '20';
+    await view.locator('.catalog-tile[data-item-id="' + id + '"]').first().click();
+    if (movie) {
+      await expect(view.locator('.detail-plot')).toContainText('Full movie plot 10');
+      await view.locator('[data-action="play"]').click();
+    } else {
+      await view.locator('.series-season-btn[data-season="2"]').click();
+      await view.locator('.episode-row[data-episode-id="21"]').click();
+    }
+    const path = movie ? '/movie/u1/p1/10.mp4' : '/series/u1/p1/21.mp4';
+    await server.waitForRequest(r => r.pathname === path);
+    await server.waitForRequest(r => r.pathname === '/media' + path);
+  });
+}
 
 test('the app worker parses the live catalog without a page fallback', async ({ page }) => {
   const server = await startServer('player-api-only');

@@ -1,4 +1,5 @@
 import { test, expect, type Page, liveLoaded, NOW, pinClock } from './helpers';
+import { routeFault } from './fixtures/fault-route';
 
 const M3U = [
   '#EXTM3U',
@@ -145,8 +146,17 @@ for (const liveArchive of [1, 0] as const) {
 
 test('resumes Xtream Catch-up directly from Recently Watched', async ({ page }) => {
   await setup(page);
+  // Keep the empty TS body from triggering a retry before the metadata event.
+  await routeFault(page, '**/timeshift/**', { hang: true });
   await page.addInitScript((seed) => {
+    const expiredEnd = seed.now - 7 * 86400 * 1000;
+    const expiredStart = expiredEnd - 3600 * 1000;
     localStorage.setItem('iptv_catchup_progress', JSON.stringify({
+      [`${seed.channelKey}|${expiredStart}`]: {
+        channelKey: seed.channelKey, progStart: expiredStart, progEnd: expiredEnd,
+        title: 'Expired Show', description: '', icon: '', position: 600, duration: 3600,
+        updatedAt: seed.now - 1, completed: false, expiresAt: seed.now,
+      },
       [`${seed.channelKey}|${seed.start}`]: {
         channelKey: seed.channelKey,
         progStart: seed.start,
@@ -170,6 +180,7 @@ test('resumes Xtream Catch-up directly from Recently Watched', async ({ page }) 
   await page.goto('/');
   await liveLoaded(page);
   await page.locator('[data-group="builtin:recently-watched"]').click();
+  await expect(page.locator('.recent-catchup')).toHaveCount(1);
   await expect(page.locator('.recent-catchup')).toContainText('Earlier Show');
 
   const archiveRequest = page.waitForRequest(request =>
@@ -183,4 +194,14 @@ test('resumes Xtream Catch-up directly from Recently Watched', async ({ page }) 
   );
   await expect(page.locator('#view-player')).toBeVisible();
   await expect(page.locator('.catchup-resume-prompt')).toHaveCount(0);
+  const position = await page.locator('#video-player').evaluate((video: HTMLVideoElement) => {
+    // The empty TS response has no seekable ranges. Capture the seek the player requests.
+    Object.defineProperties(video, {
+      duration: { configurable: true, value: 3600 },
+      currentTime: { configurable: true, writable: true, value: 0 },
+    });
+    video.dispatchEvent(new Event('loadedmetadata'));
+    return video.currentTime;
+  });
+  expect(position).toBe(1800);
 });

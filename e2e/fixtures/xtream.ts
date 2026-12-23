@@ -1,6 +1,6 @@
 import { SAMPLE_M3U, neuterVideo, type Page } from '../helpers';
-
-const MOVIE_ONE = { stream_id: 10, name: 'Movie One', stream_icon: '', container_extension: 'mp4', category_id: '1' };
+import { movieOne as MOVIE_ONE } from '../../src/test/xtream/movies';
+import { seriesOne, episodeOne } from '../../src/test/xtream/series';
 
 // Eight movie categories of 50, so rails end in See all and All Categories
 // appears. Movie One stays first in Cat A.
@@ -48,12 +48,11 @@ export async function seedXtream(page: Page, opts: { catalog?: 'large' } = {}): 
     if (url.includes('get_series_info')) {
       return json({
         info: { name: 'Series One', plot: 'A series plot.' },
-        episodes: { 1: [{ id: '11', title: 'Episode 1', season: 1, episode_num: 1,
-          container_extension: 'mp4', info: { duration_secs: 600, plot: 'An episode.' } }] },
+        episodes: { 1: [episodeOne] },
       });
     }
     if (url.includes('get_series')) {
-      return json([{ series_id: 20, name: 'Series One', cover: '', category_id: '2' }]);
+      return json([seriesOne]);
     }
     return json({});
   });

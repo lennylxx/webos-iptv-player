@@ -1,11 +1,10 @@
-import { createServer, type Server } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { XtreamReferenceProfile } from '../../src/test/xtream/live';
+import { XtreamPanel, type FullPanelOptions } from '../../src/test/xtream/panel';
 
-export type XtreamReferenceProfile =
-  | 'player-api-only'
-  | 'uncategorized-hls'
-  | 'legacy-xc'
-  | 'catchup-variants';
+export type { XtreamReferenceProfile, FullPanelOptions };
 
 export interface XtreamRecordedRequest {
   method: string;
@@ -21,11 +20,6 @@ interface RequestWaiter {
 }
 
 const HLS = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n';
-const EPG = `<?xml version="1.0" encoding="UTF-8"?><tv>
-<channel id="ch1"><display-name>Alpha</display-name></channel>
-<programme channel="ch1" start="20240309100000 +0000" stop="20240309110000 +0000"><title>Earlier Show</title></programme>
-<programme channel="ch1" start="20240309110000 +0000" stop="20240309130000 +0000"><title>Live Show</title></programme>
-</tv>`;
 
 export class XtreamReferenceServer {
   origin = '';
@@ -33,7 +27,14 @@ export class XtreamReferenceServer {
   private readonly recorded: XtreamRecordedRequest[] = [];
   private readonly waiters: RequestWaiter[] = [];
 
-  constructor(private readonly profile: XtreamReferenceProfile) {}
+  private panel!: XtreamPanel;
+  private readonly overrides = new Map<string, { status: number; body: string }>();
+
+  constructor(private readonly config: XtreamReferenceProfile | FullPanelOptions) {}
+
+  respondOnce(action: string, status: number, body: string): void {
+    this.overrides.set(action, { status, body });
+  }
 
   async start(): Promise<void> {
     if (this.server) return;
@@ -50,11 +51,12 @@ export class XtreamReferenceServer {
       response.setHeader('Access-Control-Allow-Origin', '*');
       response.setHeader('Cache-Control', 'no-store');
       if (request.method === 'OPTIONS') {
+        response.setHeader('Access-Control-Allow-Headers', 'Range');
         response.writeHead(204);
         response.end();
         return;
       }
-      this.respond(url, response);
+      this.respond(url, response, request.headers.range);
     });
     await new Promise<void>((resolve, reject) => {
       this.server!.once('error', reject);
@@ -62,6 +64,7 @@ export class XtreamReferenceServer {
         this.server!.off('error', reject);
         const address = this.server!.address() as AddressInfo;
         this.origin = `http://127.0.0.1:${address.port}`;
+        this.panel = new XtreamPanel(this.origin, this.config);
         resolve();
       });
     });
@@ -77,6 +80,7 @@ export class XtreamReferenceServer {
     if (!server) return;
     await new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
     });
   }
 
@@ -124,37 +128,44 @@ export class XtreamReferenceServer {
     }
   }
 
-  private respond(url: URL, response: import('node:http').ServerResponse): void {
-    if (url.pathname === '/get.php') {
-      if (this.profile === 'player-api-only') {
+  private respond(url: URL, response: ServerResponse, range?: string): void {
+    const result = this.panel.response(url, this.overrides);
+    if (result) {
+      this.text(response, result.status, result.contentType, result.body);
+      return;
+    }
+    if (this.panel.catalog) {
+      if (url.pathname === '/art/poster.svg' || url.pathname === '/art/backdrop.svg') {
+        this.text(response, 200, 'image/svg+xml',
+          '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="90"><rect width="60" height="90" fill="#345"/></svg>');
+        return;
+      }
+      if (url.pathname === '/sub1.srt') {
+        this.text(response, 200, 'application/x-subrip', '1\n00:00:00,000 --> 00:00:01,000\nA line.\n');
+        return;
+      }
+      const redirected = url.pathname.startsWith('/media/');
+      const path = redirected ? url.pathname.slice('/media'.length) : url.pathname;
+      const vod = this.panel.catalog.media.has(path);
+      if (vod || /^\/live\/u1\/p1\/10[12]\.(ts|m3u8)$/.test(path)) {
+        if (!redirected && this.panel.options?.playback?.redirect) {
+          response.writeHead(302, { Location: '/media' + path });
+          response.end();
+        } else if (vod) {
+          this.movie(response, range);
+        } else {
+          this.stream(response, path.endsWith('.m3u8'));
+        }
+        return;
+      }
+      if (url.pathname.startsWith('/live/')) {
         this.text(response, 404, 'text/plain', 'Not found');
         return;
       }
-      if (this.profile === 'uncategorized-hls') {
-        this.text(response, 200, 'application/x-mpegurl', '#EXTM3U');
-        return;
-      }
-      const extension = this.profile === 'legacy-xc' ? 'm3u8' : 'ts';
-      const catchup = this.profile === 'legacy-xc' ? ' catchup="xc" catchup-days="7"' : '';
-      const playlist = `#EXTM3U
-#EXTINF:-1 tvg-id="ch1" group-title="Group 1"${catchup},Alpha
-${this.origin}/live/u1/p1/101.${extension}`;
-      this.text(response, 200, 'application/x-mpegurl', playlist);
-      return;
-    }
-
-    if (url.pathname === '/xmltv.php') {
-      this.text(response, 200, 'application/xml', EPG);
-      return;
-    }
-
-    if (url.pathname === '/player_api.php') {
-      this.playerApi(url, response);
-      return;
     }
 
     if (url.pathname.indexOf('/timeshift/') === 0) {
-      if (this.profile === 'catchup-variants' && !url.pathname.endsWith('.m3u8')) {
+      if (this.panel.profile === 'catchup-variants' && !url.pathname.endsWith('.m3u8')) {
         this.text(response, 404, 'text/plain', 'Not found');
         return;
       }
@@ -172,107 +183,30 @@ ${this.origin}/live/u1/p1/101.${extension}`;
     this.text(response, 404, 'text/plain', 'Not found');
   }
 
-  private playerApi(url: URL, response: import('node:http').ServerResponse): void {
-    const action = url.searchParams.get('action');
-    if (!action) {
-      this.json(response, {
-        user_info: {
-          auth: 1,
-          status: 'Active',
-          allowed_output_formats: ['ts', 'm3u8'],
-        },
-        server_info: {
-          timezone: 'Etc/GMT-2',
-          timestamp_now: 1709985600,
-          time_now: '2024-03-09 14:00:00',
-        },
-      });
+  private movie(response: ServerResponse, range?: string): void {
+    const bytes = readFileSync('resources/black.mp4');
+    response.setHeader('Content-Type', 'video/mp4');
+    response.setHeader('Accept-Ranges', 'bytes');
+    const match = range?.match(/^bytes=(\d+)-(\d*)$/);
+    if (!match) {
+      response.end(bytes);
       return;
     }
-
-    if (action === 'get_live_categories') {
-      if (this.profile === 'uncategorized-hls') {
-        this.text(response, 404, 'text/plain', 'Not found');
-      } else {
-        this.json(response, [{ category_id: '1', category_name: 'Group 1' }]);
-      }
+    const start = Number(match[1]);
+    const end = Math.min(match[2] ? Number(match[2]) : bytes.length - 1, bytes.length - 1);
+    if (start > end) {
+      response.writeHead(416, { 'Content-Range': 'bytes */' + bytes.length });
+      response.end();
       return;
     }
-
-    if (action === 'get_live_streams') {
-      if (this.profile === 'player-api-only') {
-        this.json(response, [
-          {
-            stream_id: 201,
-            name: 'Alpha',
-            stream_icon: '',
-            epg_channel_id: 'ch1',
-            category_id: '1',
-            direct_source: `${this.origin}/direct/201.m3u8`,
-            tv_archive: 0,
-            tv_archive_duration: 0,
-          },
-          {
-            stream_id: 202,
-            name: 'Bravo',
-            stream_icon: '',
-            epg_channel_id: 'ch2',
-            category_id: '9',
-            direct_source: '',
-            tv_archive: 0,
-            tv_archive_duration: 0,
-          },
-        ]);
-      } else if (this.profile === 'uncategorized-hls') {
-        this.json(response, [{
-          stream_id: 201,
-          name: 'Alpha',
-          category_id: '1',
-          direct_source: '',
-          tv_archive: 0,
-          tv_archive_duration: 0,
-        }]);
-      } else {
-        this.json(response, [{
-          stream_id: 101,
-          name: 'Alpha',
-          category_id: '1',
-          direct_source: '',
-          tv_archive: 1,
-          tv_archive_duration: 7,
-        }]);
-      }
-      return;
-    }
-
-    if (action === 'get_simple_data_table') {
-      if (this.profile === 'legacy-xc') {
-        this.json(response, {});
-      } else {
-        this.json(response, this.archiveListings());
-      }
-      return;
-    }
-
-    if (action === 'get_simple_date_table') {
-      this.json(response, this.archiveListings());
-      return;
-    }
-
-    this.json(response, []);
+    response.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${bytes.length}`,
+      'Content-Length': end - start + 1,
+    });
+    response.end(bytes.subarray(start, end + 1));
   }
 
-  private archiveListings(): object {
-    return {
-      epg_listings: [{
-        start_timestamp: 1709978400,
-        stop_timestamp: 1709982000,
-        has_archive: 1,
-      }],
-    };
-  }
-
-  private stream(response: import('node:http').ServerResponse, hls: boolean): void {
+  private stream(response: ServerResponse, hls: boolean): void {
     if (hls) {
       this.text(response, 200, 'application/vnd.apple.mpegurl', HLS);
     } else {
@@ -280,12 +214,8 @@ ${this.origin}/live/u1/p1/101.${extension}`;
     }
   }
 
-  private json(response: import('node:http').ServerResponse, body: unknown): void {
-    this.text(response, 200, 'application/json', JSON.stringify(body));
-  }
-
   private text(
-    response: import('node:http').ServerResponse,
+    response: ServerResponse,
     status: number,
     contentType: string,
     body: string,
