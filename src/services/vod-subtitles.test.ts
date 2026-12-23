@@ -314,20 +314,6 @@ describe('VodSubtitles', () => {
     expect(mode).toBe('showing');
   });
 
-  it('lends a sidecar\'s cues as they load, one peer per entry', async () => {
-    subs.attach(video, [sidecar({ url: '', text: 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n' })]);
-    const peer = subs.cuePeer(0)!;
-    const seen: string[] = [];
-
-    expect(peer.loaded).toEqual([]);
-    peer.subscribe(cues => seen.push(...cues.map(cue => cue.text)));
-
-    await vi.waitFor(() => expect(seen).toEqual(['Hi']));
-    expect(peer.loaded.map(cue => cue.text)).toEqual(['Hi']);
-    expect(subs.cuePeer(0)).toBe(peer);
-    expect(subs.cuePeer(5)).toBeNull();
-  });
-
   describe('progressive sources', () => {
     function fakeSource() {
       const listeners = new Set<(added: VttCue[]) => void>();

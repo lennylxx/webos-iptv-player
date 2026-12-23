@@ -150,33 +150,25 @@ describe('probeMkvSubtitles', () => {
     // The header, the Cues' length, and the Cues.
     expect(requests.map(r => r.start)).toEqual([0, mkv.cuesPosition, mkv.cuesPosition]);
     expect(vi.mocked(console.log).mock.calls.map(args => args.join(' ')).join('\n'))
-      .toContain('event=vod.subtitle.embedded outcome=found tracks=2 forced=1');
+      .toContain('event=vod.subtitle.embedded outcome=found tracks=2 forced=0');
   });
 
-  it('marks forced tracks, far shorter than the longest or flagged and shorter, and names the audio tracks', async () => {
+  it('takes forced tracks from the file\'s flag alone, and names the audio tracks', async () => {
     const short: TestTrack = { number: 3, type: 17, codec: 'S_TEXT/UTF8', language: 'l2' };
     const flagged: TestTrack = { number: 4, type: 17, codec: 'S_TEXT/UTF8', language: 'l1', forced: true };
-    const flaggedFull: TestTrack = { number: 6, type: 17, codec: 'S_TEXT/UTF8', language: 'l3', forced: true };
     const audio: TestTrack = { number: 5, type: 2, codec: 'A_AC3', language: 'l2' };
-    serve(buildMkv([VIDEO, audio, TEXT_1, short, flagged, flaggedFull], [
+    serve(buildMkv([VIDEO, audio, TEXT_1, short, flagged], [
       ...[1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ track: 2, time: n * 1000, text: `Line ${n}` })),
       { track: 3, time: 1500, text: 'Sign 1' },
-      { track: 3, time: 2500, text: 'Sign 2' },
-      ...[1, 2, 3, 4].map(n => ({ track: 4, time: n * 1000 + 100, text: `Part ${n}` })),
-      ...[1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ track: 6, time: n * 1000 + 200, text: `Full ${n}` })),
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ track: 4, time: n * 1000 + 100, text: `Full ${n}` })),
     ]).bytes);
 
     const result = await probeMkvSubtitles(URL_1, new AbortController().signal, FAST);
 
-    expect([2, 3, 4, 6].map(n => trackOf(result, n).forced)).toEqual([false, true, true, false]);
+    expect([2, 3, 4].map(n => trackOf(result, n).track.isForced)).toEqual([false, false, true]);
     expect(result).toMatchObject({ audioTracks: [{ language: 'l2', isDefault: true }] });
     expect(vi.mocked(console.log).mock.calls.map(args => args.join(' ')).join('\n'))
-      .toContain('event=vod.subtitle.embedded outcome=found tracks=4 forced=2');
-  });
-
-  it('does not call the only track forced, flagged or not', async () => {
-    serve(buildMkv([VIDEO, { ...TEXT_1, forced: true }], [{ track: 2, time: 1000, text: 'Line 1' }]).bytes);
-    expect(trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, FAST)).forced).toBe(false);
+      .toContain('event=vod.subtitle.embedded outcome=found tracks=3 forced=1');
   });
 
   it('waits for the video to open the file first, and reads nothing once canceled', async () => {

@@ -9,12 +9,6 @@ import type { VttCue } from '../utils/webvtt';
 const log = createLogger('VodSubs');
 
 /** Cues that arrive over time, such as a subtitle track read out of the video file. */
-/** Cues to read as they load. */
-export interface CuePeer {
-  readonly loaded: readonly VttCue[];
-  subscribe(listener: (added: VttCue[]) => void): () => void;
-}
-
 export interface ProgressiveCueSource {
   /** Cues loaded so far, in no particular order. */
   readonly loaded: VttCue[];
@@ -40,7 +34,6 @@ export class VodSubtitles {
     url: string;
     text?: string;
     cues?: VttCue[];
-    peer?: CuePeer;
     loading?: Promise<VttCue[]>;
     progressive?: ProgressiveCueSource;
     // A translation of this entry index; its cues start as copies of the source's.
@@ -237,26 +230,6 @@ export class VodSubtitles {
   /** Entry `index`'s source when its cues load along with playback. */
   progressiveOf(index: number): ProgressiveCueSource | null {
     return this.entries[index]?.progressive ?? null;
-  }
-
-  /** Entry `index`'s cues as they load, one object per entry. */
-  cuePeer(index: number): CuePeer | null {
-    const entry = this.entries[index];
-    if (!entry) return null;
-    if (entry.progressive) return entry.progressive;
-    if (!entry.peer) {
-      entry.peer = {
-        get loaded() { return entry.cues ?? []; },
-        subscribe: (listener) => {
-          let live = true;
-          if (!entry.cues) {
-            this.load(entry).then((cues) => { if (live) listener(cues); }, () => {});
-          }
-          return () => { live = false; };
-        },
-      };
-    }
-    return entry.peer;
   }
 
   /** Whether entry `index` loads its cues along with playback, so it never has them all up front. */

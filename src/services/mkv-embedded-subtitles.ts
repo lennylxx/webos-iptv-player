@@ -48,12 +48,6 @@ const LOOK_BEHIND_S = 10;
 // until the viewer seeks or shows the track again.
 export const MAX_FAILURES = 5;
 const BACKOFF_MS = 1000;
-// A track with at most this share of the longest track's lines holds only the
-// parts a viewer can't follow in the audio (signs, foreign dialogue): forced
-// subtitles, which many files don't flag.
-export const FORCED_SHARE = 0.25;
-// A flagged track only needs to be clearly shorter.
-export const FLAGGED_FORCED_SHARE = 0.6;
 // A cue the file gives no end shows this long at most.
 const FALLBACK_CUE_S = 5;
 // The Cluster header length is learned once two blocks agree on it.
@@ -160,8 +154,6 @@ export class MkvTrackCues implements ProgressiveCueSource {
   private clusterHeader: number;
   private headerVotes = new Map<number, number>();
   private abort = new AbortController();
-  /** Forced subtitles, flagged by the file or found by their length; set by the probe. */
-  forced = false;
   private readonly listeners = new Set<(added: VttCue[]) => void>();
   /** Called when repeated failures pause the load. */
   onPaused: (() => void) | null = null;
@@ -406,7 +398,7 @@ export async function probeMkvSubtitles(
   }
   if (outcome.outcome === 'found') {
     log.info('Embedded subtitles found', 'event=vod.subtitle.embedded', 'outcome=found',
-      `tracks=${outcome.tracks.length}`, `forced=${outcome.tracks.filter(track => track.forced).length}`,
+      `tracks=${outcome.tracks.length}`, `forced=${outcome.tracks.filter(cues => cues.track.isForced).length}`,
       `saved=${outcome.saved ? 'yes' : 'no'}`);
   } else if (outcome.outcome === 'no_index') {
     log.info('Embedded subtitles not indexed', 'event=vod.subtitle.embedded', 'outcome=no_index');
@@ -464,13 +456,6 @@ async function tracksFrom(
       return known ? new MkvTrackCues(reader, header, track, known.points, inflate, known.cues) : null;
     })
     .filter((cues): cues is MkvTrackCues => !!cues && cues.size > 0);
-  // A file's only track is never forced, and a flagged one counts only if it
-  // is short too: some files flag a full subtitle.
-  const longest = Math.max(0, ...tracks.map(cues => cues.size));
-  for (const cues of tracks) {
-    const share = cues.track.isForced ? FLAGGED_FORCED_SHARE : FORCED_SHARE;
-    cues.forced = tracks.length > 1 && cues.size <= longest * share;
-  }
   return tracks.length ? { outcome: 'found', tracks, audioTracks: header.audioTracks } : { outcome: 'no_index' };
 }
 

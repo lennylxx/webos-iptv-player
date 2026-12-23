@@ -298,6 +298,7 @@ export const DE_MESSAGES = {
   'player.aiTranslation': '{name} · KI-Übersetzung ({language})',
   'player.audioFallback': 'Audio {number}',
   'player.subtitleFallback': 'Untertitel {number}',
+  'player.subtitleForced': '{name} (Erzwungen)',
   'player.closedCaptions': 'Untertitel (CC)',
   'subtitle.online': 'Online-Untertitel',
   'subtitle.searchTitle': 'Nach Titel suchen…',

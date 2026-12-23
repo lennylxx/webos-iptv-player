@@ -300,6 +300,7 @@ export const EN_MESSAGES = {
   'player.aiTranslation': '{name} · AI translation ({language})',
   'player.audioFallback': 'Audio {number}',
   'player.subtitleFallback': 'Subtitle {number}',
+  'player.subtitleForced': '{name} (Forced)',
   'player.closedCaptions': 'Closed Captions',
   'subtitle.online': 'Online Subtitles',
   'subtitle.searchTitle': 'Search by title…',

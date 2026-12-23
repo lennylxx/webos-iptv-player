@@ -308,6 +308,7 @@ export const UK_MESSAGES = {
   'player.aiTranslation': '{name} · переклад ШІ ({language})',
   'player.audioFallback': 'Аудіо {number}',
   'player.subtitleFallback': 'Субтитри {number}',
+  'player.subtitleForced': '{name} (Примусові)',
   'player.closedCaptions': 'Приховані субтитри',
   'subtitle.online': 'Онлайн-субтитри',
   'subtitle.searchTitle': 'Пошук за назвою…',

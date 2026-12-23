@@ -71,6 +71,7 @@ a new term after review, add a row here.
 | Subtitle preferences (native names except Santali and Syriac, which lack TV glyphs; More languages sorts by English name and searches both names) | More languages… / Search languages | 更多语言… / 搜索语言 |
 | Subtitle translation progress / failure | Translating subtitles… {percent}% / Subtitle translation failed | 正在翻译字幕… {percent}% / 字幕翻译失败 |
 | Embedded subtitles stopped loading (toast) | Subtitle loading failed | 字幕加载失败 |
+| Forced subtitle track (picker label) | {name} (Forced) | {name}（强制） |
 | Daily cap hit during a task | Daily AI limit reached. Translation paused. | 已达到每日 AI 上限，翻译已暂停。 |
 | AI auth or invalid setup stops a task | AI setup problem. Translation paused. | AI 设置有问题，翻译已暂停。 |
 | AI-picked EPG mapping row (badge) | AI suggestion | AI 推荐 |

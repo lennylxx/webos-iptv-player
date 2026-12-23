@@ -8,7 +8,7 @@ ASS/SSA through an `assjs` overlay.
 
 | | |
 |---|---|
-| **Code** | `src/components/player-tracks.ts`, `src/components/player-pipeline.ts`, `src/services/vod-subtitles.ts`, `src/services/subtitle-translation.ts`, `src/services/ass-translation.ts`, `src/services/ass-subtitles.ts`, `src/utils/srt.ts`, `src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedded-subtitles.ts`, `src/services/mkv-cue-cache.ts`, `src/services/forced-subtitles.ts`, `src/services/xtream-client.ts`, `src/utils/subtitle-tracks.ts` |
+| **Code** | `src/components/player-tracks.ts`, `src/components/player-pipeline.ts`, `src/services/vod-subtitles.ts`, `src/services/subtitle-translation.ts`, `src/services/ass-translation.ts`, `src/services/ass-subtitles.ts`, `src/utils/srt.ts`, `src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedded-subtitles.ts`, `src/services/mkv-cue-cache.ts`, `src/services/xtream-client.ts`, `src/utils/subtitle-tracks.ts` |
 | **Live/HLS counterpart** | [`hls-subtitles.md`](hls-subtitles.md) |
 | **Audio counterpart** | [`audio-track-selection.md`](audio-track-selection.md) |
 
@@ -50,11 +50,11 @@ never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedde
    end of the file (following a second SeekHead when the first only points to it), then read the
    Cues (about 150 KB for a feature film). Muxers such as mkvmerge index every subtitle block with
    its Cluster and relative position, so each block can be read alone.
-2. The tracks join the picker as text sidecars (`VodSubtitles.addProgressive`) and **replace** any
-   native in-container options, so a track never shows twice; the menu and OSD refresh. The saved
-   pick is applied once they exist, and a subtitle already shown for the pick's language alone gives
-   way to an embedded track matching the pick by name. Forced tracks stay out of the picker (see
-   below).
+2. The tracks join the picker as text sidecars (`VodSubtitles.addProgressive`); the menu and OSD
+   refresh. A TV that lists the file's subtitles as native tracks keeps them instead, since it may
+   read formats this reader doesn't (`event=vod.subtitle.embedded outcome=native native=<n>`), so a
+   track never shows twice. The saved pick is applied once they exist, and a subtitle already shown
+   for the pick's language alone gives way to an embedded track matching the pick by name.
 3. **Loading** starts only when a track is shown and follows playback: one small range read per
    block, from 10 s before the playback position (on the cue clock, so the sync offset counts) to
    180 s after it, and more as playback moves on (`timeupdate`). A seek moves the window. Cues
@@ -66,30 +66,21 @@ never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedde
    (`event=subtitle.translate.restore outcome=embedded`). A subtitle found through **Search
    online…** downloads in one request and translates as usual.
 
-**Forced tracks.** A track holding only what a viewer can't follow in the audio (signs, on-screen
-text, foreign dialogue) is forced when it has at most a quarter of the lines of the file's longest
-text track (`FORCED_SHARE`), as many files don't flag it. A track the file flags (`FlagForced`)
-needs only to be clearly shorter (`FLAGGED_FORCED_SHARE`), since some files flag a full subtitle;
-a file's only track is never forced. Forced tracks never appear in the picker; `ForcedSubtitles`
-draws one on a track of its own:
+**Forced tracks.** A track the file flags `FlagForced` is forced, its only track included; nothing
+else is guessed. Forced tracks are listed like any other, labeled *(Forced)* unless their name says
+so, and go through the same selection and rendering, as with HLS `FORCED=YES`:
 
-- with no subtitle chosen (or *Off*), the forced track in the audio's language — the playing audio
-  track's language as the element reports it; else, when the element lists as many audio tracks as
-  the file, the file's track at the same place; else the file's default (`FlagDefault`) audio track;
-- with a subtitle chosen, the forced track in that subtitle's language, whatever the audio, so a
-  full subtitle never lacks the signs (a subtitle naming no language falls back to the audio's). A
-  line both tracks have (overlapping in time, the same words once markup and spacing go) shows
-  once, from the chosen track, whichever loads first; this holds for an embedded, Xtream, or online
-  subtitle, but not an ASS one, whose lines aren't compared.
+- with no subtitle pick saved, the forced track in the audio's language shows, or none when no
+  forced track is in it. The audio's language is the playing audio track's as the element reports
+  it; else, when the element lists as many audio tracks as the file, the file's track at the same
+  place; else the file's default (`FlagDefault`) audio track. While no pick is saved, an audio
+  change (the picker, a restored pick, or the element's `change` event) moves to the forced track
+  in the new language;
+- *Off* turns every subtitle off, and a chosen subtitle shows alone;
+- a pick remembers that it was forced, so a forced track and a full one sharing a name or language
+  each come back as picked.
 
-The renderer's track is the app's own, so applying a subtitle pick (each new text track re-applies
-the saved one) never switches it off. The OSD and the picker show the chosen subtitle only, *Off*
-included, while forced lines are on screen.
-
-It follows audio changes (the picker, a restored pick, and the element's `change` event) and
-subtitle changes, loads along with playback like any embedded track, and takes the sync offset.
-`event=vod.subtitle.forced by=<audio|subtitle> lang=<code>` logs each time a different forced
-track shows, and the probe's `event=vod.subtitle.embedded` carries `forced=<n>`.
+The probe's `event=vod.subtitle.embedded` carries `forced=<n>`.
 
 **Pacing.** Xtream panels can block a client that sends requests in quick succession, so every
 read of a file goes one at a time and at most one a second, a retry included, for all its tracks
@@ -100,7 +91,7 @@ server, and later reads go there directly, so a film costs one panel request; a 
 once more through the original URL, whose redirect can carry a fresh token. A server that ignores
 `Range` (a `200`) ends the probe at once rather than send the file. Failed reads wait 1, 2, 4, 8
 and 16 s; after five in a row the load pauses, keeping the cues shown, until the next seek or show,
-and a track on screen (the chosen one or the forced one) says so once in a toast (*Subtitle loading
+and the track on screen says so once in a toast (*Subtitle loading
 failed*); a probe that fails stays quiet, as the file may hold no subtitles.
 A block playback passed before it was read is skipped, and a read that fails after a seek is not
 retried there; seeking back queues them again. Stopping playback or opening another file drops the

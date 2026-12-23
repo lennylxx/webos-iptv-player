@@ -308,6 +308,7 @@ export const RU_MESSAGES = {
   'player.aiTranslation': '{name} · перевод ИИ ({language})',
   'player.audioFallback': 'Аудио {number}',
   'player.subtitleFallback': 'Субтитры {number}',
+  'player.subtitleForced': '{name} (Форсированные)',
   'player.closedCaptions': 'Скрытые субтитры',
   'subtitle.online': 'Онлайн-субтитры',
   'subtitle.searchTitle': 'Поиск по названию…',

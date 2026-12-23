@@ -88,6 +88,9 @@ Cross-cutting across types; helpers in `src/utils/subtitle-tracks.ts`; mirrors t
   (Per spec `DEFAULT` marks the rendition to prefer *once subtitles are on*, but the app doesn't auto-prefer
   it — a subtitle is only ever enabled by a `FORCED` rendition or an explicit per-track pick, so `isDefault`
   is parsed but unused in subtitle selection.)
+  A pick remembers whether it was forced, so a forced rendition and a full one sharing a name or
+  language each come back as picked, and the picker labels a forced rendition *(Forced)* unless its
+  name says so.
 - **Switch:** on webOS the WebVTT path **self-renders** the chosen rendition — a pick starts
   `HlsSubtitles` on it (matched by name → language), *off* calls `stop`; the preview uses
   `hls.subtitleTrack = i` (`-1` = off) with `hls.subtitleDisplay`. Pipeline captions (608) toggle via Luna

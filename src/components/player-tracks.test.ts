@@ -89,7 +89,6 @@ import { LlmService, type LlmTextTask } from '../services/llm/llm-service';
 import { showToast } from './toast';
 import { subtitleSummary } from '../utils/stream-info';
 import { AssTranslationDoc } from '../services/ass-translation';
-import { ForcedSubtitles } from '../services/forced-subtitles';
 
 const CHANNEL: Channel = {
   id: 'ch1',
@@ -2020,7 +2019,6 @@ describe('PlayerTracks', () => {
     function embeddedTrack(number: number, name: string, language: string, forced = false) {
       return {
         track: { number, name, language, isDefault: true, isForced: forced },
-        forced,
         loaded: [] as Array<{ start: number; end: number; text: string }>,
         done: new Promise(() => {}),
         subscribe: vi.fn(() => () => {}),
@@ -2032,10 +2030,10 @@ describe('PlayerTracks', () => {
       };
     }
 
-    function mkvVideo(): void {
+    function mkvVideo(native: Array<ReturnType<typeof textTrack>> = []): void {
       video = {
         audioTracks: undefined,
-        textTracks: [textTrack('disabled', 'Native 1', 'l1')] as unknown as TextTrackList,
+        textTracks: native as unknown as TextTrackList,
         currentTime: 0,
         addTextTrack: vi.fn(() => ({ kind: 'subtitles', mode: 'disabled', cues: [], addCue: vi.fn(), removeCue: vi.fn() })),
         addEventListener: vi.fn(),
@@ -2043,7 +2041,7 @@ describe('PlayerTracks', () => {
       } as unknown as HTMLVideoElement;
     }
 
-    it('lists the embedded tracks in place of the native ones', async () => {
+    it('lists the embedded tracks', async () => {
       mkvVideo();
       const request = vodRequest({ url: 'http://host/movie/1.mkv' });
       vod = request;
@@ -2054,11 +2052,31 @@ describe('PlayerTracks', () => {
       ] });
 
       tracks.attachVod(request);
-      expect(tracks.getSubtitleTracks().map(item => item.label)).toEqual(['Native 1']);
       await vi.waitFor(() => expect(tracks.getSubtitleTracks()).toHaveLength(2));
 
       expect(probeMkvSubtitles).toHaveBeenCalledWith('http://host/movie/1.mkv', expect.anything(), { cacheKey: 'x1:vod:10' });
       expect(tracks.getSubtitleTracks().map(item => item.label)).toEqual(['Track 1', 'l2']);
+    });
+
+    it('keeps the subtitles the TV lists itself', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      mkvVideo([textTrack('disabled', 'Native 1', 'l1')]);
+      const request = vodRequest({ url: 'http://host/movie/1.mkv' });
+      vod = request;
+      channel = null;
+      let answered = false;
+      probeMkvSubtitles.mockImplementationOnce(async () => {
+        answered = true;
+        return { outcome: 'found', audioTracks: [], tracks: [embeddedTrack(2, 'Track 1', 'l1')] };
+      });
+
+      tracks.attachVod(request);
+      await vi.waitFor(() => expect(answered).toBe(true));
+      await Promise.resolve();
+
+      expect(tracks.getSubtitleTracks().map(item => item.label)).toEqual(['Native 1']);
+      expect(vi.mocked(console.log).mock.calls.map(args => args.join(' ')).join('\n'))
+        .toContain('event=vod.subtitle.embedded outcome=native native=1');
     });
 
     it('shows the saved pick once the tracks are found', async () => {
@@ -2166,9 +2184,9 @@ describe('PlayerTracks', () => {
       async function play(
         found: Array<ReturnType<typeof embeddedTrack>>,
         audioLanguages: string[],
-        { defaultAudio = 0, subtitles = [] as VodPlayback['subtitles'] } = {},
+        { defaultAudio = 0 } = {},
       ): Promise<void> {
-        const request = vodRequest({ url: 'http://host/movie/1.mkv', subtitles });
+        const request = vodRequest({ url: 'http://host/movie/1.mkv' });
         vod = request;
         channel = null;
         probeMkvSubtitles.mockResolvedValueOnce({ outcome: 'found', tracks: found,
@@ -2177,50 +2195,57 @@ describe('PlayerTracks', () => {
         await vi.waitFor(() => expect(trackInternals(tracks).embeddedSubtitles).toBe(true));
       }
 
+      function shown(): string | undefined {
+        return tracks.getSubtitleTracks().find(item => item.active)?.label;
+      }
+
       beforeEach(() => {
         vi.spyOn(console, 'log').mockImplementation(() => {});
       });
 
-      it('stay out of the picker, and the audio language\'s one shows with subtitles off', async () => {
+      it('are listed and labeled, and with no pick saved the audio language\'s one shows', async () => {
         mkvVideo();
         const full = embeddedTrack(2, 'Track 1', 'l1');
         const forcedL2 = embeddedTrack(3, 'Track 2', 'l2', true);
 
         await play([full, forcedL2], ['l2']);
 
-        expect(tracks.getSubtitleTracks().map(item => item.label)).toEqual(['Track 1']);
+        expect(tracks.getSubtitleTracks().map(item => item.label)).toEqual(['Track 1', 'Track 2 (Forced)']);
+        expect(shown()).toBe('Track 2 (Forced)');
         expect(forcedL2.focus).toHaveBeenCalledWith(0);
-        expect(vi.mocked(console.log).mock.calls.map(args => args.join(' ')).join('\n'))
-          .toContain('event=vod.subtitle.forced by=audio lang=l2');
-
-        tracks.selectSubtitleTrack(-1);
-        expect(forcedL2.pause).not.toHaveBeenCalled();
       });
 
-      it('show beside a chosen subtitle in their language, whatever the audio', async () => {
+      it('respect the flag of a file\'s only track', async () => {
         mkvVideo();
-        const full = embeddedTrack(2, 'Track 2', 'l2');
-        const forcedL2 = embeddedTrack(3, '', 'l2', true);
-        await play([full, forcedL2], ['l1']);
-        expect(forcedL2.focus).not.toHaveBeenCalled();
+        const only = embeddedTrack(2, '', 'l2', true);
 
-        tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
+        await play([only], ['l2']);
 
-        expect(forcedL2.focus).toHaveBeenCalled();
-        // It listens to the chosen track, to leave out the lines both have.
-        expect(full.subscribe).toHaveBeenCalledTimes(2);
+        expect(only.focus).toHaveBeenCalled();
       });
 
-      it('give way to a chosen subtitle in another language', async () => {
+      it('stay off when none is in the audio\'s language', async () => {
+        mkvVideo();
+        const forcedL2 = embeddedTrack(3, '', 'l2', true);
+
+        await play([embeddedTrack(2, 'Track 1', 'l1'), forcedL2], ['l1']);
+
+        expect(shown()).toBeUndefined();
+        expect(forcedL2.focus).not.toHaveBeenCalled();
+      });
+
+      it('turn off with Off, and give way to a chosen subtitle', async () => {
         mkvVideo();
         const full = embeddedTrack(2, 'Track 1', 'l1');
         const forcedL2 = embeddedTrack(3, '', 'l2', true);
         await play([full, forcedL2], ['l2']);
-        expect(forcedL2.focus).toHaveBeenCalled();
+
+        tracks.selectSubtitleTrack(-1);
+        expect(forcedL2.pause).toHaveBeenCalled();
+        expect(shown()).toBeUndefined();
 
         tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
-
-        expect(forcedL2.pause).toHaveBeenCalled();
+        expect(shown()).toBe('Track 1');
       });
 
       it('follow the audio track the viewer picks', async () => {
@@ -2238,36 +2263,33 @@ describe('PlayerTracks', () => {
         expect(forcedL2.focus).toHaveBeenCalled();
       });
 
-      it('stay on screen when the saved pick is applied again, as a new text track makes it', async () => {
+      it('leave a saved pick alone when the audio changes', async () => {
         mkvVideo();
-        const list = video!.textTracks as unknown as Array<{ kind: string; mode: string }>;
-        vi.mocked(video!.addTextTrack).mockImplementation(() => {
-          const track = { kind: 'subtitles', mode: 'disabled', cues: [], addCue: vi.fn(), removeCue: vi.fn() };
-          list.push(track);
-          return track as unknown as TextTrack;
-        });
-        await play([embeddedTrack(2, 'Track 1', 'l1'), embeddedTrack(3, '', 'l2', true)], ['l2']);
-        const forcedTrack = list.find(track => track.mode === 'showing');
-        expect(forcedTrack).toBeDefined();
+        vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 1', lang: 'l3' });
+        (video as unknown as { audioTracks: unknown }).audioTracks = nativeAudio(0);
+        const forcedL2 = embeddedTrack(4, '', 'l2', true);
+        await play([embeddedTrack(2, 'Track 1', 'l3'), forcedL2], ['l1', 'l2']);
+        expect(shown()).toBe('Track 1');
 
-        tracks.applyNativeSubtitleSelection();
+        tracks.selectAudioTrack(1);
 
-        expect(forcedTrack!.mode).toBe('showing');
+        expect(forcedL2.focus).not.toHaveBeenCalled();
+        expect(shown()).toBe('Track 1');
       });
 
-      it('leave out the lines of a chosen subtitle that is not embedded', async () => {
+      it('follow an audio change the element reports', async () => {
         mkvVideo();
-        const show = vi.spyOn(ForcedSubtitles.prototype, 'show');
-        const forcedL2 = embeddedTrack(3, '', 'l2', true);
-        await play([embeddedTrack(2, 'Track 1', 'l1'), forcedL2], ['l1'], { subtitles: [
-          { id: 's1', name: 'Track 9', lang: 'l2', url: '', text: 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nSign 1\n' },
-        ] });
+        const audio = nativeAudio(0);
+        (video as unknown as { audioTracks: unknown }).audioTracks = audio;
+        const forcedL2 = embeddedTrack(4, '', 'l2', true);
+        await play([embeddedTrack(2, 'Track 1', 'l3'), forcedL2], ['l1', 'l2']);
+        expect(forcedL2.focus).not.toHaveBeenCalled();
 
-        tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
+        audio[0].enabled = false;
+        audio[1].enabled = true;
+        tracks.refreshAutoSubtitle();
 
-        const peer = show.mock.calls[show.mock.calls.length - 1][2];
-        expect(peer).not.toBeNull();
-        await vi.waitFor(() => expect(peer!.loaded.map(cue => cue.text)).toEqual(['Sign 1']));
+        expect(forcedL2.focus).toHaveBeenCalled();
       });
 
       it('take the file\'s default audio when the element lists fewer tracks than the file', async () => {
@@ -2282,20 +2304,29 @@ describe('PlayerTracks', () => {
         expect(forcedL1.focus).not.toHaveBeenCalled();
       });
 
-      it('follow the audio beside a chosen subtitle that names no language', async () => {
+      it('come back as picked, not as the full track of the same name', async () => {
         mkvVideo();
-        const forcedL2 = embeddedTrack(3, '', 'l2', true);
-        await play([embeddedTrack(2, 'Track 1', 'l1'), forcedL2], ['l2'], { subtitles: [
-          { id: 's1', name: 'Track 9', lang: '', url: '', text: 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n' },
-        ] });
-        expect(forcedL2.focus).toHaveBeenCalled();
+        vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 1', lang: 'l1', forced: true });
+        const full = embeddedTrack(2, 'Track 1', 'l1');
+        const forced = embeddedTrack(3, 'Track 1', 'l1', true);
 
-        tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
+        await play([full, forced], ['l2']);
 
-        expect((tracks as unknown as { forcedSubs: ForcedSubtitles }).forcedSubs.shown).toBe(forcedL2);
+        expect(forced.focus).toHaveBeenCalled();
+        expect(full.focus).not.toHaveBeenCalled();
       });
 
-      it('tell the viewer when a track on screen stops loading, and keep quiet for one that is not', async () => {
+      it('are saved as forced when picked', async () => {
+        mkvVideo();
+        await play([embeddedTrack(2, 'Track 1', 'l1'), embeddedTrack(3, 'Track 1', 'l1', true)], ['l1']);
+
+        tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE + 1);
+
+        expect(StorageService.setSubtitlePref).toHaveBeenLastCalledWith(expect.any(String),
+          expect.objectContaining({ name: 'Track 1', forced: true }));
+      });
+
+      it('tell the viewer when the track on screen stops loading, and keep quiet for one that is not', async () => {
         mkvVideo();
         const full = embeddedTrack(2, 'Track 1', 'l1') as ReturnType<typeof embeddedTrack> & { onPaused: (() => void) | null };
         const forcedL2 = embeddedTrack(3, '', 'l2', true) as ReturnType<typeof embeddedTrack> & { onPaused: (() => void) | null };
@@ -2306,26 +2337,6 @@ describe('PlayerTracks', () => {
         expect(showToast).not.toHaveBeenCalled();
         forcedL2.onPaused!();
         expect(showToast).toHaveBeenCalledWith('Subtitle loading failed');
-
-        vi.mocked(showToast).mockClear();
-        tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
-        full.onPaused!();
-        expect(showToast).toHaveBeenCalledWith('Subtitle loading failed');
-      });
-
-      it('follow an audio change the element reports', async () => {
-        mkvVideo();
-        const audio = nativeAudio(0);
-        (video as unknown as { audioTracks: unknown }).audioTracks = audio;
-        const forcedL2 = embeddedTrack(4, '', 'l2', true);
-        await play([embeddedTrack(2, 'Track 1', 'l3'), forcedL2], ['l1', 'l2']);
-        expect(forcedL2.focus).not.toHaveBeenCalled();
-
-        audio[0].enabled = false;
-        audio[1].enabled = true;
-        tracks.refreshForcedSubtitles();
-
-        expect(forcedL2.focus).toHaveBeenCalled();
       });
     });
 
@@ -2352,7 +2363,7 @@ describe('PlayerTracks', () => {
       answer({ outcome: 'found', audioTracks: [], tracks: [found] });
 
       await vi.waitFor(() => expect(found.stop).toHaveBeenCalled());
-      expect(tracks.getSubtitleTracks()).toEqual([expect.objectContaining({ label: 'Native 1' })]);
+      expect(tracks.getSubtitleTracks()).toEqual([]);
     });
   });
 
@@ -2655,6 +2666,10 @@ describe('PlayerTracks subtitle translation', () => {
     });
 
     async function playEmbedded(): Promise<ReturnType<typeof embedded>> {
+      // The test video lists its renderer up front, as if the TV listed a subtitle.
+      const listed = (tracks as unknown as { options: { getVideoElement: () => HTMLVideoElement } })
+        .options.getVideoElement().textTracks as unknown as unknown[];
+      listed.length = 0;
       const found = embedded();
       probeMkvSubtitles.mockResolvedValueOnce({ outcome: 'found', audioTracks: [], tracks: [found] });
       vod = vodRequest({ url: 'http://host/movie/1.mkv' });

@@ -308,6 +308,7 @@ export const PL_MESSAGES = {
   'player.aiTranslation': '{name} · tłumaczenie AI ({language})',
   'player.audioFallback': 'Ścieżka dźwiękowa {number}',
   'player.subtitleFallback': 'Napisy {number}',
+  'player.subtitleForced': '{name} (Wymuszone)',
   'player.closedCaptions': 'Napisy dla niesłyszących',
   'subtitle.online': 'Napisy online',
   'subtitle.searchTitle': 'Szukaj według tytułu…',

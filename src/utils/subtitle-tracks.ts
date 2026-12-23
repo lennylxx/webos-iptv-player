@@ -49,9 +49,9 @@ export function subtitleLanguageName(code: string): string {
 /** Display label for a subtitle: its name, then the language (as an endonym when known),
  *  then a positional fallback. */
 export function subtitleLabel(opt: SubtitleOption): string {
-  if (opt.name) return opt.name;
-  if (opt.lang) return languageName(opt.lang);
-  return t('player.subtitleFallback', { number: opt.index + 1 });
+  const name = opt.name || (opt.lang ? languageName(opt.lang) : t('player.subtitleFallback', { number: opt.index + 1 }));
+  // A forced track often shares its name with the full one.
+  return opt.isForced && !/forced/i.test(name) ? t('player.subtitleForced', { name }) : name;
 }
 
 /** Normalize hls.js subtitle renditions. `currentIdx` is hls.subtitleTrack (-1 = off). */
@@ -99,18 +99,20 @@ export function nativeSubtitleOptions(list: TextTrackList): SubtitleOption[] {
 
 /** Pick a subtitle index for `options`, or -1 for off. Honors an explicit "off"
  *  pref, else matches by name then language; with no usable pref the stream
- *  default is the forced track if any, otherwise off (subtitles stay off). */
-export function chooseSubtitleIndex(options: SubtitleOption[], pref: SubtitlePref | null): number {
+ *  default is the forced track if any, otherwise off (subtitles stay off).
+ *  Given the audio's language, only a forced track in it counts. */
+export function chooseSubtitleIndex(options: SubtitleOption[], pref: SubtitlePref | null, audioLang?: string): number {
   if (pref) {
     if (pref.off) return -1;
-    const byName = pref.name && options.find(o => o.name.toLowerCase() === pref.name.toLowerCase());
+    // Of two tracks sharing a name or a language, the pick's kind wins.
+    const kind = (matches: SubtitleOption[]) => matches.find(o => o.isForced === !!pref.forced) ?? matches[0];
+    const byName = pref.name ? kind(options.filter(o => o.name.toLowerCase() === pref.name.toLowerCase())) : undefined;
     if (byName) return byName.index;
-    // A language alone names the full track, not a forced one beside it.
-    const sameLang = pref.lang ? options.filter(o => o.lang.toLowerCase() === pref.lang.toLowerCase()) : [];
-    const byLang = sameLang.find(o => !o.isForced) ?? sameLang[0];
+    const byLang = pref.lang ? kind(options.filter(o => o.lang.toLowerCase() === pref.lang.toLowerCase())) : undefined;
     if (byLang) return byLang.index;
   }
-  const forced = options.find(o => o.isForced);
+  const audio = audioLang ? languageKey(audioLang) : '';
+  const forced = options.find(o => o.isForced && (!audio || languageKey(o.lang) === audio));
   return forced ? forced.index : -1;
 }
 

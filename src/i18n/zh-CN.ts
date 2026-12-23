@@ -293,6 +293,7 @@ export const ZH_CN_MESSAGES = {
   'player.aiTranslation': '{name} · AI 翻译（{language}）',
   'player.audioFallback': '音轨 {number}',
   'player.subtitleFallback': '字幕 {number}',
+  'player.subtitleForced': '{name}（强制）',
   'player.closedCaptions': '隐藏式字幕',
   'subtitle.online': '在线字幕',
   'subtitle.searchTitle': '按标题搜索…',

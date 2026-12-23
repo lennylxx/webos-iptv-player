@@ -545,7 +545,7 @@ export class Player {
     // Some platforms populate audio/text tracks asynchronously, after loadedmetadata.
     const refreshAudio = () => {
       if (el !== this.videoEl) return;
-      this.tracks.refreshForcedSubtitles();
+      this.tracks.refreshAutoSubtitle();
       this.refreshOsd();
     };
     el.audioTracks?.addEventListener?.('change', refreshAudio);

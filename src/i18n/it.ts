@@ -296,6 +296,7 @@ export const IT_MESSAGES = {
   'player.aiTranslation': '{name} · traduzione con IA ({language})',
   'player.audioFallback': 'Audio {number}',
   'player.subtitleFallback': 'Sottotitolo {number}',
+  'player.subtitleForced': '{name} (Forzati)',
   'player.closedCaptions': 'Sottotitoli (CC)',
   'subtitle.online': 'Sottotitoli online',
   'subtitle.searchTitle': 'Cerca per titolo…',

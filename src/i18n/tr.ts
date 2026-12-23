@@ -293,6 +293,7 @@ export const TR_MESSAGES = {
   'player.aiTranslation': '{name} · yapay zeka çevirisi ({language})',
   'player.audioFallback': 'Ses {number}',
   'player.subtitleFallback': 'Altyazı {number}',
+  'player.subtitleForced': '{name} (Zorunlu)',
   'player.closedCaptions': 'Kapalı Altyazılar',
   'subtitle.online': 'Çevrimiçi Altyazılar',
   'subtitle.searchTitle': 'Başlığa göre ara…',

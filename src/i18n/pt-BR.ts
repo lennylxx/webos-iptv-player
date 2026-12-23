@@ -298,6 +298,7 @@ export const PT_BR_MESSAGES = {
   'player.aiTranslation': '{name} · tradução por IA ({language})',
   'player.audioFallback': 'Áudio {number}',
   'player.subtitleFallback': 'Legenda {number}',
+  'player.subtitleForced': '{name} (Forçadas)',
   'player.closedCaptions': 'Legendas (CC)',
   'subtitle.online': 'Legendas online',
   'subtitle.searchTitle': 'Buscar por título…',
