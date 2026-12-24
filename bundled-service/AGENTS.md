@@ -43,7 +43,8 @@ that `tv.sh logs --service` and `tv.sh diag` read.
   `/touch`, and `/close` control routes when run standalone off the TV
   (`docs/lan-service.md`).
 - Changes are pushed through `serviceEvents`; nothing polls.
-- The lifecycle follows the app's `visibilitychange`.
+- The lifecycle follows the app's `visibilitychange`, and its
+  `serviceEvents` subscription when the app closes without one.
 
 Each contract between the service, the app, and the phone page is defined
 once in the top-level `shared/`, which `src/shared` links to; the service
