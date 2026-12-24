@@ -1258,7 +1258,7 @@ html:not(.keyboard-nav) .preview-list-hints .edit-action:hover {
   top: var(--tl-time-top);
   line-height: var(--tl-time-line);
   font-size: var(--tl-f-time);
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 .tl-cell.narrow .tl-title,
