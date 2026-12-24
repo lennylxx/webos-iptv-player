@@ -18,6 +18,8 @@ import {
   runTimers,
 } from './helpers';
 import { channelPlaylist } from './fixtures/live';
+import { contrast, normalizeHex } from '../src/config/custom-theme';
+import { THEMES } from '../src/config/themes';
 
 // EPG guide: the LIVE badge and the day/time-zone handling, on a pinned clock.
 
@@ -1110,6 +1112,19 @@ async function openTimelineGuide(page: Page): Promise<void> {
   await enterTab(page, 'epg');
   await expect(page.locator('.epg-tl-surface')).toBeVisible();
 }
+
+test('the timeline keeps program times legible in every theme', async ({ page }) => {
+  await openTimelineGuide(page);
+  const cell = page.locator('.tl-cell').filter({ hasText: 'Show Two' });
+  await expect(cell.locator('.tl-time')).toBeVisible();
+  for (const { id } of THEMES) {
+    const [time, under] = await cell.evaluate((el, theme) => {
+      document.documentElement.dataset.theme = theme;
+      return [getComputedStyle(el.querySelector('.tl-time')!).color, getComputedStyle(el).backgroundColor];
+    }, id);
+    expect(contrast(normalizeHex(time)!, normalizeHex(under)!), `time contrast in ${id}`).toBeGreaterThanOrEqual(3);
+  }
+});
 
 test('the timeline guide follows the remote, the pointer, and the wheel', async ({ page }) => {
   await openTimelineGuide(page);
