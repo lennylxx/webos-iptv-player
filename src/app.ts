@@ -96,6 +96,8 @@ class App {
   private sidebar!: Sidebar;
   private menu!: PlayerMenu;
   private reminderPrompt = new ReminderPrompt();
+  // When the program the reminder prompt offers ends.
+  private reminderPromptEnds = 0;
   private reminderManager!: ReminderManager;
   private reminderManagerOrigin: 'settings' | 'epg' = 'settings';
   private tabBar!: TabBar;
@@ -1623,6 +1625,8 @@ class App {
     // Dev mode: the interactive system alert is the single notification path,
     // so skip the in-app prompt (prune still runs to clean up ended reminders).
     if (ReminderService.devMode) return;
+    // A prompt left open past its program closes as if canceled.
+    if (this.reminderPrompt.visible && Date.now() >= this.reminderPromptEnds) this.reminderPrompt.handleAction('back');
     this.showNextReminder();
   }
 
@@ -1632,6 +1636,7 @@ class App {
     const r = due[0];
     if (!r) return;
     const concealed = ReminderService.concealedChannel(r.channelKey);
+    this.reminderPromptEnds = r.stopMs;
     this.reminderPrompt.show(
       truncate(r.title, CONFIG.REMINDER.TITLE_MAX),
       truncate(r.channelName, CONFIG.REMINDER.CHANNEL_MAX),
