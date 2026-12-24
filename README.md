@@ -313,7 +313,7 @@ Open with the **Blue** key or the **Settings** tab in the top bar. Sections:
 | Yellow | Show OSD | Edit channel list | Search guide |
 | Green | Toggle favorite (in sidebar/menu) | Toggle favorite (on focused channel) | — |
 | Play/Pause | Pause/resume playback | — | — |
-| Rewind/Fast-Forward | To oldest / Go to live (live DVR) | — | — |
+| Rewind/Fast-Forward | Live DVR: to oldest / Go to live. Movies, episodes, and catch-up: rewind / fast-forward; hold for larger steps (in a program still on air, Fast-Forward goes live) | — | — |
 | Ch +/- | Channel +/- | Previous/next channel | Jump 10 channels/programs |
 | 0-9 | Direct channel entry | Direct channel entry | — |
 

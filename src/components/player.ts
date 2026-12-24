@@ -1553,6 +1553,10 @@ export class Player {
       case 'right':
         this.stepPlayback(action);
         break;
+      case 'rewind':
+      case 'fast_forward':
+        this.seekByKey(action);
+        break;
       case 'play':
         if (this.holdVodReconnect()) break;
         if (this.videoEl?.paused) this.pauseToggle();
@@ -2288,6 +2292,20 @@ export class Player {
     if (!this.playbackOsdVisible()) return;
     if (this.seekable() || this.liveSeek()) this.scrubBy(action === 'left' ? -1 : 1);
     else this.osd.resetTimer();
+  }
+
+  // Live goes to an end of its window, and a program on air forward to live,
+  // unless that key corrects a pending step back. The rest steps like Left and
+  // Right, also with the OSD hidden, but not under an open panel.
+  private seekByKey(action: 'rewind' | 'fast_forward'): void {
+    const back = action === 'rewind';
+    if (this.vod || this.isMovieFile() || (this.catchupInfo && (back || this.scrub || !this.catchupOnAir()))) {
+      if (this.canAutoRevealOsd() && !this.osd.showsMessage()) this.scrubBy(back ? -1 : 1);
+    } else if (back) {
+      this.goToOldest();
+    } else {
+      this.goToLive();
+    }
   }
 
   handleOsdKey(action: Action): boolean {
@@ -3877,10 +3895,8 @@ export class Player {
         if (this.videoEl && !this.videoEl.paused) this.pauseToggle();
         break;
       case 'rewind':
-        this.goToOldest();
-        break;
       case 'fast_forward':
-        this.goToLive();
+        this.seekByKey(action);
         break;
       case 'number':
         if (event) this.playChannelNumber(event.number);

@@ -156,7 +156,8 @@ or click an earlier point on the program bar. With the OSD hidden, Left
 and Right open the channel list and menu. Since an
 archive lags live, the archive starts at least 30 seconds behind now,
 however small the step back. Rewind and the phone remote's Start over start
-it from the beginning.
+it from the beginning. Inside the archive, Rewind steps back like Left, and
+Fast-forward steps forward only while such a step is pending.
 
 The request ends at now: an end or length variable gets the time aired so
 far, and an open-ended URL runs into live as above. The player keeps the
