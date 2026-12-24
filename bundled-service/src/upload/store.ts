@@ -62,6 +62,20 @@ function countChannels(content: string): number {
   return matches ? matches.length : 0;
 }
 
+// Writes copies and then moves them over the old files, so a full disk leaves
+// the old ones whole.
+function replaceFiles(files: Array<[string, string]>): void {
+  try {
+    files.forEach(([file, content]) => fs.writeFileSync(file + '.new', content, 'utf-8'));
+    files.forEach(([file]) => fs.renameSync(file + '.new', file));
+  } catch (e) {
+    files.forEach(([file]) => {
+      try { fs.unlinkSync(file + '.new'); } catch { /* not written */ }
+    });
+    throw e;
+  }
+}
+
 export class UploadStore {
   constructor(private readonly dataDir: string) {}
 
@@ -118,8 +132,7 @@ export class UploadStore {
     };
     const m3uPath = this.filePath(id);
     const jsonPath = this.metaPath(id);
-    fs.writeFileSync(m3uPath, content, 'utf-8');
-    fs.writeFileSync(jsonPath, JSON.stringify(meta), 'utf-8');
+    replaceFiles([[m3uPath, content], [jsonPath, JSON.stringify(meta)]]);
     log.info('wrote ' + m3uPath + ' (' + content.length + ' bytes)');
     log.info('wrote ' + jsonPath);
     return meta;
