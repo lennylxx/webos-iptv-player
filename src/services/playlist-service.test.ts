@@ -717,6 +717,50 @@ http://host:8080/live/u1/p1/102.ts`;
     expect(new URL(call![0]).searchParams.get('output')).toBe('m3u8');
   });
 
+  describe('on Auto', () => {
+    const HLS = { user_info: { auth: 1, allowed_output_formats: ['ts', 'm3u8'] } };
+    let answer: () => Promise<string>;
+    const urls = () => PlaylistService.channels.map(channel => channel.url);
+
+    beforeEach(() => {
+      storageMock.getPlaylists.mockReturnValue([
+        { id: 'x', name: 'Acct', url: 'http://host:8080', source: 'xtream',
+          xtream: { username: 'u1', password: 'p1', liveOutput: 'auto' } },
+      ]);
+      answer = () => Promise.resolve(JSON.stringify(HLS));
+      fetchTextMock.mockImplementation((url: string) => {
+        if (url.includes('action=get_live_streams')) return Promise.resolve('[{"stream_id":101}]');
+        if (url.includes('player_api.php')) return answer();
+        const output = new URL(url).searchParams.get('output');
+        return Promise.resolve(`#EXTM3U\n#EXTINF:-1,Alpha\nhttp://host:8080/live/u1/p1/101.${output}`);
+      });
+    });
+
+    // Another format is another address, so favorites and locks would stop matching.
+    it.each([
+      ['a refresh', 'does not answer', { preserveOnFailure: true }, () => Promise.reject(new Error('down'))],
+      ['a refresh', 'names no format', { preserveOnFailure: true }, () => Promise.resolve('{"user_info":{"auth":0}}')],
+      ['a load that empties the list', 'does not answer', { onChannels: () => {} }, () => Promise.reject(new Error('down'))],
+    ])('%s keeps the format of the listed channels when the account %s', async (_load, _account, options, failed) => {
+      await PlaylistService.refresh();
+      const listed = urls();
+      expect(listed).toEqual(['http://host:8080/live/u1/p1/101.m3u8']);
+
+      answer = failed;
+      await PlaylistService.refresh(undefined, options);
+
+      expect(urls()).toEqual(listed);
+    });
+
+    it('goes to TS once the account answers without HLS', async () => {
+      await PlaylistService.refresh();
+      answer = () => Promise.resolve(JSON.stringify({ user_info: { auth: 1, allowed_output_formats: ['ts'] } }));
+      await PlaylistService.refresh();
+
+      expect(urls()).toEqual(['http://host:8080/live/u1/p1/101.ts']);
+    });
+  });
+
   it('parses the channels out of the derived playlist', async () => {
     const channels = await PlaylistService.refresh();
     expect(channels.map(c => c.name)).toEqual(['Alpha', 'Bravo']);
