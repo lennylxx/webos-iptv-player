@@ -4,6 +4,7 @@ import type { Channel, VodPlayback } from '../types';
 import { channelKey } from '../utils/channel';
 import * as subtitleTracks from '../utils/subtitle-tracks';
 import { setLocale } from '../i18n';
+import { ParentalControlService } from '../services/parental-control';
 import { StorageService } from '../services/storage-service';
 import type { PlayerPipeline } from './player-pipeline';
 import {
@@ -1727,6 +1728,19 @@ describe('PlayerTracks', () => {
         expect(lines()).toMatch(/event=subtitle\.search\.ai_title outcome=found_original results=1/);
       });
 
+      it('keeps the title of a locked item from the AI model', async () => {
+        vi.mocked(LlmService.isReady).mockReturnValue(true);
+        const protects = vi.spyOn(ParentalControlService, 'protects').mockReturnValue(true);
+        subtitleSearchServiceMock.search.mockResolvedValueOnce([]);
+        vod = vodRequest({ title: 'Alpha' });
+
+        await run(null);
+        protects.mockRestore();
+
+        expect(subtitleSearchServiceMock.search).toHaveBeenCalledTimes(1);
+        expect(suggestSearchTitle).not.toHaveBeenCalled();
+      });
+
       it('searches by the cleaned title alone when ids found nothing, even if the AI agrees', async () => {
         vi.mocked(LlmService.isReady).mockReturnValue(true);
         subtitleSearchServiceMock.search.mockResolvedValueOnce([]).mockResolvedValueOnce([result]);
@@ -2946,6 +2960,26 @@ describe('PlayerTracks subtitle translation', () => {
     expect(restores()).toBe(1);
     await reopen(false);
     expect(restores()).toBe(2);
+  });
+
+  it('keeps the subtitles of a locked item from the AI model, also while the PIN holds it open', async () => {
+    const protects = vi.spyOn(ParentalControlService, 'protects')
+      .mockImplementation(({ target }) => target.kind === 'vod-item' && target.itemId === vod.itemId);
+    vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 1', lang: 'l1', translateTo: 'l2' });
+
+    tracks.applyNativeSubtitleSelection();
+
+    await vi.waitFor(() => expect(cueList.map(cue => cue.text)).toEqual(['Alpha', 'Bravo']));
+    expect(tracks.getSubtitleTracks()).toHaveLength(1);
+    expect(tracks.subtitleTranslationLabel()).toBeNull();
+    expect(tracks.subtitleTranslationLanguages()).toBeNull();
+    tracks.translateSubtitles('de');
+    expect(LlmService.runText).not.toHaveBeenCalled();
+    expect(vi.mocked(console.log).mock.calls.map(args => args.join(' ')).join('\n'))
+      .toMatch(/event=subtitle\.translate\.restore outcome=locked target=l2/);
+
+    protects.mockRestore();
+    expect(tracks.subtitleTranslationLabel()).toBe('Translate to Deutsch');
   });
 
   it('keeps the source when AI features are off', async () => {

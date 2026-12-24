@@ -320,7 +320,8 @@ or ASS/SSA sidecar, bundled or downloaded, whose language differs from the targe
 read from inside an MKV; see above). The target is the
 **Preferred subtitle language**, else the UI language; Traditional and Simplified Chinese count as
 different languages. In-container tracks and live subtitles are not translated. The row
-stays hidden while AI features are off.
+stays hidden while AI features are off, and for a title that parental controls protect, also
+while the PIN holds it open: its subtitles are not sent, and a saved translation shows the source.
 
 - Picking it adds a picker entry next to its source (a `VodSubtitles.addTranslation` entry that
   starts as a copy of the source cues) and shows it. The menu tags it **"{name} · AI · EN"** with
@@ -413,7 +414,7 @@ stays hidden while AI features are off.
   resume; for ASS also `format=ass` and the `skipped` events), and once per run that
   wasn't stopped either `subtitle.translate.done` or `subtitle.translate.incomplete` (reason `lines_kept`,
   `unusable_reply`, or the failure; failed batches; done/kept/cached/requested/total lines and
-  batches; `tags_dropped`, the cues or ASS lines that lost their inner styling); `subtitle.translate.restore` (`restored` or `ai_off`, then `nothing_to_translate` when a restored ASS source has no text to translate) once per opening of an item, a reload such
+  batches; `tags_dropped`, the cues or ASS lines that lost their inner styling); `subtitle.translate.restore` (`restored`, `ai_off`, or `locked`, then `nothing_to_translate` when a restored ASS source has no text to translate) once per opening of an item, a reload such
   as a quality change included.
   Request failures also log `llm.request.failed` (feature, reason, status, and a hint from a fixed
   set where one applies, e.g. `hint=output-cap` for a reply cut off at the output cap).

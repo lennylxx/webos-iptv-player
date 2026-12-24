@@ -66,6 +66,7 @@ import { cleanSearchTitle, workTitle } from '../services/subtitle-search/title-c
 import { SUBTITLE_TITLE_FEATURE, suggestSearchTitle, type AiSearchTitle } from '../services/subtitle-search/ai-title';
 import { LlmError } from '../services/llm/client';
 import { LlmService } from '../services/llm/llm-service';
+import { ParentalControlService, vodParentalRequest } from '../services/parental-control';
 import {
   needsTranslation,
   sameTarget,
@@ -578,10 +579,17 @@ export class PlayerTracks {
     return kind === 'text' ? sidecarName(sidecar) : sidecar.name;
   }
 
+  // Whether an AI feature may read what plays. A title that parental controls
+  // protect is never sent, also while the PIN holds it open.
+  private aiReady(feature: string): boolean {
+    const vod = this.options.getVod();
+    return !!vod && LlmService.isReady(feature) && !ParentalControlService.protects(vodParentalRequest(vod));
+  }
+
   // The subtitle a translation would come from: the shown SRT/WebVTT or ASS/SSA
   // sidecar, or the source of a shown translation.
   private canTranslate(): boolean {
-    return !!this.options.getVod() && !this.pipeline.isMseActive() && LlmService.isReady(SUBTITLE_TRANSLATION_FEATURE);
+    return !this.pipeline.isMseActive() && this.aiReady(SUBTITLE_TRANSLATION_FEATURE);
   }
 
   private translationContext(): { kind: SidecarKind; active: number; source: number } | null {
@@ -790,7 +798,7 @@ export class PlayerTracks {
   // Translates the batches of a shown translation entry that are still missing.
   private async runTranslation(index: number): Promise<void> {
     const at = this.sidecarEntry(index);
-    if (!at || this.sourceOf(at.kind, at.entry) < 0 || !LlmService.isReady(SUBTITLE_TRANSLATION_FEATURE)) return;
+    if (!at || this.sourceOf(at.kind, at.entry) < 0 || !this.aiReady(SUBTITLE_TRANSLATION_FEATURE)) return;
     const gen = this.translationGen;
     let job = this.translations.get(index);
     if (!job) {
@@ -831,12 +839,13 @@ export class PlayerTracks {
     if (this.sourceOf(at.kind, at.entry) >= 0 || !isSubtitlePrefMatch(options.find(o => o.index === index), pref)) return index;
     if (at.kind === 'ass' && this.assUnreadable.has(at.entry)) return index;
     const embedded = at.kind === 'text' && this.vodSubs.isProgressive(at.entry);
-    const ready = LlmService.isReady(SUBTITLE_TRANSLATION_FEATURE);
+    const ready = this.aiReady(SUBTITLE_TRANSLATION_FEATURE);
+    const unread = LlmService.isReady(SUBTITLE_TRANSLATION_FEATURE) ? 'locked' : 'ai_off';
     const item = this.preferenceKey();
     if (this.translationRestoreLoggedFor !== item) {
       this.translationRestoreLoggedFor = item;
       log.info('Saved subtitle translation', 'event=subtitle.translate.restore',
-        `outcome=${embedded ? 'embedded' : ready ? 'restored' : 'ai_off'}`, `target=${pref.translateTo}`);
+        `outcome=${embedded ? 'embedded' : ready ? 'restored' : unread}`, `target=${pref.translateTo}`);
     }
     if (embedded || !ready) return index;
     const entry = this.translationEntry(at.kind, at.entry, pref.translateTo);
@@ -879,7 +888,7 @@ export class PlayerTracks {
       const search = query != null ? { ...base, manualQuery: query } : base;
       let results: OnlineSubtitleResult[] | null = await subtitleSearchService.search(search);
       if (!current()) return;
-      if (!results.length && query == null && LlmService.isReady(SUBTITLE_TITLE_FEATURE)) {
+      if (!results.length && query == null && this.aiReady(SUBTITLE_TITLE_FEATURE)) {
         results = await this.searchByAiTitle(vod, base, current, abort.signal);
         if (!results || !current()) return;
       }
