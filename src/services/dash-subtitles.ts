@@ -152,10 +152,17 @@ export class DashSubtitles {
       for (const segment of relevant) {
         const key = segment.range ? `${segment.url}|${segment.range}` : segment.url;
         if (this.seen.has(key)) continue;
-        const response = await this.fetchText(
-          segment.url,
-          segment.range ? { Range: `bytes=${segment.range}` } : undefined,
-        );
+        // Marked before it loads: a slow one is still loading when the next poll starts.
+        this.seen.add(key);
+        let response: TextResult | undefined;
+        try {
+          response = await this.fetchText(
+            segment.url,
+            segment.range ? { Range: `bytes=${segment.range}` } : undefined,
+          );
+        } finally {
+          if (!response?.ok && gen === this.gen) this.seen.delete(key); // a failed one loads again
+        }
         if (!response.ok) {
           if (gen !== this.gen) return;
           // Segments of an MPD only the service could read go out without its
@@ -170,7 +177,6 @@ export class DashSubtitles {
         }
         const parsed = parseWebVTT(response.text);
         if (gen !== this.gen || !this.cueTrack.current) return;
-        this.seen.add(key);
         this.loadedSegment = true;
         for (const cue of parsed.cues) {
           const start = cueMediaTime(segment, cue.start, parsed.mapLocal);
