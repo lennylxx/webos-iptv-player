@@ -5875,9 +5875,13 @@ describe('Player live DVR', () => {
     expect(liveButton().classList.contains('is-live')).toBe(true);
   });
 
-  it('reloads plain live without a buffer to join live, as it cannot seek there', () => {
+  it.each([
+    ['without a buffer', () => fakeVideo(Infinity)],
+    // webOS 26 reports one for a TS channel.
+    ['whose buffer never ends', () => fakeLiveVideo(0, Infinity, 60).video],
+  ])('reloads plain live %s to join live, as it cannot seek there', (_, make) => {
     onRow();
-    const plain = fakeVideo(Infinity);
+    const plain = make();
     player.init(plain);
     player.play(0);
     player.handleAction('pause');
@@ -6009,6 +6013,17 @@ describe('Player live DVR', () => {
     roll(20, 28);
     player.handleAction('play');
     expect(buffer.currentTime).toBe(28 - PAD);
+  });
+
+  it('resumes where it paused when the buffer that rolled past never ends', () => {
+    const { video: buffer, setWindow: roll } = fakeLiveVideo(0, Infinity, 8);
+    player.init(buffer);
+    player.play(0);
+    player.handleAction('pause');
+    roll(20, Infinity);
+    player.handleAction('play');
+    expect(buffer.paused).toBe(false);
+    expect(buffer.currentTime).toBe(8);
   });
 
   it('rewind jumps to the oldest point, fast_forward to live', () => {
