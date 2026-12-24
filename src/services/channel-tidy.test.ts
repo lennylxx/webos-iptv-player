@@ -69,6 +69,18 @@ describe('planTidy', () => {
     expect(plan.filter(item => item.kind === 'hide')).toEqual([{ kind: 'hide', key: 'b', keeper: 'a' }]);
   });
 
+  it.each([[[0, 1, 2, 3]], [[1, 2, 0, 3]], [[3, 2, 1, 0]]])(
+    'keeps the regions of one guide id apart, whatever their order: %j', (order) => {
+      const channels = [
+        ch('a', 'Alpha', 'News', 'alpha.id'),
+        ch('b', 'Alpha North HD', 'News', 'alpha.id'),
+        ch('c', 'Alpha South', 'News', 'alpha.id'),
+        ch('d', 'Alpha North SD', 'News', 'alpha.id'),
+      ];
+      const plan = planTidy(order.map(index => channels[index]));
+      expect(plan.filter(item => item.kind === 'hide')).toEqual([{ kind: 'hide', key: 'd', keeper: 'b' }]);
+    });
+
   it('never joins channels of two playlists, by name or by guide id', () => {
     const plan = planTidy([
       ch('a', 'Alpha News FHD', 'News', 'alpha'),
