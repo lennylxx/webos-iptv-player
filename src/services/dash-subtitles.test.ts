@@ -446,6 +446,24 @@ describe('DashSubtitles over a failing server', () => {
     service.stop();
   });
 
+  it('shows the lines of a segment slower than the poll once', async () => {
+    const { cues, video, service } = harness();
+    const fetch = faultFetch({
+      // The second segment appears after start(), which reads the manifest twice.
+      'http://host/stream.mpd': [{ body: MPD }, { body: MPD }, { body: MPD.replace('d="4"', 'd="4" r="1"') }],
+      [SEGMENT]: { body: 'WEBVTT\n' },
+      'http://host/sub-24.vtt': { body: VTT, delayMs: 5500 },
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+    await vi.advanceTimersByTimeAsync(14_000);
+
+    expect(cues.map(cue => cue.text)).toEqual(['Alpha']);
+    expect(fetch.calls.filter(call => call.url === 'http://host/sub-24.vtt')).toHaveLength(1);
+    service.stop();
+  });
+
   // Segments of an MPD only the service could read go out without its headers.
   it('turns off when a service-read MPD has its first segment refused', async () => {
     const { video, service } = harness();
