@@ -289,7 +289,8 @@ export class PlayerOsd {
         }
         return;
       }
-      const button = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.osd-controls button') : null;
+      const button = e.target instanceof Element
+        ? e.target.closest<HTMLButtonElement>('.osd-controls button, .osd-next-episode-actions button') : null;
       const owner = Focus.owner();
       if (button && !button.disabled && owner?.id === 'view.player') {
         this.pointerFocus = true;
@@ -298,7 +299,8 @@ export class PlayerOsd {
     });
     container.addEventListener('nav:unhover', e => {
       if (e.target instanceof Element && this.upNextPrompt?.contains(e.target)) this.resetPromptHover();
-      if (this.pointerFocus && e.target instanceof Element && e.target.closest('.osd-controls')) this.releaseControls();
+      if (this.pointerFocus && e.target instanceof Element
+          && e.target.closest('.osd-controls, .osd-next-episode-actions')) this.releaseControls();
     });
     InputMode.onPointerGone(() => {
       this.resetPromptHover();
@@ -813,8 +815,8 @@ export class PlayerOsd {
             ${next.detail ? html`<div class="osd-vod-detail">${next.detail}</div>` : ''}
             <div class="osd-next-episode-time">${tp('player.playingIn', state.upNextSeconds)}</div>
             <div class="osd-next-episode-actions">
-              <button data-next-play><span class="osd-next-episode-icon">${raw(PLAY_ICON)}</span><span>${t('player.playNow')}</span></button>
-              <button data-next-cancel><span>${t('common.cancel')}</span></button>
+              <button data-key="next-play" data-focusable data-next-play><span class="osd-next-episode-icon">${raw(PLAY_ICON)}</span><span>${t('player.playNow')}</span></button>
+              <button data-key="next-cancel" data-focusable data-next-cancel><span>${t('common.cancel')}</span></button>
             </div>
           </div>
         </div>
@@ -908,9 +910,21 @@ export class PlayerOsd {
     else button.removeAttribute('data-focusable');
   }
 
+  // The card that counts down to the next item takes the place of the controls.
+  private cardShown(): boolean {
+    return this.visible && !!$('.osd-next-episode', this.container);
+  }
+
   private restoreControlFocus(): void {
     const owner = Focus.owner();
-    if (owner?.id !== 'view.player' || !owner.focusKey) return;
+    if (owner?.id !== 'view.player') return;
+    const onCard = owner.focusKey === 'next-play' || owner.focusKey === 'next-cancel';
+    if (this.cardShown() !== onCard) {
+      if (onCard) owner.track(null);
+      else owner.track('next-play', true);
+      return;
+    }
+    if (onCard || !owner.focusKey) return;
     if (this.container.querySelector(`.osd-controls button[data-key="${owner.focusKey}"]:enabled`)) return;
     if (!this.container.querySelector('.osd-controls [data-playpause]')) return;
     if (this.pointerFocus) this.releaseControls();
@@ -1087,12 +1101,13 @@ export class PlayerOsd {
   private releaseControls(): void {
     this.pointerFocus = false;
     const owner = Focus.owner();
-    if (owner?.id === 'view.player' && owner.focusKey) owner.track(null);
+    if (owner?.id === 'view.player' && owner.focusKey) owner.track(this.cardShown() ? 'next-play' : null);
   }
 
   handleControlKey(action: Action, enter: boolean): boolean {
     const owner = Focus.owner();
     if (!this.visible || this.message || owner?.id !== 'view.player') return false;
+    if (this.cardShown()) return this.handleCardKey(action, owner);
     if (this.pointerFocus) this.releaseControls();
     if (!owner.focusKey && !(enter && action === 'down')) return false;
     if (action !== 'select') this.clearPointer();
@@ -1112,6 +1127,19 @@ export class PlayerOsd {
       const next = buttons[index + (action === 'left' ? -1 : 1)];
       if (next) owner.focus(next.dataset.key ?? null, 'key');
     } else if (action !== 'down') {
+      return false;
+    }
+    return true;
+  }
+
+  // The other keys keep their meaning: OK on Play now, Back, and CH+/CH-.
+  private handleCardKey(action: Action, owner: FocusScope): boolean {
+    if (action === 'left' || action === 'right') {
+      this.pointerFocus = false;
+      owner.focus(action === 'left' ? 'next-play' : 'next-cancel', 'key');
+    } else if (action === 'select' && owner.focusKey === 'next-cancel') {
+      this.callbacks.onCancelNext();
+    } else {
       return false;
     }
     return true;

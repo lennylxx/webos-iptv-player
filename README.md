@@ -317,7 +317,7 @@ Open with the **Blue** key or the **Settings** tab in the top bar. Sections:
 | Ch +/- | Channel +/- | Previous/next channel | Jump 10 channels/programs |
 | 0-9 | Direct channel entry | Direct channel entry | — |
 
-When a panel and the OSD are both visible, each Left or Right press dismisses one layer before seeking: groups first, then the channel list, or the player menu. On movies and series, Down enters the controls, Left/Right move focus, and Up returns to the timeline. When the OSD appears automatically at tune-in, press Back to hide it, then Right to open the menu without waiting.
+When a panel and the OSD are both visible, each Left or Right press dismisses one layer before seeking: groups first, then the channel list, or the player menu. On movies and series, Down enters the controls, Left/Right move focus, and Up returns to the timeline. On the Up Next card, Left/Right choose between **Play now** and **Cancel**. When the OSD appears automatically at tune-in, press Back to hide it, then Right to open the menu without waiting.
 
 In the Timeline layout, Up/Down change channels and keep the time, Left/Right step between programs and turn the page by half hours, Ch +/- page through channels, and Red — or the **Back to now** pill on the time ruler once you page away — jumps back to now. Yellow searches the guide as in the Channel schedule layout, filtering the timeline's channels by name.
 

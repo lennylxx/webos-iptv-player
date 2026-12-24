@@ -905,6 +905,7 @@
 }
 
 .osd-next-episode-actions button {
+  transform: none !important;
   display: inline-flex;
   min-width: 0;
   max-width: 100%;
@@ -933,8 +934,7 @@
   height: 100%;
 }
 
-.osd-next-episode-actions button:first-child {
-  border-color: var(--accent);
+.osd-next-episode-actions button.focused {
   background: var(--accent-dim);
   color: #fff;
 }

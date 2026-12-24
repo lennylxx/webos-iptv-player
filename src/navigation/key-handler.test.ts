@@ -201,6 +201,26 @@ describe('KeyHandler', () => {
       }
     });
 
+    it('does not carry a held Right onto the Up Next card', () => {
+      const player = Focus.register({ id: 'view.player', root: document.body, defaultKey: () => null });
+      const repeat = () => document.dispatchEvent(new KeyboardEvent('keydown', {
+        keyCode: K.RIGHT, bubbles: true, repeat: true,
+      }));
+      try {
+        Focus.setBase(() => player);
+        press(K.RIGHT);
+        repeat();
+        expect(handler).toHaveBeenCalledTimes(2);
+        player.focus('next-play', 'key');
+        repeat();
+        expect(handler).toHaveBeenCalledTimes(2);
+        press(K.RIGHT);
+        expect(handler).toHaveBeenCalledTimes(3);
+      } finally {
+        Focus.uninstall();
+      }
+    });
+
     it('repeats OK only on the original seek control, not Pause or a new target', () => {
       const player = Focus.register({ id: 'view.player', root: document.body, defaultKey: () => null });
       Focus.setBase(() => player);
