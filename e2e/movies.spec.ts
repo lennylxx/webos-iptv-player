@@ -877,6 +877,23 @@ test('VOD transport keys discard a resting seek pointer before OK', async ({ pag
   await expect(page.locator('[data-scrub]')).toHaveCount(0);
 });
 
+test('Rewind and Fast-forward seek a movie with the OSD hidden', async ({ page }) => {
+  await startClock(page);
+  await startFakeVod(page);
+  await dismissPlayerOsd(page);
+  const position = () => page.locator('#video-player').evaluate((v: HTMLVideoElement) => v.currentTime);
+  const { REWIND, FORWARD } = CONFIG.KEYS;
+  const [forward] = await pressStepsAndReadPlayer(page, [[FORWARD, FORWARD]]);
+  expect(forward).toMatchObject({ osdBefore: false, osd: true, menu: false });
+  await expect(page.locator('#player-osd .osd-scrub-time')).toHaveText('0:20');
+  await runTimers(page, SEEK_COMMIT_DELAY_MS + 1);
+  expect(await position()).toBe(20);
+  await dismissPlayerOsd(page);
+  await pressStepsAndReadPlayer(page, [[REWIND]]);
+  await runTimers(page, SEEK_COMMIT_DELAY_MS + 1);
+  expect(await position()).toBe(10);
+});
+
 test('VOD transport held OK does not activate Pause after rewind reaches zero', async ({ page }) => {
   await startClock(page);
   await startFakeVod(page);
