@@ -145,8 +145,10 @@ Sync is the hard part, because there's no native anchor.
 
 **Anchor.** `getStartDate()` is **`Invalid Date` / NaN for HLS** here ✅ — the native HLS demux never
 surfaces `EXT-X-PROGRAM-DATE-TIME` as a media-timeline offset, so the wall-clock-of-`currentTime=0`
-anchor is empty (same with MSE in desktop Chrome — **(standard)**). So `maybeCalibrate` **reconstructs**
-it. Anchoring at the live edge — `seekable.end` ↔ the newest segment's `PROGRAM-DATE-TIME` — runs cues
+anchor is empty (same with MSE in desktop Chrome — **(standard)**). webOS 26 (Chromium 132) answers the
+epoch instead, which counts as empty too, or every cue would land decades past the playhead. So
+`maybeCalibrate` **reconstructs** it.
+Anchoring at the live edge — `seekable.end` ↔ the newest segment's `PROGRAM-DATE-TIME` — runs cues
 seconds early, because the pipeline holds `seekable.end` behind the playlist's true live edge by a
 buffering hold-back (≈2–6s, varying). So we anchor at the **start** of the timeline, which carries no
 hold-back —

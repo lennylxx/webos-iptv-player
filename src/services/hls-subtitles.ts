@@ -325,7 +325,8 @@ export class HlsSubtitles {
   // `seekable` is populated, so we don't fetch/place cues while still buffering (no live
   // edge yet, and it competes for bandwidth). Three anchor sources, best first:
   //  - getStartDate(): wall-clock of currentTime=0, so a cue's media time is exactly
-  //    (cueWall - startDate)/1000. Exact, but NaN for HLS on webOS.
+  //    (cueWall - startDate)/1000. Exact, but NaN for HLS on webOS, and the epoch
+  //    on webOS 26.
   //  - recon (webOS): getStartDate reconstructed from the video feed's oldest PDT
   //    (maybeCalibrate), sidestepping the live-edge hold-back.
   //  - edge (fallback, no video PDT): newest PDT ↔ `seekable.end`, accepting the
@@ -341,7 +342,7 @@ export class HlsSubtitles {
     // The element's own start date belongs to the placeholder under a clock.
     const sd = this.clock ? undefined : (v as unknown as { getStartDate?: () => Date }).getStartDate?.();
     const sdMs = sd ? sd.getTime() : NaN;
-    if (Number.isFinite(sdMs)) return { media: 0, wallMs: sdMs, src: 'getStartDate' };
+    if (sdMs > 0) return { media: 0, wallMs: sdMs, src: 'getStartDate' };
     if (this.reconStartDateMs != null) return { media: 0, wallMs: this.reconStartDateMs, src: 'recon' };
     const newest = newestPdt(segments);
     if (newest == null) return null;
