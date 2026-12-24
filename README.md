@@ -20,11 +20,11 @@
 
 | Recently watched | Program guide |
 | --- | --- |
-| ![Recently watched](https://github.com/user-attachments/assets/ef7aa7a1-7c3e-4b59-8825-fe4a0a441a61) | ![Program guide](https://github.com/user-attachments/assets/7c57fa0b-c2fe-4a47-aaa2-ff9cdc71ba1a) |
+| ![Recently watched](https://github.com/user-attachments/assets/ef7aa7a1-7c3e-4b59-8825-fe4a0a441a61) | ![Program guide](https://github.com/user-attachments/assets/168c82be-6e6a-47c1-b2ed-c900c7cf7a42) |
 
 | Catch-up resume | Channel info |
 | --- | --- |
-| ![Catch-up resume](https://github.com/user-attachments/assets/5c621701-63e7-489c-8183-5bbfdbd35fa1) | ![Channel info](https://github.com/user-attachments/assets/6882413f-cbb7-47d3-957f-dcfd6b17dfb2) |
+| ![Catch-up resume](https://github.com/user-attachments/assets/efbf0786-550d-4930-817a-6df3920adf79) | ![Channel info](https://github.com/user-attachments/assets/30381e6a-4cf0-4329-9576-fe7f0337dd2a) |
 
 | Playback overlays | Subtitles |
 | --- | --- |

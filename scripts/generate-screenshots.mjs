@@ -207,7 +207,7 @@ const MASTER_HLS = [
   '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English 5.1",LANGUAGE="en",CHANNELS="6",URI="audio-en51.m3u8"',
   '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Español",LANGUAGE="es",URI="audio-es.m3u8"',
   '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Français",LANGUAGE="fr",URI="audio-fr.m3u8"',
-  '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="English",LANGUAGE="en",FORCED=YES,AUTOSELECT=YES,URI="sub-en.m3u8"',
+  '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="English",LANGUAGE="en",AUTOSELECT=YES,URI="sub-en.m3u8"',
   '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="Español",LANGUAGE="es",URI="sub-es.m3u8"',
   '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="Français",LANGUAGE="fr",URI="sub-fr.m3u8"',
   '#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="aud",SUBTITLES="sub"',
@@ -633,6 +633,7 @@ async function setupPage(page, {
   // The LAN service runs, with no uploads: the player menu's Phone Remote row.
   service = false,
   fakeStream = false,
+  subtitleUrl = null,
   xtream = false,
   subs = false,
   catchup = false,
@@ -663,7 +664,7 @@ async function setupPage(page, {
   // Live · Movies · Series tab bar and the account switcher (its avatar dropdown
   // picks which account drives Movies / Series / Search). Their get.php resolves
   // to the full channel set; the first account (My Xtream) is the active one.
-  await page.addInitScript(({ favs, playlists }) => {
+  await page.addInitScript(({ favs, playlists, subtitleUrl }) => {
     // Favorites are keyed by channelKey, an FNV-1a hash of the stream URL.
     const channelKey = (url) => {
       let h = 0x811c9dc5;
@@ -677,7 +678,13 @@ async function setupPage(page, {
     localStorage.setItem('iptv_manual_epg_sources', JSON.stringify([{ url: 'https://demo.local/epg.xml', playlistIds: [] }]));
     localStorage.setItem('iptv_favorites',
       JSON.stringify(favs.map(id => channelKey(`https://demo.local/stream/${id}.m3u8`))));
+    if (subtitleUrl) {
+      localStorage.setItem('iptv_subtitle_prefs', JSON.stringify({
+        [channelKey(subtitleUrl)]: { off: false, name: 'English', lang: 'en' },
+      }));
+    }
   }, {
+    subtitleUrl,
     favs: FAVORITE_IDS,
     playlists: xtream
       ? [
@@ -1414,7 +1421,7 @@ try {
     await englishSubtitle.dispatchEvent('click');
     await page.locator(
       '#player-menu .menu-item[data-menu-action="__subs_open__"] .menu-item-value',
-      { hasText: 'English' },
+      { hasText: /^English$/ },
     ).waitFor({ state: 'visible' });
     await page.locator('#player-menu .menu-item[data-menu-action="__quality_open__"]')
       .waitFor({ state: 'visible' });
@@ -1460,7 +1467,7 @@ try {
   //    master so the stream-info pills all show.
   {
     // 22:28, near the program's end, keeps the live edge on the right.
-    const { context, page } = await newPage({ fakeStream: true, clockShift: 10 * 60_000 });
+    const { context, page } = await newPage({ fakeStream: true, subtitleUrl: CATCHUP_URL, clockShift: 10 * 60_000 });
     // (screenshot-only) A live stream reports duration Infinity; give it a large
     // seekable window so the DVR bar renders. Fake a 4K frame for the resolution
     // badge and keep hls.js on the Dolby Vision / E-AC-3 level (nothing decodes).
@@ -1501,6 +1508,7 @@ try {
     for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowRight');
     await page.locator('#player-osd .osd-scrub-image').waitFor({ state: 'visible' });
     await page.locator('#player-osd .si-audio-codec', { hasText: 'Atmos' }).waitFor({ state: 'visible' });
+    await page.locator('#player-osd .si-text', { hasText: /^Subtitles: English \(3\)$/ }).waitFor({ state: 'visible' });
     await clearToasts(page);
     await page.waitForTimeout(400);
     // Let the preview extend slightly past the bar to reveal more of NEXT.
