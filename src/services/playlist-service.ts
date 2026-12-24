@@ -17,6 +17,7 @@ import {
   resolveXtreamLiveOutput,
   type XtreamCredentials,
   type XtreamLiveOutput,
+  xtreamCredentialsFromLiveUrl,
 } from '../utils/xtream-url';
 import { catchupYieldsToArchive, clearDerivedCatchup } from '../utils/catchup-url';
 import {
@@ -560,6 +561,19 @@ class PlaylistServiceImpl {
     }
   }
 
+  // The live format a source's listed channels have. The first few addresses
+  // tell it, and a list of direct ones has none.
+  private listedLiveOutput(playlistId: string): XtreamLiveOutput | undefined {
+    let read = 0;
+    for (const channel of this.allChannels) {
+      if (!channel.playlistIds.includes(playlistId)) continue;
+      const live = xtreamCredentialsFromLiveUrl(channel.url);
+      if (live) return live.output;
+      if (++read === 50) break;
+    }
+    return undefined;
+  }
+
   private async refreshSources(
     onProgress: ((progress: PlaylistLoadProgress) => void) | undefined,
     options: PlaylistRefreshOptions,
@@ -579,6 +593,11 @@ class PlaylistServiceImpl {
     const sources = base
       ? playlists.filter(pl => !base.sourceIds.includes(pl.id))
       : playlists;
+    // The formats of accounts on Auto, read before a progressive load lets the list go.
+    const listedOutputs = new Map<string, XtreamLiveOutput | undefined>();
+    for (const pl of sources) {
+      if (pl.xtream?.liveOutput === 'auto') listedOutputs.set(pl.id, this.listedLiveOutput(pl.id));
+    }
     const progressive = options.onChannels && !options.preserveOnFailure
       ? this.beginProgressive()
       : null;
@@ -669,6 +688,10 @@ class PlaylistServiceImpl {
         if (pl.xtream.liveOutput === 'auto') {
           allowedOutputFormats =
             (await client.getAccountInfo(signal))?.allowedOutputFormats ?? [];
+          // Another format gives every channel another key, which favorites and
+          // locks would not match, so an account that names none keeps its own.
+          const listed = listedOutputs.get(pl.id);
+          if (!allowedOutputFormats.length && listed) allowedOutputFormats = [listed];
         }
         xtreamOutput = resolveXtreamLiveOutput(pl.xtream.liveOutput, allowedOutputFormats);
         const catalogStarted = Date.now();
