@@ -175,9 +175,10 @@ export class Player {
   // can pick the copy a refresh put in its place.
   private rebinds = 0;
   private dvrPauseTick: ReturnType<typeof setInterval> | null = null;
-  // Catch-up and movie-file progress checkpointing. Wall-clock time of the
-  // last periodic save; every play() resets it to Date.now() so the first
-  // checkpoint fires CHECKPOINT_INTERVAL after tune-in, not immediately.
+  // Catch-up, movie-file and VOD progress checkpointing. Wall-clock time of
+  // the last periodic save; every play() and playVod() resets it to
+  // Date.now() so the first checkpoint fires CHECKPOINT_INTERVAL after
+  // tune-in, not immediately.
   private catchupCheckpointAt = 0;
   // The playing channel's URL names a movie file (see isMovieFile()).
   private movieFile = false;
@@ -764,6 +765,8 @@ export class Player {
     this.startupWatchdog.stop();
     // A pending skip waits for resume(); its kept origin marks it.
     this.episodeSkip.hold();
+    // The TV may close a hidden app, as at power-off, with no stop().
+    if (this.vod && !this.episodeSkip.isSettling()) this.saveVodResume();
     if (!this.videoEl || !this.currentChannel) return;
     if (this.wasPlayingBeforeHide) return; // already suspended
     // A Luna pipeline lives outside the page, so hiding always unloads it,
@@ -1418,6 +1421,7 @@ export class Player {
     this.catchupSession = null;
     this.liveFailure = null;
     this.vod = v;
+    this.catchupCheckpointAt = Date.now();
     if (playbackQueue(v)?.length) {
       this.upNextTiming = timing ?? StorageService.getUpNextTiming();
     }
@@ -1834,8 +1838,9 @@ export class Player {
   skipEpisode(step: 1 | -1): boolean {
     const v = this.vod;
     if (!v || v.kind !== 'episode') return false;
-    // Counting down to the next episode: forward starts it now.
-    if (this.upNext.isRunning()) {
+    // Counting down to the next episode, or prompting for it in the credits:
+    // forward starts it now.
+    if (this.upNext.isRunning() || (step > 0 && this.upNextPromptVisible())) {
       if (step < 0) return false;
       this.playNextItem();
       return true;
@@ -3261,6 +3266,12 @@ export class Player {
         this.catchupCheckpointAt = now;
         this.saveCatchupProgress();
         this.saveChannelResume();
+      }
+    } else if (this.vod && this.pendingResumeSecs === 0 && !this.vodRetry.inOutage) {
+      const now = Date.now();
+      if (now - this.catchupCheckpointAt >= CONFIG.CATCHUP.CHECKPOINT_INTERVAL) {
+        this.catchupCheckpointAt = now;
+        this.saveVodResume();
       }
     }
     this.osd.refreshProgress();

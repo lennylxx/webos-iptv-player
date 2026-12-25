@@ -7181,6 +7181,75 @@ describe('Player VOD mode', () => {
       expect.objectContaining({ itemId: 'e1', position: 5 }), { keepStart: true });
   });
 
+  it('saves a VOD\'s point when the app is hidden, as at power-off', () => {
+    const video = fakeVideo(1800);
+    player.init(video);
+    player.playVod(req({ itemId: 'e2', kind: 'episode', holdsSeriesPlace: true }));
+    video.dispatchEvent(new Event('loadedmetadata'));
+    video.currentTime = 900;
+    vi.mocked(StorageService.setResume).mockClear();
+    player.suspend();
+    expect(StorageService.setResume).toHaveBeenCalledWith(
+      expect.objectContaining({ itemId: 'e2', position: 900, duration: 1800 }), { keepStart: true });
+  });
+
+  it('saves a playing VOD\'s point every checkpoint interval, once its resume seek landed', () => {
+    vi.useFakeTimers();
+    try {
+      const video = fakeVideo(3600);
+      player.init(video);
+      player.playVod(req({ resumeSecs: 900 }));
+      vi.mocked(StorageService.setResume).mockClear();
+      vi.advanceTimersByTime(CONFIG.CATCHUP.CHECKPOINT_INTERVAL);
+      video.dispatchEvent(new Event('timeupdate'));
+      expect(StorageService.setResume).not.toHaveBeenCalled();
+
+      video.dispatchEvent(new Event('loadedmetadata'));
+      video.currentTime = 1000;
+      video.dispatchEvent(new Event('timeupdate'));
+      expect(StorageService.setResume).toHaveBeenCalledTimes(1);
+      expect(StorageService.setResume).toHaveBeenCalledWith(
+        expect.objectContaining({ itemId: '10', position: 1000 }), { keepStart: false });
+
+      video.currentTime = 1010;
+      video.dispatchEvent(new Event('timeupdate'));
+      expect(StorageService.setResume).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(CONFIG.CATCHUP.CHECKPOINT_INTERVAL);
+      video.dispatchEvent(new Event('timeupdate'));
+      expect(StorageService.setResume).toHaveBeenLastCalledWith(
+        expect.objectContaining({ itemId: '10', position: 1010 }), { keepStart: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('finishes an episode when CH+ leaves it while the credits prompt shows', () => {
+    vi.mocked(StorageService.getUpNextTiming).mockReturnValueOnce('180');
+    const video = episodeVideo();
+    const owner = { kind: 'series' as const, itemId: 's1' };
+    const next = {
+      url: 'http://host:8080/series/u/p/e2.mp4', title: 'Series One — S1E2',
+      poster: '', accountId: 'x1', itemId: 'e2', kind: 'episode' as const, subtitles: [],
+      watchlistOwner: owner,
+    };
+    player.playVod(req({ itemId: 'e1', kind: 'episode', episodeQueue: [next], watchlistOwner: owner }));
+    player.hideOSD();
+    video.currentTime = 1700;
+    video.dispatchEvent(new Event('timeupdate'));
+    expect(player.upNextPromptVisible()).toBe(true);
+    vi.mocked(StorageService.clearResume).mockClear();
+    vi.mocked(StorageService.setResume).mockClear();
+
+    player.handleAction('channel_up');
+
+    expect(StorageService.clearResume).toHaveBeenCalledWith('x1', 'episode', 'e1');
+    expect(StorageService.setCatalogMark).toHaveBeenCalledWith('x1', 'episode', 'e1', { watched: true });
+    expect(StorageService.setResume).not.toHaveBeenCalledWith(
+      expect.objectContaining({ itemId: 'e1' }), expect.anything());
+    expect(StorageService.setResume).toHaveBeenCalledWith(
+      expect.objectContaining({ itemId: 'e2', position: 0 }), { keepStart: true });
+  });
+
   describe('episode skips', () => {
     const owner = { kind: 'series' as const, itemId: 's1' };
     const ep = (n: number) => ({
