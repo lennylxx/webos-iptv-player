@@ -7,12 +7,12 @@ import {
   PLAYLIST_STORE,
 } from '../services/idb-schema';
 import { foldSearchText } from '../utils/channel-search';
-import { isPackedEpg, readProgrammeBlock, unpackEpg, type PackedEpg } from '../services/epg-cache-codec';
+import { isPackedEpg, pagedCount, readProgrammeBlock, unpackEpg, type PackedEpg } from '../services/epg-cache-codec';
 import { normalizeGuideName } from '../services/epg-channel-match';
 import { baseName, leadingTagLength } from '../utils/compact-name';
 import { writeTitleKeyHashes } from '../utils/title-key';
 import { SearchCacheError, type CachedRecord } from './search-cache-reader';
-import type { SearchCacheRecord, SearchIndexCandidate } from './tasks';
+import type { SearchCacheRecord, SearchIndexCandidate, SearchPostedGuide, SearchCachedProgrammes } from './tasks';
 
 // Bump whenever the stored layout or the folding it holds changes.
 export const SEARCH_INDEX_FORMAT = CACHE_FORMAT.search;
@@ -196,6 +196,39 @@ class ColumnText {
   }
 }
 
+// This index lives for one session. Only its folded fields are needed.
+export class PostedGuideBuilder {
+  private readonly out: ColumnText;
+  count = 0;
+
+  constructor(private readonly guide: SearchPostedGuide, total: number) {
+    this.out = new ColumnText(total * 3, true);
+  }
+
+  append(documents: string[][]): void {
+    for (const fields of documents) {
+      for (const field of fields) this.out.push(foldSearchText(field));
+      this.count++;
+    }
+  }
+
+  finish(): { index: SourceIndex; runs: SearchCachedProgrammes } {
+    const { counts, channels, schedules } = this.guide;
+    const ids = Array.from(counts, (_, i) => String(i));
+    const index: SourceIndex = {
+      key: '', prefix: '', sourceStore: EPG_STORE, sourceKey: '', sourceTimestamp: 0,
+      format: SEARCH_INDEX_FORMAT, length: this.count, fields: 3, runIds: ids, runCounts: counts,
+      ...this.out.finish(), pages: this.out.pages,
+    };
+    const runs: SearchCachedProgrammes = {
+      records: [], runRecords: new Uint32Array(channels.length), runChannels: channels,
+      runIds: Array.from(schedules, i => ids[i]), runCounts: Uint32Array.from(schedules, i => counts[i]),
+      samples: { indices: [], documents: [] },
+    };
+    return { index, runs };
+  }
+}
+
 function listOf(value: unknown): unknown[] {
   if (!Array.isArray(value)) throw new SearchCacheError('record_invalid');
   return value;
@@ -312,7 +345,6 @@ function guideColumns(data: unknown, out: ColumnText): GuideColumns {
 const PACKED_CHANNEL_FIELDS = 4;
 const PACKED_PROGRAMME_FIELDS = 6;
 // About how many programmes a packed block holds; it only sizes the columns.
-const PACKED_PROGRAMMES_PER_BLOCK = 512;
 const MAX_DATE_MS = 8.64e15;
 
 // A packed time as `seconds(new Date(value))` reads it, without the Date.
@@ -335,7 +367,7 @@ function packedGuideColumns(packed: PackedEpg, out: ColumnText): GuideColumns | 
     return null;
   }
   // Slim copies of the guide channels, keyed as the unpacked guide keys them.
-  const guideChannels: Fields = {};
+  const guideChannels: Fields = Object.create(null);
   for (const block of channels) {
     const values = JSON.parse(block) as unknown[];
     for (let i = 0; i < values.length; i += PACKED_CHANNEL_FIELDS) {
@@ -348,7 +380,9 @@ function packedGuideColumns(packed: PackedEpg, out: ColumnText): GuideColumns | 
   const order: Fields = out.pages ? Object.create(null) : {};
   const runIds: string[] = [];
   const runCounts: number[] = [];
-  const columns = new ProgrammeColumns(programmes.length * PACKED_PROGRAMMES_PER_BLOCK, out);
+  const countHint = pagedCount(packed);
+  const capacity = countHint === undefined ? Math.min(8192, programmes.length * 128) : Math.min(countHint, 1_000_000);
+  const columns = new ProgrammeColumns(capacity, out);
   for (const block of programmes) {
     const values = readProgrammeBlock(block);
     for (let i = 0; i < values.length; i += 2) {
@@ -359,11 +393,16 @@ function packedGuideColumns(packed: PackedEpg, out: ColumnText): GuideColumns | 
         columns.add(flat[j + 2], flat[j + 3], flat[j + 4], packedSeconds(flat[j]), packedSeconds(flat[j + 1]));
         count++;
       }
+      if (out.pages && runIds[runIds.length - 1] === id) {
+        runCounts[runCounts.length - 1] += count;
+        continue;
+      }
       order[id] = runIds.length;
       runIds.push(id);
       runCounts.push(count);
     }
   }
+  if (countHint !== undefined && countHint !== columns.count) throw new SearchCacheError('record_invalid');
   // Paged runs are addressed by ID. Numeric IDs can sort differently
   // when each page is enumerated independently.
   let at = 0;
@@ -407,6 +446,7 @@ function epgColumns(stored: unknown): { columns: GuideColumns; out: ColumnText }
       if (!(error instanceof SearchCacheError || error instanceof SyntaxError || error instanceof TypeError)) throw error;
     }
     if (columns) return { columns, out };
+    if (out.pages || stored.programmeCount !== undefined) throw new SearchCacheError('record_invalid');
   }
   const out = new ColumnText(0);
   return { columns: guideColumns(isPackedEpg(stored) ? unpackEpg(stored) : stored, out), out };

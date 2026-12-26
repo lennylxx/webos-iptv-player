@@ -8,6 +8,7 @@ import {
   type PlaylistEntry,
   type PlaylistTab,
 } from '../types';
+import { runAppWorkerTask } from '../workers/app-worker-client';
 import { fetchAndParseM3U, stampCatchupClock } from '../parsers/m3u-loader';
 import type { M3ULoadProgress } from '../parsers/m3u-loader';
 import {
@@ -38,7 +39,7 @@ import { noteConnectionLimit, requestXtreamConnectionLimits } from './connection
 import { StorageService } from './storage-service';
 import { addressStreamId, bindLiveChannel, originalKeys } from './xtream-live-keys';
 import { releaseHeldRecord } from './held-records';
-import { LiveChannel, plainChannel } from './live-channel-block';
+import { channelRows, LIVE_BLOCK_SIZE, LiveChannel, packChannels, plainChannel } from './live-channel-block';
 import { ChannelCustomizationService, groupKeyOf } from './channel-customization';
 import {
   createXtreamClient,
@@ -242,11 +243,25 @@ function isErrorDocument(playlist: ParsedPlaylist): boolean {
 }
 
 function usableDirectSource(value: string): string {
+  if (!value) return '';
   try {
     const url = new URL(value);
     return url.protocol === 'http:' || url.protocol === 'https:' ? value : '';
   } catch {
     return '';
+  }
+}
+
+// Catch-up stamping mutates channels, so compact API fallback rows only after it finishes.
+function compactFallback(channels: Channel[], ids: readonly [string]): void {
+  if (channels.length < LIVE_BLOCK_SIZE) return;
+  for (let start = 0; start < channels.length; start += LIVE_BLOCK_SIZE) {
+    const batch = channels.slice(start, start + LIVE_BLOCK_SIZE);
+    for (const channel of batch) channel.playlistIds = ids;
+    const block = packChannels(batch, ids[0]);
+    if (!block) continue;
+    const compact = channelRows(block, ids);
+    for (let i = 0; i < compact.length; i++) channels[start + i] = compact[i];
   }
 }
 
@@ -767,13 +782,14 @@ class PlaylistServiceImpl {
     let incompleteLiveSource: string | null = null;
     let completedProcessed = 0;
     let completedKept = 0;
-    const addEpgSource = (url: string, playlistId: string, kind: EpgSource['kind']): void => {
+    const addEpgSource = (url: string, playlistId: string, kind: EpgSource['kind'], includesXtream = false): void => {
       const existing = epgSources.find((source) => source.url === url);
       if (existing) {
+        if (includesXtream || kind === 'xtream') existing.includesXtream = true;
         if (!existing.playlistIds.includes(playlistId)) existing.playlistIds.push(playlistId);
         return;
       }
-      epgSources.push({ url, playlistIds: [playlistId], kind });
+      epgSources.push({ url, playlistIds: [playlistId], kind, ...(includesXtream ? { includesXtream } : {}) });
     };
 
     for (let playlistIndex = 0; playlistIndex < sources.length; playlistIndex++) {
@@ -804,6 +820,7 @@ class PlaylistServiceImpl {
       let xtreamOutput: XtreamLiveOutput = 'ts';
       let xtreamStreams: XtreamLiveStream[] | undefined;
       let xtreamReferences: XtreamLiveStream[] | undefined;
+      let heldLive: XtreamLiveCatalogResult['held'];
       let xtreamCatalogAvailable = false;
       let xtreamGroupFilter: XtreamGroupNameFilter | undefined;
       const categoryFilter = pl.source === 'xtream'
@@ -831,7 +848,8 @@ class PlaylistServiceImpl {
         );
         let liveCatalog: XtreamLiveCatalogResult;
         try {
-          liveCatalog = await client.getLiveStreamsResult(signal);
+          liveCatalog = await client.getLiveStreamsResult(signal, { filter: categoryFilter });
+          heldLive = liveCatalog.held;
         } catch (err) {
           if (signal?.aborted) break;
           throw err;
@@ -845,7 +863,7 @@ class PlaylistServiceImpl {
           'event=xtream.live_catalog.completed',
           `load=${String(load)}`,
           `available=${liveCatalog.available ? '1' : '0'}`,
-          `items=${String(liveCatalog.streams.length)}`,
+          `items=${String(heldLive?.total ?? liveCatalog.streams.length)}`,
           `elapsedMs=${String(Date.now() - catalogStarted)}`,
         );
         if (!liveCatalog.available && canKeep) {
@@ -862,8 +880,8 @@ class PlaylistServiceImpl {
             `load=${String(load)}`,
             `mode=${categoryFilter.mode}`,
             `categories=${String(categoryFilter.ids.length)}`,
-            `kept=${String(xtreamReferences.length)}`,
-            `total=${String(xtreamStreams.length)}`,
+            `kept=${String(heldLive?.kept ?? xtreamReferences.length)}`,
+            `total=${String(heldLive?.total ?? xtreamStreams.length)}`,
           );
         } else if (categoryFilter) {
           const categories = await client.getLiveCategories(signal);
@@ -882,7 +900,7 @@ class PlaylistServiceImpl {
           }
         }
         if (liveCatalog.available) {
-          const counts = liveCategoryCounts(xtreamStreams);
+          const counts = heldLive?.counts ?? liveCategoryCounts(xtreamStreams);
           this.recordLiveCategories(pl, categoryFilter, Object.keys(counts), counts);
         }
         fetchUrl = xtreamPlaylistUrl(
@@ -936,12 +954,13 @@ class PlaylistServiceImpl {
                   accountId: plKey,
                   credentials: xtreamCredentials,
                   output: xtreamOutput,
-                  catalogStreams: xtreamStreams?.length ?? 0,
-                  catalogArchived: xtreamStreams?.filter(stream => stream.archive).length ?? 0,
+                  catalogStreams: heldLive?.total ?? xtreamStreams?.length ?? 0,
+                  catalogArchived: heldLive?.archived ?? xtreamStreams?.filter(stream => stream.archive).length ?? 0,
                 }
               : undefined,
             onChannels,
             signal,
+            heldLive,
           );
           parsed = loaded.data;
           workerChannels = parsed.channels;
@@ -969,10 +988,15 @@ class PlaylistServiceImpl {
             );
           }
           const client = createXtreamClient(xtreamCredentials);
+          if (heldLive) {
+            const token = heldLive.token;
+            const rows = await runAppWorkerTask('xtream.live-streams.take', { token }).catch(() => null);
+            heldLive = undefined;
+            xtreamStreams = rows ?? undefined;
+          }
           const categories = await client.getLiveCategories(signal);
-          const allStreams = xtreamCatalogAvailable
-            ? xtreamStreams ?? []
-            : await client.getLiveStreams(signal);
+          const allStreams = xtreamStreams && xtreamCatalogAvailable
+            ? xtreamStreams : await client.getLiveStreams(signal);
           fallbackStreams = allStreams;
           if (!xtreamCatalogAvailable) markSharedDirectSources(allStreams);
           const streams = filterLiveStreams(categoryFilter, allStreams);
@@ -1019,6 +1043,7 @@ class PlaylistServiceImpl {
             signal,
           );
           if (changed) releaseHeldRecord(parsed.channels);
+          if (fallbackStreams) compactFallback(parsed.channels, playlistIds);
         }
         if (parsed.issues.length) {
           log.warn('Playlist diagnostics:',
@@ -1098,7 +1123,7 @@ class PlaylistServiceImpl {
             if (ch.playlistIds.includes(plKey)) mergeChannel({ ...plainChannel(ch) }, playlistIds);
           }
           for (const epg of this.epgSources) {
-            if (epg.playlistIds.includes(plKey)) addEpgSource(epg.url, plKey, epg.kind);
+            if (epg.playlistIds.includes(plKey)) addEpgSource(epg.url, plKey, epg.kind, epg.includesXtream);
           }
         }
         log.error(
@@ -1120,6 +1145,8 @@ class PlaylistServiceImpl {
         } else {
           log.error(`Failed to load playlist '${pl.name || pl.url}':`, err);
         }
+      } finally {
+        if (heldLive) void runAppWorkerTask('cache.release-held', { token: heldLive.token }).catch(() => undefined);
       }
       completedProcessed += sourceProcessed;
       completedKept += sourceKept;

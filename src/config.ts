@@ -36,6 +36,7 @@ export const CONFIG = {
   CHANNEL_SCROLLBAR_HIDE_MS: 900,
   // Longer than a held remote's roughly 80 ms repeat interval.
   CHANNEL_LOGO_SETTLE_MS: 120,
+  CHANNEL_LOGO_TIMEOUT_MS: 5000,
   NAVIGATION: {
     // Treat fast successive focus changes as held-key navigation. The repeat
     // interval measured on LG remotes is around 80 ms; leave room for load.

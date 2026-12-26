@@ -56,10 +56,13 @@ async function holdGuideRead(page: Page): Promise<void> {
     IDBObjectStore.prototype.get = function (this: IDBObjectStore, query: IDBValidKey | IDBKeyRange) {
       const request = get.call(this, query);
       if (this.name !== 'epg-cache') return request;
-      Object.defineProperty(request, 'onsuccess', {
+      // Let the cursor read every page before gating publication of the transaction.
+      const tx = this.transaction;
+      Object.defineProperty(tx, 'oncomplete', {
+        configurable: true,
         set(listener: (event: Event) => void) {
-          IDBRequest.prototype.addEventListener.call(request, 'success', (event: Event) => {
-            void released.then(() => listener.call(request, event));
+          tx.addEventListener('complete', (event: Event) => {
+            void released.then(() => listener.call(tx, event));
           });
         },
       });

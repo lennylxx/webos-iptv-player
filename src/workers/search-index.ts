@@ -23,7 +23,7 @@ import {
 import { GuideProgrammes, NO_PROGRAMMES, PostedProgrammes, type ProgrammeList } from './programme-search-index';
 import { matchGuideRuns, type CachedChannelSource } from './search-guide-match';
 import { SearchCacheError, type CachedRecord, type SearchCacheReader } from './search-cache-reader';
-import type { SourceIndex } from './search-source-index';
+import { PostedGuideBuilder, type SourceIndex } from './search-source-index';
 import {
   aiGenreMap,
   catalogOp,
@@ -286,7 +286,7 @@ class SearchWorkerSession {
   private pending: Promise<void> | null = null;
   // Bumped by each reset and catalog request, so an older read never swaps in.
   private readonly catalogTickets = { movies: 0, series: 0 };
-  private staging: Partial<Record<SearchIndexSource, { documents: string[][]; names: string[] }>> = {};
+  private staging: Partial<Record<SearchIndexSource, { documents: string[][]; names: string[]; guide?: PostedGuideBuilder }>> = {};
   // The shared value each source ranks, which this session holds.
   private readonly held: Partial<Record<SearchIndexSource, object>> = {};
 
@@ -392,13 +392,14 @@ class SearchWorkerSession {
 
   private async readCached(request: SearchIndexRequest): Promise<SearchIndexResponse> {
     const deadline = Date.now() + CONFIG.SEARCH.CACHE_READ_TIMEOUT_MS;
+    let readingGuide = false;
     const cache = this.shared.cache;
     let readFailure: string | null = null;
     // Each record is read on its own and dropped once its text is extracted,
     // so at most one raw record is alive at a time.
     const read: ReadSource = async (ref) => {
       if (readFailure) throw new SearchCacheError(readFailure);
-      const remaining = deadline - Date.now();
+      const remaining = readingGuide ? CONFIG.SEARCH.CACHE_READ_TIMEOUT_MS : deadline - Date.now();
       try {
         if (!cache) throw new SearchCacheError('unavailable');
         if (remaining <= 0) throw new SearchCacheError('read_timeout');
@@ -416,7 +417,15 @@ class SearchWorkerSession {
     };
     const persist: SearchIndexCandidate[] = [];
     const loaded: LoadStats = { persisted: 0, built: 0 };
-    const load = (ref: SearchCacheRecord) => this.shared.loadSource(ref, read, persist, loaded, deadline);
+    const load = async (ref: SearchCacheRecord) => {
+      readingGuide = ref.store === 'epg-cache';
+      const expires = readingGuide ? Date.now() + CONFIG.SEARCH.CACHE_READ_TIMEOUT_MS : deadline;
+      try {
+        return await this.shared.loadSource(ref, read, persist, loaded, expires);
+      } finally {
+        readingGuide = false;
+      }
+    };
     const unresolved: SearchIndexUnresolved[] = [];
     const resolve = async (source: SearchIndexSource, build: () => Promise<void>): Promise<void> => {
       try {
@@ -803,20 +812,27 @@ class SearchWorkerSession {
     if (chunk.start === 0) {
       if (source === 'channels' || source === 'programmes') this.clear(source);
       else this.catalogTickets[source]++;
-      this.staging[source] = { documents: [], names: [] };
+      this.staging[source] = {
+        documents: [], names: [],
+        guide: chunk.guide && new PostedGuideBuilder(chunk.guide, chunk.total),
+      };
     }
     const staged = this.staging[source];
     const incoming = chunk.documents ?? chunk.names ?? [];
-    const count = staged ? staged.documents.length + staged.names.length : -1;
+    const count = staged?.guide?.count ?? (staged ? staged.documents.length + staged.names.length : -1);
     if (!staged || count !== chunk.start || count + incoming.length > chunk.total) {
       delete this.staging[source];
       return false;
     }
-    if (chunk.documents) for (const fields of chunk.documents) staged.documents.push(fields);
+    if (staged.guide) staged.guide.append(chunk.documents ?? []);
+    else if (chunk.documents) for (const fields of chunk.documents) staged.documents.push(fields);
     if (chunk.names) for (const name of chunk.names) staged.names.push(name);
     if (count + incoming.length < chunk.total) return true;
     delete this.staging[source];
-    if (source === 'channels') this.setChannels(staged.documents, true, chunk.post);
+    if (staged.guide) {
+      const { index, runs } = staged.guide.finish();
+      this.setProgrammes(GuideProgrammes.from([index], runs, this.channelDocuments, this.channels), null);
+    } else if (source === 'channels') this.setChannels(staged.documents, true, chunk.post);
     else if (source === 'programmes') this.setProgrammes(new PostedProgrammes(prepareFolded(foldDocuments(staged.documents))), null);
     else if (source === 'movies') {
       this.clear('movies');

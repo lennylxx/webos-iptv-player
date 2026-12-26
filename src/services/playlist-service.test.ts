@@ -1279,6 +1279,26 @@ http://host/series/u1/p1/301.mkv`);
     });
   });
 
+  it('keeps large API-only lists compact without dropping duplicate checks or archive metadata', async () => {
+    const { LIVE_BLOCK_SIZE, LiveChannel } = await import('./live-channel-block');
+    const streams = Array.from({ length: LIVE_BLOCK_SIZE + 1 }, (_, i) => ({
+      stream_id: i + 1, name: 'Item ' + String(i), category_id: '1',
+      tv_archive: i === LIVE_BLOCK_SIZE ? 1 : 0, tv_archive_duration: 3,
+    }));
+    fetchTextMock.mockImplementation((url: string) => {
+      if (url.includes('action=get_live_categories')) return Promise.resolve('[]');
+      if (url.includes('action=get_live_streams')) return Promise.resolve(JSON.stringify([...streams, streams[0]]));
+      if (url.includes('player_api.php')) return Promise.resolve('{}');
+      return Promise.resolve('#EXTM3U');
+    });
+    const channels = await PlaylistService.refresh();
+    expect(channels).toHaveLength(streams.length);
+    expect(channels[0]).toBeInstanceOf(LiveChannel);
+    expect(channels[LIVE_BLOCK_SIZE]).toMatchObject({
+      name: 'Item ' + String(LIVE_BLOCK_SIZE), catchup: 'xtream', catchupDays: 3,
+    });
+  });
+
   it('uses the selected HLS output for Player API fallback URLs', async () => {
     storageMock.getPlaylists.mockReturnValue([
       { id: 'x', name: 'Acct', url: 'http://host:8080', source: 'xtream',

@@ -1,3 +1,4 @@
+import type { XtreamLiveStream } from '../services/xtream-client';
 import { CONFIG } from '../config';
 import { sameCachedValue } from '../services/cache-equality';
 import { isPackedEpgRecord, type PackedEpgFilter } from '../services/epg-cache-codec';
@@ -25,14 +26,14 @@ interface HeldValue {
   pool: HoldPool;
 }
 
-type HoldPool = 'lists' | 'epg';
+type HoldPool = 'lists' | 'epg' | 'live';
 
 // lists: vod and series lists for the active account, one being replaced,
 // and the loaded playlist's channels. EPG sources get their own pool, so a
 // guide never evicts a catalog list the page has no copy of. Every source
 // parses at once while writes queue, so a guide is never evicted either:
 // each load releases its own, and the expiry covers the rest.
-const HOLD_LIMITS: Record<HoldPool, number> = { lists: 4, epg: Number.POSITIVE_INFINITY };
+const HOLD_LIMITS: Record<HoldPool, number> = { lists: 4, live: 2, epg: Number.POSITIVE_INFINITY };
 
 const values = new Map<string, HeldValue>();
 let counter = 0;
@@ -51,6 +52,21 @@ function hold(read: () => unknown, pool: HoldPool = 'lists', measure = () => ser
     timer: setTimeout(() => releaseHeldValue(token), CONFIG.XTREAM.HELD_LIST_MS),
   });
   return token;
+}
+
+export function holdLiveStreams(streams: XtreamLiveStream[]): string {
+  return hold(() => streams, 'live');
+}
+
+export function heldLiveStreams(token: string): XtreamLiveStream[] | null {
+  const held = values.get(token);
+  return held?.pool === 'live' ? held.read() as XtreamLiveStream[] : null;
+}
+
+export function takeLiveStreams(token: string): XtreamLiveStream[] | null {
+  const streams = heldLiveStreams(token);
+  if (streams) releaseHeldValue(token);
+  return streams;
 }
 
 export function holdValue(value: unknown): string {

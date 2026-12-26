@@ -1,3 +1,6 @@
+import { holdLiveStreams } from '../workers/held-values';
+import { filterLiveStreams, liveCategoryCounts } from '../utils/xtream-category-filter';
+import type { XtreamLiveCategoryFilter } from '../types';
 import { JsonArrayStream, JsonArrayStreamError } from '../parsers/json-array-stream';
 import { FetchTextError, fetchLimitedText } from '../utils/fetch-helper';
 import { xtreamPlayerApi, type XtreamCredentials } from '../utils/xtream-url';
@@ -69,6 +72,7 @@ export interface XtreamLiveStream {
 }
 
 export interface XtreamLiveCatalogResult {
+  held?: { token: string; total: number; kept: number; archived: number; counts: Record<string, number> };
   available: boolean;
   streams: XtreamLiveStream[];
 }
@@ -238,6 +242,7 @@ async function fetchJsonStrict(
 }
 
 export interface XtreamLiveStreamsRequest {
+  forPlaylist?: { filter?: XtreamLiveCategoryFilter };
   url: string;
   timeout: number;
   maxBytes: number;
@@ -272,6 +277,19 @@ export async function loadLiveStreamsCatalog(
       abort?.signal, undefined, undefined, chunk => parser.write(chunk));
     parser.write(tail);
     parser.finish();
+    if (request.forPlaylist && streams.length && !abort?.signal.aborted) {
+      const filter = request.forPlaylist.filter;
+      const selected = filter ? filterLiveStreams(filter, streams) : streams;
+      let archived = 0;
+      for (const stream of streams) if (stream.archive) archived++;
+      return {
+        available: true, streams: [],
+        held: {
+          token: holdLiveStreams(selected), total: streams.length, kept: selected.length,
+          archived, counts: liveCategoryCounts(streams),
+        },
+      };
+    }
     return { available: true, streams };
   } catch (err) {
     return {
@@ -701,7 +719,9 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
       ));
     },
 
-    async getLiveStreamsResult(signal?: AbortSignal): Promise<XtreamLiveCatalogResult> {
+    async getLiveStreamsResult(
+      signal?: AbortSignal, forPlaylist?: XtreamLiveStreamsRequest['forPlaylist'],
+    ): Promise<XtreamLiveCatalogResult> {
       const url = xtreamPlayerApi(creds, 'get_live_streams');
       const maxBytes = CONFIG.XTREAM.CATALOG_MAX_BYTES;
       // A 50k-stream catalog parses for seconds on a TV; keep it off the UI
@@ -713,6 +733,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         const token = signal ? `live-${String(nextLiveStreamsToken++)}` : undefined;
         const task = runAppWorkerTask('xtream.live-streams', {
           url,
+          ...(forPlaylist ? { forPlaylist } : {}),
           timeout: CATALOG_TIMEOUT,
           maxBytes,
           ...(token ? { token } : {}),
@@ -720,6 +741,9 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         let onAbort = (): void => undefined;
         const aborted = new Promise<never>((_, reject) => {
           onAbort = () => {
+            if (forPlaylist) void task.then(late => {
+              return late.held && runAppWorkerTask('cache.release-held', { token: late.held.token });
+            }).catch(() => undefined);
             if (token) runAppWorkerTask('xtream.live-streams.cancel', { token }).catch(() => undefined);
             reject(cancelled());
           };
@@ -744,7 +768,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
               maxBytes,
             );
           }
-          return { available: result.available, streams: result.streams };
+          return { available: result.available, streams: result.streams, ...(result.held ? { held: result.held } : {}) };
         }
       }
       try {

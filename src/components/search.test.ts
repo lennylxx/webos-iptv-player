@@ -59,6 +59,7 @@ const {
       this.guideRevision++;
     },
     getProgrammes(id: string): Programme[] | null { return this.published[id] ?? null; },
+    compactSchedule: () => null,
     scanProgrammes(id: string): Programme[] | null { return this.published[id] ?? null; },
     getUnshiftedProgrammes(id: string): { programmes: Programme[]; offsetMs: number } | null {
       const programmes = this.published[id];
@@ -1008,6 +1009,26 @@ describe('Search', () => {
       releaseTail();
       workerMock.run.mockImplementation(originalRun);
     }
+  });
+
+  it('posts a shared schedule once and resolves ranked results back to the right channels', async () => {
+    const now = Date.now();
+    playlistMock.channels = Array.from({ length: 100 }, (_, i) => chan('Item' + String(i)));
+    epgMock.programmes = {
+      shared: Array.from({ length: 130 }, (_, i) => ({
+        ...prog('Program ' + String(i), now + i * 60000, now + (i + 1) * 60000),
+        description: i === 129 ? 'needle' : '',
+      })),
+    };
+    epgMock.findChannelId.mockImplementation(() => 'shared');
+    const { view } = await openWith({ vod: [] });
+    await indexReady(view);
+    const chunks = workerMock.run.mock.calls.map(([, request]) => (request as SearchIndexRequest).chunk)
+      .filter(chunk => chunk?.source === 'programmes');
+    expect(chunks.reduce((n, chunk) => n + (chunk?.documents?.length ?? 0), 0)).toBe(130);
+    await view.setQuery('needle');
+    expect(container.querySelector('.search-program-title')?.textContent).toContain('Program 129');
+    expect(container.querySelectorAll('[data-key^="p:"]').length).toBeGreaterThan(1);
   });
 
   it('shifts a guide channel once for every playlist channel sharing it in the page index', async () => {

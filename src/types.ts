@@ -114,6 +114,7 @@ export interface EpgSource {
   url: string;
   playlistIds: string[];
   kind: 'manual' | 'm3u' | 'xtream';
+  includesXtream?: boolean;
   /** User correction applied after parsing; cached source timestamps stay unchanged. */
   offsetMinutes?: number;
 }

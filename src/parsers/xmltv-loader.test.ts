@@ -30,7 +30,7 @@ function responseInChunks(bytes: Uint8Array, chunkSize: number): Response {
 }
 
 function packedFrom(chunks: XMLTVWorkerChunk[]): PackedEpg {
-  const packed: Required<PackedEpg> = {
+  const packed: PackedEpg & { catchupIds: string[] } = {
     format: PACKED_EPG_FORMAT, meta: {}, channels: [], programmes: [], catchupIds: [],
   };
   for (const chunk of chunks) {
@@ -515,3 +515,38 @@ it('keeps all 120001 matched rows and the last catch-up ID in a paged download',
   expect(data.programmes.c0).toHaveLength(100);
   expect(data.programmes.c1199).toHaveLength(100);
 }, 20000);
+
+it('bounds intermediate dense runs while merging out-of-order pages with sparse catch-up IDs', async () => {
+  const { XmltvBlocks } = await import('./xmltv-blocks');
+  const sink = new XmltvBlocks();
+  const stringify = JSON.stringify;
+  let largest = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(value => {
+    const text = stringify(value);
+    if (text) largest = Math.max(largest, text.length);
+    return text;
+  });
+  let data: PackedEpg;
+  try {
+    for (let i = 0; i < 2352; i++) {
+      const time = (2351 - i) % 1176;
+      sink.programme('1', {
+        start: new Date(time * 1000), stop: new Date((time + 1) * 1000),
+        title: String(i), description: 'a'.repeat(320), icon: '', category: '',
+        ...(i % 7 === 0 ? { catchupId: 'p' + String(i) } : {}),
+      });
+    }
+    data = sink.finish({ channels: {}, programmes: {} });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(largest).toBeLessThanOrEqual(128 * 1024);
+  const guide = unpackEpg(data);
+  const rows = guide.programmes['1'];
+  expect(rows).toHaveLength(2352);
+  for (let i = 0; i < rows.length; i++) {
+    const original = 1175 - Math.floor(i / 2) + (i % 2) * 1176;
+    expect(rows[i].title).toBe(String(original));
+    expect(rows[i].catchupId).toBe(original % 7 ? undefined : 'p' + String(original));
+  }
+});

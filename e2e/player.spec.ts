@@ -245,8 +245,21 @@ test('large sidebar decodes visible logos before revealing one per frame', async
         return this.value;
       }
 
+      private release?: () => void;
+
+      removeAttribute(name: string): void {
+        if (name !== 'src' || !this.release) return;
+        const index = pending.indexOf(this.release);
+        if (index >= 0) pending.splice(index, 1);
+        this.release();
+      }
+
       decode(): Promise<void> {
-        return new Promise(resolve => pending.push(resolve));
+        if (!document.querySelector('#player-sidebar .sidebar-ch-item')) return Promise.resolve();
+        return new Promise(resolve => {
+          this.release = resolve;
+          pending.push(resolve);
+        });
       }
     }
     Object.defineProperty(window, 'Image', { configurable: true, value: DeferredImage });
@@ -264,10 +277,6 @@ test('large sidebar decodes visible logos before revealing one per frame', async
   await seedPlaylist(page);
   await page.goto('/');
   await liveLoaded(page);
-  // Live uses the same decoder. Drain its requests before measuring the sidebar.
-  await expect.poll(() => page.evaluate(() =>
-    (window as unknown as { resolveSidebarLogoDecodes: () => number })
-      .resolveSidebarLogoDecodes())).toBeGreaterThan(1);
   await expect(page.locator('.channel-main img.channel-logo').first()).toHaveCSS('width', '48px');
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();

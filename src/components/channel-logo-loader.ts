@@ -10,6 +10,7 @@ export class ChannelLogoLoader {
   private generation = 0;
   private waiting: Array<() => void> = [];
   private loading = 0;
+  private readonly aborts = new Map<string, () => void>();
   private readonly active = new Map<HTMLElement, string>();
   private fallback?: LogoFallback;
   private queue: HTMLElement[] = [];
@@ -164,6 +165,8 @@ export class ChannelLogoLoader {
     this.generation++;
     this.active.clear();
     this.fallback = undefined;
+    this.aborts.forEach(abort => abort());
+    this.pending.clear();
     this.decoded.clear();
     this.queue = [];
     if (this.frame !== null) cancelAnimationFrame(this.frame);
@@ -176,11 +179,22 @@ export class ChannelLogoLoader {
 
     const promise = new Promise<boolean>((resolve) => {
       const image = new Image();
+      let settled = false;
       const finish = (decoded: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.aborts.delete(src);
         image.onload = null;
         image.onerror = null;
         resolve(decoded);
       };
+      const abort = () => {
+        finish(false);
+        image.removeAttribute?.('src');
+      };
+      const timer = setTimeout(abort, CONFIG.CHANNEL_LOGO_TIMEOUT_MS);
+      this.aborts.set(src, abort);
       image.decoding = 'async';
       image.onload = () => {
         const decoded = typeof image.decode === 'function' ? image.decode() : Promise.resolve();

@@ -33,7 +33,7 @@ vi.mock('../services/channel-customization', () => ({
 }));
 
 import { EpgService } from '../services/epg-service';
-import { getCachedEpg } from '../services/idb-cache';
+import { getCachedEpg, setCachedEpg } from '../services/idb-cache';
 import { cachedChannelsRequest } from '../services/search/search-cache-source';
 import { channelKey } from '../utils/channel-identity';
 import { guideChannelKey } from '../services/epg-channel-match';
@@ -170,7 +170,7 @@ describe('matchGuideRuns', () => {
     ]);
   });
 
-  it('leaves the matching to the page when it shows a filtered copy of the cached guide', async () => {
+  it.each([true, false])('uses the rewritten guide for matching only when saved (%s)', async saved => {
     const channels = playlist();
     setGuides();
     const cachedA = guides.get(A) as ParsedEpg;
@@ -187,9 +187,14 @@ describe('matchGuideRuns', () => {
       : null) as never);
     try {
       EpgService.reset();
+      const previous = Date.now();
+      vi.mocked(setCachedEpg).mockImplementation(async (url, _data, _filter, timestamp) =>
+        url === A && !saved ? null : timestamp!);
       await EpgService.load(sources, channels);
-      expect(EpgService.searchGuideSources()).toBeNull();
+      if (saved) expect(EpgService.searchGuideSources()?.[0].record?.timestamp).toBeGreaterThan(previous);
+      else expect(EpgService.searchGuideSources()).toBeNull();
     } finally {
+      vi.mocked(setCachedEpg).mockImplementation(async (_url, _data, _filter, timestamp) => timestamp!);
       vi.mocked(getCachedEpg).mockImplementation(async () => null);
     }
     await load(channels);

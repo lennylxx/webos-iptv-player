@@ -13,6 +13,7 @@ import type { XtreamGroupNameFilter } from '../utils/xtream-category-filter';
 import type { XtreamCredentials, XtreamLiveOutput } from '../utils/xtream-url';
 import type {
   XtreamClockFailure,
+  XtreamLiveStream,
   XtreamLiveStreamsRequest,
   XtreamLiveStreamsResponse,
   XtreamServerClock,
@@ -30,6 +31,7 @@ import type { LiveChannelBlock } from '../services/live-channel-block';
 export interface M3UWorkerRequest {
   url: string;
   timeout: number;
+  liveToken?: string;
   xtreamLive?: XtreamLiveReference[];
   xtreamBaseUrl?: string;
   xtreamGroupFilter?: XtreamGroupNameFilter;
@@ -266,7 +268,14 @@ export interface SearchCatalogRecord {
  * One slice of a source posted from the main thread. The worker stages slices
  * in order and swaps the source in once `total` documents have arrived.
  */
+export interface SearchPostedGuide {
+  channels: Uint32Array;
+  schedules: Uint32Array;
+  counts: Uint32Array;
+}
+
 export interface SearchIndexChunk {
+  guide?: SearchPostedGuide;
   source: SearchIndexSource;
   start: number;
   total: number;
@@ -663,6 +672,10 @@ export interface AppWorkerTasks {
   'xtream.live-streams': {
     request: XtreamLiveStreamsRequest;
     response: XtreamLiveStreamsResponse;
+  };
+  'xtream.live-streams.take': {
+    request: { token: string };
+    response: XtreamLiveStream[] | null;
   };
   'xtream.live-streams.cancel': {
     request: { token: string };

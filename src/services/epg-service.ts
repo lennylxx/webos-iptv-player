@@ -13,7 +13,7 @@ import { EpgTimeIndex } from '../utils/epg-time-index';
 import { supplementGuide } from '../utils/epg-supplement';
 import { XtreamEpg } from './xtream-epg';
 import { yieldToEventLoop } from '../utils/yield';
-import { programmeRunsOf, type ProgrammeRuns } from './epg-programme-store';
+import { CompactProgrammes, programmeRunsOf, type ProgrammeRuns } from './epg-programme-store';
 import { CONFIG } from '../config';
 import { getCachedEpg, setCachedEpg } from './idb-cache';
 import { sameEpgData } from './epg-cache-codec';
@@ -362,9 +362,13 @@ async function filterKeySliced(
   return key.digest();
 }
 
+function usesPaging(source: EpgSource): boolean {
+  return source.kind === 'xtream' || !!source.includesXtream;
+}
+
 // Avoid overlapping the largest provider loads, including their cache writes.
 async function mapSources<T>(sources: EpgSource[], visit: (source: EpgSource) => Promise<T>): Promise<T[]> {
-  if (!sources.some(source => source.kind === 'xtream') || sources.length < 2) {
+  if (!sources.some(source => usesPaging(source)) || sources.length < 2) {
     return Promise.all(sources.map(visit));
   }
   const results: T[] = [];
@@ -430,6 +434,17 @@ class EpgServiceImpl {
     if (!includeNext) return false;
     const next = this.getUpcoming(id, 1)[0];
     return !next || next.start.getTime() > current.stop.getTime();
+  }
+
+  compactSchedule(channelId: string) {
+    const raw = this.rawProgrammesOf(channelId);
+    const runs = raw?.runs;
+    if (!raw || !(runs instanceof CompactProgrammes)) return null;
+    return {
+      origin: runs, id: raw.id, length: runs.count(raw.id),
+      fields: (index: number) => runs.fields(raw.id, index).slice(0, 3),
+      programme: (index: number) => runs.programme(raw.id, index, raw.offsetMs),
+    };
   }
 
   /** A channel's programmes for a walk over the whole guide: neither kept
@@ -746,27 +761,44 @@ class EpgServiceImpl {
   }
 
   getNowPlaying(channelId: string): Programme | null {
-    return this.getTimeIndex(channelId)?.currentAt(Date.now()) ?? null;
+    return this.getProgrammeAt(channelId, Date.now());
+  }
+
+  private pagedWindow(
+    key: string, from: number, to: number, overlap: boolean, limit?: number, skip?: number,
+  ): Programme[] | null {
+    const raw = this.rawProgrammesOf(key);
+    return raw?.runs instanceof CompactProgrammes && raw.runs.paged
+      ? raw.runs.window(raw.id, raw.offsetMs, from, to, overlap, limit, skip) : null;
   }
 
   getProgrammeAt(channelId: string, timestamp: number): Programme | null {
+    const rows = this.pagedWindow(channelId, timestamp, Math.floor(timestamp) + 1, true, 1);
+    if (rows) return rows[0] ?? null;
     return this.getTimeIndex(channelId)?.currentAt(timestamp) ?? null;
   }
 
   getUpcoming(channelId: string, count = 5, after = Date.now()): Programme[] {
-    return this.getTimeIndex(channelId)?.upcomingAfter(after, count) ?? [];
+    return this.pagedWindow(channelId, Math.floor(after) + 1, Infinity, false, count)
+      ?? this.getTimeIndex(channelId)?.upcomingAfter(after, count) ?? [];
   }
 
   getProgrammesStartingInRange(channelId: string, from: number, to: number): Programme[] {
-    return this.getTimeIndex(channelId)?.startingInRange(from, to) ?? [];
+    if (to <= from) return [];
+    return this.pagedWindow(channelId, from, to, false)
+      ?? this.getTimeIndex(channelId)?.startingInRange(from, to) ?? [];
   }
 
   getProgrammesIntersectingRange(channelId: string, from: number, to: number): Programme[] {
-    return this.getTimeIndex(channelId)?.intersectingRange(from, to) ?? [];
+    if (to <= from) return [];
+    return this.pagedWindow(channelId, from, to, true)
+      ?? this.getTimeIndex(channelId)?.intersectingRange(from, to) ?? [];
   }
 
   // `ordinal`: which of the programmes starting then, in the guide's order.
   getProgrammeAtStart(channelId: string, timestamp: number, ordinal = 0): Programme | null {
+    const rows = this.pagedWindow(channelId, timestamp, Math.floor(timestamp) + 1, false, 1, ordinal);
+    if (rows) return rows[0] ?? null;
     return this.getTimeIndex(channelId)?.atStart(timestamp, ordinal) ?? null;
   }
 
@@ -861,7 +893,7 @@ class EpgServiceImpl {
   getProgrammeCacheRecords(): Array<{ url: string; timestamp: number }> {
     const records: Array<{ url: string; timestamp: number }> = [];
     for (const source of this.sources) {
-      if (source.kind === 'xtream') continue;
+      if (usesPaging(source)) continue;
       const timestamp = this.states.get(source.url)?.cacheTimestamp;
       if (timestamp !== undefined) records.push({ url: source.url, timestamp });
     }
@@ -1085,6 +1117,7 @@ class EpgServiceImpl {
       if (!source.url) continue;
       const existing = merged.find((item) => item.url === source.url);
       if (existing) {
+        if (usesPaging(source) || usesPaging(existing)) existing.includesXtream = true;
         const globalManual =
           (existing.kind === 'manual' && existing.playlistIds.length === 0)
           || (source.kind === 'manual' && source.playlistIds.length === 0);
@@ -1183,33 +1216,35 @@ class EpgServiceImpl {
     const idsCovered = trusted || !filter || catchupIdsCovered(cached.filter, filter);
     const hasChannelCatalog = !cached.filter
       || cached.data.channelCatalogComplete === true;
-    // A filtered rewrite below keeps the timestamp and the kept id arrays.
-    const stored = await this.setState(source.url, {
+    const state: SourceState = {
       data: filtered.data,
       timestamp: refreshedAt,
       needsRefresh: !hasTzField || !idsCovered || !hasChannelCatalog || !covered,
       catchupIdsKnown: idsCovered,
       cacheTimestamp: cached.timestamp,
-      // A filtered copy may be written back under the same timestamp.
       cacheExact: !filtered.changed,
       ...(covered && filter ? { filterKey: filter.key } : cached.filter?.key !== undefined
         ? { filterKey: cached.filter.key } : {}),
-    }, revision);
-    if (!stored) return 'missing';
+    };
+    if (!await this.setState(source.url, state, revision)) return 'missing';
     const fresh = (refreshIntervalMs === null || age < refreshIntervalMs)
       && hasTzField
       && idsCovered
       && hasChannelCatalog
       && covered;
     if (fresh && !trusted && (filtered.changed || !filtersEqual(cached.filter, filter))) {
-      await setCachedEpg(
+      const version = await setCachedEpg(
         source.url,
         filtered.data,
         serializeFilter(filter),
-        cached.timestamp,
+        filtered.changed ? Math.max(Date.now(), cached.timestamp + 1) : cached.timestamp,
         refreshIntervalMs,
         { refreshedAt },
       );
+      if (version != null && revision === this.revision && this.states.get(source.url) === state) {
+        state.cacheTimestamp = version;
+        state.cacheExact = true;
+      }
     }
     if (fresh) {
       log.info('Loaded cache:', source.url, '|', programmeRunsOf(filtered.data.programmes).ids().length,
@@ -1243,7 +1278,7 @@ class EpgServiceImpl {
     const done = log.time(`fetch '${source.url}'`);
     let result: ParsedEpg | null = null;
     try {
-      const retention = source.kind === 'xtream'
+      const retention = usesPaging(source)
         ? { paged: true, maxProgrammes: undefined }
         : { maxProgrammes: CONFIG.EPG.MAX_RETAINED_PROGRAMMES };
       const loaded = await fetchAndParseXMLTV(source.url, 120000, filter
@@ -1318,7 +1353,7 @@ class EpgServiceImpl {
         return false;
       }
       // A Search opened on publication can use the stored runs immediately.
-      const publishAfterWrite = source.kind === 'xtream' && !truncated && programmeCount > 0;
+      const publishAfterWrite = usesPaging(source) && !truncated && programmeCount > 0;
       if (onDataPublished && !publishAfterWrite) this.publish(revision, onDataPublished);
       log.info('Loaded', source.url, '|', Object.keys(result.channels).length, 'channels,',
         programmeCount, 'programmes', filter ? `(of ${String(stats.programmesSeen)} seen)` : '');
@@ -1336,7 +1371,7 @@ class EpgServiceImpl {
           'hint=hide the channels you do not watch',
         );
       } else if (programmeCount > 0) {
-        const cachedAt = Date.now();
+        const cachedAt = Math.max(Date.now(), (current?.cacheTimestamp ?? 0) + 1);
         // An unchanged guide keeps its record, so its version stays too.
         const version = await setCachedEpg(
           source.url,
@@ -1702,6 +1737,7 @@ function sameSourceList(current: EpgSource[], next: EpgSource[]): boolean {
   if (current.length !== next.length) return false;
   for (let i = 0; i < current.length; i++) {
     if (current[i].url !== next[i].url) return false;
+    if (usesPaging(current[i]) !== usesPaging(next[i])) return false;
     if (current[i].kind !== next[i].kind) return false;
     if ((current[i].offsetMinutes ?? 0) !== (next[i].offsetMinutes ?? 0)) return false;
   }

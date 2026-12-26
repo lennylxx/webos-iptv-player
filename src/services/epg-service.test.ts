@@ -2096,7 +2096,7 @@ describe('EpgService channel pre-filter', () => {
       'http://a',
       expect.anything(),
       { ids: ['a'], names: ['alpha'], key: expect.any(String) },
-      NOON - CONFIG.DEFAULT_EPG_REFRESH_INTERVAL_MS + 1000,
+      NOON,
       CONFIG.DEFAULT_EPG_REFRESH_INTERVAL_MS,
       { refreshedAt: NOON - CONFIG.DEFAULT_EPG_REFRESH_INTERVAL_MS + 1000 },
     );
@@ -2290,4 +2290,40 @@ it('publishes a complete Xtream guide after its cache attempt so Search can reus
   await loading;
   expect(published).toHaveBeenCalledTimes(1);
   expect(EpgService.searchGuideSources()?.[0].record?.timestamp).toBe(123);
+});
+
+it.each(['manual', 'm3u'] as const)('preserves Xtream paging after merging a %s guide first', async kind => {
+  parseXMLTVMock.mockReturnValue(parsed('a', 'Alpha', 'Item'));
+  await EpgService.load([source('http://a', [], kind), source('http://a', ['a'], 'xtream')]);
+  expect(vi.mocked(parseXMLTVWithStats).mock.calls[0][1]).toMatchObject({ paged: true });
+  expect(EpgService.getProgrammeCacheRecords()).toEqual([]);
+});
+
+it('uses folded time columns for paged lookups and publishes a fresh version on narrowing', async () => {
+  const { XmltvBlocks } = await import('../parsers/xmltv-blocks');
+  const sink = new XmltvBlocks();
+  for (const id of ['a', 'b']) {
+    sink.channel(id, { name: id, icon: '' });
+    for (let i = -600; i <= 600; i++) {
+      sink.programme(id, prog({ start: h(i), stop: h(i + 2), title: String(i) }));
+    }
+  }
+  const data = await unpackEpgSliced(sink.finish({
+    channels: {}, programmes: {}, channelCatalogComplete: true, tzOffsetMinutes: null,
+  }), async () => undefined, 1000);
+  vi.mocked(getCachedEpg).mockResolvedValueOnce({ url: 'http://a', timestamp: NOON, data });
+  const ch = channel({ id: 'a', name: 'a', playlistIds: ['a'] });
+  const builds = vi.spyOn(CompactProgrammes.prototype, 'list');
+  try {
+    await EpgService.restoreCached([source('http://a', ['a'], 'xtream')], [ch]);
+    const id = EpgService.findChannelId(ch)!;
+    expect(EpgService.getNowPlaying(id)?.title).toBe('-1');
+    expect(EpgService.getUpcoming(id, 1)[0].title).toBe('1');
+    expect(EpgService.getProgrammesIntersectingRange(id, NOON, h(1).getTime()).map(p => p.title)).toEqual(['-1', '0']);
+    expect(EpgService.getProgrammeAtStart(id, h(596).getTime())?.title).toBe('596');
+    expect(builds).not.toHaveBeenCalled();
+    expect(EpgService.searchGuideSources()?.[0].record?.timestamp).toBeGreaterThan(NOON);
+  } finally {
+    builds.mockRestore();
+  }
 });
