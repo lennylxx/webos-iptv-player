@@ -33,6 +33,7 @@ export interface XMLTVStreamOptions {
 }
 
 export interface XMLTVParseOptions extends XMLTVStreamOptions {
+  paged?: boolean;
   channelIds?: ReadonlySet<string>;
   catchupIdChannelIds?: ReadonlySet<string>;
 }

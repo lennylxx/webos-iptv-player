@@ -24,3 +24,19 @@ interface AudioTrackList extends EventTarget {
 interface HTMLMediaElement {
   readonly audioTracks?: AudioTrackList;
 }
+
+declare module 'snappyjs/snappy_compressor' {
+  export class SnappyCompressor {
+    constructor(input: Uint8Array);
+    maxCompressedLength(): number;
+    compressToBuffer(output: Uint8Array): number;
+  }
+}
+
+declare module 'snappyjs/snappy_decompressor' {
+  export class SnappyDecompressor {
+    constructor(input: Uint8Array);
+    readUncompressedLength(): number;
+    uncompressToBuffer(output: Uint8Array): boolean;
+  }
+}

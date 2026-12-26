@@ -2981,3 +2981,38 @@ describe('idb-cache', () => {
     });
   });
 });
+
+it('stores paged guides atomically, rejects missing blocks and clears them on replacement', async () => {
+  const { XmltvBlocks } = await import('../parsers/xmltv-blocks');
+  const sink = new XmltvBlocks();
+  for (let i = 0; i < 1200; i++) {
+    sink.programme('c' + String(i), {
+      title: 'item' + String(i), description: 'details', category: '', icon: '',
+      start: new Date(10000), stop: new Date(20000),
+    });
+  }
+  const data = sink.finish({ channels: {}, programmes: {} });
+  const db = (await openPersistenceDb())!;
+  const key = 'http://host/guide';
+  const store = 'epg-cache';
+  const worker = new IdbSearchCacheReader(indexedDB);
+  const count = () => requestResult(db.transaction(store).objectStore(store).count());
+  await worker.write(store, { url: key, timestamp: 10, data }, 1200);
+  expect(await count()).toBeGreaterThan(1);
+  expect((await worker.read({ store, key }, 1200))?.data).toEqual(data);
+  const tx = db.transaction(store, 'readwrite');
+  tx.objectStore(store).delete([key, 0]);
+  await transactionDone(tx);
+  expect(await worker.read({ store, key }, 1200)).toBeNull();
+  await worker.write(store, { url: key, timestamp: 11, data: packEpg({ channels: {}, programmes: {} }) }, 1200);
+  expect(await count()).toBe(1);
+});
+
+it('keeps existing version 3 guide data available across the paged format upgrade', async () => {
+  const key = 'http://host/previous';
+  const data = packEpg({ channels: { ch1: { name: 'Alpha', icon: '' } }, programmes: {} });
+  const worker = new IdbSearchCacheReader(indexedDB);
+  await openPersistenceDb();
+  await worker.write('epg-cache', { url: key, timestamp: 1, data: { ...data, format: 'epg-packed-v3' } }, 1200);
+  expect((await worker.read({ store: 'epg-cache', key }, 1200))?.data).toEqual(data);
+});

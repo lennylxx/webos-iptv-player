@@ -115,6 +115,7 @@ export interface XMLTVWorkerRequest {
     channelIds?: string[];
     channelNames?: string[];
     retainChannelCatalog?: boolean;
+    paged?: boolean;
     maxProgrammes?: number;
     pastWeight?: number;
     catchupIdChannelIds?: string[];

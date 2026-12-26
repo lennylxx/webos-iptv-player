@@ -1,3 +1,4 @@
+import { epgRange, putEpg, readEpg } from './epg-chunks';
 import { CONFIG } from '../config';
 import { PageBlockCache } from './paged-data-source';
 import {
@@ -564,7 +565,13 @@ async function readRaw(store: CacheStore, key: IDBValidKey): Promise<StoredRecor
   try {
     let raw: Record<string, unknown> | null | undefined;
     if (SEARCH_SOURCE_STORES.includes(store) && !await ensureMetadata()) return null;
-    if (store === CATALOG_STORE && categoryKey(key)) {
+    if (store === EPG_STORE && typeof key === 'string') {
+      const tx = db.transaction(store, 'readonly');
+      const guide = readEpg(tx.objectStore(store), key, IDBKeyRange);
+      await transactionDone(tx);
+      raw = guide.finish();
+      if (!raw && guide.head.result) discardInvalidRecord(store, key);
+    } else if (store === CATALOG_STORE && categoryKey(key)) {
       const records = db.transaction(CATALOG_STORE, 'readonly').objectStore(CATALOG_STORE);
       const flat = await requestResult<Record<string, unknown> | undefined>(records.get(key));
       if (flat) {
@@ -689,6 +696,14 @@ async function rebuildMetadata(db: IDBDatabase): Promise<void> {
       const cursor = req.result;
       if (!cursor) return;
       const key = cursor.primaryKey;
+      if (storeName === EPG_STORE && Array.isArray(key)) {
+        const id = entryMetaId(storeName, key[0]);
+        if (Array.isArray(cursor.value.blocks)) {
+          chunkBytes.set(id, (chunkBytes.get(id) ?? 0) + serializedBytes(cursor.value.blocks));
+        } else cursor.delete();
+        cursor.continue();
+        return;
+      }
       // Without a format table, check each source rather than clearing valid restored data.
       if ((storeName === CATALOG_STORE && cursor.value.format !== CACHE_FORMAT.catalog)
         || (storeName === EPG_STORE && !isPackedEpgRecord(cursor.value))
@@ -991,7 +1006,9 @@ async function collectCandidates(): Promise<CacheCandidate[]> {
 
 function deleteRecord(store: IDBObjectStore, key: IDBValidKey): void {
   store.delete(key);
-  if (store.name === PLAYLIST_STORE && typeof key === 'string') {
+  if (store.name === EPG_STORE && typeof key === 'string') {
+    store.delete(epgRange(key, IDBKeyRange));
+  } else if (store.name === PLAYLIST_STORE && typeof key === 'string') {
     const [lower, upper] = playlistChunkRange(key);
     store.delete(IDBKeyRange.bound(lower, upper));
   } else if (store.name === CATALOG_STORE && chunkableCatalogKey(key)) {
@@ -1261,6 +1278,8 @@ async function commitRecord(
       }
     } else if (store === CATALOG_STORE) {
       putCatalogRecord(records, record, IDBKeyRange, wholeCatalogKey(key) || !!previous?.chunkCount);
+    } else if (store === EPG_STORE) {
+      putEpg(records, record, IDBKeyRange);
     } else {
       records.put(record);
     }

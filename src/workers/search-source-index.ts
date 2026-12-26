@@ -1,3 +1,4 @@
+import { compressText, expandText } from '../utils/text-block';
 import {
   CACHE_FORMAT,
   cacheRecordTimestamp,
@@ -31,6 +32,7 @@ export interface SourceIndex {
   length: number;
   fields: number;
   text: string;
+  pages?: { blocks: string[]; ends: number[] };
   ends: Uint32Array;
   /** EPG only: each channel id's programme count, in record order. */
   runIds?: string[];
@@ -155,7 +157,10 @@ class ColumnText {
   private count = 0;
   private end = 0;
 
-  constructor(capacity: number) {
+  readonly pages?: SourceIndex['pages'];
+
+  constructor(capacity: number, paged = false) {
+    if (paged) this.pages = { blocks: [], ends: [] };
     this.ends = new Uint32Array(capacity);
   }
 
@@ -168,13 +173,23 @@ class ColumnText {
     this.end += value.length;
     this.ends[this.count++] = this.end;
     this.pending.push(value);
-    if (this.pending.length === SOURCE_TEXT_BATCH) {
+    if (this.pages) {
+      const start = this.pages.ends[this.pages.ends.length - 1] ?? 0;
+      if (this.end - start >= 65536 || this.pending.length >= SOURCE_TEXT_BATCH) this.flushPage();
+    } else if (this.pending.length === SOURCE_TEXT_BATCH) {
       this.chunks.push(this.pending.join(''));
       this.pending = [];
     }
   }
 
+  private flushPage(): void {
+    this.pages!.blocks.push(compressText(this.pending.join('')));
+    this.pages!.ends.push(this.end);
+    this.pending = [];
+  }
+
   finish(): { text: string; ends: Uint32Array } {
+    if (this.pages && this.pending.length) this.flushPage();
     if (this.pending.length) this.chunks.push(this.pending.join(''));
     this.pending = [];
     return { text: this.chunks.join(''), ends: trimmed(this.ends, this.count) };
@@ -330,7 +345,7 @@ function packedGuideColumns(packed: PackedEpg, out: ColumnText): GuideColumns | 
       guideChannels[values[i] as string] = channel;
     }
   }
-  const order: Fields = {};
+  const order: Fields = out.pages ? Object.create(null) : {};
   const runIds: string[] = [];
   const runCounts: number[] = [];
   const columns = new ProgrammeColumns(programmes.length * PACKED_PROGRAMMES_PER_BLOCK, out);
@@ -349,9 +364,13 @@ function packedGuideColumns(packed: PackedEpg, out: ColumnText): GuideColumns | 
       runCounts.push(count);
     }
   }
+  // Paged runs are addressed by ID. Numeric IDs can sort differently
+  // when each page is enumerated independently.
   let at = 0;
   for (const id in order) {
-    if (hasOwn(order, id) && id !== runIds[at++]) return null;
+    if (!hasOwn(order, id)) continue;
+    if (!out.pages && id !== runIds[at]) return null;
+    at++;
   }
   if (at !== runIds.length) return null;
   // Catch-up ids only add to programmes the index skips; this is the shape
@@ -380,7 +399,7 @@ function packedGuideColumns(packed: PackedEpg, out: ColumnText): GuideColumns | 
 // is indexed as before, from its unpacked copy, so the outcome is the same.
 function epgColumns(stored: unknown): { columns: GuideColumns; out: ColumnText } {
   if (isPackedEpg(stored)) {
-    const out = new ColumnText(0);
+    const out = new ColumnText(0, stored.programmes?.[0]?.[0] === 'z');
     let columns: GuideColumns | null = null;
     try {
       columns = packedGuideColumns(stored, out);
@@ -461,6 +480,7 @@ export function buildSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
     length,
     fields: FIELDS[ref.store],
     text: joined,
+    ...(out.pages ? { pages: out.pages } : {}),
     ends,
   };
   if (guide) {
@@ -540,7 +560,17 @@ export function parseSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
       || !Number.isSafeInteger(index.length) || index.length < 0) {
     return null;
   }
-  const ends = readOffsets(raw.ends, index.length * fields, index.text.length);
+  let size = index.text.length;
+  if (index.pages) {
+    const { blocks, ends } = index.pages;
+    if (ref.store !== EPG_STORE || size || !Array.isArray(blocks) || !Array.isArray(ends)
+      || blocks.length !== ends.length) return null;
+    for (let i = 0; i < blocks.length; i++) {
+      if (typeof blocks[i] !== 'string' || !Number.isSafeInteger(ends[i]) || ends[i] < size) return null;
+      size = ends[i];
+    }
+  }
+  const ends = readOffsets(raw.ends, index.length * fields, size);
   if (!ends) return null;
   if (ref.store === EPG_STORE) {
     const { runIds, runCounts, channelIds, channelNames, starts, stops, categories, categoryNames, titleKeys } = index;
@@ -577,6 +607,7 @@ export function parseSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
     length: index.length,
     fields,
     text: index.text,
+    ...(index.pages ? { pages: index.pages } : {}),
     ends,
     ...(ref.store === EPG_STORE ? {
       runIds: index.runIds,
@@ -599,10 +630,38 @@ export function parseSourceIndex(ref: SearchCacheRecord, raw: CachedRecord | nul
   };
 }
 
+// Keep one decoded page per active guide. Slices can span page boundaries.
+const recent = new WeakMap<SourceIndex, { page: number; text: string }>();
+
+export function sourceText(index: SourceIndex, start: number, end: number): string {
+  if (!index.pages) return index.text.slice(start, end);
+  if (start >= end) return '';
+  const { ends, blocks } = index.pages;
+  let lo = 0;
+  let hi = ends.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (ends[mid] <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  let result = '';
+  while (start < end) {
+    const base = lo ? ends[lo - 1] : 0;
+    let cached = recent.get(index);
+    if (cached?.page !== lo) {
+      cached = { page: lo, text: expandText(blocks[lo]) };
+      recent.set(index, cached);
+    }
+    result += cached.text.slice(start - base, end - base);
+    start = ends[lo++];
+  }
+  return result;
+}
+
 export function sourceIndexValue(index: SourceIndex, item: number, field: number): string {
   if (field === PLAYLIST_FIELD.playlistIds && index.commonPlaylistId !== undefined) return index.commonPlaylistId;
   const position = item * index.fields + field;
-  return index.text.slice(position ? index.ends[position - 1] : 0, index.ends[position]);
+  return sourceText(index, position ? index.ends[position - 1] : 0, index.ends[position]);
 }
 
 export function sourceIndexRecord(index: SourceIndex): CachedRecord {
@@ -615,6 +674,7 @@ export function sourceIndexRecord(index: SourceIndex): CachedRecord {
     length: index.length,
     fields: index.fields,
     text: index.text,
+    ...(index.pages ? { pages: index.pages } : {}),
     ends: storeOffsets(index.ends),
   };
   if (index.runIds && index.runCounts) {
@@ -640,6 +700,7 @@ export function sourceIndexRecord(index: SourceIndex): CachedRecord {
 
 export function sourceIndexCandidate(index: SourceIndex): SearchIndexCandidate {
   let bytes = 256 + index.text.length * 2 + index.ends.length * storedWidth(index.ends);
+  for (const block of index.pages?.blocks ?? []) bytes += block.length * 2 + 16;
   if (index.commonPlaylistId !== undefined) bytes += index.commonPlaylistId.length * 2;
   if (index.runIds && index.runCounts) {
     for (const id of index.runIds) bytes += id.length * 2 + 8;

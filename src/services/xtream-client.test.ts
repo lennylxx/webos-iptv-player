@@ -1066,3 +1066,19 @@ describe('XtreamClient Series', () => {
     ]);
   });
 });
+
+it('normalizes live streams in chunks without publishing a truncated array', async () => {
+  const request = { url: 'http://host/a', timeout: 1000, maxBytes: 1000 };
+  const source = '[{"stream_id":1,"name":"a,é","category_ids":[1,2]},';
+  fetchTextMock.mockImplementationOnce((...args: unknown[]) => {
+    (args[6] as (text: string) => void)(source);
+    return '{"stream_id":2,"name":"b"}]';
+  });
+  const result = await loadLiveStreamsCatalog(request);
+  expect(result.streams.map(row => row.name)).toEqual(['a,é', 'b']);
+  fetchTextMock.mockImplementationOnce((...args: unknown[]) => {
+    (args[6] as (text: string) => void)(source);
+    return '';
+  });
+  expect(await loadLiveStreamsCatalog(request)).toEqual({ available: false, streams: [], failure: 'invalid_json' });
+});

@@ -247,3 +247,16 @@ describe('a cached channel\'s base name', () => {
     expect(cached.slice(1, 5)).toEqual(['σ', 'bravo', 'charlie', 'delta']);
   });
 });
+
+it('keeps a paged guide compressed when numeric channel IDs arrive in descending order', async () => {
+  const { XmltvBlocks } = await import('../parsers/xmltv-blocks');
+  const blocks = new XmltvBlocks();
+  for (let n = 1000; n > 0; n--) blocks.programme(String(n), programme('Item ' + String(n), '', 100));
+  const data = blocks.finish({ channels: {}, programmes: {} });
+  const index = buildSourceIndex(epgRef, { timestamp: epgRef.timestamp, data });
+  expect(index.pages).toBeDefined();
+  for (const id of ['1', '500', '1000']) {
+    const row = index.runIds!.indexOf(id);
+    expect(sourceIndexValue(index, row, 0)).toBe('item ' + id);
+  }
+});

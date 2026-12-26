@@ -1317,7 +1317,7 @@ class App {
   // the build waits until neither shows.
   private searchPrewarmBlocked(): boolean {
     const current = this.viewStack[this.viewStack.length - 1];
-    return current === 'player' || current === 'search' || this.tabBar.searchOpen || this.search.active;
+    return current === 'player' || this.livePreview?.isShowing || current === 'search' || this.tabBar.searchOpen || this.search.active;
   }
 
   private searchPrewarmSources(): SearchPrewarmSource[] {

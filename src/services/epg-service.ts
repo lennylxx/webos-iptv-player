@@ -362,6 +362,16 @@ async function filterKeySliced(
   return key.digest();
 }
 
+// Avoid overlapping the largest provider loads, including their cache writes.
+async function mapSources<T>(sources: EpgSource[], visit: (source: EpgSource) => Promise<T>): Promise<T[]> {
+  if (!sources.some(source => source.kind === 'xtream') || sources.length < 2) {
+    return Promise.all(sources.map(visit));
+  }
+  const results: T[] = [];
+  for (const source of sources) results.push(await visit(source));
+  return results;
+}
+
 class EpgServiceImpl {
   private indexedSources = new Map<string, IndexedSource>();
   private derivedEntries = new Map<string, DerivedEntry>();
@@ -588,7 +598,7 @@ class EpgServiceImpl {
     }
     this.applied = { memo, sources: this.sources };
     const revision = ++this.revision;
-    const restored = await Promise.all(this.sources.map(async (source) => {
+    const restored = await mapSources(this.sources, async source => {
       try {
         return {
           source,
@@ -598,7 +608,7 @@ class EpgServiceImpl {
         log.warn('Cache read failed:', source.url, err);
         return { source, result: 'missing' as const };
       }
-    }));
+    });
     if (revision !== this.revision) return;
     for (const { source, result } of restored) {
       if (result !== 'missing') continue;
@@ -672,8 +682,8 @@ class EpgServiceImpl {
     // guide, or start a second parse, for an identical filter.
     if (unchanged) return;
     const revision = ++this.revision;
-    await Promise.all(this.sources.map((source) =>
-      this.loadSource(source, revision, onDataPublished, signal)));
+    await mapSources(this.sources, source =>
+      this.loadSource(source, revision, onDataPublished, signal));
     // Half loaded: the same sources must not pass for unchanged next time.
     if (signal?.aborted) this.applied = null;
     if (revision !== this.revision || signal?.aborted) return;
@@ -726,8 +736,8 @@ class EpgServiceImpl {
       if (this.revision !== startRevision) return false;
     }
     const revision = ++this.revision;
-    const refreshed = await Promise.all(sourcesToRefresh.map(source =>
-      this.fetchSource(source, this.filterFor(source), revision, onDataPublished, signal)));
+    const refreshed = await mapSources(sourcesToRefresh, source =>
+      this.fetchSource(source, this.filterFor(source), revision, onDataPublished, signal));
     if (revision !== this.revision || signal?.aborted) return false;
     this.rebuildIndexes();
     this.loaded = this.sources.length > 0;
@@ -851,6 +861,7 @@ class EpgServiceImpl {
   getProgrammeCacheRecords(): Array<{ url: string; timestamp: number }> {
     const records: Array<{ url: string; timestamp: number }> = [];
     for (const source of this.sources) {
+      if (source.kind === 'xtream') continue;
       const timestamp = this.states.get(source.url)?.cacheTimestamp;
       if (timestamp !== undefined) records.push({ url: source.url, timestamp });
     }
@@ -1232,6 +1243,9 @@ class EpgServiceImpl {
     const done = log.time(`fetch '${source.url}'`);
     let result: ParsedEpg | null = null;
     try {
+      const retention = source.kind === 'xtream'
+        ? { paged: true, maxProgrammes: undefined }
+        : { maxProgrammes: CONFIG.EPG.MAX_RETAINED_PROGRAMMES };
       const loaded = await fetchAndParseXMLTV(source.url, 120000, filter
         ? {
             channelIds: filter.ids,
@@ -1239,11 +1253,11 @@ class EpgServiceImpl {
             catchupIdChannelIds: filter.catchupIds,
             catchupIdChannelNames: filter.catchupNames,
             retainChannelCatalog: true,
-            maxProgrammes: CONFIG.EPG.MAX_RETAINED_PROGRAMMES,
+            ...retention,
             pastWeight: CONFIG.EPG.RETAINED_PAST_WEIGHT,
           }
         : {
-            maxProgrammes: CONFIG.EPG.MAX_RETAINED_PROGRAMMES,
+            ...retention,
             pastWeight: CONFIG.EPG.RETAINED_PAST_WEIGHT,
           }, true, signal);
       result = loaded.data;
@@ -1303,7 +1317,9 @@ class EpgServiceImpl {
         done();
         return false;
       }
-      if (onDataPublished) this.publish(revision, onDataPublished);
+      // A Search opened on publication can use the stored runs immediately.
+      const publishAfterWrite = source.kind === 'xtream' && !truncated && programmeCount > 0;
+      if (onDataPublished && !publishAfterWrite) this.publish(revision, onDataPublished);
       log.info('Loaded', source.url, '|', Object.keys(result.channels).length, 'channels,',
         programmeCount, 'programmes', filter ? `(of ${String(stats.programmesSeen)} seen)` : '');
       if (stats.incomplete) {
@@ -1338,6 +1354,7 @@ class EpgServiceImpl {
       } else {
         log.warn('EPG has 0 programmes — not caching:', source.url);
       }
+      if (onDataPublished && publishAfterWrite) this.publish(revision, onDataPublished);
       done();
       // A trimmed guide is as whole as this selection allows; refreshDueAt
       // fetches it again before it runs out.

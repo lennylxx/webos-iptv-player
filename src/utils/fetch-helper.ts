@@ -136,6 +136,8 @@ export async function fetchLimitedText(
   signal?: AbortSignal,
   requiredPrefix?: string | readonly string[] | FetchPrefixValidator,
   headers?: Record<string, string>,
+  // A streaming consumer gets each decoded slice and the return value is the tail.
+  onText?: (chunk: string) => void,
 ): Promise<string> {
   const session = new FetchSession(url, { timeout, signal });
   const validator = typeof requiredPrefix === 'function' ? requiredPrefix : null;
@@ -177,6 +179,7 @@ export async function fetchLimitedText(
     }
 
     const chunks: Uint8Array[] = [];
+    const decoder = onText ? new TextDecoder() : null;
     let length = 0;
     const head: number[] = [];
     let prefixSettled = !hasPrefixCheck;
@@ -188,7 +191,8 @@ export async function fetchLimitedText(
       if (length > maxBytes) {
         throw new FetchTextError('too_large', `Response exceeds ${maxBytes} bytes`);
       }
-      chunks.push(value);
+      if (decoder && onText) onText(decoder.decode(value, { stream: true }));
+      else chunks.push(value);
       if (!prefixSettled) {
         for (let i = 0; i < value.length && head.length < prefixProbeLength; i++) {
           head.push(value[i]);
@@ -204,6 +208,7 @@ export async function fetchLimitedText(
     if (!prefixSettled
         && checkPrefix(new Uint8Array(head), true) !== 'match') throw prefixError();
 
+    if (decoder) return decoder.decode();
     const bytes = new Uint8Array(length);
     let offset = 0;
     for (const chunk of chunks) {

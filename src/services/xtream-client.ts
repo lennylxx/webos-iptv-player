@@ -1,3 +1,4 @@
+import { JsonArrayStream, JsonArrayStreamError } from '../parsers/json-array-stream';
 import { FetchTextError, fetchLimitedText } from '../utils/fetch-helper';
 import { xtreamPlayerApi, type XtreamCredentials } from '../utils/xtream-url';
 import { createLogger } from '../utils/logger';
@@ -263,13 +264,20 @@ export async function loadLiveStreamsCatalog(
   const abort = token ? new AbortController() : null;
   if (token && abort) liveStreamsLoads.set(token, abort);
   try {
-    const value = await fetchJsonValue(request.url, request.timeout, request.maxBytes, abort?.signal);
-    return { available: Array.isArray(value), streams: parseLiveStreams(value) };
+    const streams: XtreamLiveStream[] = [];
+    const parser = new JsonArrayStream(row => {
+      if (row && typeof row === 'object') appendLiveStream(streams, row as Record<string, unknown>);
+    });
+    const tail = await fetchLimitedText(request.url, request.maxBytes, request.timeout,
+      abort?.signal, undefined, undefined, chunk => parser.write(chunk));
+    parser.write(tail);
+    parser.finish();
+    return { available: true, streams };
   } catch (err) {
     return {
       available: false,
       streams: [],
-      failure: err instanceof XtreamRequestError ? err.code : 'request_failed',
+      failure: err instanceof JsonArrayStreamError ? 'invalid_json' : mapFetchError(err).code,
     };
   } finally {
     if (token) liveStreamsLoads.delete(token);
@@ -607,25 +615,27 @@ function catalogCategory(row: Record<string, unknown>): VodCategory {
 
 function parseLiveStreams(value: unknown): XtreamLiveStream[] {
   const streams: XtreamLiveStream[] = [];
-  for (const stream of asArray(value)) {
-    const streamId = toStr(stream.stream_id);
-    if (!streamId) continue;
-    const primary = categoryId(stream.category_id);
-    const item: XtreamLiveStream = {
-      streamId,
-      name: toStr(stream.name),
-      icon: toStr(stream.stream_icon),
-      epgChannelId: toStr(stream.epg_channel_id),
-      categoryId: primary,
-      categoryIds: Array.isArray(stream.category_ids) ? categoryIds(stream) : primary ? [primary] : [],
-      directSource: toStr(stream.direct_source),
-      archive: panelFlag(stream.tv_archive) === true,
-      archiveDurationDays: Math.max(0, toNumber(stream.tv_archive_duration)),
-    };
-    if (panelFlag(stream.is_adult)) item.isAdult = true;
-    streams.push(item);
-  }
+  for (const stream of asArray(value)) appendLiveStream(streams, stream);
   return streams;
+}
+
+function appendLiveStream(streams: XtreamLiveStream[], stream: Record<string, unknown>): void {
+  const streamId = toStr(stream.stream_id);
+  if (!streamId) return;
+  const primary = categoryId(stream.category_id);
+  const item: XtreamLiveStream = {
+    streamId,
+    name: toStr(stream.name),
+    icon: toStr(stream.stream_icon),
+    epgChannelId: toStr(stream.epg_channel_id),
+    categoryId: primary,
+    categoryIds: Array.isArray(stream.category_ids) ? categoryIds(stream) : primary ? [primary] : [],
+    directSource: toStr(stream.direct_source),
+    archive: panelFlag(stream.tv_archive) === true,
+    archiveDurationDays: Math.max(0, toNumber(stream.tv_archive_duration)),
+  };
+  if (panelFlag(stream.is_adult)) item.isAdult = true;
+  streams.push(item);
 }
 
 // Sidecar subtitles from a VOD / episode info block. Only entries with an

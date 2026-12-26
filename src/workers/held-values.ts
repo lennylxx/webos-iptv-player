@@ -158,7 +158,9 @@ export async function writeHeldValue(
     ? chunkedPlaylistWrites(first.store, value, request.chunkKeyPath, held.playlistBlocks)
     : [{ store: first.store, value }];
   const batch = [...writes, ...rest];
-  const plan = request.search;
+  // Let the first explicit search build a paged guide index after startup.
+  const plan = first.store === EPG_STORE && isPackedEpgRecord(value)
+    && value.data.programmes[0]?.[0] === 'z' ? undefined : request.search;
   let index = indexForWrite(first.store, value, plan);
   try {
     if (plan && index) {

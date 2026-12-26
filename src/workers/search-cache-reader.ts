@@ -1,3 +1,4 @@
+import { putEpg, readEpg } from '../services/epg-chunks';
 import {
   CACHE_FORMAT, CACHE_META_STORE, CATALOG_STORE, DB_NAME, DB_VERSION, EPG_STORE, PLAYLIST_STORE, SEARCH_INDEX_STORE,
   cacheEntryMetaId, indexBelongsTo,
@@ -102,10 +103,15 @@ export class IdbSearchCacheReader implements SearchCacheReader {
   ) {}
 
   read(record: SearchCacheKey, timeoutMs: number): Promise<CachedRecord | null> {
+    let guide: ReturnType<typeof readEpg> | undefined;
     const chunked = record.store === PLAYLIST_STORE && !!this.keyRange;
     let chunks: IDBRequest | null = null;
     return this.run([record.store], 'readonly', timeoutMs, (tx) => {
       const store = tx.objectStore(record.store);
+      if (record.store === EPG_STORE && this.keyRange) {
+        guide = readEpg(store, record.key, this.keyRange);
+        return guide.head;
+      }
       const head = store.get(record.key);
       // A chunked playlist comes back whole, as the readers expect it.
       if (chunked) {
@@ -116,6 +122,7 @@ export class IdbSearchCacheReader implements SearchCacheReader {
       }
       return head;
     }, (result) => {
+      if (guide) return guide.finish();
       const parts = chunks as IDBRequest | null;
       const head = result && typeof result === 'object' ? result as CachedRecord : undefined;
       if (record.store === CATALOG_STORE && chunkableCatalogKey(record.key)) {
@@ -164,6 +171,10 @@ export class IdbSearchCacheReader implements SearchCacheReader {
         if (write.value) {
           if (write.replaceIndexPrefix && this.keyRange) {
             last = replaceIndex(tx, this.keyRange, write.replaceIndexPrefix, write.value);
+            continue;
+          }
+          if (write.store === EPG_STORE && this.keyRange) {
+            last = putEpg(store, write.value, this.keyRange);
             continue;
           }
           last = write.store === CATALOG_STORE && this.keyRange

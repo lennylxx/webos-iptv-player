@@ -447,3 +447,71 @@ describe('fetchAndParseXMLTV', () => {
     });
   });
 });
+
+it('streams a complete paged guide across blocks and preserves repeated runs in stable time order', async () => {
+  const row = (id: string, title: string, from = start) =>
+    `<programme channel="${id}" start="${from}" stop="${stop}"><title>${title}</title><desc>é detail</desc></programme>`;
+  const xml = '<tv>' + row('ch1', 'B') + Array.from({ length: 1100 }, (_, i) =>
+    row('x' + String(i), 'item ' + String(i))).join('') + row('ch1', 'A', '20260814180000 +0000') + row('ch1', 'C') + '</tv>';
+  vi.stubGlobal('fetch', vi.fn(async () => responseInChunks(strToU8(xml), 4096)));
+  const chunks: XMLTVWorkerChunk[] = [];
+  const options = { nowMs: Date.parse('2026-08-14T19:30:00Z'), paged: true };
+  const result = await fetchAndParseXMLTVInWorker({ url: 'http://host/a', timeout: 5000, options }, chunk => chunks.push(chunk));
+  const packed = packedFrom(chunks);
+  expect(result.stats.programmesKept).toBe(1103);
+  expect(packed.programmes.length).toBeGreaterThan(1);
+  expect(packed.programmes.join('').length).toBeLessThan(20000);
+  const { unpackEpgSliced } = await import('../services/epg-cache-codec');
+  const page = await unpackEpgSliced(packed, () => Promise.resolve(), 5);
+  expect(page.programmes.ch1.map(p => p.title)).toEqual(['A', 'B', 'C']);
+  expect(page.programmes.x1099[0].description).toBe('é detail');
+  expect(page.programmes.x1099).toEqual(unpackEpg(packed).programmes.x1099);
+});
+
+it('keeps sparse catch-up IDs across a multi-block batch with a repeated channel', async () => {
+  const { XmltvBlocks } = await import('./xmltv-blocks');
+  const sink = new XmltvBlocks();
+  const add = (id: string, index: number) => sink.programme(id, {
+    title: 'item ' + String(index), description: '', icon: '', category: '',
+    start: new Date(index * 1000), stop: new Date((index + 1) * 1000),
+    catchupId: 'id' + String(index),
+  });
+  add('c1', 0);
+  add('c2', 1);
+  for (let i = 2; i <= 500; i++) add('c1', i);
+  add('c3', 501);
+  add('c1', 502);
+  const guide = unpackEpg(sink.finish({ channels: {}, programmes: {} }));
+  expect(guide.programmes.c2[0].catchupId).toBe('id1');
+  expect(guide.programmes.c1[500].catchupId).toBe('id502');
+});
+
+it('retains matched programmes but never caches an unresolved second pass', async () => {
+  const row = (id: string) => `<programme channel="${id}" start="${start}" stop="${stop}"><title>Item</title></programme>`
+    + `<channel id="${id}"><display-name>Alpha</display-name></channel>`;
+  const feeds = ['<tv>' + row('a') + '</tv>', '<tv>' + row('a') + row('b') + '</tv>'];
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(feeds.shift())));
+  const options = { nowMs: Date.parse('2026-08-14T19:30:00Z'), channelNames: ['alpha'], paged: true };
+  const { guide, result } = await load({ url: 'http://host/a', timeout: 1000, options, holdForCache: true });
+  expect(guide.programmes.a?.[0].title).toBe('Item');
+  expect(result.stats.incomplete).toBe(true);
+  expect(result.held).toBeUndefined();
+});
+
+it('keeps all 120001 matched rows and the last catch-up ID in a paged download', async () => {
+  const { unpackEpgSliced } = await import('../services/epg-cache-codec');
+  const rows = Array.from({ length: 1200 }, (_, i) =>
+    `<programme channel="c${String(i)}" start="${start}" stop="${stop}"><title>Item</title></programme>`.repeat(100));
+  const end = `<programme channel="end" start="${start}" stop="${stop}" catchup-id="last"><title>Tail</title></programme>`;
+  const xml = '<tv>' + rows.join('') + end + '</tv>';
+  vi.stubGlobal('fetch', vi.fn(async () => responseInChunks(strToU8(xml), 65536)));
+  const chunks: XMLTVWorkerChunk[] = [];
+  const options = { nowMs: Date.parse('2026-08-14T19:30:00Z'), paged: true };
+  const result = await fetchAndParseXMLTVInWorker({ url: 'http://host/a', timeout: 20000, options },
+    chunk => chunks.push(chunk));
+  const data = await unpackEpgSliced(packedFrom(chunks), () => Promise.resolve(), 8);
+  expect(result.stats).toMatchObject({ programmesKept: 120001, droppedBudget: 0 });
+  expect(data.programmes.end[0]).toMatchObject({ title: 'Tail', catchupId: 'last' });
+  expect(data.programmes.c0).toHaveLength(100);
+  expect(data.programmes.c1199).toHaveLength(100);
+}, 20000);

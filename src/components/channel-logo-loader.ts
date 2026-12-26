@@ -8,6 +8,8 @@ export class ChannelLogoLoader {
   private readonly decoded = new Set<string>();
   private readonly failed = new Set<string>();
   private generation = 0;
+  private waiting: Array<() => void> = [];
+  private loading = 0;
   private readonly active = new Map<HTMLElement, string>();
   private fallback?: LogoFallback;
   private queue: HTMLElement[] = [];
@@ -52,6 +54,7 @@ export class ChannelLogoLoader {
     }
     this.position = position;
     this.deferred = [];
+    this.waiting = [];
     this.generation++;
     this.active.clear();
     this.fallback = fallback;
@@ -79,23 +82,42 @@ export class ChannelLogoLoader {
       else sources.set(src, [slot]);
     }
     sources.forEach((slots, src) => {
-      const ready = this.decoded.has(src) ? Promise.resolve(true) : this.preload(src);
-      void ready.then(ok => {
+      const done = (ok: boolean) => {
         if (generation !== this.generation) return;
         if (!ok) {
           this.fail(src);
           return;
         }
-        this.decoded.add(src);
+        this.remember(this.decoded, src);
         this.queue.push(...slots);
         this.reveal();
+      };
+      if (this.decoded.has(src)) done(true);
+      else if (this.pending.has(src)) void this.pending.get(src)!.then(done);
+      else this.waiting.push(() => {
+        this.loading++;
+        void this.preload(src).then(ok => {
+          this.loading--;
+          done(ok);
+          this.pump();
+        });
       });
     });
+    this.pump();
+  }
+
+  private pump(): void {
+    while (this.loading < 2 && this.waiting.length) this.waiting.shift()!();
+  }
+
+  private remember(set: Set<string>, src: string): void {
+    if (set.size >= 512) set.delete(set.values().next().value!);
+    set.add(src);
   }
 
   private fail(src: string): void {
     if (this.failed.has(src)) return;
-    this.failed.add(src);
+    this.remember(this.failed, src);
     const retry: HTMLElement[] = [];
     this.active.forEach((current, slot) => {
       if (current !== src) return;
@@ -138,6 +160,7 @@ export class ChannelLogoLoader {
     this.deferred = [];
     this.position = null;
     this.lastMove = -Infinity;
+    this.waiting = [];
     this.generation++;
     this.active.clear();
     this.fallback = undefined;
