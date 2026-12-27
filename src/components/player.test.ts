@@ -857,6 +857,44 @@ describe('Player scrubbing', () => {
   });
 });
 
+describe('Player Rewind and Fast-forward', () => {
+  const MOVIE_FILE = { ...CHANNEL_NO_CATCHUP, catchup: '', catchupSource: '', url: 'http://host/movies/m1.mkv' };
+
+  it.each([
+    ['a movie', () => player.playVod({
+      kind: 'vod', accountId: 'x1', itemId: 'm1', title: 'Movie One', poster: '',
+      url: 'http://host/m1.mp4', subtitles: [], resumeSecs: 0, onBack: vi.fn(),
+    })],
+    ['a program that has ended', () => player.play(0, CATCHUP)],
+    ['a movie file in a playlist', () => {
+      playlistMock.getByIndex.mockReturnValue(MOVIE_FILE);
+      player.play(0);
+    }],
+  ])('step through %s, also with the OSD hidden', (_label, start) => {
+    start();
+    player.hideOSD();
+    player.handleAction('fast_forward');
+    player.handleAction('fast_forward');
+    expect(container.querySelector('#player-osd')!.classList.contains('hidden')).toBe(false);
+    expect(container.querySelector('.osd-scrub-time')!.textContent).toBe('0:20');
+    commitSeek();
+    expect(video.currentTime).toBe(20);
+
+    player.hideOSD();
+    player.handleAction('rewind');
+    commitSeek();
+    expect(video.currentTime).toBe(10);
+
+    // The menu or the channel list is open.
+    player.hideOSD();
+    allowAutoRevealOsd = false;
+    player.handleAction('rewind');
+    commitSeek();
+    expect(video.currentTime).toBe(10);
+    expect(container.querySelector('#player-osd')!.classList.contains('hidden')).toBe(true);
+  });
+});
+
 describe('Player catch-up pause/play', () => {
   beforeEach(() => player.play(0, CATCHUP)); // catch-up → OSD shown, finite duration
 
@@ -1620,14 +1658,15 @@ describe('Player playlist movie files', () => {
     expect(video.paused).toBe(true);
   });
 
-  it('leaves Fast-forward alone on a paused file rather than jump to its end', () => {
+  it('steps with Fast-forward on a paused file rather than jump to its end', () => {
     Object.assign(video, { seekable: { length: 1, start: () => 0, end: () => 1800 } });
     player.play(0);
     player.handleAction('select');
     expect(video.paused).toBe(true);
     video.currentTime = 600;
     player.handleAction('fast_forward');
-    expect(video.currentTime).toBe(600);
+    commitSeek();
+    expect(video.currentTime).toBe(610);
   });
 
   it('seeks from the phone with the OSD down, inside what plays', () => {
@@ -3917,6 +3956,7 @@ describe('Player live playback', () => {
       player.handleAction('left');
       v.dispatchEvent(new Event('error'));
       player.handleAction('left');
+      player.handleAction('rewind');
       vi.advanceTimersByTime(CONFIG.PLAYER.SEEK_COMMIT_DELAY);
       const target = v.currentTime;
       expect(target).toBe(590);
@@ -4964,6 +5004,21 @@ describe('Player start over', () => {
       load.mockClear();
       player.handleAction('fast_forward');
       expect(load.mock.calls[0][0]).toBe('http://host/play/c1');
+    });
+
+    it('steps back with Rewind, and forward with Fast-forward only to correct it', async () => {
+      keepElement();
+      player.play(0, ON_AIR);
+      await flush();
+      const load = loads();
+      video.currentTime = 300;
+      player.handleAction('rewind');
+      player.handleAction('rewind');
+      player.handleAction('fast_forward');
+      commitSeek();
+      expect(params(load.mock.calls[0][0])).toEqual({ start: PROG_START + 290, end: NOW });
+      player.handleAction('fast_forward');
+      expect(load.mock.calls[1][0]).toBe('http://host/play/c1');
     });
 
     it('asks a Flussonic HLS archive with a token for the program up to now, part by part', async () => {
