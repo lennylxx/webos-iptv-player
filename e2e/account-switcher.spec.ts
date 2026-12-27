@@ -449,8 +449,23 @@ test('the pointer moves the account menu ring, and Back from a remote-opened men
 
 // Regression: the switch waited out the background refresh's guide
 // download for the account it was leaving.
-test('a switch during a background refresh does not wait for its guide', async ({ page }) => {
+// Background refresh needs a cached M3U, which requires a matching live catalog.
+async function seedRefreshAccounts(page: Page): Promise<void> {
   await seedTwoAccounts(page);
+  await page.route('**/player_api.php*', (route) => {
+    const url = route.request().url();
+    if (!url.includes('action=get_live_streams')) return route.fallback();
+    const bravo = url.includes('host2.example.com');
+    return route.fulfill({ json: [{
+      stream_id: bravo ? 102 : 101,
+      name: bravo ? 'Bravo Live' : 'Alpha Live',
+      direct_source: `http://streams.example.com/${bravo ? 'b' : 'a'}.m3u8`,
+    }] });
+  });
+}
+
+test('a switch during a background refresh does not wait for its guide', async ({ page }) => {
+  await seedRefreshAccounts(page);
   const live = (name: string, id: string) =>
     `#EXTM3U\n#EXTINF:-1 tvg-id="${id}" group-title="G",${name}\nhttp://streams.example.com/${id}.m3u8\n`;
   await page.route('**/get.php*', (route) => route.fulfill({
@@ -511,7 +526,7 @@ test('a switch during a background refresh does not wait for its guide', async (
 // Regression: the switch waited out the old account's whole Live catalog,
 // which the background refresh fetched with no way to stop it.
 test('a switch stops the background refresh\'s Live catalog download', async ({ page }) => {
-  await seedTwoAccounts(page);
+  await seedRefreshAccounts(page);
   const live = (name: string, id: string) =>
     `#EXTM3U\n#EXTINF:-1 group-title="G",${name}\nhttp://streams.example.com/${id}.m3u8\n`;
   await page.route('**/get.php*', (route) => route.fulfill({
@@ -532,7 +547,7 @@ test('a switch stops the background refresh\'s Live catalog download', async ({ 
     }
     // The first boot loads; the background refresh after the reload stalls.
     if (++alphaCatalogs > 1) await catalogGate;
-    await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }).catch(() => {});
+    await route.fallback();
   });
   await routeLiveManifest(page);
   const events: string[] = [];
@@ -602,7 +617,7 @@ test('a switch silently stops a preview of the old account\'s channel', async ({
 // Regression: the switch waited out the background refresh's download of
 // the account it was leaving.
 test('a switch stops the background refresh of the account it leaves', async ({ page }) => {
-  await seedTwoAccounts(page);
+  await seedRefreshAccounts(page);
   const live = (name: string, id: string) =>
     `#EXTM3U\n#EXTINF:-1 group-title="G",${name}\nhttp://streams.example.com/${id}.m3u8\n`;
   let alphaRequests = 0;
@@ -650,7 +665,7 @@ test('a switch stops the background refresh of the account it leaves', async ({ 
 // at once, but the refresh it stopped was still settling: the timer reused
 // that dead refresh, which then put the next one a full interval away.
 test('a switch onto an overdue list refreshes it though the stopped refresh is still settling', async ({ page }) => {
-  await seedTwoAccounts(page);
+  await seedRefreshAccounts(page);
   const live = (name: string, id: string) =>
     `#EXTM3U\n#EXTINF:-1 group-title="G",${name}\nhttp://streams.example.com/${id}.m3u8\n`;
   let alphaRequests = 0;
