@@ -163,6 +163,26 @@ describe('PlayerOsd', () => {
     }
   });
 
+  it('keeps the button picked on the Up Next card across a tick, and no focus once the card goes', () => {
+    const scope = Focus.register({ id: 'view.player', root: container, defaultKey: () => null });
+    Focus.setBase(() => scope);
+    try {
+      const next = { title: 'Video 2', detail: '', image: '', poster: true };
+      state = snapshot({ channel: null, vodTitle: 'Video 1', upNextSeconds: 10, upNext: next });
+      osd.show();
+      expect(scope.focusKey).toBe('next-play');
+      expect(osd.handleControlKey('right', true)).toBe(true);
+      state = { ...state, upNextSeconds: 9 };
+      osd.render();
+      expect(scope.focusKey).toBe('next-cancel');
+      state = snapshot({ channel: null, vodTitle: 'Video 2', playback: playback(120) });
+      osd.render();
+      expect(scope.focusKey).toBeNull();
+    } finally {
+      Focus.uninstall();
+    }
+  });
+
   it('uses the configured auto-hide timeout', () => {
     StorageService.setPlayerOsdTimeoutMs(3000);
     osd.show();

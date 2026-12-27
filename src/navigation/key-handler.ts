@@ -185,6 +185,10 @@ export const KeyHandler = {
           const control = owner?.id === 'view.player' ? owner.focusKey : undefined;
           if (!e.repeat) heldPlayerControl = control;
           else if (heldPlayerControl !== control || (control !== undefined && !control?.startsWith('step:'))) return;
+        } else if (e.repeat && (action === 'left' || action === 'right')) {
+          // A seek held into the end of an item must not pick a button on the Up Next card.
+          const owner = Focus.owner();
+          if (owner?.id === 'view.player' && owner.focusKey?.startsWith('next-')) return;
         }
         if (activeHandler) activeHandler(action);
       }

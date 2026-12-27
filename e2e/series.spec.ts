@@ -827,6 +827,45 @@ test('Up Next sets the next episode\'s still beside its text and spaces its acti
   expect(label.left - icon.right).toBe(8);
 });
 
+for (const choice of ['Play now', 'Cancel'] as const) {
+  test(`the arrow keys and OK pick ${choice} on the Up Next card`, async ({ page }) => {
+    await seedSeries(page);
+    await neuterVideo(page);
+    await routeThreeEpisodes(page);
+    await page.goto('/');
+    await playSecondEpisode(page);
+    const osd = page.locator('#player-osd');
+    await expect(osd.locator('.osd-vod-detail')).toContainText('S1 E2');
+
+    await endHoldingUpNext(page);
+    const play = osd.locator('[data-next-play]');
+    const cancel = osd.locator('[data-next-cancel]');
+    await expect(play).toHaveClass(/focused/);
+    // Only the picked button is filled.
+    const unfilled = await cancel.evaluate(el => getComputedStyle(el).backgroundColor);
+    await expect(play).not.toHaveCSS('background-color', unfilled);
+    await cancel.hover();
+    await expect(cancel).toHaveClass(/focused/);
+    await page.mouse.move(960, 400);
+    await expect(play).toHaveClass(/focused/);
+    await page.keyboard.press('ArrowRight');
+    await expect(cancel).toHaveClass(/focused/);
+    await expect(play).not.toHaveClass(/focused/);
+    await expect(play).toHaveCSS('background-color', unfilled);
+    if (choice === 'Play now') await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Enter');
+
+    if (choice === 'Play now') {
+      await expect(osd.locator('.osd-vod-detail')).toContainText('S1 E3');
+      await expect(osd.locator('.osd-controls')).toBeVisible();
+      await expect(osd.locator('.focused')).toHaveCount(0);
+    } else {
+      await expect(page.locator('#view-player')).toBeHidden();
+      await expect(page.locator('.episode-row.focused')).toBeVisible();
+    }
+  });
+}
+
 test('Continue Watching series sit apart, their stacked cards short of the next tile', async ({ page }) => {
   await seedSeries(page);
   await page.addInitScript(() => {
