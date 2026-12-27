@@ -905,7 +905,6 @@
 }
 
 .osd-next-episode-actions button {
-  transform: none !important;
   display: inline-flex;
   min-width: 0;
   max-width: 100%;

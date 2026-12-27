@@ -818,13 +818,17 @@ test('Up Next sets the next episode\'s still beside its text and spaces its acti
     expect([still.top, still.bottom]).toEqual([label.top, actions.bottom]);
   }
 
-  const [playNow, cancel] = await card.locator('.osd-next-episode-actions button').evaluateAll((buttons) =>
-    buttons.map((b) => { const r = b.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top }; }));
-  expect(Math.round(cancel.left - playNow.right)).toBe(12);
-  expect(cancel.top).toBe(playNow.top);
-  const icon = await card.locator('[data-next-play] .osd-next-episode-icon').evaluate(rect);
-  const label = await card.locator('[data-next-play] > span:last-child').evaluate(rect);
-  expect(label.left - icon.right).toBe(8);
+  // Layout gaps exclude the focused button's transform.
+  const spacing = await card.locator('.osd-next-episode-actions').evaluate(el => {
+    const [play, cancel] = el.querySelectorAll('button');
+    const [icon, label] = play.querySelectorAll('span');
+    return {
+      buttons: cancel.offsetLeft - play.offsetLeft - play.offsetWidth,
+      aligned: cancel.offsetTop === play.offsetTop,
+      icon: label.offsetLeft - icon.offsetLeft - icon.offsetWidth,
+    };
+  });
+  expect(spacing).toEqual({ buttons: 12, aligned: true, icon: 8 });
 });
 
 for (const choice of ['Play now', 'Cancel'] as const) {
@@ -840,17 +844,22 @@ for (const choice of ['Play now', 'Cancel'] as const) {
     await endHoldingUpNext(page);
     const play = osd.locator('[data-next-play]');
     const cancel = osd.locator('[data-next-cancel]');
+    const scaled = 'matrix(1.03, 0, 0, 1.03, 0, 0)';
     await expect(play).toHaveClass(/focused/);
+    await expect(play).toHaveCSS('transform', scaled);
     // Only the picked button is filled.
     const unfilled = await cancel.evaluate(el => getComputedStyle(el).backgroundColor);
     await expect(play).not.toHaveCSS('background-color', unfilled);
     await cancel.hover();
     await expect(cancel).toHaveClass(/focused/);
+    await expect(cancel).toHaveCSS('transform', scaled);
     await page.mouse.move(960, 400);
     await expect(play).toHaveClass(/focused/);
     await page.keyboard.press('ArrowRight');
     await expect(cancel).toHaveClass(/focused/);
     await expect(play).not.toHaveClass(/focused/);
+    await expect(cancel).toHaveCSS('transform', scaled);
+    await expect(play).toHaveCSS('transform', 'none');
     await expect(play).toHaveCSS('background-color', unfilled);
     if (choice === 'Play now') await page.keyboard.press('ArrowLeft');
     await page.keyboard.press('Enter');
