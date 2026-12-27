@@ -49,7 +49,8 @@ export function cachedChannelsRequest(
     // where a rename gave that group its source group's label.
     const groupKey = channel.groupKey ?? channel.group;
     if (groupKey !== (channel.sourceGroup ?? channel.group)) groupKeys.push([i, groupKey]);
-    if (channel.sourceName === undefined && channel.sourceGroup === undefined) continue;
+    // The search index folds these spellings together; exact voice picks need the original.
+    if (channel.sourceName === undefined && channel.sourceGroup === undefined && !/[Łłı]/.test(channel.name)) continue;
     overrideIndices.push(i);
     overrides.push(channelDocument(channel));
   }

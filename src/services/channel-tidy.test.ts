@@ -58,7 +58,30 @@ describe('planTidy', () => {
     ]);
   });
 
-  it('joins streams by guide id, but not a timeshift or another country', () => {
+  it.each([
+    ['Alpha', 'Ałpha', ''],
+    ['Bright', 'Brıght', ''],
+    ['Alpha 1', 'Alpha 10', 'g1'],
+    ['Alpha', 'Alpha North', 'g1'],
+  ])('does not hide %s or %s in either order', (first, second, guide) => {
+    const rows = [ch('a', first, 'News', guide), ch('b', second, 'News', guide)];
+    for (const list of [rows, rows.slice().reverse()]) {
+      expect(planTidy(list).filter(item => item.kind === 'hide')).toEqual([]);
+    }
+  });
+
+  it('keeps unknown feeds separate when guide IDs conflict', () => {
+    const rows = [ch('a', 'Alpha SD', 'News', 'g1'), ch('b', 'Alpha HD', 'News', 'g1'),
+      ch('c', 'Alpha SD', 'News', 'g2'), ch('d', 'Alpha FHD', 'News')];
+    expect(planTidy(rows).filter(item => item.kind === 'hide')).toEqual([{ kind: 'hide', key: 'a', keeper: 'b' }]);
+  });
+
+  it('keeps the higher quality of each distinct spelling', () => {
+    const rows = [ch('a', 'Ałpha SD'), ch('b', 'Alpha HD'), ch('c', 'Ałpha FHD')];
+    expect(planTidy(rows).filter(item => item.kind === 'hide')).toEqual([{ kind: 'hide', key: 'a', keeper: 'c' }]);
+  });
+
+  it('does not treat a guide id alone as proof of a shared name', () => {
     const plan = planTidy([
       { ...ch('a', 'Alpha', 'News', 'alpha.id'), tvgShift: 0 },
       { ...ch('b', 'Alpha One', 'News', 'alpha.id'), tvgShift: 0 },
@@ -66,7 +89,7 @@ describe('planTidy', () => {
       ch('d', 'UK: Bravo', 'News'),
       ch('e', 'US: Bravo', 'News'),
     ]);
-    expect(plan.filter(item => item.kind === 'hide')).toEqual([{ kind: 'hide', key: 'b', keeper: 'a' }]);
+    expect(plan.filter(item => item.kind === 'hide')).toEqual([]);
   });
 
   it.each([[[0, 1, 2, 3]], [[1, 2, 0, 3]], [[3, 2, 1, 0]]])(

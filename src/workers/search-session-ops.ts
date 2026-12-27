@@ -7,7 +7,7 @@ import {
   type PreparedSearchItem,
   type RankedSearchResult,
 } from '../utils/channel-search';
-import { baseName, compactName, untaggedBaseName } from '../utils/compact-name';
+import { baseName, compactChannelName, compactName, untaggedBaseName } from '../utils/compact-name';
 import { matchesCatalogCategory } from '../utils/catalog-items';
 import { liveProtectionTest, type LiveProtection } from '../utils/live-protection';
 import { cleanSearchTitle } from '../services/subtitle-search/title-cleanup';
@@ -101,7 +101,7 @@ function displayGroup(facts: ChannelFacts, channel: number): string {
 
 function compactOf(facts: ChannelFacts, channel: number): string {
   const raw = facts.raw(channel);
-  return compactName(raw ? raw[0] : facts.documents[channel][0]);
+  return compactChannelName(raw ? raw[0] : facts.documents[channel][0]);
 }
 
 function baseOf(facts: ChannelFacts, channel: number): string {

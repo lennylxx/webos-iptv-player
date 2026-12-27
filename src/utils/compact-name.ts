@@ -1,4 +1,5 @@
 import { foldSearchText } from './channel-search';
+import { foldChannelName } from './unicode-text';
 
 // Full-width letters, digits, and marks as their ASCII forms ("Ａｌｐｈａ５").
 export function halfWidth(text: string): string {
@@ -7,10 +8,17 @@ export function halfWidth(text: string): string {
 
 // A name folded, without the spaces and marks it is written with, with
 // full-width forms as ASCII and Chinese numerals as digits, so "Alpha5",
-// "Alpha-5", "Ａｌｐｈａ５", and "Alpha五" meet. A folded name compacts as
-// its source does.
+// "Alpha-5", "Ａｌｐｈａ５", and "Alpha五" meet.
 export function compactName(name: string): string {
-  return foldSearchText(halfWidth(name)).replace(/[\s\-_.·・:|/]+/g, '').replace(/[零〇一二两三四五六七八九十]+/g, chineseNumber);
+  return compact(foldSearchText(halfWidth(name)));
+}
+
+export function compactChannelName(name: string): string {
+  return compact(foldChannelName(halfWidth(name)));
+}
+
+function compact(folded: string): string {
+  return folded.replace(/[\s\-_.·・:|/]+/g, '').replace(/[零〇一二两三四五六七八九十]+/g, chineseNumber);
 }
 
 const CHINESE_DIGITS: Record<string, number> = {
@@ -70,5 +78,5 @@ export function untaggedBaseName(folded: string): string {
 // A name as written, without a front tag or a trailing picture quality, compacted.
 export function baseName(raw: string): string {
   const tag = leadingTagLength(raw);
-  return bareName(compactName(tag ? raw.slice(tag) : raw));
+  return bareName(compactChannelName(tag ? raw.slice(tag) : raw));
 }

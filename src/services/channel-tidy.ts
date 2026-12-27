@@ -5,7 +5,7 @@
 import { statedGenre } from '../utils/group-genre';
 import type { Genre } from '../utils/group-genre-lexicon';
 import { LANGUAGE_CODES } from './subtitle-search/title-cleanup';
-import { foldNonAsciiSearchText, splitLetterNumberPlusTokens } from '../utils/unicode-text';
+import { foldChannelName, splitLetterNumberPlusTokens } from '../utils/unicode-text';
 import type { ProgramGenre } from './program-genre-ai';
 
 export interface TidyChannel {
@@ -215,7 +215,7 @@ export function nameParts(name: string): NameParts {
 }
 
 function fold(text: string): string {
-  const lower = /^[\x00-\x7f]*$/.test(text) ? text.toLowerCase() : foldNonAsciiSearchText(text);
+  const lower = /^[\x00-\x7f]*$/.test(text) ? text.toLowerCase() : foldChannelName(text);
   return splitLetterNumberPlusTokens(lower).join(' ');
 }
 
@@ -310,32 +310,6 @@ export class NameOccupancy {
   }
 }
 
-// Joins the channels of one name, and a name to the longer one it shortens. A
-// name that several longer ones extend, as "Alpha" beside "Alpha North" and
-// "Alpha South", could be any of them, so it joins none.
-function joinNames(
-  members: readonly number[],
-  nameOf: (index: number) => string,
-  union: (a: number, b: number) => void,
-): void {
-  const byName = new Map<string, number>();
-  for (const index of members) {
-    const first = byName.get(nameOf(index));
-    if (first === undefined) byName.set(nameOf(index), index);
-    else union(first, index);
-  }
-  // In reverse order a name follows all that extend it, so the last two names
-  // that nothing extends tell whether it has one longer name or several.
-  let full = '';
-  let otherFull = '';
-  for (const name of Array.from(byName.keys()).sort().reverse()) {
-    if (full.indexOf(name) !== 0) {
-      otherFull = full;
-      full = name;
-    } else if (otherFull.indexOf(name) !== 0) union(byName.get(name)!, byName.get(full)!);
-  }
-}
-
 /**
  * The built-in suggestions for a channel list, in list order: a duplicate is
  * hidden and gets nothing else; the others may be renamed and regrouped.
@@ -347,18 +321,11 @@ export function planTidy(channels: readonly TidyChannel[]): TidySuggestion[] {
   const countries = new Set<string>();
   parts.forEach(part => { if (part.country) countries.add(part.country); });
 
-  const parent = channels.map((_channel, index) => index);
-  const root = (index: number): number => {
-    while (parent[index] !== index) {
-      parent[index] = parent[parent[index]];
-      index = parent[index];
-    }
-    return index;
-  };
-  const union = (a: number, b: number): void => {
-    const ra = root(a);
-    const rb = root(b);
-    if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb);
+  const hiddenBy = new Map<number, number>();
+  const keepBest = (members: number[]): void => {
+    if (members.length < 2) return;
+    const keeper = keeperOf(members, parts);
+    for (const index of members) if (index !== keeper) hiddenBy.set(index, keeper);
   };
 
   // One name in one country is one channel, unless their guide ids disagree.
@@ -373,47 +340,16 @@ export function planTidy(channels: readonly TidyChannel[]): TidySuggestion[] {
   });
   byName.forEach((members) => {
     if (members.length < 2) return;
-    const keys = new Set<string>();
-    members.forEach(index => { if (ids[index].key) keys.add(ids[index].key); });
-    if (keys.size <= 1) {
-      members.forEach(index => union(members[0], index));
-      return;
-    }
-    const firstById = new Map<string, number>();
+    const byId = new Map<string, number[]>();
     members.forEach((index) => {
       const key = ids[index].key;
       if (!key) return;
-      const first = firstById.get(key);
-      if (first === undefined) firstById.set(key, index);
-      else union(first, index);
+      const group = byId.get(key);
+      if (group) group.push(index);
+      else byId.set(key, [index]);
     });
-  });
-  // One guide id is one channel, unless its names part ways: a timeshift or a
-  // region ("Alpha +1", "Alpha One North" and "Alpha One South") stays apart.
-  const byId = new Map<string, number[]>();
-  channels.forEach((_channel, index) => {
-    const key = ids[index].key;
-    if (!key || /\+\s*\d/.test(parts[index].core)) return;
-    const members = byId.get(key);
-    if (members) members.push(index);
-    else byId.set(key, [index]);
-  });
-  byId.forEach((members) => {
-    if (members.length > 1) joinNames(members, index => nameKey(parts[index].core), union);
-  });
-
-  const sets = new Map<number, number[]>();
-  channels.forEach((_channel, index) => {
-    const r = root(index);
-    const members = sets.get(r);
-    if (members) members.push(index);
-    else sets.set(r, [index]);
-  });
-  const hiddenBy = new Map<number, number>();
-  sets.forEach((members) => {
-    if (members.length < 2) return;
-    const keeper = keeperOf(members, parts);
-    for (const index of members) if (index !== keeper) hiddenBy.set(index, keeper);
+    if (byId.size <= 1) keepBest(members);
+    else byId.forEach(keepBest);
   });
 
   // The names left on screen, so a cleanup never makes two channels look alike.
