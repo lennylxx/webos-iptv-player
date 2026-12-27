@@ -56,6 +56,7 @@
 
 - **M3U playlists** — load multiple M3U/M3U8 lists, auto-deduplicated, and temporarily disable a source without deleting its setup
 - **Xtream Codes accounts** — add or temporarily disable accounts, or switch between accounts from the top-bar avatar; playlists and EPG data are derived from their credentials
+  - Changing the password or live stream format keeps data for identifiable channels. If only the server address or username changed, choose **Keep saved data** to retain favorites, channel settings, and reminders. If you switched accounts or providers, choose **Use as new account** (default). Back cancels the save.
 - **LAN setup** — scan a QR code to configure playlists, Xtream accounts, XMLTV guides, online subtitles, and the AI server, or upload `.m3u` files, from a phone or computer on the same network ([LAN service](docs/lan-service.md))
 - **Phone remote** — the same QR code turns the phone into a remote: D-pad, section shortcuts, volume and mute, channels, audio and subtitle tracks, recent and favorite channels, and a search whose results play, replay, or set reminders on the TV ([phone remote](docs/lan-service.md#phone-remote))
 - **Scheduled refresh** — refresh channel lists, program guides, and Xtream Movies/Series catalogs on separate schedules, turn channel-list or guide refresh off, or reload everything on demand with Refresh All Data

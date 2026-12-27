@@ -12,6 +12,7 @@ const { state, playlistMock } = vi.hoisted(() => {
     get channels() { return state.channels; },
     get complete() { return state.complete; },
     hasFailedSource: (ids: readonly string[]) => ids.some(id => state.failed.includes(id)),
+    mayRecoverLiveKey: (key: string) => state.failed.some(id => key.startsWith('xc:' + id + ':')),
     getUnconcealedChannels: () => [...state.channels, ...state.concealed],
   } };
 });
@@ -23,7 +24,7 @@ vi.mock('../utils/channel', async importOriginal => {
 
 import { ReminderService } from './reminder-service';
 import { StorageService } from './storage-service';
-import { channelKey } from '../utils/channel';
+import { bindChannelKey, channelKey } from '../utils/channel';
 import { CONFIG } from '../config';
 import { setLocale } from '../i18n';
 import { ParentalControlService } from './parental-control';
@@ -200,6 +201,83 @@ describe('ReminderService store', () => {
     expect(ReminderService.list()).toHaveLength(0);
   });
 
+  it('keeps an old reminder dormant on another account sharing the same URL', () => {
+    StorageService.setPlaylists(['a', 'b'].map(id => ({ id, name: id, source: 'xtream' as const,
+      url: 'http://host/' + id, xtream: { username: 'u', password: 'p' } })));
+    StorageService.setSelectedXtreamAccountId('a');
+    state.channels = [chan('http://host/a', 'A', ['a'])];
+    StorageService.setReminders([{ ...rem(), playlistIds: ['b'] }]);
+    const params = { reminderChannelKey: keyA };
+    expect(ReminderService.dueNow(1500)).toEqual([]);
+    expect(ReminderService.resolveLaunchChannel(params)).toBe(-1);
+    expect(ReminderService.listManageable(500)).toEqual([]);
+    expect(ReminderService.has(keyA, 1000)).toBe(false);
+    ReminderService.remove(keyA, 1000);
+    expect(ReminderService.list()).toHaveLength(1);
+    state.concealed = state.channels;
+    state.channels = [];
+    expect(ReminderService.resolveConcealedLaunchChannel(params)).toBeNull();
+    StorageService.setSelectedXtreamAccountId('b');
+    state.concealed = [];
+    state.channels = [chan('http://host/a', 'B', ['b'])];
+    expect(ReminderService.dueNow(1500)).toHaveLength(1);
+    expect(ReminderService.resolveLaunchChannel(params)).toBe(0);
+  });
+
+  it('keeps a migrated shared reminder while another account is selected', () => {
+    const key = 'xc:x:101';
+    const account = (id: string) => ({ id, name: id, source: 'xtream' as const, url: 'http://host/' + id,
+      xtream: { username: 'u', password: 'p' } });
+    StorageService.setPlaylists([{ id: 'm', name: 'Manual', url: 'http://host/list' }, account('x'), account('y')]);
+    StorageService.setSelectedXtreamAccountId('y');
+    ReminderService.add(rem({ channelKey: key, playlistIds: ['m', 'x'] }));
+    ReminderService.prune(500);
+    expect(ReminderService.list()).toHaveLength(1);
+    StorageService.setSelectedXtreamAccountId('x');
+    const shared = chan('http://host/a', 'A', ['m', 'x']);
+    bindChannelKey(shared, key);
+    state.channels = [shared];
+    expect(ReminderService.dueNow(1500)).toHaveLength(1);
+    state.channels = [];
+    ReminderService.prune(1500);
+    expect(ReminderService.list()).toHaveLength(0);
+  });
+
+  it('resolves a manual reminder on a shared channel even when concealed', () => {
+    const shared = chan('http://host/a', 'A', ['m', 'x']);
+    bindChannelKey(shared, 'xc:x:101');
+    state.channels = [shared];
+    ReminderService.add(rem());
+    expect(ReminderService.resolveChannelIndex(keyA)).toBe(0);
+    state.channels = [];
+    state.concealed = [shared];
+    ReminderService.prune(500);
+    expect(ReminderService.has(keyA, 1000)).toBe(true);
+    expect(ReminderService.concealedChannel(keyA)).toBe(shared);
+  });
+
+  it('keeps a legacy reminder while its account can recover the stream', () => {
+    state.channels = [];
+    const recover = vi.spyOn(playlistMock, 'mayRecoverLiveKey').mockImplementation(key => key === keyA);
+    try {
+      ReminderService.add(rem());
+      ReminderService.prune(500);
+      expect(ReminderService.has(keyA, 1000)).toBe(true);
+    } finally {
+      recover.mockRestore();
+    }
+  });
+
+  it('keeps a missing live reminder only while its catalog is unavailable', () => {
+    state.failed = ['x1'];
+    ReminderService.add(rem({ channelKey: 'xc:x1:101' }));
+    ReminderService.prune(500);
+    expect(ReminderService.list()).toHaveLength(1);
+    state.failed = [];
+    ReminderService.prune(500);
+    expect(ReminderService.list()).toHaveLength(0);
+  });
+
   it('keeps a reminder naming no source dormant while an account is not selected', () => {
     const account = (id: string) => ({
       id, name: id, url: `http://host/${id}`, source: 'xtream' as const,
@@ -345,6 +423,27 @@ describe('ReminderService scheduling', () => {
   beforeEach(() => {
     Reflect.deleteProperty(window, 'PalmServiceBridge');
     ReminderService.setDevMode(false);
+  });
+
+  it('matches both keys of a merged reminder but cancels the original activity', () => {
+    const request = mockLuna();
+    ReminderService.add(rem());
+    const shared = chan('http://host/a', 'A', ['m', 'x']);
+    bindChannelKey(shared, 'xc:x:101');
+    const variant = { ...chan('http://host/a', 'A', ['x']), httpHeaders: { 'User-Agent': 'Agent' } };
+    bindChannelKey(variant, 'xc:x:101');
+    state.channels = [variant];
+    expect(ReminderService.resolveChannelIndex(keyA)).toBe(-1);
+    state.channels.push(shared);
+    expect(ReminderService.resolveChannelIndex(keyA)).toBe(1);
+    expect(ReminderService.has('xc:x:101', 1000)).toBe(true);
+    ReminderService.add(rem({ channelKey: 'xc:x:101' }));
+    expect(ReminderService.list()).toHaveLength(1);
+    ReminderService.remove('xc:x:101', 1000);
+    expect(ReminderService.list()).toHaveLength(0);
+    expect(request.mock.calls.map(call => call[1])).toMatchObject([
+      { method: 'create' }, { method: 'cancel', parameters: { activityName: `iptvReminder-${keyA}-1000` } },
+    ]);
   });
 
   it('schedules an activity with a createToast callback on add', () => {
@@ -606,6 +705,13 @@ describe('ReminderService scheduling', () => {
 });
 
 describe('ReminderService launch params', () => {
+  it('does not tune a legacy alarm shared by different token variants', () => {
+    const first = chan('http://host/a?token=1', 'A', ['x']);
+    const second = chan('http://host/a?token=2', 'B', ['x']);
+    state.channels = [first, second];
+    expect(ReminderService.resolveLaunchChannel({ reminderChannelKey: keyA })).toBe(-1);
+  });
+
   it('resolves reminderChannelKey from a JSON string (cold launch)', () => {
     expect(ReminderService.resolveLaunchChannel(JSON.stringify({ reminderChannelKey: keyA }))).toBe(0);
   });

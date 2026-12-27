@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { Channel } from '../types';
 import { channelRows, LiveChannel, packChannels, plainChannel } from './live-channel-block';
-import { playlistChannelsBytes, splitPlaylistRecord } from './playlist-chunks';
+import { joinPlaylistRecord, playlistChannelsBytes, splitPlaylistRecord } from './playlist-chunks';
 import { cachedChannelMatches } from './cache-equality';
 
 function channel(i: number): Channel {
@@ -53,6 +53,20 @@ it('keeps late clock data and customized source fields when a page writes the ca
     sourceName: 'Ch 0', name: 'Bravo', sourceGroup: 'Group 1', group: 'Group 2', groupKey: 'g2' });
   expect(cachedChannelMatches({ ...rows[0], catchupTimeZone: 'z1', catchupTimeOffsetMinutes: 0 }, stored)).toBe(true);
   expect(plainChannel(second)).toStrictEqual(rows[1]);
+});
+
+it('shares the compact ID column without treating an archive ID as a live identity', () => {
+  const rows = Array.from({ length: 512 }, (_, i) => ({
+    ...channel(i), catchupStreamId: String(i), liveStreamId: String(i),
+  }));
+  rows[1].catchupStreamId = '999';
+  const list = channelRows(packChannels(rows, 'p1')!, ['p1']);
+  expect(list[0]).toBeInstanceOf(LiveChannel);
+  expect(list.map(plainChannel)).toStrictEqual(rows);
+  const channels = Array.from({ length: 4096 }, (_, i) => list[i % list.length]);
+  const { head, chunks } = splitPlaylistRecord({ key: 'k', timestamp: 1, data: { channels } }, 'key');
+  const restored = joinPlaylistRecord(head, chunks)?.data as { channels: Channel[] };
+  expect(restored.channels.slice(-rows.length)).toStrictEqual(rows);
 });
 
 it('keeps the original batch when most rows need their original shape', () => {

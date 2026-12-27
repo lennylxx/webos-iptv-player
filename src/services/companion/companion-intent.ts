@@ -11,7 +11,7 @@ import { interleave, wantsType, type AskProgram } from '../ask-search/execute';
 import { askWeekday, askWindows, type TimeWindow } from '../ask-search/time-window';
 import { foldSearchText } from '../../utils/channel-search';
 import { compactName, halfWidth } from '../../utils/compact-name';
-import { channelExactStreamKey, channelKey } from '../../utils/channel';
+import { channelExactStreamKey, channelKey, favoriteKey } from '../../utils/channel';
 import { createLogger } from '../../utils/logger';
 import { CONFIG } from '../../config';
 import {
@@ -561,7 +561,8 @@ export class CompanionAsk {
     // The lookups took a while: only a phone that still waits changes favorites.
     if (!(await context.wanted()) || !context.current()) return { ok: false, error: 'cancelled' };
     const row = channelRow(channel);
-    const was = StorageService.getFavorites().indexOf(row.key) >= 0;
+    const favorites = StorageService.getFavorites();
+    const was = favorites.includes(favoriteKey(channel, favorites));
     const set = this.host.setFavorite(row.key, on);
     if (!set.ok) return set;
     return { ok: true, done: {

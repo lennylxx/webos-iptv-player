@@ -3493,7 +3493,8 @@ export class Settings {
     morph(el, content);
   }
 
-  private save(): void {
+  private save(accountChoices = new Map<string, string>()): void {
+    const stored = StorageService.getPlaylists();
     // Read row-by-row so each row's stable id (data-id) is preserved; a row
     // added before this build has none, so mint one.
     const rows = $$('#playlist-entries .settings-row:not(.playlist-header-row)', this.container) as HTMLElement[];
@@ -3524,7 +3525,15 @@ export class Settings {
       const rawUrl = card.querySelector<HTMLInputElement>('.xtream-url')!.value.trim();
       const username = card.querySelector<HTMLInputElement>('.xtream-username')!.value.trim();
       const password = card.querySelector<HTMLInputElement>('.xtream-password')!.value;
-      if (!rawUrl || !username || !password) continue;
+      if (!rawUrl || !username || !password) {
+        if (!stored.some(pl => pl.source === 'xtream' && pl.id === card.dataset.id)) continue;
+        const field = !rawUrl ? '.xtream-url' : !username ? '.xtream-username' : '.xtream-password';
+        const input = card.querySelector<HTMLInputElement>(field)!;
+        this.nav.focus(input);
+        input.focus();
+        this.setXtreamStatus(card.dataset.id!, html`${t('settings.enterCredentials')}`, 'err');
+        return;
+      }
       const base = normalizeXtreamBaseUrl(rawUrl);
       const name = card.querySelector<HTMLInputElement>('.xtream-name')!.value.trim();
       const liveOutput = normalizeXtreamLiveOutputPreference(
@@ -3553,7 +3562,6 @@ export class Settings {
     const nonUpload = [...playlists, ...accounts];
 
     // Preserve auto-managed uploaded playlists (not shown in the editors above).
-    const stored = StorageService.getPlaylists();
     const uploads = stored.filter(pl => pl.source === 'upload').map((playlist) => {
       const toggle = this.container.querySelector<HTMLElement>(
         `#upload-entries [data-id="${playlist.id}"] .source-toggle`,
@@ -3582,11 +3590,44 @@ export class Settings {
       return;
     }
 
+    for (const account of accounts) {
+      const previous = stored.find(pl => pl.id === account.id && pl.source === 'xtream');
+      if (!previous || (normalizeXtreamBaseUrl(previous.url) === account.url
+        && previous.xtream?.username === account.xtream?.username)) continue;
+      const id = previous.id;
+      const chosen = accountChoices.get(id);
+      if (!chosen) {
+        const choose = (nextId: string) => this.save(accountChoices.set(id, nextId));
+        this.confirmationPrompt.show({
+          title: t('settings.keepAccountDataTitle', { name: previous.name }),
+          message: t('settings.xtreamIdentity'),
+          confirmLabel: t('settings.keepAccountData'),
+          cancelLabel: t('settings.newAccount'),
+          danger: false,
+          defaultFocus: 'cancel',
+          onConfirm: () => choose(id),
+          onCancel: () => this.authorizeSourceRemoval(id, () => choose(genPlaylistId())),
+          onBack: () => {},
+        });
+        return;
+      }
+      account.id = chosen;
+    }
+
     // A re-pointed account loses its old snapshot on save; keep the one its picker just reviewed.
     if (StorageService.setPlaylists(nextSources)) {
-      for (const [reviewedId, reviewed] of reviewedSnapshots) {
-        StorageService.setLiveCategorySnapshot(reviewedId, reviewed);
+      const selected = StorageService.getSelectedXtreamAccountId();
+      const replacement = selected && accountChoices.get(selected);
+      if (replacement && replacement !== selected) StorageService.setSelectedXtreamAccountId(replacement);
+      for (const source of manualEpgSources) {
+        source.playlistIds = source.playlistIds.map(id => accountChoices.get(id) ?? id);
       }
+      for (const [reviewedId, reviewed] of reviewedSnapshots) {
+        StorageService.setLiveCategorySnapshot(accountChoices.get(reviewedId) ?? reviewedId, reviewed);
+      }
+    } else if (accountChoices.size) {
+      showToast(t('app.saveFailed'));
+      return;
     }
 
     const previousManualEpgSources = StorageService.getManualEpgSources();

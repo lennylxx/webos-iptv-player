@@ -141,6 +141,7 @@ const {
       getLlmConfig: vi.fn(() => state.llm),
       setLlmConfig: vi.fn((config: LlmConfig) => { state.llm = config; return true; }),
       getSelectedXtreamAccountId: vi.fn((): string | null => null),
+      setSelectedXtreamAccountId: vi.fn(),
       getLiveCategorySnapshot: vi.fn(() => null),
       setLiveCategorySnapshot: vi.fn(),
       getShowHiddenChannels: vi.fn(() => state.showHidden),
@@ -3890,7 +3891,23 @@ describe('Settings Xtream Live categories', () => {
     settings.render();
     container.querySelector<HTMLInputElement>('#xtream-entries .xtream-username')!.value = 'u2';
     click('#save-settings');
+    expect(storageMock.setPlaylists).not.toHaveBeenCalled();
+    Focus.owner()!.handle('select');
+    expect(savedXtream()[0].id).not.toBe('x1');
     expect(savedXtream()[0].xtream).toEqual({ username: 'u2', password: 'p', liveOutput: 'ts' });
+  });
+
+  it('lets Back abandon an address change and keeps the account only on explicit selection', () => {
+    state.playlists = [account()];
+    settings.render();
+    container.querySelector<HTMLInputElement>('#xtream-entries .xtream-url')!.value = 'http://host2';
+    click('#save-settings');
+    Focus.owner()!.handle('back');
+    expect(storageMock.setPlaylists).not.toHaveBeenCalled();
+    click('#save-settings');
+    Focus.owner()!.handle('left');
+    Focus.owner()!.handle('select');
+    expect(savedXtream()[0]).toMatchObject({ id: 'x1', url: 'http://host2' });
   });
 
   it('asks for credentials instead of opening the picker on an incomplete card', async () => {
@@ -3951,6 +3968,7 @@ describe('Settings Xtream Live categories', () => {
 
     click('#save-settings');
 
+    Focus.owner()!.handle('select');
     expect(savedXtream()[0].xtream?.liveCategories).toBeUndefined();
     expect(storageMock.setLiveCategorySnapshot).not.toHaveBeenCalledWith('x1', expect.objectContaining({
       knownIds: ['c1', 'c2', 'c3'], announcedIds: [],
@@ -3975,6 +3993,8 @@ describe('Settings Xtream Live categories', () => {
 
     click('#save-settings');
 
+    Focus.owner()!.handle('left');
+    Focus.owner()!.handle('select');
     expect(savedXtream()[0].xtream?.username).toBe('u2');
     expect(snapshots.get('x1')).toEqual({ knownIds: ['c1', 'c2', 'c3'], announcedIds: [], counts: {} });
     storageMock.setLiveCategorySnapshot.mockReset();
@@ -3992,6 +4012,7 @@ describe('Settings Xtream Live categories', () => {
 
     click('#save-settings');
 
+    Focus.owner()!.handle('select');
     expect(storageMock.setPlaylists).toHaveBeenCalled();
     expect(storageMock.setLiveCategorySnapshot).not.toHaveBeenCalled();
     storageMock.setPlaylists.mockReset();

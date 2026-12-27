@@ -128,6 +128,7 @@ origin, so object-store names do not repeat the `iptv_` prefix.
 | `favorites` | `favorite:<channel-key>` | None | Stable channel keys |
 | `reminders` | `reminder:<channel-key>\|<start-ms>` | None | Channel key/name, EPG source URL, program title, start/stop milliseconds, answered flag; `updatedAt` is the start time |
 | `channel-state` | `custom:meta` | None | Customization version, channel/group order, and user-created group keys |
+| `channel-state` | `xtream-live-keys` | None | Pending upgrade keys and original account prefix hashes. An empty record means no upgrade keys remain. |
 | `channel-state` | `custom:channel:<channel-key>` | None | Optional renamed display name, destination group, and hidden flag |
 | `channel-state` | `custom:group:<group-key>` | None | Optional renamed group name and hidden flag |
 | `channel-state` | `audio:<channel-key>` | None | Preferred audio rendition name and language |
@@ -142,6 +143,29 @@ origin, so object-store names do not repeat the `iptv_` prefix.
 | `playback-progress` | `channel-resume:<channel-key>` | `updatedAt` | Position, duration, and update time for a playlist channel that plays a movie file; capped to the newest 50 |
 | `recently-watched` | `live:<channel-key>` | `updatedAt` | Channel key and last-confirmed watch time; capped to 30 live entries |
 | `online-sub-picks` | `pick:<account-id>\|<vod-or-episode>\|<item-id>` | None | Provider id, provider result id, display name, language, and subtitle format |
+
+An Xtream live channel uses `xc:<playlist-id>:<live-stream-id>`, independent
+of playback variants and archive IDs. As each account loads, the app moves
+only saved records whose old keys match one confirmed identity. The changes
+and pending-key update share one IndexedDB transaction. Readers keep the
+original keys until commit. Edits made in the meantime are saved separately
+against the committed keys, or the original keys if the transaction aborts.
+An edit failure does not undo a committed migration. Without IndexedDB,
+the app matches old keys in memory and waits to migrate until the database
+is available again.
+An inactive account can migrate later. A failed or disabled manual source
+defers migration without suspending known locks or pruning pending reminders.
+Ambiguous matches and manual playlist records stay put.
+Favorites merge, protection wins over an allow rule, reminders deduplicate
+by start time, and the newest playback progress wins.
+
+During a catalog outage, a refresh keeps the last confirmed list for the
+same source configuration. Without one, the app can play the M3U without
+replacing the cache or completing migration. A verified portal path can
+still identify a stream. Other addresses use ordinary M3U keys; edits to
+those keys do not automatically follow a later address change. Only the
+catalog can confirm a direct address for migration. A migrated alarm's
+old launch key remains usable for the current session.
 
 Every user store uses `key` as its key path. The common record shape is:
 
@@ -231,7 +255,10 @@ The combined playlist uses the key `combined-v6` and an
 FNV-1a signature of the configured playlist JSON. A source edit therefore
 invalidates a structurally valid but now unrelated parsed playlist. Changing
 the key when the parsed `Channel` shape changes discards older caches; they
-are parsed again from the source once.
+are parsed again from the source once. Within v6, the `liveIds` header marks
+writers that distinguish Xtream live IDs from archive IDs. Older caches
+remain usable unless they include the selected Xtream account or cannot
+rule it out. This check runs before the first chunk is displayed.
 
 ### Cache freshness
 

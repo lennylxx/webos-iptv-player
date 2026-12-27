@@ -17,7 +17,7 @@ import { positionRowRing, rowFocusLayer } from '../navigation/row-focus-band';
 import { Focus, type FocusScope, type Via } from '../navigation/focus-scope';
 import { html, inShownView, raw, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
-import { channelKey, groupDisplayLabel } from '../utils/channel';
+import { channelKey, favoriteKey, groupDisplayLabel } from '../utils/channel';
 import { formatPosition } from '../utils/time';
 import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
@@ -1208,7 +1208,7 @@ export class ChannelList {
     const nowPlaying = epgId ? EpgService.getNowPlaying(epgId) : null;
     const isPlaying = globalIdx === this.playingIndex && this.playingCatchupStart === null;
     const key = channelKey(ch);
-    const isFav = favs.includes(key);
+    const isFav = favs.includes(favoriteKey(ch, favs));
     const showFavoriteStar = isFav && this.currentGroup !== 'builtin:favorites';
     const selectedFavorite = this.editor.isFavoriteSelected(ch);
     const hidden = this.editor.isChannelHidden(ch);
@@ -1247,7 +1247,7 @@ export class ChannelList {
     index: number,
     favs: string[],
   ): Safe {
-    const isFav = favs.includes(channelKey(item.channel));
+    const isFav = favs.includes(favoriteKey(item.channel, favs));
     if (item.kind === 'live') {
       const epgId = EpgService.findChannelId(item.channel, true);
       const nowPlaying = epgId ? EpgService.getNowPlaying(epgId) : null;

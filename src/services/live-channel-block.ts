@@ -21,6 +21,11 @@ export function compactShape(channel: unknown, source: string): channel is Chann
     || channel.playlistIds.length !== 1 || channel.playlistIds[0] !== source) return false;
   let count = 0;
   for (const field in channel) {
+    // The compact stream column can represent both IDs only when they agree.
+    if (field === 'liveStreamId') {
+      if (channel.liveStreamId !== channel.catchupStreamId) return false;
+      continue;
+    }
     if (field !== CHANNEL_FIELDS[count++]) return false;
   }
   if (count === 10 || count === 11) {
@@ -39,6 +44,7 @@ const fields = ['id', 'name', 'logo', 'group', 'url', 'catchupStreamId', 'catchu
 const enum Field { Id, Name, Logo, Group, Url, Stream, Archive }
 
 export interface LiveChannelBlock {
+  live?: boolean;
   text: string[];
   ends: Uint16Array<ArrayBuffer> | Uint32Array<ArrayBuffer>;
   days: Uint8Array<ArrayBuffer>;
@@ -49,9 +55,10 @@ export interface LiveChannelBlock {
 // Separate strings per column keep a wide name from widening all the URLs.
 export function packChannels(rows: Channel[], source: string): LiveChannelBlock | null {
   const exceptions = new Map<number, Channel>();
+  const live = rows.some(ch => ch.liveStreamId !== undefined);
   for (let i = 0; i < rows.length; i++) {
     const ch = rows[i];
-    if (!compactShape(ch, source) || ch.catchupStreamId === ''
+    if (!compactShape(ch, source) || ch.catchupStreamId === '' || (live && ch.liveStreamId !== ch.catchupStreamId)
         || !Number.isInteger(ch.catchupDays) || ch.catchupDays < 0 || ch.catchupDays >= 255) exceptions.set(i, ch);
   }
   if (!rows.length || exceptions.size * 2 >= rows.length) return null;
@@ -76,12 +83,15 @@ export function packChannels(rows: Channel[], source: string): LiveChannelBlock 
     days[i] = ch.catchup ? ch.catchupDays + 1 : 0;
     if (ch.catchupTimeZone !== undefined) zones[i] = ch.catchupTimeZone;
   }
-  return { text, ends, days, zones, exceptions };
+  return { text, ends, days, zones, exceptions, live };
 }
 
 // Row identity stays stable across groups and edits. Only changed names and
 // groups need an own property; reads otherwise go straight to the block.
 export class LiveChannel implements Channel {
+  declare xtreamDirect?: boolean;
+  declare directExactOnly?: boolean;
+  declare liveAccountId?: string;
   declare sourceName?: string;
   declare sourceGroup?: string;
   declare groupKey?: string;
@@ -107,6 +117,7 @@ export class LiveChannel implements Channel {
   get catchupDays(): number { return this.block.days[this.row] ? this.block.days[this.row] - 1 : 0; }
   get catchupSource(): string { return this.value(Field.Archive); }
   get catchupStreamId(): string | undefined { return this.value(Field.Stream) || undefined; }
+  get liveStreamId(): string | undefined { return this.block.live ? this.catchupStreamId : undefined; }
   get catchupAccountId(): string | undefined { return this.catchup ? this.playlistIds[0] : undefined; }
   get catchupTimeZone(): string | undefined { return this.block.zones[this.row]; }
   set catchupTimeZone(value: string | undefined) { this.override('catchupTimeZone', value); }
@@ -137,6 +148,10 @@ export function plainChannel(ch: Channel): Channel {
   if (ch.catchupAccountId !== undefined) row.catchupAccountId = ch.catchupAccountId;
   if (ch.catchupTimeZone !== undefined) row.catchupTimeZone = ch.catchupTimeZone;
   if (ch.catchupTimeOffsetMinutes !== undefined) row.catchupTimeOffsetMinutes = ch.catchupTimeOffsetMinutes;
+  if (ch.liveStreamId !== undefined) row.liveStreamId = ch.liveStreamId;
+  if (ch.liveAccountId) row.liveAccountId = ch.liveAccountId;
+  if (ch.xtreamDirect) row.xtreamDirect = true;
+  if (ch.directExactOnly) row.directExactOnly = true;
   if (ch.sourceName !== undefined) row.sourceName = ch.sourceName;
   if (ch.sourceGroup !== undefined) row.sourceGroup = ch.sourceGroup;
   if (ch.groupKey !== undefined) row.groupKey = ch.groupKey;

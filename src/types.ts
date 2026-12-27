@@ -45,11 +45,17 @@ export interface Channel {
    *  keeps one channel object, but it can belong to several overlapping playlists).
    *  Single-source channels share the array; replace it when merging. */
   playlistIds: readonly string[];
+  /** Live catalog identity. The archive may use a different stream. */
+  liveStreamId?: string;
+  liveAccountId?: string;
   catchup: string;
   catchupSource: string;
   /** Xtream account and stream identity used for program-level archive checks. */
   catchupAccountId?: string;
   catchupStreamId?: string;
+  /** The catalog explicitly associated this address with the stream. */
+  xtreamDirect?: boolean;
+  directExactOnly?: boolean;
   catchupDays: number;
   /** Catch-up came only from archive days, with no type or source, so an
    *  Xtream archive for the stream takes precedence. */
@@ -313,6 +319,7 @@ export interface LiveGroupTarget {
 export interface LiveChannelTarget {
   kind: 'live-channel';
   channelKey: string;
+  alternateKeys?: readonly string[];
 }
 
 export interface CatalogCategoryTarget {

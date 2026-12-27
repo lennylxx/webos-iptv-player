@@ -8,6 +8,15 @@ const { storageMock, cacheMock, fetchTextMock, heldReleaseMock } = vi.hoisted(()
     getPlaylists: vi.fn(),
     selectedXtream: null as string | null,
     getLoadedPlaylists: vi.fn((): PlaylistEntry[] => []),
+    liveChannelKeys: vi.fn((): import('./xtream-live-keys').LiveKeys => ({})),
+    canMigrateLiveChannels: () => true,
+    getParentalControl: vi.fn(() => null),
+    migrateLiveChannels: vi.fn(async (moves: ReadonlyMap<string, string>, keys: import('./xtream-live-keys').LiveKeys) => {
+      storageMock.getFavorites.mockReturnValue(storageMock.getFavorites().map(key => moves.get(key) ?? key));
+      storageMock.saveLiveChannelKeys(keys);
+    }),
+    getReminders: vi.fn(() => []),
+    saveLiveChannelKeys: vi.fn(),
     getFavorites: vi.fn(() => [] as string[]),
     getShowHiddenChannels: vi.fn(() => false),
     getChannelCustomization: vi.fn((): ChannelCustomization | null => null),
@@ -165,6 +174,7 @@ import { ParentalControlService } from './parental-control';
 import { CONFIG } from '../config';
 import { connectionLimit, resetConnectionLimits } from './connection-limits';
 import { loadedSources } from '../utils/playlist';
+import { initialLiveKeys } from './xtream-live-keys';
 
 function channel(over: Partial<Channel>): Channel {
   return {
@@ -697,6 +707,290 @@ http://host:8080/live/u1/p1/102.ts`;
     await PlaylistService.refresh();
     const call = fetchTextMock.mock.calls.find(([url]) => url.includes('/get.php?'));
     expect(new URL(call![0]).searchParams.get('output')).toBe('m3u8');
+  });
+
+  it('keeps an Xtream live key across address changes but not across accounts', async () => {
+    await PlaylistService.refresh();
+    const [first, second] = PlaylistService.channels.map(channelKey);
+    expect(first).not.toBe(second);
+    const changed = { id: 'x', name: 'Acct', source: 'xtream' as const, url: 'http://host/panel',
+      xtream: { username: 'u2', password: 'p2', liveOutput: 'm3u8' as const } };
+    storageMock.getPlaylists.mockReturnValue([changed]);
+    fetchTextMock.mockImplementation((url: string) => Promise.resolve(url.includes('player_api.php') ? '[{"stream_id":101}]'
+      : '#EXTM3U\n#EXTINF:-1,Alpha\nhttp://host/panel/live/u2/p2/101.m3u8'));
+    await PlaylistService.refresh();
+    expect(channelKey(PlaylistService.channels[0])).toBe(first);
+    storageMock.getPlaylists.mockReturnValue([{ ...changed, id: 'y' }]);
+    await PlaylistService.refresh();
+    expect(channelKey(PlaylistService.channels[0])).not.toBe(first);
+  });
+
+  it.each([['m', 'x'], ['x', 'm']])('keeps the Xtream key when %s and %s share a stream', async (a, b) => {
+    const account = storageMock.getPlaylists()[0];
+    const manual = { id: 'm', name: 'Manual', url: 'http://host/list' };
+    storageMock.getPlaylists.mockReturnValue([a, b].map(id => id === 'x' ? account : manual));
+    const seen: string[] = [];
+    const options = { onChannels: () => seen.push(...PlaylistService.channels.map(channelKey)) };
+    await PlaylistService.refresh(undefined, options);
+    const keys = PlaylistService.channels.map(channelKey);
+    expect(keys).toEqual(['xc:x:101', 'xc:x:102']);
+    expect(PlaylistService.channels[0].playlistIds).toEqual([a, b]);
+    expect(PlaylistService.channels[0].liveAccountId).toBe('x');
+    const manualKey = channelKey(channel({ url: PlaylistService.channels[0].url }));
+    storageMock.getFavorites.mockReturnValue([manualKey]);
+    expect(PlaylistService.getByGroup('builtin:favorites', 'm')).toEqual([PlaylistService.channels[0]]);
+    expect(PlaylistService.indicesOfKey(manualKey)).toEqual([0]);
+    cacheMock.getCachedPlaylist.mockResolvedValue({ channels: JSON.parse(JSON.stringify(PlaylistService.channels)),
+      sourceIds: [a, b], timestamp: 1 });
+    await PlaylistService.load(undefined, options);
+    expect(PlaylistService.channels.map(channelKey)).toEqual(keys);
+    expect(seen.every(key => keys.includes(key))).toBe(true);
+    storageMock.getPlaylists.mockReturnValue([account]);
+    await PlaylistService.refresh();
+    expect(PlaylistService.channels.map(channelKey)).toEqual(keys);
+    expect(PlaylistService.getByGroup('builtin:favorites')).toEqual([]);
+  });
+
+  it.each(['101', '999'])('recognizes a catalog direct URL ending in %s without guessing from the path', async tail => {
+    const url = 'http://edge/net/tv/' + tail;
+    const old = channelKey(channel({ url }));
+    storageMock.liveChannelKeys.mockReturnValueOnce(initialLiveKeys(storageMock.getLoadedPlaylists(), new Set([old])));
+    fetchTextMock.mockImplementation(async (request: string) => {
+      if (request.includes('get_live_streams')) return JSON.stringify([{ stream_id: 101, direct_source: url }]);
+      if (request.includes('player_api.php')) return '{}';
+      return '#EXTM3U\n#EXTINF:-1,Alpha\n' + url;
+    });
+    await PlaylistService.refresh();
+    expect(PlaylistService.channels.map(channelKey)).toEqual(['xc:x:101']);
+    expect(storageMock.migrateLiveChannels).toHaveBeenCalledWith(new Map([[old, 'xc:x:101']]), expect.anything());
+  });
+
+  it('uses the catalog identity independently of a different xc archive route', async () => {
+    const url = 'http://edge/net/tv/999';
+    fetchTextMock.mockImplementation(async (request: string) => {
+      if (request.includes('get_live_streams')) return JSON.stringify([{ stream_id: 101, direct_source: url }]);
+      if (request.includes('player_api.php')) return '{}';
+      return '#EXTM3U\n#EXTINF:-1 catchup="xc" catchup-days="2",Alpha\n' + url;
+    });
+    const [live] = await PlaylistService.refresh();
+    expect(channelKey(live)).toBe('xc:x:101');
+    expect(live.catchupSource).toContain('/999.');
+  });
+
+  it.each([false, true])('keeps confirmed rows through a catalog outage (progressive=%s)', async progressive => {
+    await PlaylistService.refresh();
+    const urls = PlaylistService.channels.map(ch => ch.url);
+    fetchTextMock.mockImplementation(async (request: string) => request.includes('player_api.php')
+      ? '{}' : '#EXTM3U\n#EXTINF:-1,Other\nhttp://edge/a');
+    const shown: string[] = [];
+    await PlaylistService.refresh(undefined, progressive
+      ? { onChannels: () => shown.push(...PlaylistService.channels.map(ch => ch.url)) } : { preserveOnFailure: true });
+    expect(PlaylistService.channels.map(ch => ch.url)).toEqual(urls);
+    expect(shown).not.toContain('http://edge/a');
+    expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledTimes(1);
+    storageMock.getPlaylists.mockReturnValue([{ ...storageMock.getPlaylists()[0], id: 'other' }]);
+    await PlaylistService.refresh();
+    expect(PlaylistService.channels.map(ch => ch.url)).toEqual(['http://edge/a']);
+    expect(PlaylistService.channels.map(channelKey)).toEqual([channelKey(channel({ url: 'http://edge/a' }))]);
+  });
+
+
+  it('collects protected variants across cache chunks before exposing either row', async () => {
+    const rows = ['A', 'B'].map(agent => channel({
+      url: 'http://host:8080/live/u1/p1/101.ts', playlistIds: ['x'], liveStreamId: '101',
+      urlSuffix: 'User-Agent=' + agent,
+    }));
+    const [favorite, locked] = rows.map(channelKey);
+    const keys = initialLiveKeys(storageMock.getLoadedPlaylists(), new Set([favorite, locked]));
+    storageMock.liveChannelKeys.mockReturnValueOnce(keys);
+    const protection = vi.spyOn(ParentalControlService, 'liveProtection').mockReturnValue({
+      protectedKeys: [locked], allowedKeys: [], lockedGroups: [], approvedPlaylists: ['x'],
+    });
+    cacheMock.openCachedPlaylist.mockResolvedValueOnce({
+      sourceIds: ['x'], timestamp: 1, epgSources: [], channelCount: 2,
+      readChannels: async onChunk => {
+        for (const row of rows) onChunk?.([row]);
+        return rows;
+      },
+    });
+    const seen: string[] = [];
+    try {
+      await PlaylistService.load(undefined, { onChannels: () => seen.push(...PlaylistService.channels.map(channelKey)) });
+      expect(seen).toEqual(['xc:x:101', 'xc:x:101']);
+      expect(storageMock.migrateLiveChannels).toHaveBeenCalledWith(
+        new Map([[favorite, 'xc:x:101'], [locked, 'xc:x:101']]), expect.anything());
+      expect(PlaylistService.indicesOfKey('xc:x:101')).toEqual([0, 1]);
+    } finally {
+      protection.mockRestore();
+    }
+  });
+
+
+  it('migrates both legacy format keys only once', async () => {
+    const keys = ['ts', 'm3u8'].map(ext => channelKey(channel({ url: 'http://host:8080/live/u1/p1/101.' + ext })));
+    storageMock.liveChannelKeys.mockReturnValueOnce(initialLiveKeys(storageMock.getLoadedPlaylists(), new Set(keys)));
+    storageMock.getFavorites.mockReturnValue([keys[1]]);
+    await PlaylistService.refresh();
+    const saved = storageMock.saveLiveChannelKeys.mock.calls.at(-1)![0];
+    expect(storageMock.migrateLiveChannels).toHaveBeenCalledWith(
+      new Map(keys.map(key => [key, 'xc:x:101'])), expect.anything());
+    storageMock.liveChannelKeys.mockReturnValueOnce(saved);
+    await PlaylistService.refresh();
+    expect(storageMock.migrateLiveChannels).toHaveBeenCalledTimes(1);
+    expect(PlaylistService.getByGroup('builtin:favorites')).toEqual([PlaylistService.channels[0]]);
+  });
+
+  it('defers pruning pending legacy reminders during the first catalog outage', async () => {
+    const old = channelKey(channel({ url: 'http://host:8080/live/u1/p1/101.ts' }));
+    const keys = initialLiveKeys(storageMock.getLoadedPlaylists(), new Set([old]));
+    storageMock.liveChannelKeys.mockReturnValueOnce(keys).mockReturnValueOnce(keys);
+    fetchTextMock.mockImplementation(async (request: string) => request.includes('player_api.php')
+      ? '{}' : '#EXTM3U\n#EXTINF:-1,Alpha\nhttp://edge/a');
+    await PlaylistService.refresh();
+    expect(PlaylistService.mayRecoverLiveKey(old)).toBe(true);
+    fetchTextMock.mockImplementation(async (request: string) => request.includes('player_api.php')
+      ? '[{"stream_id":101}]' : XT);
+    await PlaylistService.refresh();
+    expect(PlaylistService.mayRecoverLiveKey(old)).toBe(false);
+  });
+
+
+  it('uses the exact legacy URL of a catalog direct route even when it resembles a different live ID', async () => {
+    const url = 'http://edge/live/other/pw/999.ts';
+    const old = channelKey(channel({ url }));
+    storageMock.liveChannelKeys.mockReturnValueOnce(initialLiveKeys(storageMock.getLoadedPlaylists(), new Set([old])));
+    fetchTextMock.mockImplementation(async (request: string) => {
+      if (request.includes('get_live_streams')) return JSON.stringify([{ stream_id: 101, direct_source: url }]);
+      if (request.includes('player_api.php')) return '{}';
+      return '#EXTM3U\n#EXTINF:-1,Alpha\n' + url;
+    });
+    await PlaylistService.refresh();
+    expect(PlaylistService.channels.map(channelKey)).toEqual(['xc:x:101']);
+    expect(storageMock.migrateLiveChannels).toHaveBeenCalledWith(new Map([[old, 'xc:x:101']]), expect.anything());
+  });
+
+
+  it('defers migration while a manual source sharing a direct route is unavailable', async () => {
+    const account = storageMock.getPlaylists()[0];
+    const manual = { id: 'm', name: 'Manual', url: 'http://host/list' };
+    const url = 'http://edge/a';
+    const old = channelKey(channel({ url }));
+    const keys = initialLiveKeys([account], new Set([old]));
+    storageMock.getPlaylists.mockReturnValue([account, manual]);
+    storageMock.getFavorites.mockReturnValue([old]);
+    storageMock.liveChannelKeys.mockReturnValueOnce(keys).mockReturnValueOnce(keys);
+    let unavailable = true;
+    fetchTextMock.mockImplementation(async (request: string) => {
+      if (request === manual.url && unavailable) throw new Error('offline');
+      if (request.includes('get_live_streams')) return JSON.stringify([{ stream_id: 101, direct_source: url }]);
+      if (request.includes('player_api.php')) return '{}';
+      return '#EXTM3U\n#EXTINF:-1,Alpha\n' + url;
+    });
+    await PlaylistService.refresh();
+    expect(storageMock.migrateLiveChannels).not.toHaveBeenCalled();
+    expect(storageMock.saveLiveChannelKeys).not.toHaveBeenCalled();
+    expect(PlaylistService.indicesOfKey(old)).toEqual([0]);
+    unavailable = false;
+    await PlaylistService.refresh();
+    storageMock.getPlaylists.mockReturnValue([manual]);
+    await PlaylistService.refresh();
+    expect(storageMock.getFavorites()).toEqual([old]);
+    expect(PlaylistService.getByGroup('builtin:favorites')).toEqual(PlaylistService.channels);
+  });
+
+  it('does not move a manual favorite into a merged account', async () => {
+    const account = storageMock.getPlaylists()[0];
+    storageMock.getPlaylists.mockReturnValue([account, { id: 'm', name: 'Manual', url: 'http://host/list' }]);
+    const old = channelKey(channel({ url: 'http://host:8080/live/u1/p1/101.ts' }));
+    storageMock.getFavorites.mockReturnValue([old]);
+    storageMock.liveChannelKeys.mockReturnValueOnce(initialLiveKeys([account], new Set([old])));
+    await PlaylistService.refresh();
+    expect(storageMock.getFavorites()).toEqual([old]);
+    expect(PlaylistService.getByGroup('builtin:favorites')).toEqual([PlaylistService.channels[0]]);
+  });
+
+  it('still honors a legacy lock on a standard address while the catalog is unavailable', async () => {
+    const old = channelKey(channel({ url: 'http://host:8080/live/u1/p1/101.ts' }));
+    storageMock.liveChannelKeys.mockReturnValueOnce(initialLiveKeys(storageMock.getLoadedPlaylists(), new Set([old])));
+    fetchTextMock.mockImplementation(async (request: string) => request.includes('player_api.php') ? '{}' : XT);
+    await PlaylistService.refresh();
+    expect(PlaylistService.indicesOfKey(old)).toEqual([0]);
+    expect(storageMock.migrateLiveChannels).not.toHaveBeenCalled();
+  });
+
+  it('keeps a matching pre-upgrade URL key visible during an initial outage', async () => {
+    const url = 'http://edge/a';
+    const old = channelKey(channel({ url }));
+    storageMock.liveChannelKeys.mockReturnValueOnce(initialLiveKeys(storageMock.getLoadedPlaylists(), new Set([old])));
+    fetchTextMock.mockImplementation(async (request: string) => request.includes('player_api.php')
+      ? '{}' : '#EXTM3U\n#EXTINF:-1,Alpha\n' + url);
+    await PlaylistService.refresh();
+    expect(PlaylistService.indicesOfKey(old)).toEqual([0]);
+  });
+
+
+  it('never treats a filtered sibling as a token rotation, including after a cache hit', async () => {
+    const account = storageMock.getPlaylists()[0];
+    storageMock.getPlaylists.mockReturnValue([{ ...account, xtream: { ...account.xtream,
+      liveCategories: { mode: 'include', ids: ['c1'] } } }]);
+    const urls = ['http://edge/a?token=1', 'http://edge/a?token=2'];
+    let available = true;
+    fetchTextMock.mockImplementation(async (request: string) => {
+      if (request.includes('get_live_streams') && available) return JSON.stringify(urls.map((url, i) => ({
+        stream_id: 101 + i, category_id: 'c' + (i + 1), direct_source: url,
+      })));
+      if (request.includes('player_api.php')) return '{}';
+      return '#EXTM3U\n' + urls.map(url => '#EXTINF:-1,Alpha\n' + url).join('\n');
+    });
+    await PlaylistService.refresh();
+    expect(PlaylistService.channels.map(channelKey)).toEqual(['xc:x:101']);
+    cacheMock.getCachedPlaylist.mockResolvedValue({ channels: JSON.parse(JSON.stringify(PlaylistService.channels)),
+      sourceIds: ['x'], timestamp: 1 });
+    await PlaylistService.load();
+    available = false;
+    await PlaylistService.refresh();
+    expect(PlaylistService.channels.map(channelKey)).toEqual(['xc:x:101']);
+    expect(PlaylistService.channels[0].url).toBe(urls[0]);
+  });
+
+  it('keeps a verified bare live path when the catalog fails but ignores unrelated paths', async () => {
+    const rows = ['http://host:8080/u1/p1/101', 'http://host:8080/path/other/102'];
+    const channels = rows.map(url => channel({ url, playlistIds: ['x'] }));
+    const unrelated = channelKey(channels[1]);
+    cacheMock.getCachedPlaylist.mockResolvedValue({ channels, sourceIds: ['x'], timestamp: 1 });
+    await PlaylistService.load();
+    expect(PlaylistService.channels.map(channelKey)).toEqual(['xc:x:101', unrelated]);
+  });
+
+  it('binds legacy data before showing cached channels and reuses the key on refresh', async () => {
+    const old = channel({ playlistIds: ['x'], liveStreamId: '101', url: 'http://host:8080/live/u1/p1/101.m3u8' });
+    const key = channelKey(old);
+    cacheMock.getCachedPlaylist.mockResolvedValue({ channels: [old], sourceIds: ['x'], timestamp: 1 });
+    storageMock.liveChannelKeys.mockReturnValueOnce(initialLiveKeys(storageMock.getLoadedPlaylists(), new Set([key])));
+    const shown: string[] = [];
+    await PlaylistService.load(undefined, { onChannels: () => shown.push(...PlaylistService.channels.map(channelKey)) });
+    expect(shown).toEqual(['xc:x:101']);
+    expect(storageMock.migrateLiveChannels).toHaveBeenCalledWith(new Map([[key, 'xc:x:101']]), {});
+    storageMock.liveChannelKeys.mockReturnValueOnce({});
+    await PlaylistService.refresh();
+    expect(channelKey(PlaylistService.channels[0])).toBe('xc:x:101');
+    expect(storageMock.saveLiveChannelKeys).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips unmatched old keys on a repeated read of the same cache, but retries new lists', async () => {
+    const keys = initialLiveKeys(storageMock.getLoadedPlaylists(), new Set(['12345678']));
+    const cached = { channels: [channel({ playlistIds: ['x'], url: 'http://host:8080/live/u1/p1/101.ts' })],
+      sourceIds: ['x'], timestamp: 1 };
+    cacheMock.getCachedPlaylist.mockResolvedValue(cached);
+    storageMock.liveChannelKeys.mockReturnValueOnce(keys);
+    await PlaylistService.load();
+    const saved = storageMock.saveLiveChannelKeys.mock.calls[0][0];
+    storageMock.liveChannelKeys.mockReturnValueOnce(saved).mockReturnValueOnce(saved);
+    await PlaylistService.load();
+    expect(storageMock.saveLiveChannelKeys).toHaveBeenCalledTimes(1);
+    cached.timestamp++;
+    await PlaylistService.load();
+    expect(storageMock.saveLiveChannelKeys).toHaveBeenCalledTimes(2);
   });
 
   it('auto-prefers HLS when the account advertises it', async () => {
@@ -1818,7 +2112,7 @@ describe('PlaylistService.load', () => {
       cacheMock.getCachedPlaylist.mockResolvedValue({
         channels: [
           channel({ name: 'Alpha', url: 'http://stream/u1', playlistIds: ['m'] }),
-          channel({ name: 'Shared', url: shared, playlistIds: ['m', 'x1'] }),
+          channel({ name: 'Shared', url: shared, playlistIds: ['m', 'x1'], liveAccountId: 'x1', liveStreamId: '101' }),
           channel({ name: 'u1-101', url: 'http://host:8080/live/u1/p/101.ts', playlistIds: ['x1'] }),
         ],
         epgSources: [
@@ -1843,6 +2137,8 @@ describe('PlaylistService.load', () => {
       expect(PlaylistService.channels.map(c => c.name))
         .toEqual(['Alpha', 'Shared', 'u2-201', 'u2-202']);
       expect(PlaylistService.channels[1].playlistIds).toEqual(['m']);
+      expect(PlaylistService.channels[1].liveAccountId).toBeUndefined();
+      expect(PlaylistService.channels[1].liveStreamId).toBeUndefined();
       expect(PlaylistService.channels[1].playlistIds).toBe(PlaylistService.channels[0].playlistIds);
       expect(PlaylistService.playlistTabs.map(tab => tab.id)).toEqual(['m', 'x2']);
       expect(PlaylistService.epgSources.map(source => source.playlistIds))

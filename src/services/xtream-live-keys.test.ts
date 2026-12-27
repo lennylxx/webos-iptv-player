@@ -1,0 +1,575 @@
+// @vitest-environment jsdom
+import 'fake-indexeddb/auto';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { Channel } from '../types';
+import { fnv1a } from '../utils/channel-identity';
+import { initialLiveKeys, originalKeys } from './xtream-live-keys';
+import { clearAllUserData, loadUserRecords } from './idb-user-data';
+
+const accounts = ['a', 'b'].map(id => ({
+  id, name: id, source: 'xtream' as const, url: 'http://host/panel',
+  xtream: { username: id, password: 'old', liveOutput: 'ts' as const },
+}));
+const old = fnv1a('http://host/panel/live/b/old/101.ts?profile=hd');
+
+async function boot() {
+  vi.resetModules();
+  const { StorageService } = await import('./storage-service');
+  await StorageService.init();
+  return StorageService;
+}
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  await clearAllUserData();
+  localStorage.clear();
+});
+
+it('migrates an inactive account after a password and format change', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify(accounts));
+  localStorage.setItem('iptv_favorites', JSON.stringify([old]));
+  localStorage.setItem('iptv_parental_control', JSON.stringify({ itemRules: { ['live-channel|' + old]: 'protect' } }));
+  localStorage.setItem('iptv_reminders', JSON.stringify([{ channelKey: old, startMs: 1000, stopMs: 2000 }]));
+  const first = await boot();
+  first.setPlaylists([accounts[0], { ...accounts[1], xtream: { username: 'b', password: 'new', liveOutput: 'm3u8' } }]);
+  await first.flush();
+  const saved = await boot();
+  const pending = saved.liveChannelKeys().pending!;
+  expect(JSON.stringify(pending)).not.toContain('old');
+  const row = { url: 'http://host/panel/live/b/new/101.m3u8?token=1&profile=hd' } as Channel;
+  const keys = new Set(pending.keys);
+  expect(originalKeys(row, '101', pending.accounts[0], keys)).toEqual([]);
+  expect(originalKeys(row, '101', pending.accounts[1], keys)).toContain(old);
+  const stable = 'xc:b:101';
+  await saved.migrateLiveChannels(new Map([[old, stable]]), {});
+  await saved.flush();
+  const next = await boot();
+  expect(next.liveChannelKeys()).toEqual({});
+  expect(next.getFavorites()).toEqual([stable]);
+  expect(next.getParentalControl()?.itemRules).toEqual({ 'live-channel|xc%3Ab%3A101': 'protect' });
+  expect(next.getReminders()).toMatchObject([{ channelKey: stable }]);
+  expect(await loadUserRecords('favorites')).toEqual([{ key: 'favorite:' + stable, value: stable }]);
+  next.setPlaylists([accounts[0]]);
+  await next.flush();
+  expect((await boot()).liveChannelKeys()).toEqual({});
+});
+
+it('matches an old CDN format with a catalog-confirmed direct address and fixed query', () => {
+  const url = 'http://edge/live/b/old/101.ts?profile=hd';
+  const keys = new Set([fnv1a(url)]);
+  const pending = initialLiveKeys(accounts, keys).pending!;
+  const ch = { url: url.replace('.ts', '.m3u8') + '&token=1', liveStreamId: '101', xtreamDirect: true } as Channel;
+  expect(originalKeys(ch, '101', pending.accounts[1], keys)).toContain(fnv1a(url));
+  expect(originalKeys({ ...ch, xtreamDirect: false }, '101', pending.accounts[0], keys)).toEqual([]);
+});
+
+it('matches a three-part opaque URL only when confirmed by the catalog', () => {
+  const url = 'http://edge/net/tv/alpha';
+  const keys = new Set([fnv1a(url)]);
+  const pending = initialLiveKeys(accounts, keys).pending!;
+  expect(originalKeys({ url, liveStreamId: '101', xtreamDirect: true } as Channel, '101', pending.accounts[1], keys)).toContain(fnv1a(url));
+  expect(originalKeys({ url } as Channel, '101', pending.accounts[1], keys)).toEqual([]);
+});
+
+it('does not claim an edge URL from login details alone', () => {
+  const url = 'http://edge/live/b/old/101.ts';
+  const keys = new Set([fnv1a(url)]);
+  const pending = initialLiveKeys(accounts, keys).pending!;
+  const channel = { url, liveStreamId: '101' } as Channel;
+  expect(originalKeys(channel, '101', pending.accounts[1], keys)).toEqual([]);
+  expect(originalKeys(channel, '101', pending.accounts[0], keys)).toEqual([]);
+});
+
+it('does not claim the original portal of another account with identical login details', () => {
+  const sources = [{ ...accounts[0], url: 'http://first' }, { ...accounts[0], id: 'b', url: 'http://second' }];
+  const url = 'http://second/live/a/old/101.ts';
+  const keys = new Set([fnv1a(url)]);
+  const pending = initialLiveKeys(sources, keys).pending!;
+  expect(originalKeys({ url } as Channel, '101', pending.accounts[0], keys)).toEqual([]);
+  expect(originalKeys({ url } as Channel, '101', pending.accounts[1], keys)).toContain(fnv1a(url));
+});
+
+it('matches a catalog direct route across formats independently of the address ID', () => {
+  const url = 'http://edge/live/other/pw/999.ts?profile=hd';
+  const keys = new Set([fnv1a(url)]);
+  const pending = initialLiveKeys(accounts, keys).pending!;
+  const ch = { url: url.replace('.ts', '.m3u8'), liveStreamId: '101', xtreamDirect: true } as Channel;
+  expect(originalKeys(ch, '101', pending.accounts[0], keys, pending.accounts)).toContain(fnv1a(url));
+});
+
+it.each(['live/b/old/999.ts', 'b/old/999'])('does not borrow a direct route from another portal: %s', route => {
+  const url = 'http://host/panel/' + route;
+  const keys = new Set([fnv1a(url)]);
+  const pending = initialLiveKeys(accounts, keys).pending!;
+  const ch = { url, liveStreamId: '101', xtreamDirect: true } as Channel;
+  expect(originalKeys(ch, '101', pending.accounts[0], keys, pending.accounts)).toEqual([]);
+});
+
+it('does not claim another original account when an edited address matches it', () => {
+  const url = 'http://host/panel/live/b/old/101.ts?profile=hd';
+  const keys = new Set([old]);
+  const pending = initialLiveKeys(accounts, keys).pending!;
+  expect(originalKeys({ url } as Channel, '101', pending.accounts[0], keys)).toEqual([]);
+});
+
+it('collects both legacy variants for the migration', () => {
+  const url = 'http://host/panel/live/b/old/101.ts';
+  const protectedKey = fnv1a(url.replace('.ts', '.m3u8'));
+  const keys = new Set([fnv1a(url), protectedKey]);
+  const pending = initialLiveKeys(accounts, keys).pending!;
+  expect(originalKeys({ url } as Channel, '101', pending.accounts[1], keys)).toEqual(expect.arrayContaining([fnv1a(url), protectedKey]));
+});
+
+it('keeps loaded favorites and locks when only the first upgrade marker write fails', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify(accounts));
+  const db = await import('./idb-user-data');
+  await db.applyUserChanges('favorites', [{ key: 'favorite:' + old, value: old }]);
+  const itemRules = { ['live-channel|' + old]: 'protect' };
+  await db.applyUserChanges('parental-control', [{ key: 'config', value: { itemRules } }]);
+  vi.resetModules();
+  const writes = await import('./idb-user-data');
+  const failed = vi.spyOn(writes, 'applyUserChanges').mockRejectedValueOnce(new Error('marker failed'));
+  try {
+    const { StorageService: storage } = await import('./storage-service');
+    await storage.init();
+    expect(failed.mock.calls[0][1][0].key).toBe('xtream-live-keys');
+    expect(storage.getFavorites()).toEqual([old]);
+    expect(storage.getParentalControl()?.itemRules).toEqual(itemRules);
+    expect(storage.liveChannelKeys().pending?.keys).toEqual([old]);
+  } finally {
+    failed.mockRestore();
+  }
+  const next = await boot();
+  expect(next.getParentalControl()?.itemRules).toEqual(itemRules);
+  expect(next.liveChannelKeys().pending?.keys).toEqual([old]);
+});
+
+it('rolls back only migrated preferences and keeps concurrent audio edits after restart', async () => {
+  const storage = await boot();
+  const original = { name: 'Track 1', lang: 'l1' };
+  const edit = { name: 'Track 2', lang: 'l2' };
+  storage.setAudioPref(old, original);
+  await storage.flush();
+  const db = await import('./idb-user-data');
+  const failed = vi.spyOn(db, 'applyUserBatch').mockRejectedValueOnce(new Error('migration failed'));
+  try {
+    const migration = storage.migrateLiveChannels(new Map([[old, 'xc:a:101']]), {});
+    storage.setAudioPref('xc:a:102', edit);
+    await expect(migration).rejects.toThrow('migration failed');
+    await storage.flush();
+    expect(storage.getAudioPref(old)).toEqual(original);
+    expect(storage.getAudioPref('xc:a:101')).toBeNull();
+    expect(storage.getAudioPref('xc:a:102')).toEqual(edit);
+    const next = await boot();
+    expect(next.getAudioPref('xc:a:102')).toEqual(edit);
+    expect(next.getAudioPref(old)).toEqual(original);
+  } finally {
+    failed.mockRestore();
+  }
+});
+
+it('leaves the original records and migration candidates intact if the write fails', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify(accounts));
+  localStorage.setItem('iptv_favorites', JSON.stringify([old]));
+  const storage = await boot();
+  const db = await import('./idb-user-data');
+  const write = vi.spyOn(db, 'applyUserBatch').mockRejectedValueOnce(new Error('write failed'));
+  const moves = new Map([[old, 'xc:b:101']]);
+  try {
+    await expect(storage.migrateLiveChannels(moves, {})).rejects.toThrow('write failed');
+    expect(storage.getFavorites()).toEqual([old]);
+    expect(storage.liveChannelKeys().pending?.keys).toEqual([old]);
+    await storage.migrateLiveChannels(moves, {});
+    expect((await boot()).getFavorites()).toEqual(['xc:b:101']);
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it.each([['ts', 'm3u8'], ['m3u8', 'ts']])('honors %s locks and reminders on %s without a catalog until recovery', async (from, to) => {
+  const base = 'http://host/panel/live/a/old/101.';
+  const key = fnv1a(base + from);
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0]]));
+  localStorage.setItem('iptv_reminders', JSON.stringify([{ channelKey: key, playlistIds: ['a'],
+    channelName: 'Alpha', title: 'Show', startMs: 5000, stopMs: 6000 }]));
+  let online = false;
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\n' + base + to : online ? '[{"stream_id":101}]' : '{}'));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ReminderService } = await import('./reminder-service');
+  const { ParentalControlService: parental, liveParentalRequest } = await import('./parental-control');
+  storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a'],
+    pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' }, itemRules: { ['live-channel|' + key]: 'protect' } });
+  parental.reload();
+  const [row] = await PlaylistService.load();
+  expect(row.liveStreamId).toBeUndefined();
+  expect(parental.protects(liveParentalRequest(row))).toBe(true);
+  expect(ReminderService.has('xc:a:101', 5000)).toBe(true);
+  expect(storage.getReminders()[0].channelKey).toBe(key);
+  expect(storage.liveChannelKeys().pending?.keys).toContain(key);
+  online = true;
+  const [recovered] = await PlaylistService.refresh();
+  expect(parental.protects(liveParentalRequest(recovered))).toBe(true);
+  expect(storage.getReminders()[0].channelKey).toBe('xc:a:101');
+  expect(storage.liveChannelKeys().pending).toBeUndefined();
+});
+
+it('keeps the original lock and reminder during a partial load after a password change', async () => {
+  const manual = { id: 'm', name: 'Manual', url: 'http://host/list' };
+  const account = accounts[0];
+  const key = fnv1a('http://host/panel/live/a/old/101.ts');
+  localStorage.setItem('iptv_playlists', JSON.stringify([account, manual]));
+  localStorage.setItem('iptv_reminders', JSON.stringify([{ channelKey: key, playlistIds: ['a'],
+    channelName: 'Alpha', title: 'Show', startMs: 5000, stopMs: 6000 }]));
+  let failed = true;
+  vi.stubGlobal('fetch', async (request: string) => {
+    if (request === manual.url) return new Response(failed ? '' : '#EXTM3U\n#EXTINF:-1,Bravo\nhttp://edge/b',
+      { status: failed ? 503 : 200 });
+    return new Response(request.includes('get.php')
+      ? '#EXTM3U\n#EXTINF:-1,Alpha\nhttp://host/panel/live/a/new/101.m3u8' : '[{"stream_id":101}]');
+  });
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ReminderService } = await import('./reminder-service');
+  const { ParentalControlService: parental, liveParentalRequest } = await import('./parental-control');
+  storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a', 'live|m'],
+    pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' }, itemRules: { ['live-channel|' + key]: 'protect' } });
+  parental.reload();
+  storage.setPlaylists([{ ...account, xtream: { ...account.xtream, password: 'new' } }, manual]);
+  const [row] = await PlaylistService.load();
+  ReminderService.prune(1000);
+  await storage.flush();
+  expect(PlaylistService.hasFailedSource(['m'])).toBe(true);
+  expect(parental.protects(liveParentalRequest(row))).toBe(true);
+  expect(storage.getReminders()[0]?.channelKey).toBe(key);
+  expect(ReminderService.has('xc:a:101', 5000)).toBe(true);
+  failed = false;
+  const [recovered] = await PlaylistService.refresh();
+  expect(parental.protects(liveParentalRequest(recovered))).toBe(true);
+  expect(storage.getReminders()[0]?.channelKey).toBe('xc:a:101');
+});
+
+it('leaves a disabled manual source its shared favorite and lock across restart', async () => {
+  const manual = { id: 'm', name: 'Manual', url: 'http://host/list', enabled: false };
+  const url = 'http://edge/a';
+  const key = fnv1a(url);
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0], manual]));
+  localStorage.setItem('iptv_favorites', JSON.stringify([key]));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
+    ? JSON.stringify([{ stream_id: 101, direct_source: url }]) : '#EXTM3U\n#EXTINF:-1,Alpha\n' + url));
+  const storage = await boot();
+  const { ParentalControlService: parental } = await import('./parental-control');
+  storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a', 'live|m'],
+    pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' }, itemRules: { ['live-channel|' + key]: 'protect' } });
+  parental.reload();
+  const { PlaylistService } = await import('./playlist-service');
+  await PlaylistService.load();
+  await storage.flush();
+  expect(storage.getFavorites()).toEqual([key]);
+  const next = await boot();
+  next.setPlaylists([{ ...accounts[0], enabled: false }, { ...manual, enabled: true }]);
+  const { PlaylistService: fresh } = await import('./playlist-service');
+  const { ParentalControlService: rules, liveParentalRequest } = await import('./parental-control');
+  rules.reload();
+  const [row] = await fresh.load();
+  expect(fresh.getByGroup('builtin:favorites')).toEqual([row]);
+  expect(rules.protects(liveParentalRequest(row))).toBe(true);
+});
+
+it.each([true, false])('replays concurrent favorites after a real migration abort (remove=%s)', async remove => {
+  localStorage.setItem('iptv_playlists', JSON.stringify(accounts));
+  localStorage.setItem('iptv_favorites', JSON.stringify([old]));
+  const storage = await boot();
+  await storage.flush();
+  const put = IDBObjectStore.prototype.put;
+  const fail = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+    this: IDBObjectStore, value: { key: string },
+  ) {
+    if (value.key === 'xtream-live-keys') throw new Error('marker aborted');
+    return put.call(this, value);
+  });
+  const moves = new Map([[old, 'xc:b:101']]);
+  try {
+    const migration = storage.migrateLiveChannels(moves, {});
+    storage.toggleFavorite('22222222');
+    if (remove) storage.toggleFavorite(old);
+    await expect(migration).rejects.toThrow('marker aborted');
+  } finally {
+    fail.mockRestore();
+  }
+  const expected = remove ? ['22222222'] : ['22222222', old].sort();
+  expect(storage.getFavorites().sort()).toEqual(expected);
+  const next = await boot();
+  expect(next.getFavorites().sort()).toEqual(expected);
+  await next.migrateLiveChannels(moves, {});
+  expect((await boot()).getFavorites().sort()).toEqual(remove ? ['22222222'] : ['22222222', 'xc:b:101']);
+});
+
+it('finishes a committed migration even if the following favorite edit fails', async () => {
+  const storage = await boot();
+  storage.setFavorites([old]);
+  storage.setReminders([{ channelKey: old, channelName: 'Alpha', title: 'Show', startMs: 1000, stopMs: 2000 }]);
+  await storage.flush();
+  const notify = vi.fn();
+  const migrated = vi.fn();
+  storage.setWriteFailureHandler(notify);
+  storage.setMigratedReminderHandler(migrated);
+  const put = IDBObjectStore.prototype.put;
+  const fail = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+    this: IDBObjectStore, value: { key: string },
+  ) {
+    if (value.key === 'favorite:22222222') throw new Error('edit failed');
+    return put.call(this, value);
+  });
+  try {
+    const migration = storage.migrateLiveChannels(new Map([[old, 'xc:b:101']]), {});
+    storage.toggleFavorite('22222222');
+    await migration;
+    expect(migrated).toHaveBeenCalledOnce();
+    expect(storage.migratedAlarmKey(old)).toBe('xc:b:101');
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
+  } finally {
+    fail.mockRestore();
+  }
+  await storage.flush();
+  const next = await boot();
+  expect(next.getFavorites().sort()).toEqual(['22222222', 'xc:b:101']);
+  expect(next.getReminders()[0].channelKey).toBe('xc:b:101');
+});
+
+it('does not restore consumed keys when another account is removed during migration', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify(accounts));
+  localStorage.setItem('iptv_favorites', JSON.stringify([old]));
+  const storage = await boot();
+  const migration = storage.migrateLiveChannels(new Map([[old, 'xc:b:101']]), {});
+  storage.setPlaylists([accounts[1]]);
+  await migration;
+  await storage.flush();
+  expect(storage.liveChannelKeys()).toEqual({});
+  const next = await boot();
+  expect(next.liveChannelKeys()).toEqual({});
+  expect(next.getFavorites()).toEqual(['xc:b:101']);
+});
+
+it('uses read-only matches when IndexedDB is unavailable and migrates on recovery', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[1]]));
+  localStorage.setItem('iptv_favorites', JSON.stringify([old]));
+  localStorage.setItem('iptv_reminders', JSON.stringify([{ channelKey: old, channelName: 'Alpha',
+    title: 'Show', startMs: 1000, stopMs: 2000 }]));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\nhttp://host/panel/live/b/old/101.m3u8?profile=hd' : '[{"stream_id":101}]'));
+  vi.resetModules();
+  const db = await import('./idb-database');
+  const unavailable = vi.spyOn(db, 'openPersistenceDb').mockResolvedValue(null);
+  try {
+    const { StorageService } = await import('./storage-service');
+    await StorageService.init();
+    const { PlaylistService } = await import('./playlist-service');
+    const rows = await PlaylistService.load();
+    expect(PlaylistService.getByGroup('builtin:favorites')).toEqual(rows);
+    expect(StorageService.getFavorites()).toEqual([old]);
+    expect(StorageService.getReminders()[0].channelKey).toBe(old);
+    expect(StorageService.liveChannelKeys().pending?.keys).toContain(old);
+  } finally {
+    unavailable.mockRestore();
+  }
+  const next = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  await PlaylistService.load();
+  expect(next.getFavorites()).toEqual(['xc:b:101']);
+  expect(next.getReminders()[0].channelKey).toBe('xc:b:101');
+});
+
+it('does not overwrite a concurrent favorite edit or revive its old key on restart', async () => {
+  const storage = await boot();
+  storage.setFavorites([old]);
+  const migration = storage.migrateLiveChannels(new Map([[old, 'xc:a:101']]), {});
+  expect(storage.getFavorites()).toEqual([old]);
+  storage.toggleFavorite('22222222');
+  expect(storage.getFavorites()).toEqual([old, '22222222']);
+  await migration;
+  await storage.flush();
+  expect(storage.getFavorites().sort()).toEqual(['22222222', 'xc:a:101']);
+  expect((await boot()).getFavorites().sort()).toEqual(['22222222', 'xc:a:101']);
+});
+
+it.each([true, false])('waits for the owning account before resolving an old alarm (catalog available: %s)', async available => {
+  const url = 'http://edge/a';
+  const key = fnv1a(url);
+  localStorage.setItem('iptv_playlists', JSON.stringify(accounts));
+  localStorage.setItem('iptv_reminders', JSON.stringify([{ channelKey: key, playlistIds: ['b'],
+    channelName: 'Alpha', title: 'Show', startMs: 5000, stopMs: 6000 }]));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\n' + url : available ? JSON.stringify([{ stream_id: 101, direct_source: url }]) : '{}'));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ReminderService } = await import('./reminder-service');
+  await PlaylistService.load();
+  ReminderService.prune(5100);
+  expect(ReminderService.dueNow(5100)).toEqual([]);
+  expect(storage.getReminders()[0].channelKey).toBe(key);
+  expect(ReminderService.resolveLaunchChannel({ reminderChannelKey: key })).toBe(-1);
+  expect(ReminderService.has('xc:a:101', 5000)).toBe(false);
+  storage.setSelectedXtreamAccountId('b');
+  available = true;
+  await PlaylistService.refresh();
+  await storage.flush();
+  expect(storage.getReminders()[0].channelKey).toBe('xc:b:101');
+  expect(ReminderService.dueNow(5100)).toHaveLength(1);
+  expect(ReminderService.resolveLaunchChannel({ reminderChannelKey: key })).toBe(0);
+});
+
+it.each(['stream_id', 'stream'])('keeps a portal query lock and reminder across upgrade and restart (%s)', async param => {
+  const url = 'http://host/panel/play?' + param + '=101';
+  const key = fnv1a(url);
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0]]));
+  localStorage.setItem('iptv_reminders', JSON.stringify([{ channelKey: key, playlistIds: ['a'],
+    channelName: 'Alpha', title: 'Show', startMs: 5000, stopMs: 6000 }]));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\n' + url : '[{"stream_id":101}]'));
+  for (const first of [true, false]) {
+    const storage = await boot();
+    const { PlaylistService } = await import('./playlist-service');
+    const { ReminderService } = await import('./reminder-service');
+    const { ParentalControlService: parental, liveParentalRequest } = await import('./parental-control');
+    if (first) storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a'],
+      pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' }, itemRules: { ['live-channel|' + key]: 'protect' } });
+    parental.reload();
+    const [row] = await PlaylistService.load();
+    ReminderService.prune(1000);
+    await storage.flush();
+    expect(parental.protects(liveParentalRequest(row))).toBe(true);
+    expect(storage.getReminders()[0]?.channelKey).toBe('xc:a:101');
+    expect(ReminderService.has('xc:a:101', 5000)).toBe(true);
+  }
+});
+
+it.each(['http://edge/panel/play?stream_id=101', 'http://host/panel2/play?stream_id=101',
+  'http://host/panel/play?stream_id=102'])('does not claim an unrelated query route %s', url => {
+  const keys = new Set([fnv1a(url)]);
+  const account = initialLiveKeys([accounts[0]], keys).pending!.accounts[0];
+  expect(originalKeys({ url, liveStreamId: '101' } as Channel, '101', account, keys)).toEqual([]);
+});
+
+it('keeps a newer stable lock when an old favorite finally matches', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0]]));
+  const oldKey = fnv1a('http://edge/a');
+  localStorage.setItem('iptv_favorites', JSON.stringify([oldKey]));
+  let url = 'http://edge/b';
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\n' + url
+    : JSON.stringify([{ stream_id: 101, direct_source: url }])));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ParentalControlService: parental, liveParentalRequest } = await import('./parental-control');
+  const { channelKey } = await import('../utils/channel');
+  storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a'],
+    pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' } });
+  parental.reload();
+  const [first] = await PlaylistService.refresh();
+  parental.setItemRule(liveParentalRequest(first).target, 'protect');
+  url = 'http://edge/a';
+  const [next] = await PlaylistService.refresh();
+  await storage.flush();
+  expect(parental.protects(liveParentalRequest(next))).toBe(true);
+  expect(channelKey(next)).toBe('xc:a:101');
+  const restored = await boot();
+  expect(restored.getFavorites()).toEqual(['xc:a:101']);
+  expect(restored.getParentalControl()?.itemRules['live-channel|xc%3Aa%3A101']).toBe('protect');
+});
+
+it('does not resolve an ambiguous legacy alarm during an outage', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0]]));
+  const reminderChannelKey = fnv1a('http://edge/a');
+  localStorage.setItem('iptv_favorites', JSON.stringify([reminderChannelKey]));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\nhttp://edge/a?token=1\n#EXTINF:-1,Bravo\nhttp://edge/a?token=2' : '{}'));
+  await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ReminderService } = await import('./reminder-service');
+  await PlaylistService.load();
+  expect(ReminderService.resolveLaunchChannel({ reminderChannelKey })).toBe(-1);
+});
+
+it('uses the last confirmed list across refresh and restart without saving an outage snapshot', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0]]));
+  let online = true;
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\n' + (online ? 'http://edge/a' : 'http://edge/b')
+    : online ? JSON.stringify([{ stream_id: 101, direct_source: 'http://edge/a' }]) : '{}'));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { flushCacheWrites } = await import('./idb-cache');
+  await PlaylistService.load();
+  await flushCacheWrites();
+  storage.setAspectRatio('xc:a:101', 'zoom');
+  storage.setFavorites(['xc:a:101']);
+  await storage.flush();
+  online = false;
+  expect((await PlaylistService.refresh())[0].url).toBe('http://edge/a');
+  const next = await boot();
+  const { PlaylistService: fresh } = await import('./playlist-service');
+  const { channelKey } = await import('../utils/channel');
+  const [row] = await fresh.load();
+  expect(row.url).toBe('http://edge/a');
+  expect(next.getAspectRatio(channelKey(row))).toBe('zoom');
+  expect(fresh.getByGroup('builtin:favorites')).toEqual([row]);
+});
+
+it('does not resume from a different format after clearing playback progress', async () => {
+  const storage = await boot();
+  const point = { channelKey: '11111111', position: 600, duration: 1800, updatedAt: 1000 };
+  storage.setChannelResume(point);
+  storage.setChannelResume({ ...point, channelKey: '22222222' });
+  await storage.migrateLiveChannels(new Map([['11111111', 'xc:x:101'], ['22222222', 'xc:x:101']]), {});
+  expect(storage.getChannelResume('xc:x:101')?.position).toBe(600);
+  storage.setChannelResume({ ...point, channelKey: 'xc:x:101', position: 0 });
+  await storage.flush();
+  expect((await boot()).getChannelResume('xc:x:101')).toBeNull();
+});
+
+it('resets all copies of a preference and leaves unrelated fields intact after a restart', async () => {
+  const storage = await boot();
+  storage.setSubtitleOffset('11111111', 4);
+  storage.setSubtitleOffset('22222222', 2);
+  for (const key of ['11111111', '22222222']) {
+    storage.setAspectRatio(key, 'zoom');
+    storage.setQualityOverride(key, 'auto');
+  }
+  storage.setAudioPref('22222222', { name: 'Track 1', lang: 'l1' });
+  await storage.migrateLiveChannels(new Map([['11111111', 'xc:x:101'], ['22222222', 'xc:x:101']]), {});
+  storage.setSubtitleOffset('xc:x:101', 0);
+  storage.setAspectRatio('xc:x:101', 'auto');
+  storage.setQualityOverride('xc:x:101', null);
+  await storage.flush();
+  const next = await boot();
+  expect(next.getSubtitleOffset('xc:x:101')).toBe(0);
+  expect(next.getAspectRatio('xc:x:101')).toBe('auto');
+  expect(next.getQualityOverride('xc:x:101')).toBeNull();
+  expect(next.getAudioPref('xc:x:101')?.name).toBe('Track 1');
+});
+
+it('moves preferences and removes the old records instead of retaining aliases', async () => {
+  const storage = await boot();
+  storage.setAudioPref('22222222', { name: 'Track 1', lang: 'l1' });
+  storage.setSubtitleOffset('22222222', 2);
+  await storage.migrateLiveChannels(new Map([['22222222', 'xc:x:101']]), {});
+  await storage.flush();
+  expect(storage.getAudioPref('xc:x:101')?.name).toBe('Track 1');
+  expect(storage.getSubtitleOffset('xc:x:101')).toBe(2);
+  expect(storage.getAudioPref('22222222')).toBeNull();
+  expect(storage.getSubtitleOffset('22222222')).toBe(0);
+});
+
+it('does not offer new manual favorites or replacement accounts for matching', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify(accounts));
+  localStorage.setItem('iptv_favorites', JSON.stringify(['11111111']));
+  const first = await boot();
+  first.toggleFavorite(old);
+  first.setPlaylists([accounts[1], { ...accounts[0], id: 'c' }]);
+  await first.flush();
+  const snapshot = (await boot()).liveChannelKeys();
+  expect(snapshot.pending?.accounts.map(a => a.id)).toEqual(['b']);
+  expect(snapshot.pending?.keys).toEqual(['11111111']);
+});

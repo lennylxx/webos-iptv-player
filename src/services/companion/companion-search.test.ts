@@ -69,7 +69,8 @@ vi.mock('../search-index-store', () => ({
 }));
 // The real service, so groups and shifts reach the worker as the app sets them.
 vi.mock('../channel-customization', async importOriginal => importOriginal());
-vi.mock('../../utils/channel', () => ({
+vi.mock('../../utils/channel', async importOriginal => ({
+  ...await importOriginal<typeof import('../../utils/channel')>(),
   channelKey: (channel: Channel) => channel.id,
   channelExactStreamKey: (channel: Channel) => `cid:${channel.id}`,
 }));

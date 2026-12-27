@@ -8,12 +8,12 @@ type Availability = Map<number, boolean> | null;
 
 function cached(channel: Channel, now = Date.now()): Availability | undefined {
   if (!channel.catchupAccountId || !channel.catchupStreamId) return null;
-  return XtreamEpg.cached(channel, 'full', now)?.availability;
+  return XtreamEpg.cached(channel, 'archive', now)?.availability;
 }
 
 async function load(channel: Channel, prefetch?: Prefetch): Promise<Availability> {
   if (!channel.catchupAccountId || !channel.catchupStreamId) return null;
-  return (await XtreamEpg.load(channel, 'full', prefetch))?.availability ?? null;
+  return (await XtreamEpg.load(channel, 'archive', prefetch))?.availability ?? null;
 }
 
 function matchingAvailability(starts: Map<number, boolean>, startSeconds: number): boolean | undefined {

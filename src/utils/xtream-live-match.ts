@@ -9,6 +9,7 @@ export interface XtreamLiveReference {
   isAdult?: boolean;
   streamId: string;
   directSource: string;
+  directExactOnly?: boolean;
   /** Set only for a stream the account archives, so catch-up can be stamped. */
   archive?: boolean;
   archiveDurationDays?: number;
@@ -16,6 +17,7 @@ export interface XtreamLiveReference {
 
 export interface XtreamLiveMatcher {
   readonly liveIds: ReadonlySet<string>;
+  readonly directId: DirectSourceStreamIdResolver;
   resolveStreamId: (url: string) => string;
   streamLocationPrefilter: (location: string) => boolean;
 }
@@ -33,6 +35,7 @@ export function createXtreamLiveMatcher(
   for (const reference of references) liveIds.add(reference.streamId);
   return {
     liveIds,
+    directId: resolveDirectSourceStreamId,
     resolveStreamId: createLiveStreamIdResolver(
       liveIds,
       baseUrl,
@@ -102,6 +105,18 @@ function createStreamLocationPrefilter(
   };
 }
 
+// A category filter must not turn a shared address into a unique one.
+export function markSharedDirectSources(streams: XtreamLiveReference[]): void {
+  const owners = new Map<string, string | null>();
+  for (const stream of streams) {
+    if (isHttpUrl(stream.directSource)) addDirectSource(owners, stableStreamUrl(stream.directSource), stream.streamId);
+  }
+  if (!owners.size) return;
+  for (const stream of streams) {
+    if (stream.directSource && owners.get(stableStreamUrl(stream.directSource)) === null) stream.directExactOnly = true;
+  }
+}
+
 function createDirectSourceStreamIdResolver(
   references: readonly XtreamLiveReference[],
 ): DirectSourceStreamIdResolver {
@@ -111,7 +126,8 @@ function createDirectSourceStreamIdResolver(
     if (!isHttpUrl(reference.directSource)) continue;
     addDirectSource(exactSources, reference.directSource, reference.streamId);
     const stable = stableStreamUrl(reference.directSource);
-    addDirectSource(stableSources, stable, reference.streamId);
+    if (reference.directExactOnly) stableSources.set(stable, null);
+    else addDirectSource(stableSources, stable, reference.streamId);
   }
 
   if (!exactSources.size) return () => undefined;
@@ -138,7 +154,7 @@ function addDirectSource(
   );
 }
 
-function explicitQueryStreamId(value: string): string {
+export function explicitQueryStreamId(value: string): string {
   try {
     const url = new URL(value);
     return url.searchParams.get('stream_id')

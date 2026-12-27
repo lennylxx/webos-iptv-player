@@ -9,6 +9,7 @@ a new term after review, add a row here.
 | Concept | en | zh-CN |
 |---|---|---|
 | Configured M3U/Xtream input | Source | 播放源 |
+| Xtream data after a server or username edit | Keep saved data / Use as new account | 保留原有数据 / 作为新账号 |
 | One M3U list | Playlist | 播放列表 |
 | EPG view | Guide / Program Guide | 节目指南 |
 | Catch-up | Catch-up | 回看 |

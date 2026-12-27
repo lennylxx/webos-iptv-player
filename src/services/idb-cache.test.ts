@@ -630,6 +630,23 @@ describe('idb-cache', () => {
       await transactionDone(tx);
     }
 
+    it('keeps legacy v6 M3U sources but rejects unverified Xtream rows before reading chunks', async () => {
+      const rows = [{ ...channel('ch1'), url: 'http://edge/a', catchupStreamId: '101', playlistIds: ['x'] }];
+      scheduleCachedPlaylist(rows, [], 1000, null, playlistCacheToken(), ['x']);
+      await flushCacheWrites();
+      const head = (await playlistRecord('combined-v6'))!;
+      const data = { ...head.data as Record<string, unknown> };
+      delete data.liveIds;
+      await editPlaylistStore(store => store.put({ ...head, data }));
+      expect(await openCachedPlaylist(null, 'x')).toBeNull();
+      expect((await openCachedPlaylist(null))?.timestamp).toBe(1000);
+      expect((await openCachedPlaylist(null, 'other'))?.sourceIds).toEqual(['x']);
+
+      scheduleCachedPlaylist(rows, [], 2000, null, playlistCacheToken(), ['x']);
+      await flushCacheWrites();
+      expect((await openCachedPlaylist(null, 'x'))?.timestamp).toBe(2000);
+    });
+
     it('stores a large playlist as chunks and reads them back a chunk at a time', async () => {
       const channels = many(PLAYLIST_FIRST_CHUNK_SIZE + PLAYLIST_CHUNK_SIZE + 5);
       await setCachedPlaylist(channels, [], 1000, null);

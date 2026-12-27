@@ -1,5 +1,5 @@
 import type { Channel, ChannelCustomization, ChannelOverride, GroupOverride } from '../types';
-import { channelKey } from '../utils/channel';
+import { alternateChannelKeys, channelKey } from '../utils/channel';
 import { createLogger } from '../utils/logger';
 import { CONFIG } from '../config';
 import { StorageService } from './storage-service';
@@ -27,6 +27,7 @@ function emptyRecord(): ChannelCustomization {
  */
 class ChannelCustomizationServiceImpl {
   private data: ChannelCustomization | null = null;
+  private readonly inherited = new Map<string, readonly string[]>();
   private batchDepth = 0;
   private batchDirty = false;
   // The record's tidyDismissed as a set, built on the first lookup.
@@ -63,6 +64,7 @@ class ChannelCustomizationServiceImpl {
 
   /** Drop the memoized record so the next read comes from storage. */
   reload(): void {
+    this.inherited.clear();
     this.data = null;
     this.dismissed = null;
   }
@@ -87,7 +89,14 @@ class ChannelCustomizationServiceImpl {
   // --- Per-channel state
 
   overrideFor(key: string): ChannelOverride | null {
-    return this.record.overrides[key] ?? null;
+    const overrides = this.record.overrides;
+    const others = this.inherited.get(key);
+    if (!others) return overrides[key] ?? null;
+    let result = overrides[key];
+    for (const other of others) {
+      if (overrides[other]) result = { ...overrides[other], ...result };
+    }
+    return result ?? null;
   }
 
   /** Every saved guide mapping as [channel key, guide channel key]. */
@@ -143,7 +152,7 @@ class ChannelCustomizationServiceImpl {
   }
 
   isHidden(key: string): boolean {
-    return this.record.overrides[key]?.hidden === true;
+    return this.overrideFor(key)?.hidden === true;
   }
 
   /** True when the channel is hidden itself or sits in a hidden group. */
@@ -152,31 +161,24 @@ class ChannelCustomizationServiceImpl {
   }
 
   setHidden(key: string, hidden: boolean): void {
-    this.mutate(key, (ov) => { ov.hidden = hidden; });
+    this.setField(key, 'hidden', hidden || undefined);
   }
 
   toggleHidden(key: string): boolean {
     const hidden = !this.isHidden(key);
-    this.mutate(key, (ov) => { ov.hidden = hidden; });
+    this.setHidden(key, hidden);
     return hidden;
   }
 
   /** An empty name clears the rename and restores the source name. */
   rename(key: string, name: string): void {
-    const trimmed = name.trim();
-    this.mutate(key, (ov) => {
-      if (trimmed) ov.name = trimmed;
-      else delete ov.name;
-    });
+    this.setField(key, 'name', name.trim() || undefined);
   }
 
   /** An empty group key clears the assignment and restores the source group. */
   setGroup(key: string, groupKey: string): void {
     const trimmed = groupKey.trim();
-    this.mutate(key, (ov) => {
-      if (trimmed) ov.group = trimmed;
-      else delete ov.group;
-    });
+    this.setField(key, 'group', trimmed || undefined);
     if (trimmed) this.addCustomGroup(trimmed);
   }
 
@@ -184,10 +186,7 @@ class ChannelCustomizationServiceImpl {
   setEpgChannel(key: string, epgChannelId: string): void {
     const trimmed = epgChannelId.trim();
     const previous = this.overrideFor(key)?.epgChannelId ?? '';
-    this.mutate(key, (ov) => {
-      if (trimmed) ov.epgChannelId = trimmed;
-      else delete ov.epgChannelId;
-    });
+    this.setField(key, 'epgChannelId', trimmed || undefined);
     if (trimmed === previous) return;
     log.info(
       trimmed ? 'EPG mapping set' : 'EPG mapping cleared',
@@ -197,22 +196,16 @@ class ChannelCustomizationServiceImpl {
 
   /** A null or zero delta restores the correction configured for the EPG source. */
   setEpgOffsetDelta(key: string, minutes: number | null): void {
-    this.mutate(key, (ov) => {
-      if (minutes === null || !Number.isFinite(minutes) || minutes === 0) {
-        delete ov.epgOffsetDeltaMinutes;
-        return;
-      }
-      ov.epgOffsetDeltaMinutes = Math.max(
-        -CONFIG.EPG.OFFSET_MAX_MINUTES * 2,
-        Math.min(CONFIG.EPG.OFFSET_MAX_MINUTES * 2, Math.round(minutes)),
-      );
-    });
+    const limit = CONFIG.EPG.OFFSET_MAX_MINUTES * 2;
+    this.setField(key, 'epgOffsetDeltaMinutes', minutes && Number.isFinite(minutes)
+      ? Math.max(-limit, Math.min(limit, Math.round(minutes))) : undefined);
   }
 
   /** Clear every customization of one channel. */
   resetChannel(key: string): void {
-    delete this.record.overrides[key];
-    this.record.order = this.record.order.filter((k) => k !== key);
+    const keys = new Set([key, ...(this.inherited.get(key) ?? [])]);
+    for (const other of keys) delete this.record.overrides[other];
+    this.record.order = this.record.order.filter(k => !keys.has(k));
     this.persist();
   }
 
@@ -342,6 +335,7 @@ class ChannelCustomizationServiceImpl {
   ): Channel[] {
     const d = this.record;
     const sorted = d.order.length > 0 && !keepSourceOrder;
+    if (!keepSourceOrder) this.inherited.clear();
     const rank = new Map<string, number>();
     for (let i = 0; i < d.order.length; i++) rank.set(d.order[i], i);
 
@@ -361,7 +355,15 @@ class ChannelCustomizationServiceImpl {
     for (let i = 0; i < channels.length; i++) {
       const ch = channels[i];
       const key = keyed ? channelKey(ch) : '';
-      const ov = keyed ? d.overrides[key] : undefined;
+      let position = sorted ? rank.get(key) : undefined;
+      if (keyed) {
+        const others = alternateChannelKeys(ch, key);
+        if (others.length) {
+          this.inherited.set(key, others);
+          if (sorted) for (const other of others) position = position ?? rank.get(other);
+        }
+      }
+      const ov = keyed ? this.overrideFor(key) : undefined;
 
       const srcName = ch.sourceName ?? ch.name;
       const srcGroup = ch.sourceGroup ?? ch.group;
@@ -386,7 +388,7 @@ class ChannelCustomizationServiceImpl {
         visible.push(ch);
         continue;
       }
-      kept.push({ ch, rank: rank.get(key) ?? d.order.length + i, index: i });
+      kept.push({ ch, rank: position ?? d.order.length + i, index: i });
     }
     if (!sorted) return visible;
 
@@ -407,12 +409,21 @@ class ChannelCustomizationServiceImpl {
       .map((entry) => entry.key);
   }
 
-  private mutate(key: string, fn: (ov: ChannelOverride) => void): void {
+  private setField<K extends keyof ChannelOverride>(key: string, field: K, value: ChannelOverride[K]): void {
     if (!key) return;
-    const ov = this.record.overrides[key] ?? {};
-    fn(ov);
-    if (isEmpty(ov)) delete this.record.overrides[key];
-    else this.record.overrides[key] = ov;
+    const overrides = this.record.overrides;
+    const keys = [key, ...(this.inherited.get(key) ?? [])];
+    if (value === undefined) {
+      for (const other of keys) {
+        const ov = overrides[other];
+        if (!ov) continue;
+        delete ov[field];
+        if (isEmpty(ov)) delete overrides[other];
+      }
+    } else {
+      const owner = keys.find(other => overrides[other]?.[field] !== undefined) ?? key;
+      (overrides[owner] ??= {})[field] = value;
+    }
     this.persist();
   }
 

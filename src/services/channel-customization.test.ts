@@ -13,7 +13,7 @@ const { storageMock } = vi.hoisted(() => ({
 vi.mock('./storage-service', () => ({ StorageService: storageMock }));
 
 import { ChannelCustomizationService, groupKeyOf } from './channel-customization';
-import { channelKey } from '../utils/channel';
+import { bindChannelKey, channelKey } from '../utils/channel';
 import { CONFIG } from '../config';
 
 function channel(name: string, url: string, group = ''): Channel {
@@ -46,6 +46,37 @@ beforeEach(() => {
 });
 
 describe('ChannelCustomizationService', () => {
+  it('clears a field across old formats without losing unrelated overrides', () => {
+    const row = fixture()[0];
+    ChannelCustomizationService.setHidden(KEY_A, true);
+    ChannelCustomizationService.rename(KEY_B, 'Renamed');
+    ChannelCustomizationService.setGroup(KEY_B, 'Group');
+    bindChannelKey(row, KEY_A, [KEY_B]);
+    ChannelCustomizationService.applyTo([row], true);
+    ChannelCustomizationService.rename(KEY_A, '');
+    expect(ChannelCustomizationService.overrideFor(KEY_A)).toEqual({ hidden: true, group: 'Group' });
+    expect(row.name).toBe('Renamed');
+    expect(names(ChannelCustomizationService.applyTo([row], true))).toEqual(['Alpha']);
+  });
+
+  it('keeps manual edits and ordering when rows merge with an account', () => {
+    const rows = fixture();
+    ChannelCustomizationService.rename(KEY_C, 'Renamed');
+    ChannelCustomizationService.toggleHidden(KEY_B);
+    ChannelCustomizationService.moveChannel([KEY_A, KEY_B, KEY_C], KEY_C, KEY_A, false);
+    rows.forEach((row, i) => {
+      row.playlistIds = ['m', 'x'];
+      bindChannelKey(row, 'xc:x:' + i);
+    });
+    expect(names(ChannelCustomizationService.applyTo(rows))).toEqual(['Renamed', 'Alpha']);
+    expect(ChannelCustomizationService.isChannelHidden(rows[1])).toBe(true);
+    ChannelCustomizationService.rename(channelKey(rows[1]), 'Second');
+    ChannelCustomizationService.toggleHidden(channelKey(rows[1]));
+    expect(names(ChannelCustomizationService.applyTo(rows))).toEqual(['Renamed', 'Alpha', 'Second']);
+    ChannelCustomizationService.resetChannel(channelKey(rows[2]));
+    expect(names(ChannelCustomizationService.applyTo(rows))).toEqual(['Alpha', 'Second', 'Charlie']);
+  });
+
   it('is a no-op on an untouched install', () => {
     const channels = fixture();
     expect(ChannelCustomizationService.customized).toBe(false);

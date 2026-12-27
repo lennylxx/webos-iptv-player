@@ -184,6 +184,8 @@ interface StreamMimeEntry {
 
 interface CachedPlaylistPayload {
   sourceSignature: string;
+  // Older v6 writers only recorded archive IDs, even on catalog direct routes.
+  liveIds?: boolean;
   // The channels a write carries; they are stored as chunk records (`chunkCount`).
   channels?: Channel[];
   chunkCount?: number;
@@ -2128,6 +2130,7 @@ export interface CachedPlaylist {
 
 export async function openCachedPlaylist(
   refreshIntervalMs: number | null = CONFIG.DEFAULT_PLAYLIST_REFRESH_INTERVAL_MS,
+  xtreamSourceId?: string,
 ): Promise<CachedPlaylist | null> {
   const generation = playlistGeneration;
   const raw = await readRaw(PLAYLIST_STORE, PLAYLIST_CACHE_KEY);
@@ -2135,6 +2138,9 @@ export async function openCachedPlaylist(
   const payload = raw.data as CachedPlaylistPayload | undefined;
   const version = cacheRecordTimestamp(raw);
   if (payload?.sourceSignature !== playlistSourceSignature()) return null;
+  if (xtreamSourceId && !payload.liveIds && (!payload.sourceIds || payload.sourceIds.includes(xtreamSourceId))) {
+    return null;
+  }
   // Its age runs from the last refresh that found it unchanged.
   const timestamp = await readRefreshedAt(PLAYLIST_STORE, PLAYLIST_CACHE_KEY, version);
   if (refreshIntervalMs !== null && Date.now() - timestamp >= refreshIntervalMs) return null;
@@ -2256,6 +2262,7 @@ type PlaylistWriteOutcome = 'written' | 'renewed';
 
 function playlistHeadMatches(stored: CachedPlaylistPayload, next: CachedPlaylistPayload): boolean {
   return stored.sourceSignature === next.sourceSignature
+    && stored.liveIds === next.liveIds
     && sameCachedValue(stored.sourceIds, next.sourceIds)
     && sameCachedValue(stored.epgSources, next.epgSources);
 }
@@ -2331,6 +2338,7 @@ function setCachedPlaylistWithSignature(
   const generation = playlistGeneration;
   const payload = {
     sourceSignature,
+    liveIds: true,
     channels,
     epgSources,
     timestamp,

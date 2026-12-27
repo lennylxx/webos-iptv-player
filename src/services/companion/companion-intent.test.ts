@@ -56,6 +56,7 @@ vi.mock('../channel-customization', () => ({
 }));
 vi.mock('../../utils/channel', () => ({
   channelKey: (channel: Channel) => keyOf(channel),
+  favoriteKey: (channel: Channel) => keyOf(channel),
   channelExactStreamKey: (channel: Channel) => `cid:${keyOf(channel)}`,
 }));
 vi.mock('../epg-service', async () => {
