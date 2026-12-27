@@ -349,6 +349,7 @@ export class Player {
       getVideoElement: () => this.videoEl,
       getChannel: () => this.currentChannel,
       getVod: () => this.vod,
+      isHidden: () => this.hidden,
       playbackLabel: () => this.playbackLabel(),
       // The OSD names the subtitle and a running translation's progress.
       onChanged: () => {
@@ -764,6 +765,7 @@ export class Player {
     this.startupWatchdog.stop();
     // A pending skip waits for resume(); its kept origin marks it.
     this.episodeSkip.hold();
+    if (this.vod) this.tracks.suspend();
     if (!this.videoEl || !this.currentChannel) return;
     if (this.wasPlayingBeforeHide) return; // already suspended
     // A Luna pipeline lives outside the page, so hiding always unloads it,
@@ -926,6 +928,7 @@ export class Player {
     const resumed: VodPlayback = { ...v, resumeSecs };
     if (this.authorizeVod(resumed, () => {
       if (reload || this.vod !== v) this.playVodResolved(resumed, outage, timing);
+      else this.tracks.resumeVodTranslation();
     })) return;
     log.info('Resume waits for the parental PIN', 'event=parental.playback.relocked',
       `kind=${v.kind}`);

@@ -117,7 +117,7 @@ Off by default: turn on **Use AI features** and enter an OpenAI-compatible serve
 - **AI search** — find channels, programs, movies, and series from a request such as "football tonight", with AI-enhanced multilingual search and AI program genres
 - **AI suggestions** — for EPG mapping, parental controls, and channel tidy-up, and cleaner titles for online subtitle search
 - **Phone remote requests** — ask in your own words to find and play something, set a reminder, replay an aired program, seek or start over, switch episodes, or add favorites and Watchlist titles; most actions can be undone ([phone remote](docs/lan-service.md#phone-remote))
-- **Privacy** — each feature sends only the text it needs, never viewing history, login details, stream URLs, or hidden or locked items; daily limits cap usage
+- **Privacy** — AI features send only the text they need, never viewing history, login details, or stream URLs. Background AI tasks skip hidden and locked content. A PIN authorizes playback, not AI use. If AI is enabled, during authorized playback of a locked movie or episode, subtitle search may send the title to your AI server. Translation may send subtitle text, including when a saved translation automatically resumes to finish missing parts. Daily limits cap usage.
 
 **Development**
 
