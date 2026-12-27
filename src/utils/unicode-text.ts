@@ -30,6 +30,8 @@ const DIACRITIC_MARKS_RE = createUnicodeRegExp(
   'gu',
 );
 const COMBINING_DIACRITIC_MARKS_RE = /[\u0300-\u036F]/gu;
+// Polish ł and Turkish ı, which NFD leaves whole.
+const WHOLE_LETTER_RE = /[łı]/;
 // Arabic tashkeel and the hamza/madda NFD splits off its carriers, Quranic
 // marks, and the tatweel that stretches a word.
 const ARABIC_MARKS = '\\u0610-\\u061A\\u0640\\u064B-\\u065F\\u0670\\u06D6-\\u06ED\\u08D3-\\u08E1\\u08E3-\\u08FF';
@@ -156,18 +158,23 @@ function decomposePresentationForms(value: string): string {
   return value.replace(ARABIC_PRESENTATION_FORMS_RE, forms => forms.normalize('NFKD').replace(SPACED_ARABIC_MARK_RE, ''));
 }
 
+// Most text has neither letter, so a test costs less than two replaces.
+function foldWholeLetters(value: string): string {
+  return WHOLE_LETTER_RE.test(value) ? value.replace(/ł/g, 'l').replace(/ı/g, 'i') : value;
+}
+
 // Search folding of non-ASCII text: lowercase, drop Latin accents and, in
 // Arabic text, the marks and the letter differences people type
 // interchangeably.
 export function foldNonAsciiSearchText(value: string): string {
   if (!ARABIC_SCRIPT_RE.test(value)) {
-    return value.normalize('NFD').replace(COMBINING_DIACRITIC_MARKS_RE, '').toLowerCase();
+    return foldWholeLetters(value.normalize('NFD').replace(COMBINING_DIACRITIC_MARKS_RE, '').toLowerCase());
   }
   if (ARABIC_PRESENTATION_FORM_RE.test(value)) value = decomposePresentationForms(value);
   // Arabic has no case, so only ASCII letters need lowercasing.
   const basic = foldBasicArabic(ASCII_UPPERCASE_RE.test(value) ? value.toLowerCase() : value);
   if (basic !== null) return basic;
-  return unifyArabicLetters(value).normalize('NFD').replace(SEARCH_MARKS_RE, '').toLowerCase();
+  return foldWholeLetters(unifyArabicLetters(value).normalize('NFD').replace(SEARCH_MARKS_RE, '').toLowerCase());
 }
 
 // May include empty parts at the edges; index builders skip them while copying.

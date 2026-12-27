@@ -52,6 +52,18 @@ describe('rankByName', () => {
   });
 
   it.each([
+    ['Turkish ı', 'Kırmızı 1', 'kirmizi 1'],
+    ['Turkish ı against its capital', 'Işık', 'IŞIK'],
+    ['Turkish İ', 'İki', 'iki'],
+    ['Polish ł', 'Złoty 1', 'zloty 1'],
+    ['Polish Ł', 'ŁĄKA', 'laka'],
+    ['ł and ı beside Arabic', 'Złoty ışık قناة', 'zloty isik قناه'],
+  ])('matches letters NFD leaves whole both ways: %s', (_case, stored, typed) => {
+    expect(names(rankByName([ch(stored)], typed))).toEqual([stored]);
+    expect(names(rankByName([ch(typed)], stored))).toEqual([typed]);
+  });
+
+  it.each([
     ['hamza on alef', 'أخبار', 'اخبار'],
     ['hamza below alef', 'إسلام', 'اسلام'],
     ['madda', 'قرآن', 'قران'],
