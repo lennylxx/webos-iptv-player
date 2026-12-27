@@ -310,6 +310,32 @@ export class NameOccupancy {
   }
 }
 
+// Joins the channels of one name, and a name to the longer one it shortens. A
+// name that several longer ones extend, as "Alpha" beside "Alpha North" and
+// "Alpha South", could be any of them, so it joins none.
+function joinNames(
+  members: readonly number[],
+  nameOf: (index: number) => string,
+  union: (a: number, b: number) => void,
+): void {
+  const byName = new Map<string, number>();
+  for (const index of members) {
+    const first = byName.get(nameOf(index));
+    if (first === undefined) byName.set(nameOf(index), index);
+    else union(first, index);
+  }
+  // In reverse order a name follows all that extend it, so the last two names
+  // that nothing extends tell whether it has one longer name or several.
+  let full = '';
+  let otherFull = '';
+  for (const name of Array.from(byName.keys()).sort().reverse()) {
+    if (full.indexOf(name) !== 0) {
+      otherFull = full;
+      full = name;
+    } else if (otherFull.indexOf(name) !== 0) union(byName.get(name)!, byName.get(full)!);
+  }
+}
+
 /**
  * The built-in suggestions for a channel list, in list order: a duplicate is
  * hidden and gets nothing else; the others may be renamed and regrouped.
@@ -364,18 +390,16 @@ export function planTidy(channels: readonly TidyChannel[]): TidySuggestion[] {
   });
   // One guide id is one channel, unless its names part ways: a timeshift or a
   // region ("Alpha +1", "Alpha One North" and "Alpha One South") stays apart.
-  const byId = new Map<string, number>();
+  const byId = new Map<string, number[]>();
   channels.forEach((_channel, index) => {
     const key = ids[index].key;
     if (!key || /\+\s*\d/.test(parts[index].core)) return;
-    const seen = byId.get(key);
-    if (seen === undefined) {
-      byId.set(key, index);
-      return;
-    }
-    const a = nameKey(parts[seen].core);
-    const b = nameKey(parts[index].core);
-    if (a.indexOf(b) === 0 || b.indexOf(a) === 0) union(seen, index);
+    const members = byId.get(key);
+    if (members) members.push(index);
+    else byId.set(key, [index]);
+  });
+  byId.forEach((members) => {
+    if (members.length > 1) joinNames(members, index => nameKey(parts[index].core), union);
   });
 
   const sets = new Map<number, number[]>();
