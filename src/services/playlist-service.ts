@@ -7,6 +7,7 @@ import {
   type PlaylistEntry,
   type PlaylistTab,
 } from '../types';
+import { CONFIG } from '../config';
 import { retainAppWorker, runAppWorkerTask } from '../workers/app-worker-client';
 import { fetchAndParseM3U, stampCatchupClock } from '../parsers/m3u-loader';
 import type { M3ULoadProgress } from '../parsers/m3u-loader';
@@ -425,7 +426,11 @@ class PlaylistServiceImpl {
   }
 
   getNextRefreshDelayMs(intervalMs: number): number {
-    if (this.refreshTimestamp === null) return 0;
+    if (this.refreshTimestamp === null) {
+      // The TV's network may still be coming up when the first load fails.
+      return this.incompleteLiveSource && !this.allChannels.length
+        ? Math.min(intervalMs, CONFIG.XTREAM.LIVE_STARTUP_RETRY_MS) : 0;
+    }
     return Math.max(0, this.refreshTimestamp + intervalMs - Date.now());
   }
 
@@ -964,16 +969,27 @@ class PlaylistServiceImpl {
             if (heldLive?.archived) options.clock = await client.getServerClock(signal);
             let result = heldLive ? await readLivePlaylist(options, heldLive.token, signal) : null;
             if (result) heldLive = undefined;
+            let retryCounts: Record<string, number> | undefined;
             if (!result && !signal?.aborted) {
-              // A replaced worker lost the cursor. Discard partial output before retrying.
-              const all = !heldLive && xtreamStreams && xtreamCatalogAvailable
-                ? xtreamStreams : await client.getLiveStreams(signal);
-              if (all !== xtreamStreams) markSharedDirectSources(all);
+              let all = xtreamStreams;
+              // Retry a failed request or a cursor lost when the worker was replaced.
+              if (heldLive || !all || !xtreamCatalogAvailable) {
+                const retry = await client.getLiveStreamsOnPage(signal);
+                all = retry.streams;
+                xtreamCatalogAvailable = retry.available;
+                if (retry.available) retryCounts = liveCategoryCounts(all);
+                else incompleteLiveSource = plKey;
+                markSharedDirectSources(all);
+              }
               const streams = filterLiveStreams(categoryFilter, all);
               if (!options.clock && streams.some(stream => stream.archive)) options.clock = await client.getServerClock(signal);
               result = await readLivePlaylist(options, streams, signal);
             }
             if (!result || signal?.aborted) throw new Error('Live catalog canceled');
+            if (retryCounts) {
+              this.recordLiveCategories(pl, categoryFilter, Object.keys(retryCounts), retryCounts);
+              if (incompleteLiveSource === plKey) incompleteLiveSource = null;
+            }
             log.info(
               'Xtream Player API live catalog completed',
               'event=xtream.live_api.completed',
@@ -981,7 +997,7 @@ class PlaylistServiceImpl {
               `categories=${String(categories.length)}`,
               `streams=${String(result.data.channels.length)}`,
             );
-            if (result.data.channels.length) {
+            if (result.data.channels.length || (!parsed && xtreamCatalogAvailable)) {
               workerDuplicates = null;
               workerCatchup = result.catchup;
               parsed = result.data;
@@ -1020,7 +1036,8 @@ class PlaylistServiceImpl {
           log.warn('Playlist diagnostics:',
             parsed.issues.slice(0, 5).map(issue => `${issue.code}@${issue.line}`).join(', '));
         }
-        if ((pl.source === 'upload' || options.retainFailedSources) && isErrorDocument(parsed)) {
+        if ((pl.source === 'upload' || options.retainFailedSources || incompleteLiveSource === plKey)
+          && isErrorDocument(parsed)) {
           failureReason = 'parse_error';
           throw new Error('Invalid playlist response');
         }

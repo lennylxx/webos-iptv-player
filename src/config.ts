@@ -233,6 +233,7 @@ export const CONFIG = {
   XTREAM: {
     YOUTUBE_CHECK_TIMEOUT_MS: 3000,      // an unanswered YouTube app check then shows the trailer anyway
     DEFAULT_CATALOG_REFRESH_INTERVAL_MS: 6 * 60 * 60 * 1000,
+    LIVE_STARTUP_RETRY_MS: 5000,
     CATALOG_RETRY_DELAY_MS: 60 * 1000,
     CATALOG_LOAD_BUDGET_MS: 60 * 1000,
     CATALOG_LOAD_CONCURRENCY: 2,

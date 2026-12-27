@@ -195,9 +195,12 @@ describe('XtreamClient live archive metadata', () => {
     ]);
     expect(fetchTextMock).toHaveBeenCalledWith(
       expect.stringContaining('action=get_live_streams'),
-      expect.any(Number),
-      expect.any(Number),
+      CONFIG.XTREAM.CATALOG_MAX_BYTES,
+      { headersTimeout: 30000, idleTimeout: 30000, timeout: CONFIG.XTREAM.WHOLE_CATALOG_TIMEOUT_MS },
       undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
     );
   });
 

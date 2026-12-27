@@ -1,4 +1,4 @@
-import { FetchSession } from './fetch-session';
+import { FetchSession, type FetchSessionOptions } from './fetch-session';
 
 export type FetchTextErrorCode =
   | 'aborted'
@@ -132,14 +132,14 @@ function matchPrefixes(bytes: readonly number[], prefixes: readonly string[]): F
 export async function fetchLimitedText(
   url: string,
   maxBytes: number,
-  timeout: number,
+  timeout: number | Omit<FetchSessionOptions, 'signal'>,
   signal?: AbortSignal,
   requiredPrefix?: string | readonly string[] | FetchPrefixValidator,
   headers?: Record<string, string>,
   // A streaming consumer gets each decoded slice and the return value is the tail.
   onText?: (chunk: string) => void,
 ): Promise<string> {
-  const session = new FetchSession(url, { timeout, signal });
+  const session = new FetchSession(url, typeof timeout === 'number' ? { timeout, signal } : { ...timeout, signal });
   const validator = typeof requiredPrefix === 'function' ? requiredPrefix : null;
   const prefixes: readonly string[] = typeof requiredPrefix === 'string'
     ? [requiredPrefix]

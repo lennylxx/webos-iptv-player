@@ -7,7 +7,8 @@ import { parseXMLTVWithStats } from '../parsers/xmltv-parser';
 import { xtreamEpgUrl, xtreamPlaylistUrl } from '../utils/xtream-url';
 import { LegacyAbortController } from '../test/legacy-fetch';
 import type { Fault } from '../test/fault-plan';
-import { createXtreamClient } from './xtream-client';
+import { createXtreamClient, loadLiveStreamsCatalog } from './xtream-client';
+import { CONFIG } from '../config';
 
 // Exercise the real download stack without starting the Playwright HTTP server.
 
@@ -135,6 +136,56 @@ describe('XtreamClient over a failing panel', () => {
     expect(await settle(createXtreamClient(creds).getLiveStreamsResult(), 30_000))
       .toEqual({ available: false, streams: [] });
     expect(failureCodes()).toEqual([code]);
+  });
+
+  it('finishes a Live catalog that keeps downloading past 30 seconds, including the API retry', async () => {
+    const body = '[{"stream_id":1},{"stream_id":2}]';
+    vi.stubGlobal('fetch', faultFetch({ [LIVE]: { body, chunkSize: 10, chunkDelayMs: 11000 } }));
+    const client = createXtreamClient(creds);
+    const pending = Promise.all([
+      loadLiveStreamsCatalog({ url: LIVE, timeout: 30000, maxBytes: 1024 }),
+      client.getLiveStreamsResult(),
+      client.getLiveStreams(),
+    ]);
+    const streams = [{ streamId: '1' }, { streamId: '2' }];
+    expect(await settle(pending, 30000)).toBe('pending');
+    expect(await settle(pending, 15000)).toMatchObject([
+      { available: true, streams }, { available: true, streams }, streams,
+    ]);
+  });
+
+  it('discards partial Live rows when the worker download stalls on webOS 4', async () => {
+    vi.stubGlobal('AbortController', LegacyAbortController);
+    vi.stubGlobal('fetch', faultFetch({ [LIVE]: { body: '[{"stream_id":1},', stallAfterBytes: 17 } }));
+    const pending = loadLiveStreamsCatalog({ url: LIVE, timeout: 30000, maxBytes: 1024 });
+    expect(await settle(pending, 30000)).toMatchObject({ available: false, streams: [], failure: 'timeout' });
+  });
+
+  it('bounds the total Live download even when the panel keeps trickling bytes', async () => {
+    vi.stubGlobal('fetch', faultFetch({ [LIVE]: {
+      body: '[{"stream_id":1,"name":"Alpha"}]', chunkSize: 1, chunkDelayMs: 22000,
+    } }));
+    const pending = loadLiveStreamsCatalog({ url: LIVE, timeout: 30000, maxBytes: 1024 });
+    const cap = CONFIG.XTREAM.WHOLE_CATALOG_TIMEOUT_MS;
+    expect(await settle(pending, cap - 1)).toBe('pending');
+    expect(await settle(pending, 1)).toMatchObject({ available: false, streams: [], failure: 'timeout' });
+  });
+
+  it('keeps the Live byte limit when the first row already parsed', async () => {
+    vi.stubGlobal('fetch', faultFetch({ [LIVE]: { body: '[{"stream_id":1},{"stream_id":2}]', chunkSize: 17 } }));
+    const result = await loadLiveStreamsCatalog({ url: LIVE, timeout: 30000, maxBytes: 20, forPlaylist: {} });
+    expect(result).toEqual({ available: false, streams: [], failure: 'too_large' });
+  });
+
+  it('propagates an account switch during a Live API retry instead of returning an empty list', async () => {
+    const abort = new AbortController();
+    vi.stubGlobal('AbortController', LegacyAbortController);
+    vi.stubGlobal('fetch', faultFetch({ [LIVE]: { body: '[{"stream_id":1},', stallAfterBytes: 17 } }));
+    const pending = createXtreamClient(creds).getLiveStreams(abort.signal);
+    await vi.advanceTimersByTimeAsync(1);
+    abort.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+    expect(failureCodes()).toEqual([]);
   });
 
   it('loads a Live catalog once the panel answers after a slow start', async () => {
