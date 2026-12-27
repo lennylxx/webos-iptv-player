@@ -3061,9 +3061,10 @@ export class Player {
     }
     if (this.liveDvr.lag() <= 0) return;
     // A live buffer joins live again at its newest point; a stream without
-    // one only by loading again.
+    // one only by loading again. So does a TS channel on webOS 26, whose
+    // buffer ends at Infinity, where no seek can go.
     const last = v.seekable ? v.seekable.length - 1 : -1;
-    if (last < 0) {
+    if (last < 0 || !Number.isFinite(v.seekable.end(last))) {
       this.liveDvr.joinLive();
       this.userPaused = false;
       this.reloadCurrentStream(false);
@@ -3198,7 +3199,7 @@ export class Player {
   private rejoinLiveBuffer(v: HTMLVideoElement): void {
     if (this.catchupInfo || this.vod || v.duration !== Infinity || !v.seekable || v.seekable.length === 0) return;
     const last = v.seekable.length - 1;
-    if (v.currentTime >= v.seekable.start(last)) return;
+    if (v.currentTime >= v.seekable.start(last) || !Number.isFinite(v.seekable.end(last))) return;
     v.currentTime = Math.max(v.seekable.start(last), v.seekable.end(last) - CONFIG.PLAYER.DVR_GO_LIVE_PAD);
     this.liveDvr.joinLive();
   }
