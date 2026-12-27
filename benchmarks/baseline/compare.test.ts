@@ -188,9 +188,7 @@ describe('complete runs', () => {
     }
   });
 
-  it.each([undefined, 'unthrottled'])('requires every scheduled combination with warm network %s', async warmNetwork => {
-    dir = await workspace();
-    const file = path.join(dir, 'benchmarks', 'baseline.json');
+  describe.each([undefined, 'unthrottled'])('interactive reports with warm network %s', warmNetwork => {
     const networks = INTERACTIVE_DEFAULT_NETWORKS;
     const flows = INTERACTIVE_FLOWS;
     const interactive = { networks, flows, workerThrottle: true, warmNetwork };
@@ -208,28 +206,38 @@ describe('complete runs', () => {
       node.p50 = null;
     }
     unsupported.push(`interactive.${networks[0]}.m3u.work.workerTasks.${task}.busyMs.p50`);
-    await writeFile(file, formatBaseline({ ...desktop, suites: {} }));
-    await save('interactive-', complete);
-    await run('--interactive', '--update');
-    await run('--interactive');
-    const before = await readFile(file, 'utf8');
-    await save('interactive-', { ...complete, interactive: { ...interactive, flows: ['m3u'] } });
-    await expect(promisify(execFile)(process.execPath, [compare, '--interactive', '--update'], { cwd: dir }))
-      .rejects.toThrow(/incomplete interactive/i);
-    expect(await readFile(file, 'utf8')).toBe(before);
-    for (const report of [
-      { ...complete, interactive: { ...interactive, networks: networks.slice(1) } },
-      { ...complete, interactive: { ...interactive, warmNetwork: 'missing' } },
-      { ...complete, interactive: { ...interactive, flows: flows.slice(1) } },
-      { ...complete, unsupported: [] },
-      { ...complete, unsupported: [], suites: measured(paths.filter(p => !p.startsWith('interactive.50mbps.searchCold.'))) },
-      { ...complete, unsupported: [], suites: {} },
-    ]) {
-      await save('interactive-', report);
+
+    it('accepts every scheduled combination and rejects a partial standalone update', async () => {
+      dir = await workspace();
+      const file = path.join(dir, 'benchmarks', 'baseline.json');
+      await writeFile(file, formatBaseline({ ...desktop, suites: {} }));
+      await save('interactive-', complete);
+      await run('--interactive', '--update');
+      await run('--interactive');
+      const before = await readFile(file, 'utf8');
+      await save('interactive-', { ...complete, interactive: { ...interactive, flows: ['m3u'] } });
+      await expect(promisify(execFile)(process.execPath, [compare, '--interactive', '--update'], { cwd: dir }))
+        .rejects.toThrow(/incomplete interactive/i);
+      expect(await readFile(file, 'utf8')).toBe(before);
+    });
+
+    it.each([
+      ['a missing network', { interactive: { ...interactive, networks: networks.slice(1) } }],
+      ['an unknown warm network', { interactive: { ...interactive, warmNetwork: 'missing' } }],
+      ['a missing flow', { interactive: { ...interactive, flows: flows.slice(1) } }],
+      ['undeclared unsupported metrics', { unsupported: [] }],
+      ['a missing cold search', { unsupported: [], suites: measured(paths.filter(p => !p.startsWith('interactive.50mbps.searchCold.'))) }],
+      ['empty suites', { unsupported: [], suites: {} }],
+    ] as const)('rejects %s without changing the baseline', async (_reason, changes) => {
+      dir = await workspace();
+      const file = path.join(dir, 'benchmarks', 'baseline.json');
+      const before = formatBaseline(complete);
+      await writeFile(file, before);
+      await save('interactive-', { ...complete, ...changes });
       await expect(run('--interactive')).rejects.toThrow(/incomplete interactive/i);
       await expect(run('--interactive', '--update')).rejects.toThrow(/incomplete interactive/i);
       expect(await readFile(file, 'utf8')).toBe(before);
-    }
+    });
   });
 
   it('merges a standalone core update into the candidate without losing unmeasured after-leave scenarios', async () => {

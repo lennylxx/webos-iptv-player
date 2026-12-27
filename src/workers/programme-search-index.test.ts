@@ -354,9 +354,12 @@ describe('SearchWorkerIndex memory', () => {
       return [starts, lengths, ends].map(array => new WeakRef(array.buffer));
     })();
     expect(await index.release(session)).toMatchObject({ accepted: true });
-    // WeakRef keeps its target alive through the current job.
-    await new Promise(resolve => setImmediate(resolve));
-    gc();
+    // A collection can leave a buffer alive, and deref() pins it until the next turn.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await new Promise(resolve => setImmediate(resolve));
+      gc();
+      if (buffers.every(buffer => buffer.deref() === undefined)) break;
+    }
     for (const buffer of buffers) expect(buffer.deref()).toBeUndefined();
     expect(await index.query({ ...session, query: 'bravx 7', limit: 3, includeCatalog: false })).toBeNull();
   });
