@@ -9,6 +9,7 @@ import {
   SAMPLE_M3U,
   type Page,
   startClock,
+  runTimers,
 } from './helpers';
 
 // channelKey mirrors src/utils/channel.ts (fnv1a of the URL sans query/fragment).
@@ -20,6 +21,7 @@ function channelKey(url: string): string {
 }
 
 const CHAN_ONE = 'http://streams.example.com/one.m3u8';
+const CHAN_TWO = 'http://streams.example.com/two.m3u8';
 
 async function seedDueReminder(page: Page): Promise<void> {
   await startClock(page);
@@ -44,6 +46,59 @@ test('a due reminder prompts on open and Watch now opens the player', async ({ p
 
   await page.locator('.reminder-btn[data-reminder-action="ok"]').click();
   await expect(page.locator('#view-player')).toBeVisible();
+});
+
+test('the prompt goes once its program ends, and the next one due takes its place', async ({ page }) => {
+  await routePlaylist(page);
+  await seedPlaylist(page);
+  await startClock(page);
+  await page.addInitScript(([one, two]) => {
+    const now = Date.now();
+    localStorage.setItem('iptv_reminders', JSON.stringify([
+      { channelKey: one, channelName: 'Channel One', title: 'Alpha', startMs: now - 60000, stopMs: now + 600000 },
+      { channelKey: two, channelName: 'Channel Two', title: 'Bravo', startMs: now - 60000, stopMs: now + 1200000 },
+    ]));
+  }, [CHAN_ONE, CHAN_TWO].map(channelKey));
+  await page.goto('/');
+
+  const prompt = page.locator('.reminder-prompt:not(.hidden)');
+  await expect(prompt).toContainText('Alpha');
+  await runTimers(page, 540000);
+  await expect(prompt).toContainText('Alpha');
+  await runTimers(page, 120000);
+  await expect(prompt).toContainText('Bravo');
+  await runTimers(page, 600000);
+  await expect(prompt).toHaveCount(0);
+  // The channel list has the keys again.
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('#view-channels .focused')).toHaveCount(1);
+});
+
+test('a prompt that goes on its own takes its row off the open reminder list', async ({ page }) => {
+  await routePlaylist(page);
+  await seedPlaylist(page);
+  await startClock(page);
+  await page.addInitScript((k) => {
+    const now = Date.now();
+    localStorage.setItem('iptv_reminders', JSON.stringify([
+      { channelKey: k, channelName: 'Channel One', title: 'Alpha', startMs: now + 300000, stopMs: now + 600000 },
+      { channelKey: k, channelName: 'Channel One', title: 'Bravo', startMs: now + 3600000, stopMs: now + 7200000 },
+    ]));
+  }, channelKey(CHAN_ONE));
+  await page.goto('/');
+  await liveLoaded(page);
+  await page.locator('.tab-bar-item[data-section="settings"]').click();
+  await page.locator('#manage-reminders').click();
+  const rows = page.locator('.reminder-manager-row');
+  await expect(rows).toHaveCount(2);
+
+  const prompt = page.locator('.reminder-prompt:not(.hidden)');
+  await runTimers(page, 330000);
+  await expect(prompt).toContainText('Alpha');
+  await runTimers(page, 300000);
+  await expect(prompt).toHaveCount(0);
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('Bravo');
 });
 
 test('Cancel dismisses the prompt and stays on the channel list', async ({ page }) => {
