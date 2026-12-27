@@ -46,20 +46,21 @@ function savePort(dataDir: string, port: number): void {
   }
 }
 
+// How long the server outlives the app's last subscription: a page reload
+// ends one and opens the next.
+const IDLE_STOP_MS = 10 * 1000;
+
 // Minimal shape of the webos-service Service object this module uses.
 interface LunaService {
-  register(method: string, handler: (msg: LunaMsg) => void): void;
+  // webos-service tracks a method's subscriptions only when it has an
+  // onCancel, and reports there, not on the msg, that a client dropped one.
+  register(method: string, handler: (msg: LunaMsg) => void, onCancel?: (msg: LunaMsg) => void): void;
   activityManager: ActivityManagerLike;
 }
 
 type LunaMsg = {
   respond: (r: unknown) => void;
   isSubscription?: boolean;
-  // Per webos-service: msg is an EventEmitter; clients dropping their end
-  // surface as a 'cancel' event on the msg. We use this for subscription
-  // cleanup. (msg.cancel() exists too but is a *server-side* trigger taking
-  // no arguments, not a callback-registering API.)
-  on?: (event: 'cancel', listener: () => void) => void;
 };
 
 // Non-webOS fallback (e.g. local testing): start the HTTP server directly with
@@ -101,6 +102,12 @@ export function registerLanService(
   // closed, and must not open a LAN port.
   const keepAlive = createKeepAlive(() => service.activityManager, 'keepAlive', log);
   let bindInProgress = false;
+  let idleStop: ReturnType<typeof setTimeout> | null = null;
+
+  function cancelIdleStop(): void {
+    if (idleStop !== null) clearTimeout(idleStop);
+    idleStop = null;
+  }
 
   function broadcastChange(event: ServiceChangeEvent): void {
     if (subscribers.length === 0) return;
@@ -161,6 +168,7 @@ export function registerLanService(
 
   service.register('start', (msg) => {
     log.info('start method invoked');
+    cancelIdleStop();
     wanted = true;
     if (actualPort !== null) {
       msg.respond({ running: true, port: actualPort });
@@ -177,13 +185,13 @@ export function registerLanService(
     msg.respond({ running: !!server, port: actualPort });
   });
 
-  // Graceful shutdown. The app calls this when it is backgrounded
+  // Graceful shutdown. The app calls `stop` when it is backgrounded
   // (visibility → hidden) so the LAN HTTP port is released. The Node
   // process stays alive (Luna connection keeps the event loop running) so
   // a subsequent `start` rebinds via ensureServer() — Luna does NOT need
   // to respawn us.
-  service.register('stop', (msg) => {
-    log.info('stop method invoked');
+  function stop(): { stopped: boolean; droppedSubscribers: number } {
+    cancelIdleStop();
     wanted = false;
     // Drop all push subscribers — their connections are scoped to this
     // service lifetime and would be stale after a restart anyway.
@@ -202,26 +210,34 @@ export function registerLanService(
         else log.info('HTTP server closed');
       });
     }
-    msg.respond({ stopped: wasRunning, droppedSubscribers: droppedSubs });
+    return { stopped: wasRunning, droppedSubscribers: droppedSubs };
+  }
+
+  service.register('stop', (msg) => {
+    log.info('stop method invoked');
+    msg.respond(stop());
   });
 
   // Push channel: clients subscribe once and the service calls
   // msg.respond({event}) whenever uploads mutate or a setup action is queued.
   service.register('serviceEvents', (msg) => {
     if (msg.isSubscription) {
+      cancelIdleStop();
       if (subscribers.indexOf(msg) < 0) subscribers.push(msg);
       log.info('serviceEvents subscriber added, total=' + subscribers.length);
-      // Per webos-service API: clients drop themselves by closing their end,
-      // which the lib surfaces as a 'cancel' event on the msg. msg.cancel()
-      // (no-arg) is a server-side trigger that we never need to call.
-      if (typeof msg.on === 'function') {
-        msg.on('cancel', () => {
-          const index = subscribers.indexOf(msg);
-          if (index >= 0) subscribers.splice(index, 1);
-          log.info('serviceEvents subscriber cancelled, total=' + subscribers.length);
-        });
-      }
     }
     msg.respond({ subscribed: !!msg.isSubscription });
+  }, (msg) => {
+    const index = subscribers.indexOf(msg);
+    if (index < 0) return;
+    subscribers.splice(index, 1);
+    log.info('serviceEvents subscriber cancelled, total=' + subscribers.length);
+    if (subscribers.length > 0 || !wanted) return;
+    // An app closed from outside is never hidden first, so it sends no `stop`.
+    cancelIdleStop();
+    idleStop = setTimeout(() => {
+      log.info('event=lan.idle_stop');
+      stop();
+    }, IDLE_STOP_MS);
   });
 }

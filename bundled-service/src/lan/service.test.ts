@@ -9,8 +9,12 @@ type Msg = { respond: (r: unknown) => void; isSubscription?: boolean };
 
 function fakeService() {
   const handlers: Record<string, (msg: Msg) => void> = {};
+  const cancels: Record<string, ((msg: Msg) => void) | undefined> = {};
   const service = {
-    register: (method: string, handler: (msg: Msg) => void) => { handlers[method] = handler; },
+    register: (method: string, handler: (msg: Msg) => void, onCancel?: (msg: Msg) => void) => {
+      handlers[method] = handler;
+      cancels[method] = onCancel;
+    },
     activityManager: {
       create: (_name: string, callback: (activity: unknown) => void) => callback({}),
       complete: (_activity: unknown, callback: () => void) => callback(),
@@ -18,7 +22,13 @@ function fakeService() {
   };
   const call = (method: string): Promise<Record<string, unknown>> =>
     new Promise(resolve => handlers[method]({ respond: r => resolve(r as Record<string, unknown>) }));
-  return { service, call };
+  // Returns what webos-service does once the client drops the subscription.
+  const subscribe = (): (() => void) => {
+    const msg: Msg = { respond: () => {}, isSubscription: true };
+    handlers.serviceEvents(msg);
+    return () => cancels.serviceEvents?.(msg);
+  };
+  return { service, call, subscribe };
 }
 
 describe('registerLanService', () => {
@@ -147,6 +157,57 @@ describe('registerLanService', () => {
       socket.once('error', () => resolve(true));
     });
     expect(refused).toBe(true);
+  });
+
+  it('closes the port once an app that sent no stop is gone', async () => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-svc-'));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { service, call, subscribe } = fakeService();
+    registerLanService(service, dataDir, undefined, []);
+    const port = (await call('start')).port;
+    const close = subscribe();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      close();
+      vi.advanceTimersByTime(9_999);
+      expect(await call('heartbeat')).toEqual({ running: true, port });
+      vi.advanceTimersByTime(1);
+      expect(await call('heartbeat')).toEqual({ running: false, port: null });
+      expect(log.mock.calls.flat().join(' ')).toContain('event=lan.idle_stop');
+    } finally {
+      vi.useRealTimers();
+      await call('stop');
+    }
+  });
+
+  it.each([
+    ['a reload subscribes again', (svc: ReturnType<typeof fakeService>, close: () => void) => {
+      close();
+      svc.subscribe();
+    }],
+    ['a reload ends the old subscription after the new one', (svc: ReturnType<typeof fakeService>, close: () => void) => {
+      svc.subscribe();
+      close();
+    }],
+    ['a reload has only started the server so far', (svc: ReturnType<typeof fakeService>, close: () => void) => {
+      close();
+      void svc.call('start');
+    }],
+  ])('keeps the port when %s', async (_label, reload) => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-svc-'));
+    const svc = fakeService();
+    registerLanService(svc.service, dataDir, undefined, []);
+    const port = (await svc.call('start')).port;
+    const close = svc.subscribe();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      reload(svc, close);
+      vi.advanceTimersByTime(60_000);
+      expect(await svc.call('heartbeat')).toEqual({ running: true, port });
+    } finally {
+      vi.useRealTimers();
+      await svc.call('stop');
+    }
   });
 
   it('keeps the setup token when the service process restarts', async () => {

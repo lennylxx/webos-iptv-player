@@ -611,6 +611,12 @@ The service is tied to the app's visibility. When the app is backgrounded
 HTTP listener and releases the `keepAlive` activity — neither the LAN
 port nor the service process lingers while other webOS apps are in use.
 
+An app closed from outside, as `ares-launch --close` does, is never hidden
+first, so it sends no `stop`. The service notices that its `serviceEvents`
+subscription ended and closes the server ten seconds later
+(`event=lan.idle_stop`), unless a `start` or a new subscription arrives
+first, as after a page reload.
+
 When the app is foregrounded (`visibilitychange → visible`) it calls
 Luna `start` again, which re-binds the HTTP server on its previous port,
 then the first free preferred port, then a new ephemeral one, and resubscribes to
