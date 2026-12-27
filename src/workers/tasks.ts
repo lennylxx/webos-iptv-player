@@ -13,7 +13,6 @@ import type { XtreamGroupNameFilter } from '../utils/xtream-category-filter';
 import type { XtreamCredentials, XtreamLiveOutput } from '../utils/xtream-url';
 import type {
   XtreamClockFailure,
-  XtreamLiveStream,
   XtreamLiveStreamsRequest,
   XtreamLiveStreamsResponse,
   XtreamServerClock,
@@ -26,6 +25,7 @@ import type {
 import type { HeldWriteResult } from '../services/held-records';
 import type { HeldEpgMatchRequest, HeldValueWriteRequest } from './held-values';
 import type { TidyChannel, TidySuggestion } from '../services/channel-tidy';
+import type { LivePageOptions, LivePage } from '../services/xtream-live-pages';
 import type { LiveChannelBlock } from '../services/live-channel-block';
 
 export interface M3UWorkerRequest {
@@ -673,9 +673,9 @@ export interface AppWorkerTasks {
     request: XtreamLiveStreamsRequest;
     response: XtreamLiveStreamsResponse;
   };
-  'xtream.live-streams.take': {
-    request: { token: string };
-    response: XtreamLiveStream[] | null;
+  'xtream.live-streams.page': {
+    request: { token: string; options?: LivePageOptions };
+    response: LivePage | null;
   };
   'xtream.live-streams.cancel': {
     request: { token: string };

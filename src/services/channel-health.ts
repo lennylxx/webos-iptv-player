@@ -1,3 +1,4 @@
+import { readMediaRange } from '../utils/media-range';
 import { CONFIG } from '../config';
 import type { Channel, ChannelHealthRecord, ChannelHealthStatus } from '../types';
 import { channelKey } from '../utils/channel';
@@ -92,6 +93,8 @@ function firstManifestUri(text: string): string {
   return '';
 }
 
+const NO_READER = new Error('no_reader');
+
 async function requestPrefix(
   url: string,
   headers: Record<string, string>,
@@ -103,8 +106,13 @@ async function requestPrefix(
       headers: { ...headers, Range: `bytes=0-${CONFIG.CHANNEL_HEALTH.MAX_PROBE_BYTES - 1}` },
     });
     if (!response.ok) throw new Error(`http_${response.status}`);
-    const bytes = await session.readPrefix(CONFIG.CHANNEL_HEALTH.MAX_PROBE_BYTES);
-    if (!bytes.length) throw new Error('empty_response');
+    if (!session.streaming) throw NO_READER;
+    // A 200 manifest may be decoded from a compressed body of a different size.
+    const limit = CONFIG.CHANNEL_HEALTH.MAX_PROBE_BYTES;
+    const range = response.status === 200
+      ? { bytes: await session.readPrefix(limit) } : await readMediaRange(session, response, 0, limit);
+    if (!range?.bytes.length) throw new Error('empty_response');
+    const { bytes } = range;
     return {
       bytes,
       contentType: response.headers?.get('content-type')?.toLowerCase() ?? '',
@@ -228,7 +236,7 @@ class ChannelHealthServiceImpl {
           }
         } catch (err) {
           if (options.signal?.aborted) return;
-          if (this.data()[key] === previous) {
+          if (err !== NO_READER && this.data()[key] === previous) {
             this.recordFailure(key, errorCode(err));
             changed[key] = this.data()[key];
           }

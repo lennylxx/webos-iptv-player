@@ -1,5 +1,4 @@
 import {
-  UNCATEGORIZED_GROUP,
   type Channel,
   type ChannelGroupId,
   type EpgSource,
@@ -8,14 +7,13 @@ import {
   type PlaylistEntry,
   type PlaylistTab,
 } from '../types';
-import { runAppWorkerTask } from '../workers/app-worker-client';
+import { retainAppWorker, runAppWorkerTask } from '../workers/app-worker-client';
 import { fetchAndParseM3U, stampCatchupClock } from '../parsers/m3u-loader';
 import type { M3ULoadProgress } from '../parsers/m3u-loader';
 import {
   xtreamPlaylistUrl,
   xtreamEpgUrl,
   xtreamCatchupSource,
-  xtreamLiveUrl,
   resolveXtreamLiveOutput,
   type XtreamCredentials,
   type XtreamLiveOutput,
@@ -34,17 +32,17 @@ import {
 } from '../utils/channel';
 import { createXtreamLiveStreamIdResolver, markSharedDirectSources } from '../utils/xtream-live-match';
 import { createLogger } from '../utils/logger';
-import { isWebOS26OrLater } from '../utils/platform';
+import { isWebOS } from '../utils/platform';
 import { noteConnectionLimit, requestXtreamConnectionLimits } from './connection-limits';
 import { StorageService } from './storage-service';
 import { addressStreamId, bindLiveChannel, originalKeys } from './xtream-live-keys';
 import { releaseHeldRecord } from './held-records';
-import { channelRows, LIVE_BLOCK_SIZE, LiveChannel, packChannels, plainChannel } from './live-channel-block';
+import { LivePages, type LivePage, type LivePageOptions } from './xtream-live-pages';
+import { channelRows, LiveChannel, plainChannel } from './live-channel-block';
 import { ChannelCustomizationService, groupKeyOf } from './channel-customization';
 import {
   createXtreamClient,
   type XtreamLiveCatalogResult,
-  type XtreamLiveCategory,
   type XtreamLiveStream,
 } from './xtream-client';
 import {
@@ -242,68 +240,38 @@ function isErrorDocument(playlist: ParsedPlaylist): boolean {
       || (issue.level === 'error' && issue.code !== 'no-channels')));
 }
 
-function usableDirectSource(value: string): string {
-  if (!value) return '';
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:' ? value : '';
-  } catch {
-    return '';
-  }
-}
-
-// Catch-up stamping mutates channels, so compact API fallback rows only after it finishes.
-function compactFallback(channels: Channel[], ids: readonly [string]): void {
-  if (channels.length < LIVE_BLOCK_SIZE) return;
-  for (let start = 0; start < channels.length; start += LIVE_BLOCK_SIZE) {
-    const batch = channels.slice(start, start + LIVE_BLOCK_SIZE);
-    for (const channel of batch) channel.playlistIds = ids;
-    const block = packChannels(batch, ids[0]);
-    if (!block) continue;
-    const compact = channelRows(block, ids);
-    for (let i = 0; i < compact.length; i++) channels[start + i] = compact[i];
-  }
-}
-
-function xtreamLivePlaylist(
-  credentials: XtreamCredentials,
-  output: XtreamLiveOutput,
-  categories: XtreamLiveCategory[],
-  streams: XtreamLiveStream[],
-): ParsedPlaylist {
-  const categoryNames = new Map(categories.map(category => [category.id, category.name]));
-  const adultCategories = new Set(categories.filter(category => category.isAdult).map(category => category.id));
-  const channels: Channel[] = streams.map(stream => {
-    const direct = usableDirectSource(stream.directSource);
-    return {
-      id: stream.epgChannelId || stream.streamId,
-      name: stream.name || stream.streamId,
-      logo: stream.icon,
-      group: categoryNames.get(stream.categoryId) || UNCATEGORIZED_GROUP,
-      url: direct || xtreamLiveUrl(credentials, stream.streamId, output),
-      extras: null,
-      playlistIds: [],
-      catchup: '',
-      catchupSource: '',
-      catchupDays: 0,
-      catchupStreamId: stream.streamId,
-      liveStreamId: stream.streamId,
-      ...(direct ? { xtreamDirect: true } : {}),
-      ...(direct && stream.directExactOnly ? { directExactOnly: true } : {}),
-      ...(stream.isAdult || adultCategories.has(stream.categoryId) || stream.categoryIds?.some(id => adultCategories.has(id))
-        ? { sourceAttributes: { adult: '1' } } : {}),
+async function readLivePlaylist(
+  options: LivePageOptions, source: string | XtreamLiveStream[], signal?: AbortSignal,
+): Promise<{ data: ParsedPlaylist; catchup: XtreamCatchupCounts } | null> {
+  const local = typeof source === 'string' ? null : new LivePages(source, options);
+  const ids = [options.accountId];
+  const channels: Channel[] = [];
+  const groups = new Set<string>();
+  let first = true;
+  for (;;) {
+    if (signal?.aborted) return null;
+    const page: LivePage | null = typeof source === 'string'
+      ? await runAppWorkerTask('xtream.live-streams.page', {
+          token: source, ...(first ? { options } : {}),
+        }).catch(() => null)
+      : local!.next();
+    if (!page || signal?.aborted) return null;
+    first = false;
+    const batch = page.block ? channelRows(page.block, ids) : page.channels!;
+    for (const ch of batch) {
+      // A fixed offset belongs to the account and is shared by the block.
+      if (ch.catchup && options.clock?.offsetMinutes != null) ch.catchupTimeOffsetMinutes = options.clock.offsetMinutes;
+      groups.add(ch.group);
+      channels.push(ch);
+    }
+    if (page.done) return {
+      data: { channels, groups: Array.from(groups), epgUrl: '', epgUrls: [], headerAttributes: {}, format: 'unknown', issues: [] },
+      catchup: {
+        streams: channels.length, archived: page.archived, enabled: page.enabled, unmatched: 0,
+        clock: options.clock ? 'ok' : 'missing',
+      },
     };
-  });
-  const groups = Array.from(new Set(channels.map(channel => channel.group)));
-  return {
-    channels,
-    groups,
-    epgUrl: '',
-    epgUrls: [],
-    headerAttributes: {},
-    format: 'unknown',
-    issues: [],
-  };
+  }
 }
 
 export interface ChannelCacheSource {
@@ -525,8 +493,8 @@ class PlaylistServiceImpl {
     signal: AbortSignal,
   ): Promise<Channel[]> {
     const enabledSources = StorageService.getLoadedPlaylists();
-    // Only webOS 26 TS needs an account's connection limit (see PlayerPipeline).
-    if (isWebOS26OrLater()) requestXtreamConnectionLimits(enabledSources);
+    // Optional VOD probes also need the account limit on earlier TVs.
+    if (isWebOS()) requestXtreamConnectionLimits(enabledSources);
     const enabledIds = new Map(enabledSources.map(source => [source.id, [source.id]] as const));
     if (!enabledIds.size) {
       this.reset();
@@ -674,7 +642,7 @@ class PlaylistServiceImpl {
     onProgress?: (progress: PlaylistLoadProgress) => void,
     options: PlaylistRefreshOptions = {},
   ): Promise<Channel[]> {
-    if (isWebOS26OrLater()) {
+    if (isWebOS()) {
       requestXtreamConnectionLimits(StorageService.getLoadedPlaylists());
     }
     // beginProgressive() runs before the first await, so it takes this number.
@@ -977,7 +945,6 @@ class PlaylistServiceImpl {
           );
         }
 
-        let fallbackStreams: XtreamLiveStream[] | undefined;
         if (xtreamCredentials && (!parsed || !parsed.channels.length)) {
           if (parsed) {
             log.warn(
@@ -988,36 +955,41 @@ class PlaylistServiceImpl {
             );
           }
           const client = createXtreamClient(xtreamCredentials);
-          if (heldLive) {
-            const token = heldLive.token;
-            const rows = await runAppWorkerTask('xtream.live-streams.take', { token }).catch(() => null);
-            heldLive = undefined;
-            xtreamStreams = rows ?? undefined;
-          }
-          const categories = await client.getLiveCategories(signal);
-          const allStreams = xtreamStreams && xtreamCatalogAvailable
-            ? xtreamStreams : await client.getLiveStreams(signal);
-          fallbackStreams = allStreams;
-          if (!xtreamCatalogAvailable) markSharedDirectSources(allStreams);
-          const streams = filterLiveStreams(categoryFilter, allStreams);
-          log.info(
-            'Xtream Player API live catalog completed',
-            'event=xtream.live_api.completed',
-            `load=${String(load)}`,
-            `categories=${String(categories.length)}`,
-            `streams=${String(streams.length)}`,
-          );
-          if (streams.length) {
-            workerDuplicates = null;
-            workerCatchup = undefined;
-            parsed = xtreamLivePlaylist(
-              xtreamCredentials,
-              xtreamOutput,
-              categories,
-              streams,
+          const release = heldLive ? retainAppWorker() : undefined;
+          try {
+            const categories = await client.getLiveCategories(signal);
+            const options: LivePageOptions = {
+              accountId: plKey, credentials: xtreamCredentials, output: xtreamOutput, categories, clock: null,
+            };
+            if (heldLive?.archived) options.clock = await client.getServerClock(signal);
+            let result = heldLive ? await readLivePlaylist(options, heldLive.token, signal) : null;
+            if (result) heldLive = undefined;
+            if (!result && !signal?.aborted) {
+              // A replaced worker lost the cursor. Discard partial output before retrying.
+              const all = !heldLive && xtreamStreams && xtreamCatalogAvailable
+                ? xtreamStreams : await client.getLiveStreams(signal);
+              if (all !== xtreamStreams) markSharedDirectSources(all);
+              const streams = filterLiveStreams(categoryFilter, all);
+              if (!options.clock && streams.some(stream => stream.archive)) options.clock = await client.getServerClock(signal);
+              result = await readLivePlaylist(options, streams, signal);
+            }
+            if (!result || signal?.aborted) throw new Error('Live catalog canceled');
+            log.info(
+              'Xtream Player API live catalog completed',
+              'event=xtream.live_api.completed',
+              `load=${String(load)}`,
+              `categories=${String(categories.length)}`,
+              `streams=${String(result.data.channels.length)}`,
             );
-          } else if (!parsed && playlistError) {
-            throw playlistError;
+            if (result.data.channels.length) {
+              workerDuplicates = null;
+              workerCatchup = result.catchup;
+              parsed = result.data;
+            } else if (!parsed && playlistError) {
+              throw playlistError;
+            }
+          } finally {
+            release?.();
           }
         }
         if (!parsed) throw new Error('Xtream source returned no playlist or live catalog');
@@ -1039,11 +1011,10 @@ class PlaylistServiceImpl {
             xtreamCredentials,
             plKey,
             xtreamOutput,
-            fallbackStreams ?? xtreamStreams,
+            xtreamStreams,
             signal,
           );
           if (changed) releaseHeldRecord(parsed.channels);
-          if (fallbackStreams) compactFallback(parsed.channels, playlistIds);
         }
         if (parsed.issues.length) {
           log.warn('Playlist diagnostics:',

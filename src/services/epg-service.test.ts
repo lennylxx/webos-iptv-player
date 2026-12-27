@@ -817,6 +817,50 @@ describe('EpgService guide lookups', () => {
 });
 
 describe('EpgService cache and refresh', () => {
+  it('serializes gated guide restores even for non-Xtream sources', async () => {
+    vi.useRealTimers();
+    let active = 0;
+    let concurrent = 0;
+    vi.mocked(getCachedEpg).mockImplementation(async () => {
+      concurrent = Math.max(concurrent, ++active);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      active--;
+      return null;
+    });
+    const sources = [source('http://a', ['a']), source('http://b', ['b'])];
+    await EpgService.restoreCached(sources, undefined, undefined, async () => {});
+    expect(concurrent).toBe(1);
+    expect(getCachedEpg).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks playback between automatic guide sources and drops a superseded restore', async () => {
+    let checks = 0;
+    const sources = [source('http://a', ['a'], 'xtream'), source('http://b', ['b'], 'xtream')];
+    await EpgService.restoreCached(sources, undefined, undefined, async () => {
+      if (++checks === 2) EpgService.reset();
+    });
+    expect(checks).toBe(2);
+    expect(getCachedEpg).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks playback again before rebuilding the guide after an automatic playlist refresh', async () => {
+    const gate = vi.fn(async () => { EpgService.cancelPending(); });
+    await EpgService.load([source('http://a', ['a'], 'xtream')], undefined, undefined, gate);
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect(getCachedEpg).not.toHaveBeenCalled();
+    expect(parseXMLTVMock).not.toHaveBeenCalled();
+  });
+
+  it('holds automatic XMLTV work until stable playback but lets an explicit refresh through', async () => {
+    await EpgService.restoreCached([source('http://a', ['a'], 'xtream')]);
+    const gate = vi.fn(async () => { EpgService.cancelPending(); });
+    await EpgService.refresh(undefined, true, gate);
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect(parseXMLTVMock).not.toHaveBeenCalled();
+    await EpgService.refresh(undefined, true);
+    expect(parseXMLTVMock).toHaveBeenCalledTimes(1);
+  });
+
   it('drops a queued restore that a reset overtook while it waited', async () => {
     vi.mocked(getCachedEpg).mockResolvedValue({
       url: 'http://a',

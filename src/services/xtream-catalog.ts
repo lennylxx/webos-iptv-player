@@ -1,3 +1,4 @@
+import { playbackMemory } from './playback-memory';
 import type { PlaylistEntry, VodCategory, VodItem, VodInfo, SeriesCategory, SeriesItem, SeriesInfo } from '../types';
 import {
   createXtreamClient,
@@ -616,23 +617,41 @@ type RefreshOutcome = WholeResult | { error: unknown } | undefined;
 // A refresh whose per-category load its callers stopped can use no gate lent
 // while it cleans up: it runs once more after, for a caller still waiting.
 interface QueuedRefresh {
+  foreground?: boolean;
   generation: number;
   finished: Promise<RefreshOutcome>;
   access: FallbackAccess;
 }
 
 const queuedRefreshes = new Map<string, QueuedRefresh>();
-const refreshQueue: Array<() => Promise<void>> = [];
+const refreshQueue: Array<{ task: QueuedRefresh; run: () => Promise<void> }> = [];
+let refreshDelay = () => 0;
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function setCatalogRefreshDelay(delay: () => number): void {
+  refreshDelay = delay;
+  pumpRefreshQueue();
+}
+
 let activeRefreshes = 0;
 
 // Large lists can each be tens of megabytes, so stale ones are re-fetched a
 // few at a time instead of all at once when Movies, Series, and Search open.
 function pumpRefreshQueue(): void {
+  if (refreshTimer !== null) clearTimeout(refreshTimer);
+  refreshTimer = null;
+  const limit = playbackMemory.compact() ? 1 : CONFIG.XTREAM.BACKGROUND_REFRESH_CONCURRENCY;
   while (
-    activeRefreshes < CONFIG.XTREAM.BACKGROUND_REFRESH_CONCURRENCY
+    activeRefreshes < limit
     && refreshQueue.length
   ) {
-    const run = refreshQueue.shift()!;
+    const delay = refreshDelay();
+    const index = delay > 0 ? refreshQueue.findIndex(entry => entry.task.foreground) : 0;
+    if (index < 0) {
+      refreshTimer = setTimeout(pumpRefreshQueue, Math.min(500, delay));
+      return;
+    }
+    const { run } = refreshQueue.splice(index, 1)[0];
     activeRefreshes++;
     const done = (): void => {
       activeRefreshes--;
@@ -721,7 +740,7 @@ function refreshListInBackground<T extends object>(
   }
   queuedRefreshes.set(key, task);
   const current = beginListRead(key, false);
-  refreshQueue.push(async () => {
+  const run = async (): Promise<void> => {
     let outcome: RefreshOutcome;
     try {
       // Search can replace a stale snapshot while its refresh is queued.
@@ -758,7 +777,8 @@ function refreshListInBackground<T extends object>(
       if (queuedRefreshes.get(key) === task) queuedRefreshes.delete(key);
       finish(outcome);
     }
-  });
+  };
+  refreshQueue.push({ task, run });
   pumpRefreshQueue();
 }
 
@@ -768,6 +788,9 @@ async function joinRefresh(
   // Only a new permission arriving after fallback stopped can restart it.
   const returning = refresh.access.stopped && caller !== null;
   refresh.access.join(caller, signal);
+  // A cache miss now depends on this refresh, even during startup.
+  refresh.foreground = true;
+  pumpRefreshQueue();
   const outcome = await waitForList(refresh.finished, signal);
   ensureCatalogActive(refresh.generation, signal);
   if (outcome && 'error' in outcome) {

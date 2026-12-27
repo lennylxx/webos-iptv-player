@@ -1,3 +1,4 @@
+import { readMediaRange } from '../utils/media-range';
 import { parseMp4Info } from '../parsers/mp4-info';
 import { parseMkvInfo } from '../parsers/mkv-info';
 import { extFromUrl } from '../utils/url';
@@ -35,30 +36,17 @@ function parserFor(url: string): Parser | null {
   }
 }
 
-// Read up to `maxBytes` from `url` starting at `start`, tolerant of servers that
-// mishandle Range. It sends an open-ended `bytes=start-` (what the media element
-// itself sends, so a strict server can't 416 on an end past EOF) and streams only
-// the prefix it needs, bounded by an abort timeout. A 206 is always accepted; a
-// 200 (Range ignored) is accepted only when `acceptFull` — for the front read,
-// where the header we want is still at the start. The tail read forbids it,
-// because a range-ignoring full response is the front, not the tail.
+// Open-ended ranges also work with servers that reject an end past EOF.
 async function fetchRange(
   url: string,
   start: number,
   maxBytes: number,
-  acceptFull: boolean,
+  signal?: AbortSignal,
 ): Promise<{ bytes: Uint8Array; total: number } | null> {
-  const session = new FetchSession(url, { timeout: PROBE_TIMEOUT });
+  const session = new FetchSession(url, { timeout: PROBE_TIMEOUT, signal });
   try {
     const res = await session.open({ headers: { Range: `bytes=${start}-` } });
-    if (res.status !== 206 && !(acceptFull && res.status === 200)) return null;
-    const contentRange = res.headers.get('Content-Range') ?? '';
-    const total = parseInt(contentRange.split('/')[1] ?? '', 10);
-    // Only the prefix; close() releases the connection, as a range-ignoring
-    // 200 would otherwise download the whole file.
-    const bytes = await session.readPrefix(maxBytes);
-    if (!bytes.length) return null;
-    return { bytes, total: Number.isFinite(total) ? total : 0 };
+    return await readMediaRange(session, res, start, maxBytes);
   } finally {
     session.close();
   }
@@ -69,21 +57,30 @@ async function fetchRange(
 // Caches successful parses per stream in the IndexedDB catalog store. Returns
 // null (caller falls back to the element's resolution) for unsupported
 // containers, servers without range support, or an unparseable header.
-export async function probeMedia(url: string, cacheKey: string): Promise<MediaInfo | null> {
+export async function probeMedia(
+  url: string, cacheKey: string, options: { signal?: AbortSignal; cacheOnly?: boolean; shared?: MediaInfo | null } = {},
+): Promise<MediaInfo | null> {
+  const { signal } = options;
+  if (signal?.aborted) return null;
   const parser = parserFor(url);
   if (!parser) { log.debug('unsupported container', extFromUrl(url) || '(none)', cacheKey); return null; }
 
-  const cached = await getCachedCatalog<MediaInfo>(cacheKey);
-  if (cached) { log.debug('cache hit', cacheKey); return cached.data; }
-
   try {
-    const front = await fetchRange(url, 0, FRONT_BYTES, true);
+    const cached = await getCachedCatalog<MediaInfo>(cacheKey);
+    if (signal?.aborted) return null;
+    if (cached) { log.debug('cache hit', cacheKey); return cached.data; }
+    if (options.shared) {
+      await setCachedCatalog(cacheKey, options.shared, null);
+      return options.shared;
+    }
+    if (options.cacheOnly) return null;
+    const front = await fetchRange(url, 0, FRONT_BYTES, signal);
     if (!front) { log.warn('no usable range response', cacheKey); return null; }
     let info = parser(front.bytes);
 
     if (!info && parser === parseMp4Info && front.total > front.bytes.length) {
       const start = Math.max(front.bytes.length, front.total - TAIL_BYTES);
-      const tail = await fetchRange(url, start, TAIL_BYTES, false);
+      const tail = await fetchRange(url, start, TAIL_BYTES, signal);
       if (tail) info = parseMp4Info(tail.bytes);
     }
 
@@ -92,7 +89,7 @@ export async function probeMedia(url: string, cacheKey: string): Promise<MediaIn
     log.debug('probed', cacheKey, info.videoCodec || '?', `${info.width}x${info.height}`, info.hdr || '');
     return info;
   } catch (err) {
-    log.warn('probe failed:', err);
+    if (!signal?.aborted) log.warn('probe failed:', err);
     return null;
   }
 }

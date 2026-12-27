@@ -306,6 +306,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
   protected trailerId(): string { return this.currentInfo?.trailer ?? ''; }
 
   protected renderDetail(): void {
+    if (this.playbackSuspended) return;
     const vod = this.currentVod;
     const a = this.account;
     if (!vod || !a) return;

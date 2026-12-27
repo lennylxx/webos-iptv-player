@@ -1,3 +1,4 @@
+import { playbackMemory } from '../services/playback-memory';
 import { html, type Safe } from '../utils/dom';
 import { CONFIG } from '../config';
 
@@ -108,7 +109,8 @@ export class ChannelLogoLoader {
   }
 
   private pump(): void {
-    while (this.loading < 2 && this.waiting.length) this.waiting.shift()!();
+    const limit = playbackMemory.compact() ? 1 : 2;
+    while (this.loading < limit && this.waiting.length) this.waiting.shift()!();
   }
 
   private remember(set: Set<string>, src: string): void {

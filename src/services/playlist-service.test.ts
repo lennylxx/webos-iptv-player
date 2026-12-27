@@ -691,6 +691,23 @@ http://host:8080/live/u1/p1/102.ts`;
     });
   });
 
+  it('discovers a one-connection Xtream account on webOS 4 without an M3U header', async () => {
+    resetConnectionLimits();
+    vi.stubGlobal('navigator', { userAgent: 'Web0S Chrome/53' });
+    try {
+      fetchTextMock.mockImplementation((url: string) => {
+        if (url.includes('action=get_live_streams')) return Promise.resolve('[]');
+        if (url.includes('player_api.php')) return Promise.resolve('{"user_info":{"max_connections":1}}');
+        return Promise.resolve(XT);
+      });
+      await PlaylistService.refresh();
+      expect(connectionLimit(['x'])).toBe(1);
+    } finally {
+      resetConnectionLimits();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('fetches the derived get.php playlist URL, not the bare base', async () => {
     await PlaylistService.refresh();
     expect(fetchTextMock).toHaveBeenCalledWith(

@@ -1231,6 +1231,17 @@ describe('Series detail', () => {
 });
 
 describe('Series deep-link (openItem)', () => {
+  it('renders a new phone detail that replaces a suspended episode without a Back event', async () => {
+    catalogMock.loadSeriesInfo.mockResolvedValue({ seasons: [], episodesBySeason: {} });
+    const view = new Series(container, { onRevealTabBar: vi.fn(), onBack: vi.fn(), onPlayVod: vi.fn() });
+    Focus.setBase(() => view.focusScope);
+    await view.openItem(account, series('s1', 'First', '9'), vi.fn());
+    view.suspendForPlayback();
+    expect(container.querySelector('.series-detail')).toBeNull();
+    await view.openItem(account, series('s2', 'Second', '9'), vi.fn());
+    expect(container.querySelector('.series-detail')?.textContent).toContain('Second');
+  });
+
   it('opens a series detail directly and Back returns to Search via the callback', async () => {
     catalogMock.loadSeriesInfo.mockResolvedValue({ seasons: [], episodesBySeason: {} });
     const handlers = { onRevealTabBar: vi.fn(), onBack: vi.fn(), onPlayVod: vi.fn() };

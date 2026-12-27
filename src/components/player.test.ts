@@ -6371,6 +6371,12 @@ describe('Player VOD mode', () => {
     accountId: 'x1', itemId: '10', kind: 'vod' as const, resumeSecs: 0, subtitles: [], onBack: vi.fn(), ...over,
   });
 
+  const observeLoads = () => vi.spyOn(player as unknown as { loadStream(url: string): void }, 'loadStream');
+  const settle = async (el: HTMLVideoElement) => {
+    el.dispatchEvent(new Event('playing'));
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.PROBE_DELAY_MS);
+    (player as unknown as { showOSD(): void }).showOSD();
+  };
   let player: Player;
   let container: HTMLElement;
   beforeEach(() => {
@@ -6779,6 +6785,56 @@ describe('Player VOD mode', () => {
     expect(osd.querySelector('.osd-progress[data-seekbar]')).not.toBeNull();
   });
 
+  it('waits for stable playback and cancels metadata work on buffering, switch and stop', async () => {
+    const video = fakeVideo(3600);
+    player.init(video);
+    vi.mocked(probeMedia).mockClear().mockImplementation(() => new Promise(() => {}));
+    player.playVod(req());
+    expect(probeMedia).not.toHaveBeenCalled();
+    const delay = CONFIG.PLAYER.PROBE_DELAY_MS;
+    video.dispatchEvent(new Event('playing'));
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    video.dispatchEvent(new Event('waiting'));
+    await vi.advanceTimersByTimeAsync(delay);
+    expect(probeMedia).not.toHaveBeenCalled();
+    for (const action of ['waiting', 'switch', 'stop']) {
+      video.dispatchEvent(new Event('playing'));
+      await vi.advanceTimersByTimeAsync(delay);
+      const signal = vi.mocked(probeMedia).mock.calls.slice(-1)[0][2]?.signal;
+      expect(signal?.aborted).toBe(false);
+      if (action === 'waiting') video.dispatchEvent(new Event('waiting'));
+      else if (action === 'switch') player.playVod(req({ itemId: '11', url: 'http://host/11.mp4' }));
+      else player.stop();
+      expect(signal?.aborted).toBe(true);
+    }
+    expect(probeMedia).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['ended', 'error', 'suspend'])('cancels a running analysis on %s', async action => {
+    const video = fakeVideo(3600);
+    player.init(video);
+    vi.mocked(probeMedia).mockClear().mockImplementation(() => new Promise(() => {}));
+    player.playVod(req());
+    video.dispatchEvent(new Event('playing'));
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.PROBE_DELAY_MS);
+    const signal = vi.mocked(probeMedia).mock.calls[0][2]?.signal;
+    expect(signal?.aborted).toBe(false);
+    if (action === 'suspend') player.suspend();
+    else video.dispatchEvent(new Event(action));
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('keeps optional metadata offline for a one-connection account', async () => {
+    const video = fakeVideo(3600);
+    player.init(video);
+    noteConnectionLimit('x1', 1);
+    vi.mocked(probeMedia).mockClear();
+    player.playVod(req());
+    video.dispatchEvent(new Event('playing'));
+    await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.PROBE_DELAY_MS);
+    expect(vi.mocked(probeMedia).mock.calls[0][2]?.cacheOnly).toBe(true);
+  });
+
   it('merges probed codec/fps/HDR into the VOD OSD when the probe resolves', async () => {
     vi.mocked(probeMedia).mockResolvedValue({ videoCodec: 'hvc1', audioCodec: 'ec-3', width: 3840, height: 2160, fps: 24, hdr: 'PQ' });
     const video = fakeVideo(3600);
@@ -6786,9 +6842,9 @@ describe('Player VOD mode', () => {
     player.init(video);
     player.playVod(req());
     video.dispatchEvent(new Event('loadedmetadata'));
-    await flush(); // let the probe promise resolve and re-render the OSD
+    await settle(video);
     const info = container.querySelector('.osd-stream-info')?.textContent ?? '';
-    expect(probeMedia).toHaveBeenCalledWith('http://host:8080/movie/u/p/10.mp4', 'x1|media_probe|vod|10');
+    expect(probeMedia).toHaveBeenCalledWith('http://host:8080/movie/u/p/10.mp4', 'x1|media_probe|vod|10', expect.anything());
     expect(info).toContain('4K');
     expect(info).toContain('HEVC');
     expect(info).toContain('24fps');
@@ -6877,14 +6933,14 @@ describe('Player VOD mode', () => {
       poster: '', accountId: 'x1', itemId: '11', kind: 'vod' as const, subtitles: [],
     };
     player.playVod(req({ watchlistQueue: [next] }));
-    vi.mocked(probeMedia).mockClear();
+    const loads = observeLoads();
 
     video.dispatchEvent(new Event('ended'));
     expect(container.textContent).toContain('Starts in 10 seconds');
     expect(container.textContent).toContain('Movie Two');
 
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|vod|11');
+    expect(loads.mock.calls.map(call => call[0])).toEqual([next.url]);
   });
 
   it('leaves the player while a locked next item waits for the PIN', () => {
@@ -7018,14 +7074,14 @@ describe('Player VOD mode', () => {
     const next = { ...req(), kind: 'episode', itemId: 'e2', url: 'http://host/e2.mp4' };
     const current = req({ kind: 'episode', itemId: 'e1', episodeQueue: [next] });
     player.playVod(current);
-    vi.mocked(probeMedia).mockClear();
+    const loads = observeLoads();
     video.dispatchEvent(new Event('ended'));
     expect(container.textContent).not.toContain('Starts in');
     if (timing === 'off') {
       expect(current.onBack).toHaveBeenCalledOnce();
-      expect(probeMedia).not.toHaveBeenCalled();
+      expect(loads).not.toHaveBeenCalled();
     } else {
-      expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|episode|e2');
+      expect(loads.mock.calls.map(call => call[0])).toEqual([next.url]);
     }
   });
 
@@ -7042,14 +7098,14 @@ describe('Player VOD mode', () => {
       poster: '', accountId: 'x1', itemId: 'e2', kind: 'episode' as const, subtitles: [],
     };
     player.playVod(req({ itemId: 'e1', kind: 'episode', episodeQueue: [next] }));
-    vi.mocked(probeMedia).mockClear();
+    const loads = observeLoads();
 
     video.dispatchEvent(new Event('ended'));
     expect(container.textContent).toContain('Starts in 10 seconds');
     expect(container.textContent).toContain('Series One — S1E2');
 
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|episode|e2');
+    expect(loads.mock.calls.map(call => call[0])).toEqual([next.url]);
     expect(player.isVod()).toBe(true);
   });
 
@@ -7272,14 +7328,14 @@ describe('Player VOD mode', () => {
       vi.useFakeTimers();
       try {
         player.playVod(req({ ...ep(1), resumeSecs: 0, episodeQueue: [ep(2), ep(3), ep(4)] }));
-        vi.mocked(probeMedia).mockClear();
+        const loads = observeLoads();
         player.handleAction('channel_up');
         player.handleAction('channel_up');
         expect(playing()?.itemId).toBe('e3');
         expect(container.querySelector('.osd-channel-name')?.textContent).toContain('S1E3');
-        expect(probeMedia).not.toHaveBeenCalled();
+        expect(loads).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.EPISODE_SKIP_SETTLE_MS);
-        expect(vi.mocked(probeMedia).mock.calls.map((call) => call[1])).toEqual(['x1|media_probe|episode|e3']);
+        expect(loads.mock.calls.map(call => call[0])).toEqual([ep(3).url]);
         expect(ids(playing()?.previousEpisodes)).toEqual(['e1', 'e2']);
       } finally {
         vi.useRealTimers();
@@ -7302,20 +7358,20 @@ describe('Player VOD mode', () => {
       player.playVod(r);
       document.querySelector<HTMLVideoElement>('video')!.dispatchEvent(new Event('loadstart'));
       vi.mocked(showToast).mockClear();
-      vi.mocked(probeMedia).mockClear();
+      const loads = observeLoads();
       await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.STARTUP_TIMEOUT - 100);
       player.handleAction('channel_up');
       await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.EPISODE_SKIP_SETTLE_MS);
       expect(showToast).not.toHaveBeenCalled();
       expect(r.onBack).not.toHaveBeenCalled();
       expect(playing()?.itemId).toBe('e2');
-      expect(vi.mocked(probeMedia).mock.calls.map((call) => call[1])).toEqual(['x1|media_probe|episode|e2']);
+      expect(loads.mock.calls.map(call => call[0])).toEqual([ep(2).url]);
     });
 
     it('drops the episode left\'s stream info, subtitles and menu while a skip is pending', async () => {
       vi.mocked(probeMedia).mockResolvedValue({ videoCodec: 'hvc1', audioCodec: 'ec-3', width: 3840, height: 2160, fps: 24, hdr: '' });
       player.playVod(req({ ...ep(1), resumeSecs: 0, episodeQueue: [ep(2)] }));
-      await flush();
+      await settle(container.querySelector('video')!);
       const info = () => container.querySelector('.osd-stream-info')?.textContent ?? '';
       expect(info()).toContain('HEVC');
       const tracks = (player as unknown as { tracks: { stop(): void } }).tracks;
@@ -7328,14 +7384,14 @@ describe('Player VOD mode', () => {
 
     it('starts a skip pending when the app hides only once it is back', async () => {
       player.playVod(req({ ...ep(1), resumeSecs: 0, episodeQueue: [ep(2)] }));
-      vi.mocked(probeMedia).mockClear();
+      const loads = observeLoads();
       player.handleAction('channel_up');
       player.suspend();
       await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.EPISODE_SKIP_SETTLE_MS);
-      expect(probeMedia).not.toHaveBeenCalled();
+      expect(loads).not.toHaveBeenCalled();
       player.resume();
       expect(playing()?.itemId).toBe('e2');
-      expect(vi.mocked(probeMedia).mock.calls.map((call) => call[1])).toEqual(['x1|media_probe|episode|e2']);
+      expect(loads.mock.calls.map(call => call[0])).toEqual([ep(2).url]);
     });
 
     it('steps back from the credits without finishing the series', () => {

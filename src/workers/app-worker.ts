@@ -3,7 +3,7 @@ import { cancelM3ULoad, fetchAndParseM3UInWorker } from '../parsers/m3u-loader';
 import { cancelXMLTVLoad, fetchAndParseXMLTVInWorker } from '../parsers/xmltv-loader';
 import { cancelLiveStreamsCatalog, loadLiveStreamsCatalog } from '../services/xtream-client';
 import { cancelXtreamCatalogStream, streamXtreamCatalogInWorker } from '../services/xtream-catalog-stream';
-import { adoptHeldValue, matchHeldEpg, measureHeldValue, releaseHeldValue, takeLiveStreams, writeHeldValue } from './held-values';
+import { adoptHeldValue, matchHeldEpg, measureHeldValue, releaseHeldValue, livePage, writeHeldValue } from './held-values';
 import { exposeWorkerTasks, type WorkerTaskHandlers } from './worker-rpc';
 import { SearchWorkerIndex } from './search-index';
 import { IdbSearchCacheReader } from './search-cache-reader';
@@ -26,7 +26,7 @@ const handlers: WorkerTaskHandlers<AppWorkerTasks> = {
     return Promise.resolve();
   },
   'xtream.live-streams': request => loadLiveStreamsCatalog(request),
-  'xtream.live-streams.take': request => Promise.resolve(takeLiveStreams(request.token)),
+  'xtream.live-streams.page': request => Promise.resolve(livePage(request.token, request.options)),
   'xtream.live-streams.cancel': (request) => {
     cancelLiveStreamsCatalog(request.token);
     return Promise.resolve();

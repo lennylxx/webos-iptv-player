@@ -212,6 +212,24 @@ describe('SearchIndexPrewarmer', () => {
     }
   }
 
+  it('yields between sources if playback begins while the worker is building', async () => {
+    let blocked = false;
+    const second = { ...SOURCE, key: 'x1|series_all' };
+    mocks.run.mockImplementation(async () => {
+      blocked = true;
+      return { persist: [] };
+    });
+    const prewarm = new SearchIndexPrewarmer(() => [SOURCE, second], () => blocked);
+    prewarm.schedule('startup');
+    await flushIdle();
+    expect(mocks.run.mock.calls).toEqual([['search.prewarm', { sources: [SOURCE] }]]);
+    blocked = false;
+    mocks.run.mockResolvedValue({ persist: [] });
+    prewarm.unblocked();
+    await flushIdle();
+    expect(mocks.run.mock.calls.slice(-1)[0]).toEqual(['search.prewarm', { sources: [second] }]);
+  });
+
   it('builds and stores the indexes once the page is idle', async () => {
     const prewarm = new SearchIndexPrewarmer(() => [SOURCE]);
     prewarm.schedule('startup');

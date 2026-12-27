@@ -69,6 +69,10 @@ export const CONFIG = {
     LIVE_PREVIEW_REFRESH_MS: 1000,
     DEFAULT_PLAYER_OSD_TIMEOUT_MS: 5000,
     BUFFER_LENGTH: 30,
+    COMPACT_CHANNELS: 5000,
+    PROBE_DELAY_MS: 6000,
+    BACKGROUND_GAP_MS: 4000,
+    MAX_BACKGROUND_DELAY_MS: 30000,
     MANIFEST_TIMEOUT: 5000,
     // Streams remembered per session as offering no variant choice, so a
     // Video quality skips their master read.
@@ -185,6 +189,7 @@ export const CONFIG = {
   },
 
   EPG: {
+    PLAYBACK_HOLD_CHANNELS: 1000,
     VISIBLE_HOURS: 6,
     PIXELS_PER_MINUTE: (1920 - 200) / (6 * 60),
     TIME_SLOT_MINUTES: 30,
@@ -254,6 +259,7 @@ export const CONFIG = {
     DETAIL_MAX_BYTES: 8 * 1024 * 1024,   // VOD/series detail and episode response budget
     BACKGROUND_REFRESH_CONCURRENCY: 2,   // stale catalog lists re-fetched at once; the rest queue
     RAIL_CATEGORIES: 6,                  // categories preloaded as rails in the browse view
+    PLAYBACK_TRIM_ITEMS: 5000,
     RAIL_ITEMS: 20,                      // posters shown per rail before the "all categories" drill-in
     RESUME_MIN_SECS: 15,                 // below this, treat as "start over" (don't store a resume point)
     RESUME_FINISH_PAD: 30,               // within this of the end = finished (clear the resume point)

@@ -1,3 +1,4 @@
+import { playbackMemory } from '../services/playback-memory';
 import type { PlayingSummary } from '../services/companion/companion-state';
 import type {
   Action,
@@ -71,6 +72,7 @@ import { VodReconnect, type VodOutage } from './vod-reconnect';
 import { reconnectDelayMs } from './reconnect-backoff';
 import { Focus } from '../navigation/focus-scope';
 import { KeyHandler } from '../navigation/key-handler';
+import { PlaybackPriority } from './playback-priority';
 import { probeMedia } from '../services/media-probe';
 import { ChannelHealthService } from '../services/channel-health';
 import { createLogger } from '../utils/logger';
@@ -235,6 +237,7 @@ export class Player {
   private qualityTiers: QualityTier[] = [];
   // A Video quality reload keeps the stream's tiers, so the menu row stays.
   private keptQualityTiers: QualityTier[] | null = null;
+  readonly priority = new PlaybackPriority();
   private vodInfo: MediaInfo | null = null; // container-header stream info for the active VOD (codec/fps/HDR)
   private stallWatchdog: StallWatchdog;
   private startupWatchdog: StartupWatchdog;
@@ -346,6 +349,7 @@ export class Player {
       onLunaDisplay: () => this.aspect.reapply(),
     });
     this.tracks = new PlayerTracks(this.pipeline, {
+      canProbe: () => this.priority.canProbe(),
       getVideoElement: () => this.videoEl,
       getChannel: () => this.currentChannel,
       getVod: () => this.vod,
@@ -577,6 +581,7 @@ export class Player {
       syncPlayback();
     });
     onCurrent('playing', () => {
+      if (!this.hidden) this.priority.playing();
       if (this.tsSeekLanded && this.tsSeekLanded.at === 0) this.tsSeekLanded.at = Date.now();
       this.aspect.mediaReady();
       this.startupPending = false;
@@ -613,6 +618,7 @@ export class Player {
       syncPlayback();
     });
     onCurrent('waiting', () => {
+      this.priority.waiting();
       this.vodRetry.noteWaiting();
       update('buffering');
       log.debug('waiting', this.videoLabel(el), this.mediaState(el));
@@ -689,8 +695,10 @@ export class Player {
       this.refreshProgress();
     });
     onCurrent('ended', () => {
+      playbackMemory.finish();
       if (this.reloadLiveTsOverPlex()) return;
       if (!this.playbackActive) return;
+      this.priority.waiting();
       if (this.playingLive() && !this.endsAsFile()) this.onLiveEnded();
       else this.onEnded();
     });
@@ -761,6 +769,8 @@ export class Player {
   }
 
   suspend(): void {
+    playbackMemory.finish();
+    this.priority.waiting();
     this.hidden = true;
     this.startupWatchdog.stop();
     // A pending skip waits for resume(); its kept origin marks it.
@@ -882,6 +892,7 @@ export class Player {
     // readyState below HAVE_CURRENT_DATA.
     if (this.startupPending && this.videoEl.readyState < 2) this.startupWatchdog.start();
     if (this.vod) {
+      if (!this.videoEl.paused && this.videoEl.readyState >= 3 && !this.startupPending) this.priority.playing();
       const outage = this.vodRetry.outage();
       const reload = this.vodRetry.takeResumeReload();
       // A fresh element, as after any VOD reconnect; it resumes at pendingResumeSecs.
@@ -1436,18 +1447,25 @@ export class Player {
       this.channelPlayed = true;
       this.vodRetry.restore(outage, Date.now());
     }
-    this.tracks.attachVod(v);
-    // Read codec/fps/HDR from the container header — the video element can't
-    // expose them on webOS. Fires once, off the playback path; re-renders the OSD
-    // when it resolves. Guarded so a stale probe can't clobber a newer VOD.
     this.vodInfo = null;
-    void probeMedia(v.url, `${v.accountId}|media_probe|${v.kind}|${v.itemId}`).then((info) => {
-      if (this.vod !== v || !info) return;
+    this.attachVod(v);
+    this.showOSD();
+    show(this.container);
+  }
+
+  private attachVod(v: VodPlayback): void {
+    const header = this.tracks.attachVod(v);
+    if (this.vodInfo) return;
+    this.priority.analyze(async signal => {
+      const shared = await header;
+      if (signal.aborted || this.vod !== v) return;
+      const info = await probeMedia(v.url, `${v.accountId}|media_probe|${v.kind}|${v.itemId}`, {
+        signal, shared, cacheOnly: playbackMemory.recovery || connectionLimit([v.accountId]) === 1,
+      });
+      if (signal.aborted || this.vod !== v || !info) return;
       this.vodInfo = info;
       if (this.osd.isVisible()) this.osd.render();
     });
-    this.showOSD();
-    show(this.container);
   }
 
   // `advance: false` (stepping back) keeps an episode left in its credits from
@@ -1782,6 +1800,7 @@ export class Player {
   }
 
   private releaseStream(): void {
+    this.priority.stop();
     this.vodTracksLatePending = false;
     this.stallWatchdog.stop();
     this.startupPending = false;
@@ -1893,6 +1912,7 @@ export class Player {
   }
 
   private loadStream(url: string, extras: Record<string, string> | null, opts?: PipelineLoadOptions): void {
+    this.priority.start();
     this.movieFileLoadStarted = false;
     this.tsLiveReported = false;
     this.tsSeekLanded = null;
@@ -2069,6 +2089,8 @@ export class Player {
       this.suspendCurrentChannel();
       return;
     }
+    playbackMemory.finish();
+    this.priority.waiting();
     if (this.errorAdvanceTimer !== null || this.vodRetry.pending) return;
     if (this.escalateStartup()) return;
     if (this.reopenProxy()) return;
@@ -3737,7 +3759,7 @@ export class Player {
     this.recreateVideoEl();
     this.videoEl?.classList.add('active');
     this.loadStream(v.url, null, reload ? { direct: true, reload } : { direct: true });
-    this.tracks.attachVod(v);
+    this.attachVod(v);
   }
 
   // A movie that played is a format the TV plays, so a later error, such as

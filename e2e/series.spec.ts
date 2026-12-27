@@ -934,12 +934,13 @@ test('browse Series, open a detail, and play an episode', async ({ page }) => {
     .evaluate((el) => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  expect(await page.locator('#view-series .series-detail, #view-series .catalog-tile').count()).toBe(0);
   await dismissPlayerOsd(page);
   // Back key (CONFIG.KEYS.BACK = 461; Backspace is unmapped); dispatch a raw
   // keydown like the other specs do.
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
   await expect(page.locator('#view-series')).toBeVisible();
-  // The detail survives the player round-trip (Series isn't re-rendered on return).
+  // The selected episode survives rebuilding the hidden detail.
   await expect(page.locator('#view-series .episode-row[data-episode-id="10"]')).toContainText('Episode One');
 });
 

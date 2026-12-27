@@ -186,7 +186,7 @@ export class CategorySource<T extends CategoryItem> {
     this.summary = undefined;
     this.folded = undefined;
     this.genreList = undefined;
-    this.canSummarize = rows!.length > CATEGORY_PAGE_THRESHOLD && !!cacheRecordRef(rows!);
+    this.canSummarize = rows!.length >= CONFIG.XTREAM.PLAYBACK_TRIM_ITEMS && !!cacheRecordRef(rows!);
     const normalized = rows!.map(this.normalize);
     this.full = !ParentalControlService.concealing ? normalized : normalized.filter(item =>
       !ParentalControlService.isConcealed(catalogParentalRequest(this.kind, {
@@ -226,11 +226,8 @@ export class CategorySource<T extends CategoryItem> {
       : sortCatalogItems(this.full, sort.by, getLocale(), sort.direction);
     if (resort || hide) this.visible = !hidden.size ? this.sorted : this.sorted.filter(item => !hidden.has(idOf(item)));
     if (!filter?.query.trim()) this.folded = undefined;
-    if (!filter && this.canSummarize && !this.canPage()) {
-      this.summary = { total: this.total, hasHidden: this.hasHidden };
-      this.visible = this.rail;
-      this.sorted = this.filtered = [];
-      this.full = this.genreList = undefined;
+    if (!filter && this.canSummarize && this.full.length > CATEGORY_PAGE_THRESHOLD && !this.canPage()) {
+      this.keepRail();
       return;
     }
     if (!filter || !hasCategoryFilter(filter)) {
@@ -286,6 +283,21 @@ export class CategorySource<T extends CategoryItem> {
     if (this.pending) return false;
     if (!this.window) return true;
     return this.window.cover(start, end, () => this.onChange?.('range'), () => { void this.reload('range'); });
+  }
+
+  suspendForPlayback(): void {
+    this.window?.reset();
+    this.folded = undefined;
+    // Only trim reloadable rails. A filtered grid needs its exact ordering on Back.
+    if (!this.full || !this.canSummarize || this.options.filter || this.pending) return;
+    this.keepRail();
+  }
+
+  private keepRail(): void {
+    this.summary = { total: this.total, hasHidden: this.hasHidden };
+    this.visible = this.rail;
+    this.sorted = this.filtered = [];
+    this.full = this.genreList = undefined;
   }
 
   leaveGrid(): void {

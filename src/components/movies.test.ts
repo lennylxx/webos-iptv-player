@@ -2149,6 +2149,21 @@ describe('Movies browse + grid', () => {
       expect(signals['10']?.aborted).toBe(false);
     });
 
+    it('returns to the original grid after a Search result played over it', async () => {
+      const { view } = await openCategory(2, '1', [vod('10', 'Movie', '1')]);
+      catalogMock.loadVodInfo.mockResolvedValue({
+        plot: '', cast: '', director: '', genre: '', releaseDate: '', durationSecs: 0,
+        poster: '', imdbId: '', tmdbId: '', year: 0,
+      });
+      await view.openItem(account, vod('99', 'Found Movie'), vi.fn());
+      view.suspendForPlayback();
+      expect(container.querySelector('.catalog-grid')).toBeNull();
+      view.refreshPlaybackState();
+      pressKey(view, 'back');
+      await settle();
+      expect(container.querySelector('.catalog-grid .catalog-tile[data-item-id="10"]')).not.toBeNull();
+    });
+
     it('loads a category again when a Search deep link cut its sidebar load short', async () => {
       const streams = ['1', '12'].map(cat => vod(`1${cat}`, `Movie ${cat}`, cat));
       const { view } = await openCategory(12, '1', streams);

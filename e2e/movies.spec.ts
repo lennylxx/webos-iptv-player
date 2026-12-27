@@ -773,6 +773,7 @@ async function startFakeVod(page: Page, mkv?: Uint8Array): Promise<void> {
     Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
     video.play = () => { paused = false; return Promise.resolve(); };
     video.pause = () => { paused = true; };
+    video.dispatchEvent(new Event('playing'));
   });
 }
 
@@ -1621,4 +1622,34 @@ test('the grid sidebar keeps the whole ring of its first and a scrolled-to row i
   for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowUp');
   await expect(sidebarRing(page)).toHaveAttribute('data-sidebar-key', 'side:c:14');
   expect((await ringClearance()).top).toBeGreaterThanOrEqual(3);
+});
+
+test('video releases hidden movie layers and restores the selected tile and rail offset', async ({ page }) => {
+  await seedMovies(page, { streams: 20 });
+  await routeLiveManifest(page);
+  await neuterVideo(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'movies');
+  const movies = page.locator('#view-movies');
+  await movies.locator('[data-item-id="100"]').first()
+    .evaluate(el => el.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })));
+  for (let i = 0; i < 15; i++) await page.keyboard.press('ArrowRight');
+  const tile = movies.locator('.catalog-tile[data-item-id="115"]');
+  await expect(tile).toHaveClass(/focused/);
+  const rail = movies.locator('.catalog-browse .catalog-rail-track').first();
+  await expect.poll(() => rail.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  await page.keyboard.press('Enter');
+  await expect(movies.locator('.detail-plot')).toContainText('A plot.');
+  const left = await rail.evaluate(el => el.scrollLeft);
+  await movies.locator('[data-action="play"]').click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  expect(await movies.locator('.catalog-tile, .movies-detail, .catalog-hero').count()).toBe(0);
+  await dismissPlayerOsd(page);
+  const back = () => page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
+  await back();
+  await expect(movies.locator('.detail-plot')).toContainText('A plot.');
+  await back();
+  await expect(tile).toHaveClass(/focused/);
+  expect(await rail.evaluate(el => el.scrollLeft)).toBe(left);
 });

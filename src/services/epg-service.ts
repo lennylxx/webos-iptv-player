@@ -367,14 +367,18 @@ function usesPaging(source: EpgSource): boolean {
 }
 
 // Avoid overlapping the largest provider loads, including their cache writes.
-async function mapSources<T>(sources: EpgSource[], visit: (source: EpgSource) => Promise<T>): Promise<T[]> {
-  if (!sources.some(source => usesPaging(source)) || sources.length < 2) {
+async function mapSources<T>(
+  sources: EpgSource[], visit: (source: EpgSource) => Promise<T>, serial = false,
+): Promise<T[]> {
+  if (sources.length < 2 || (!serial && !sources.some(source => usesPaging(source)))) {
     return Promise.all(sources.map(visit));
   }
   const results: T[] = [];
   for (const source of sources) results.push(await visit(source));
   return results;
 }
+
+export type PlaybackGate = (signal: AbortSignal) => Promise<void>;
 
 class EpgServiceImpl {
   private indexedSources = new Map<string, IndexedSource>();
@@ -569,11 +573,13 @@ class EpgServiceImpl {
     sources: EpgSource[],
     channels?: Channel[],
     onDataPublished?: () => void,
+    gate?: PlaybackGate,
   ): Promise<void> {
     const { signal } = this.jobsAbort;
-    return this.enqueue(() => signal.aborted
-      ? Promise.resolve()
-      : this.runLoad(sources, channels, onDataPublished, signal));
+    return this.enqueue(async () => {
+      if (!signal.aborted && gate) await gate(signal);
+      if (!signal.aborted) await this.runLoad(sources, channels, onDataPublished, signal, gate);
+    });
   }
 
   // `ready` holds the restore at the head of the queue, so work queued after
@@ -582,6 +588,7 @@ class EpgServiceImpl {
     sources: EpgSource[],
     channels?: Channel[],
     ready?: Promise<unknown>,
+    gate?: PlaybackGate,
   ): Promise<void> {
     const epoch = this.resetEpoch;
     const { signal } = this.jobsAbort;
@@ -591,7 +598,7 @@ class EpgServiceImpl {
       if (epoch !== this.resetEpoch || signal.aborted) return;
       // Resolves even when it fails, so the caller still starts refreshes.
       try {
-        await this.runRestoreCached(sources, channels);
+        await this.runRestoreCached(sources, channels, signal, gate);
       } catch (err) {
         log.error('Cached guide restore failed:', err);
       }
@@ -600,8 +607,12 @@ class EpgServiceImpl {
 
   private async runRestoreCached(
     sources: EpgSource[],
-    channels?: Channel[],
+    channels: Channel[] | undefined,
+    signal: AbortSignal,
+    gate?: PlaybackGate,
   ): Promise<void> {
+    if (gate) await gate(signal);
+    if (signal.aborted) return;
     this.playlistChannels = channels ?? null;
     this.setSources(sources);
     this.mappedChannelIds = this.collectMappedChannelIds();
@@ -613,7 +624,11 @@ class EpgServiceImpl {
     }
     this.applied = { memo, sources: this.sources };
     const revision = ++this.revision;
+    let first = true;
     const restored = await mapSources(this.sources, async source => {
+      if (!first && gate) await gate(signal);
+      first = false;
+      if (signal.aborted) return { source, result: 'missing' as const };
       try {
         return {
           source,
@@ -623,8 +638,8 @@ class EpgServiceImpl {
         log.warn('Cache read failed:', source.url, err);
         return { source, result: 'missing' as const };
       }
-    });
-    if (revision !== this.revision) return;
+    }, !!gate);
+    if (revision !== this.revision || signal.aborted) return;
     for (const { source, result } of restored) {
       if (result !== 'missing') continue;
       this.states.delete(source.url);
@@ -662,6 +677,7 @@ class EpgServiceImpl {
     channels?: Channel[],
     onDataPublished?: () => void,
     signal?: AbortSignal,
+    gate?: PlaybackGate,
   ): Promise<void> {
     const previousSources = this.sources;
     this.playlistChannels = channels ?? null;
@@ -698,24 +714,25 @@ class EpgServiceImpl {
     if (unchanged) return;
     const revision = ++this.revision;
     await mapSources(this.sources, source =>
-      this.loadSource(source, revision, onDataPublished, signal));
+      this.loadSource(source, revision, onDataPublished, signal, gate), !!gate);
     // Half loaded: the same sources must not pass for unchanged next time.
     if (signal?.aborted) this.applied = null;
     if (revision !== this.revision || signal?.aborted) return;
     this.publish(revision);
   }
 
-  refresh(onDataPublished?: () => void, force = false): Promise<boolean> {
+  refresh(onDataPublished?: () => void, force = false, gate?: PlaybackGate): Promise<boolean> {
     const { signal } = this.jobsAbort;
     return this.enqueue(() => signal.aborted
       ? Promise.resolve(false)
-      : this.runRefresh(onDataPublished, force, signal));
+      : this.runRefresh(onDataPublished, force, signal, gate));
   }
 
   private async runRefresh(
-    onDataPublished?: () => void,
+    onDataPublished: (() => void) | undefined,
     force = false,
-    signal?: AbortSignal,
+    signal: AbortSignal,
+    gate?: PlaybackGate,
   ): Promise<boolean> {
     const refreshIntervalMs = StorageService.getEpgRefreshIntervalMs();
     const idle = new Set<string>();
@@ -742,6 +759,8 @@ class EpgServiceImpl {
       return force || !state || Date.now() >= this.refreshDueAt(state, refreshIntervalMs);
     });
     if (!sourcesToRefresh.length) return true;
+    if (gate) await gate(signal);
+    if (signal.aborted) return false;
 
     this.mappedChannelIds = this.collectMappedChannelIds();
     const startRevision = this.revision;
@@ -751,8 +770,13 @@ class EpgServiceImpl {
       if (this.revision !== startRevision) return false;
     }
     const revision = ++this.revision;
-    const refreshed = await mapSources(sourcesToRefresh, source =>
-      this.fetchSource(source, this.filterFor(source), revision, onDataPublished, signal));
+    let first = true;
+    const refreshed = await mapSources(sourcesToRefresh, async source => {
+      if (gate && (!first || pending)) await gate(signal);
+      first = false;
+      if (signal.aborted || revision !== this.revision) return false;
+      return this.fetchSource(source, this.filterFor(source), revision, onDataPublished, signal);
+    }, !!gate);
     if (revision !== this.revision || signal?.aborted) return false;
     this.rebuildIndexes();
     this.loaded = this.sources.length > 0;
@@ -1151,7 +1175,10 @@ class EpgServiceImpl {
     revision: number,
     onDataPublished?: () => void,
     signal?: AbortSignal,
+    gate?: PlaybackGate,
   ): Promise<void> {
+    if (signal && gate) await gate(signal);
+    if (signal?.aborted || revision !== this.revision) return;
     let cached: CacheRestoreResult = 'missing';
     try {
       cached = await this.restoreCachedSource(source, revision);
@@ -1161,6 +1188,8 @@ class EpgServiceImpl {
     if (cached === 'fresh') return;
     if (signal?.aborted) return;
     if (cached === 'stale') this.publish(revision, onDataPublished);
+    if (signal && gate) await gate(signal);
+    if (signal?.aborted || revision !== this.revision) return;
     const filter = this.filterFor(source);
     await this.fetchSource(source, filter, revision, onDataPublished, signal);
   }

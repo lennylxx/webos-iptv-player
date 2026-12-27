@@ -9,6 +9,7 @@ export interface PlaylistRefreshHost {
   // Bumped by each loadData(), which supersedes a refresh begun before it.
   loadGeneration(): number;
   loading(): boolean;
+  backgroundDelay?(): number;
   sourceIds(): string;
   // Commits the refreshed channels; resolves false once superseded.
   apply(superseded: () => boolean): Promise<boolean>;
@@ -58,7 +59,9 @@ export class PlaylistRefresher {
       this.timer = null;
       // A running loadData() replaces the channels and reschedules when done.
       if (this.host.loading()) return;
-      void this.queue();
+      const delay = this.host.backgroundDelay?.() ?? 0;
+      if (delay > 0) this.schedule(true, delay);
+      else void this.queue();
     }, delayMs);
   }
 

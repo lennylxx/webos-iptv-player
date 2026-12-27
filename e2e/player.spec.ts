@@ -2016,3 +2016,25 @@ test('the info OSD keeps translation in the tools row while long titles truncate
   await expect(page.locator('#player-osd .osd-next-title')).toContainText('Programm 2');
   expect({ ...await layout(), titleTruncated: true }).toEqual(expected);
 });
+
+test('two interrupted startups skip automatic tune-in once and keep manual playback available', async ({ page }) => {
+  await routePlaylist(page, SEARCH_M3U);
+  await seedPlaylist(page);
+  await neuterVideo(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Web0S Chrome/53.0' });
+    if (sessionStorage.seeded) return;
+    sessionStorage.seeded = '1';
+    localStorage.iptv_auto_play = 'true';
+    localStorage.iptv_last_channel = JSON.stringify({ index: 0 });
+    localStorage.iptv_playback_start = JSON.stringify({ time: Date.now(), count: 2 });
+  });
+  await page.goto('/');
+  await liveLoaded(page);
+  await expect(page.locator('#view-player')).toBeHidden();
+  expect(await page.evaluate(() => localStorage.iptv_auto_play)).toBe('true');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#view-player')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#view-player')).toBeVisible();
+});

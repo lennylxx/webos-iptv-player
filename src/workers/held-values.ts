@@ -1,3 +1,4 @@
+import { LivePages, type LivePage, type LivePageOptions } from '../services/xtream-live-pages';
 import type { XtreamLiveStream } from '../services/xtream-client';
 import { CONFIG } from '../config';
 import { sameCachedValue } from '../services/cache-equality';
@@ -19,6 +20,7 @@ export interface HeldValueWriteRequest extends HeldWriteRequest {
 }
 
 interface HeldValue {
+  live?: LivePages;
   playlistBlocks?: unknown[];
   read(): unknown;
   measure(): number;
@@ -60,7 +62,17 @@ export function holdLiveStreams(streams: XtreamLiveStream[]): string {
 
 export function heldLiveStreams(token: string): XtreamLiveStream[] | null {
   const held = values.get(token);
-  return held?.pool === 'live' ? held.read() as XtreamLiveStream[] : null;
+  return held?.pool === 'live' && !held.live ? held.read() as XtreamLiveStream[] : null;
+}
+
+export function livePage(token: string, options?: LivePageOptions): LivePage | null {
+  const held = values.get(token);
+  if (!held || held.pool !== 'live') return null;
+  if (options && !held.live) held.live = new LivePages(held.read() as XtreamLiveStream[], options, true);
+  if (!held.live) return null;
+  const page = held.live.next();
+  if (page.done) releaseHeldValue(token);
+  return page;
 }
 
 export function takeLiveStreams(token: string): XtreamLiveStream[] | null {

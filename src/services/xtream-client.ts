@@ -1,5 +1,6 @@
 import { holdLiveStreams } from '../workers/held-values';
 import { filterLiveStreams, liveCategoryCounts } from '../utils/xtream-category-filter';
+import { markSharedDirectSources } from '../utils/xtream-live-match';
 import type { XtreamLiveCategoryFilter } from '../types';
 import { JsonArrayStream, JsonArrayStreamError } from '../parsers/json-array-stream';
 import { FetchTextError, fetchLimitedText } from '../utils/fetch-helper';
@@ -278,6 +279,7 @@ export async function loadLiveStreamsCatalog(
     parser.write(tail);
     parser.finish();
     if (request.forPlaylist && streams.length && !abort?.signal.aborted) {
+      markSharedDirectSources(streams);
       const filter = request.forPlaylist.filter;
       const selected = filter ? filterLiveStreams(filter, streams) : streams;
       let archived = 0;

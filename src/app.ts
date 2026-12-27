@@ -1,10 +1,12 @@
 import './polyfills';
 import './engine-quirks';
+import { playbackMemory } from './services/playback-memory';
 import { CONFIG } from './config';
 import { KeyHandler } from './navigation/key-handler';
 import { PlaylistService } from './services/playlist-service';
 import { EpgService } from './services/epg-service';
 import { XtreamEpg } from './services/xtream-epg';
+import { setCatalogRefreshDelay } from './services/xtream-catalog';
 import { EpgRefresher } from './services/epg-refresher';
 import { PlaylistRefresher } from './services/playlist-refresher';
 import { ProgramGenres } from './services/program-genres';
@@ -122,6 +124,7 @@ class App {
   private readonly playlistRefresher = new PlaylistRefresher({
     loadGeneration: () => this.loadGeneration,
     loading: () => this.loadingData,
+    backgroundDelay: () => this.player.priority.backgroundDelay(),
     sourceIds: () => this.loadedSourceIds(),
     apply: superseded => this.applyPlaylistRefresh(superseded),
   });
@@ -132,9 +135,13 @@ class App {
   private loadGeneration = 0;
   private userActions = 0;
   private guideTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly waitForGuide = (signal: AbortSignal) => this.player.priority.waitForBackground(signal, () =>
+    this.isCurrentView('epg') || this.isCurrentView('settings') || this.tabBar.searchOpen);
+
   private readonly epgRefresher = new EpgRefresher(
     () => this.epgSources(),
     () => this.refreshEpgDependentViews(),
+    this.waitForGuide,
   );
   private readonly searchPrewarm = new SearchIndexPrewarmer(
     () => this.searchPrewarmSources(),
@@ -144,6 +151,9 @@ class App {
   async init(): Promise<void> {
     const done = log.time('init');
     log.info('Initializing app');
+    playbackMemory.beginSession();
+    setCatalogRefreshDelay(() => this.player.priority.backgroundDelay());
+    window.addEventListener('pagehide', () => playbackMemory.finish());
     await StorageService.init();
     StorageService.setMigratedReminderHandler(removed => ReminderService.migrated(removed));
     ParentalControlService.reload();
@@ -226,6 +236,8 @@ class App {
     (item, action) => ParentalControlService.authorize(
       vodParentalRequest(item, item.resumeSecs > 0 ? 'resume' : 'play'),
       () => {
+        if (this.isCurrentView('movies')) this.movies.suspendForPlayback();
+        if (this.isCurrentView('series')) this.series.suspendForPlayback();
         if (!this.isCurrentView('player')) this.showView('player');
         action();
       },
@@ -470,7 +482,7 @@ class App {
     ReminderService.reschedulePending();
     // A "Watch now" launch tunes its own channel, so the last one must not
     // start first, early or once the list is in.
-    await this.loadData(false, !ReminderService.launchesChannel(this.coldLaunchParams()));
+    await this.loadData(false, !playbackMemory.recovery && !ReminderService.launchesChannel(this.coldLaunchParams()));
     // Cold launch from a "Watch now" alert: channels are loaded now, so tune.
     this.handleLaunchParams(this.coldLaunchParams());
     // Spawning the service process can synchronously stall Luna on a cold TV.
@@ -587,6 +599,7 @@ class App {
 
   // Commits a background refresh's channels, then reloads the guide for them.
   private async applyPlaylistRefresh(superseded: () => boolean): Promise<boolean> {
+    playbackMemory.channels = PlaylistService.channels.length;
     this.player.syncCurrentIndex();
     if (superseded()) return false;
     await ChannelHealthService.initialize();
@@ -598,9 +611,10 @@ class App {
         epgSources,
         PlaylistService.getEpgEligibleChannels(),
         () => this.refreshEpgDependentViews(),
+        this.waitForGuide,
       );
       if (superseded()) return false;
-      await EpgService.refresh(() => this.refreshEpgDependentViews());
+      await EpgService.refresh(() => this.refreshEpgDependentViews(), false, this.waitForGuide);
       if (superseded()) return false;
       this.refreshEpgDependentViews();
     } else {
@@ -745,6 +759,7 @@ class App {
       };
       const onChannels = (): void => {
         if (superseded()) return;
+        playbackMemory.channels = PlaylistService.channels.length;
         // An emptied list (a reload starting, a source failing) clears at once.
         if (!PlaylistService.channels.length) {
           if (arrivalTimer !== null) clearTimeout(arrivalTimer);
@@ -783,6 +798,7 @@ class App {
       this.player.syncCurrentIndex(mode === 'upload' ? 'upload' : 'refresh');
       await ChannelHealthService.initialize();
       if (superseded()) return;
+      playbackMemory.channels = PlaylistService.channels.length;
       log.info('Channels loaded:', PlaylistService.channels.length,
         '| groups:', PlaylistService.groups.length,
         '| epgSources:', PlaylistService.epgSources);
