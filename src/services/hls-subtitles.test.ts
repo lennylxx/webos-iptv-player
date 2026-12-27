@@ -213,6 +213,56 @@ describe('pickVideoVariant', () => {
   });
 });
 
+describe('HlsSubtitles on the video element', () => {
+  const P0 = '2026-01-01T00:00:00.000Z';
+  const dated = (uri: string) => `#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:${P0}\n#EXTINF:4,\n${uri}`;
+  const FILES: Record<string, string> = {
+    'http://host/a.m3u8': [
+      '#EXTM3U',
+      '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="l1",LANGUAGE="l1",URI="s.m3u8"',
+      '#EXT-X-STREAM-INF:BANDWIDTH=1000,SUBTITLES="s"',
+      'v.m3u8',
+    ].join('\n'),
+    'http://host/v.m3u8': dated('v0.ts'),
+    'http://host/s.m3u8': dated('s0.vtt'),
+    'http://host/s0.vtt': 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nAlpha\n',
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // Both feeds start at P0, which seekable.start pins to media time 0.
+  async function cueTimes(startDate: Date): Promise<number[][]> {
+    vi.stubGlobal('fetch', faultFetch(url => ({ body: FILES[url] })));
+    vi.stubGlobal('VTTCue', class {
+      constructor(public startTime: number, public endTime: number, public text: string) {}
+    });
+    const cues: VTTCue[] = [];
+    const video = {
+      currentTime: 0,
+      seekable: { length: 1, start: () => 0, end: () => 4 },
+      getStartDate: () => startDate,
+      addTextTrack: () => ({ mode: 'disabled', cues, addCue: (cue: VTTCue) => cues.push(cue), removeCue: () => {} }),
+    } as unknown as HTMLVideoElement;
+    const subs = new HlsSubtitles();
+    onTestFinished(() => subs.stop());
+    await subs.start(video, 'http://host/a.m3u8', { name: 'l1' });
+    return cues.map(cue => [cue.startTime, cue.endTime]);
+  }
+
+  it.each([
+    ['an invalid date, as on webOS 25', NaN],
+    ['the epoch, as on webOS 26', 0],
+  ])('reconstructs the start date when the TV answers %s', async (_answer, ms) => {
+    expect(await cueTimes(new Date(ms))).toEqual([[1, 3]]);
+  });
+
+  it('uses the start date a TV knows', async () => {
+    expect(await cueTimes(new Date(Date.parse(P0) - 10_000))).toEqual([[11, 13]]);
+  });
+});
+
 describe('HlsSubtitles with an external clock', () => {
   const MASTER = [
     '#EXTM3U',
