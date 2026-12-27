@@ -2,7 +2,7 @@ import { CONFIG } from '../config';
 import { DEFAULT_THEME, DEFAULT_OVERLAY, DEFAULT_TEXT_SIZE, isValidTextSize, isValidTheme, type OverlayStyle, type TextSize } from '../config/themes';
 import { MAX_CUSTOM_THEMES, sanitizeCustomThemes, type CustomTheme } from '../config/custom-theme';
 import { isSameCatchupProgramme, type CatchupProgramme } from '../utils/catchup-progress';
-import type { AudioPref, CatalogMark, CatalogMarkKind, CatchupProgressEntry, ChannelResumeEntry, ChannelCustomization, ChannelCycleMode, GuideLayout, HeaderPlayback, LastChannel, ManualEpgSource, ParentalControlConfig, ParentalPinThrottle, PlaylistEntry, RecentlyWatchedLiveEntry, Reminder, ResumeEntry, ResumeKind, SubtitlePref, TzMode, WatchlistEntry, WatchlistKind, XtreamLiveCategorySnapshot } from '../types';
+import type { AudioPref, CatalogMark, CatalogMarkKind, CatchupProgressEntry, ChannelResumeEntry, ChannelCustomization, ChannelCycleMode, GuideLayout, HeaderPlayback, LastChannel, ManualEpgSource, ParentalControlConfig, ParentalPinThrottle, PlaylistEntry, RecentlyWatchedLiveEntry, Reminder, ResumeEntry, ResumeKind, SubtitlePref, TzMode, VodQueueItem, WatchlistEntry, WatchlistKind, XtreamLiveCategorySnapshot } from '../types';
 import type { OnlineSubtitleConfig, PickedOnlineSub } from './subtitle-search/types';
 import type { LlmConfig } from './llm/types';
 import { normalizeLlmConfig } from './llm/config';
@@ -179,6 +179,39 @@ function resumeKey(entry: Pick<ResumeEntry, 'accountId' | 'kind' | 'itemId'>): s
   return `resume:${entry.accountId}|${entry.kind}|${entry.itemId}`;
 }
 
+const RESUME_QUEUE_PREFIX = 'resume-queue:';
+
+function resumeQueueKey(entry: Pick<ResumeEntry, 'accountId' | 'kind' | 'itemId'>): string {
+  return `${RESUME_QUEUE_PREFIX}${entry.accountId}|${entry.kind}|${entry.itemId}`;
+}
+
+// Entries whose stored point record leaves its queue to the queue record.
+const queuedApart = new Set<string>();
+
+// An episode's queue can hold a whole series, so it has a record of its own
+// that a checkpoint, which moves only the point, never rewrites.
+function resumeRecords(entry: ResumeEntry): UserDataRecord[] {
+  queuedApart.add(resumeKey(entry));
+  const records = [resumePointRecord(entry)];
+  if (entry.episodeQueue) records.push(record(resumeQueueKey(entry), entry.episodeQueue));
+  return records;
+}
+
+function resumePointRecord(entry: ResumeEntry): UserDataRecord {
+  const point: ResumeEntry = { ...entry };
+  delete point.episodeQueue;
+  return record(resumeKey(entry), point, { updatedAt: entry.updatedAt });
+}
+
+function resumeDeletes(entries: Pick<ResumeEntry, 'accountId' | 'kind' | 'itemId'>[]): string[] {
+  const keys: string[] = [];
+  for (const entry of entries) {
+    queuedApart.delete(resumeKey(entry));
+    keys.push(resumeKey(entry), resumeQueueKey(entry));
+  }
+  return keys;
+}
+
 // Drops the oldest entries of each over-cap account+kind scope (or only `scope`)
 // from `all`; `keepKey`, the entry just written, is never the one evicted.
 function trimResume(
@@ -301,10 +334,8 @@ function allUserRecords(data: UserDataState): Parameters<typeof replaceAllUserDa
       });
     }),
     'playback-progress': [
-      ...Object.keys(data.resume).map(key => {
-        const entry = data.resume[key];
-        return record(resumeKey(entry), entry, { updatedAt: entry.updatedAt });
-      }),
+      ...Object.keys(data.resume).reduce<UserDataRecord[]>(
+        (all, key) => all.concat(resumeRecords(data.resume[key])), []),
       ...Object.keys(data.catchupProgress).map(key => {
         const entry = data.catchupProgress[key];
         return record(catchupKey(entry), entry, {
@@ -410,10 +441,8 @@ function fallbackRecords(key: string, value: unknown): {
     case 'resume':
       return {
         store: 'playback-progress',
-        records: Object.keys(value as Record<string, ResumeEntry>).map(item => {
-          const entry = (value as Record<string, ResumeEntry>)[item];
-          return record(resumeKey(entry), entry, { updatedAt: entry.updatedAt });
-        }),
+        records: Object.keys(value as Record<string, ResumeEntry>).reduce<UserDataRecord[]>(
+          (all, item) => all.concat(resumeRecords((value as Record<string, ResumeEntry>)[item])), []),
       };
     case 'watchlist':
       return {
@@ -480,7 +509,7 @@ async function loadUserDataState(): Promise<UserDataState> {
   const channelState = records['channel-state'];
   const watchlist = records.watchlist as UserDataRecord<WatchlistEntry>[];
   const progress = records['playback-progress'] as
-    UserDataRecord<ResumeEntry | StoredCatchup | ChannelResumeEntry>[];
+    UserDataRecord<ResumeEntry | StoredCatchup | ChannelResumeEntry | VodQueueItem[]>[];
   const recentlyWatched = records['recently-watched'] as
     UserDataRecord<RecentlyWatchedLiveEntry>[];
   const onlineSubPicks = records['online-sub-picks'] as
@@ -543,10 +572,14 @@ async function loadUserDataState(): Promise<UserDataState> {
     const entry = item.value;
     data.watchlist[`${entry.accountId}|${entry.kind}|${entry.itemId}`] = entry;
   }
+  const queues: Record<string, VodQueueItem[]> = {};
+  queuedApart.clear();
   for (const item of progress) {
     if (item.key.startsWith('resume:')) {
       const entry = item.value as ResumeEntry;
       data.resume[`${entry.accountId}|${entry.kind}|${entry.itemId}`] = entry;
+    } else if (item.key.startsWith(RESUME_QUEUE_PREFIX)) {
+      queues[item.key.slice(RESUME_QUEUE_PREFIX.length)] = item.value as VodQueueItem[];
     } else if (item.key.startsWith('catchup:')) {
       const entry = item.value as StoredCatchup;
       data.catchupProgress[`${entry.channelKey}|${entry.progStart}`] = entry;
@@ -556,6 +589,13 @@ async function loadUserDataState(): Promise<UserDataState> {
       const entry = item.value as ChannelResumeEntry;
       data.channelResume[entry.channelKey] = entry;
     }
+  }
+  for (const key of Object.keys(data.resume)) {
+    const entry = data.resume[key];
+    // An entry saved before its queue had a record of its own keeps it inline.
+    if (entry.episodeQueue) continue;
+    queuedApart.add(resumeKey(entry));
+    if (queues[key]) entry.episodeQueue = queues[key];
   }
   for (const item of onlineSubPicks) {
     data.onlineSubPicks[item.key.slice(5)] = item.value;
@@ -606,7 +646,7 @@ async function initUserData(): Promise<void> {
   for (const [key] of fallbackKeys) remove(key);
   remove('parental_control');
   const trimmed = trimResume(loadedUserData.resume);
-  if (trimmed.length) persistUserChanges('playback-progress', [], trimmed.map(resumeKey));
+  if (trimmed.length) persistUserChanges('playback-progress', [], resumeDeletes(trimmed));
   const trimmedChannels = trimChannelResume(loadedUserData.channelResume);
   if (trimmedChannels.length) {
     persistUserChanges('playback-progress', [], trimmedChannels.map(channelResumeKey));
@@ -1394,13 +1434,14 @@ export const StorageService = {
     if (userData) {
       if (finished || tooEarly) {
         delete userData.resume[key];
-        persistUserChanges('playback-progress', [], [resumeKey(entry)]);
+        persistUserChanges('playback-progress', [], resumeDeletes([entry]));
       } else {
+        // A queue gone from the entry leaves no record behind.
+        const deletes = entry.episodeQueue ? [] : [resumeQueueKey(entry)];
         userData.resume[key] = cloneValue(entry);
         const evicted = trimResume(userData.resume, entry, key);
-        persistUserChanges('playback-progress', [
-          record(resumeKey(entry), entry, { updatedAt: entry.updatedAt }),
-        ], evicted.map(resumeKey));
+        persistUserChanges('playback-progress', resumeRecords(entry),
+          deletes.concat(resumeDeletes(evicted)));
       }
       return;
     }
@@ -1412,6 +1453,26 @@ export const StorageService = {
       trimResume(all, entry, key);
     }
     set('resume', all);
+  },
+  // A checkpoint: moves a stored point without rewriting its queue. False
+  // when there is no point to move.
+  setResumePoint(accountId: string, kind: ResumeKind, itemId: string, position: number, duration: number): boolean {
+    const key = `${accountId}|${kind}|${itemId}`;
+    const all = userData ? userData.resume : fallbackResume();
+    const entry = all[key];
+    if (!entry) return false;
+    if (entry.position === position && entry.duration === duration) return true;
+    entry.position = position;
+    entry.duration = duration;
+    entry.updatedAt = Date.now();
+    if (!userData) {
+      set('resume', all);
+    } else if (queuedApart.has(resumeKey(entry))) {
+      persistUserChanges('playback-progress', [resumePointRecord(entry)]);
+    } else {
+      persistUserChanges('playback-progress', resumeRecords(entry));
+    }
+    return true;
   },
   getResumeList(accountId: string): ResumeEntry[] {
     const all = userData ? userData.resume : fallbackResume();
@@ -1425,9 +1486,7 @@ export const StorageService = {
     const key = `${accountId}|${kind}|${itemId}`;
     if (userData) {
       delete userData.resume[key];
-      persistUserChanges('playback-progress', [], [
-        resumeKey({ accountId, kind, itemId }),
-      ]);
+      persistUserChanges('playback-progress', [], resumeDeletes([{ accountId, kind, itemId }]));
       return;
     }
     const all = fallbackResume();
@@ -1445,7 +1504,7 @@ export const StorageService = {
       }
     }
     if (userData) {
-      persistUserChanges('playback-progress', [], removed.map(resumeKey));
+      persistUserChanges('playback-progress', [], resumeDeletes(removed));
     } else if (removed.length) {
       set('resume', all);
     }
@@ -1491,7 +1550,7 @@ export const StorageService = {
         if (next.accountId === accountId && (next.parentalItemId ?? next.watchlistOwner?.itemId) === id
             && update(next, id)) changed = true;
       }
-      if (changed) progressWrites.push(record(resumeKey(entry), entry, { updatedAt: entry.updatedAt }));
+      if (changed) progressWrites.push(...resumeRecords(entry));
     }
     if (userData) {
       if (watchWrites.length) persistUserChanges('watchlist', watchWrites);

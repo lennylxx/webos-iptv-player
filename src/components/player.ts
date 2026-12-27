@@ -180,6 +180,8 @@ export class Player {
   // Date.now() so the first checkpoint fires CHECKPOINT_INTERVAL after
   // tune-in, not immediately.
   private catchupCheckpointAt = 0;
+  // The VOD position the last checkpoint saved, so a pause writes nothing.
+  private vodCheckpoint = -1;
   // The playing channel's URL names a movie file (see isMovieFile()).
   private movieFile = false;
   // A `.ts` channel, which may be live, becomes a movie file once the TV
@@ -766,7 +768,7 @@ export class Player {
     // A pending skip waits for resume(); its kept origin marks it.
     this.episodeSkip.hold();
     // The TV may close a hidden app, as at power-off, with no stop().
-    if (this.vod && !this.episodeSkip.isSettling()) this.saveVodResume();
+    this.checkpointVod();
     if (!this.videoEl || !this.currentChannel) return;
     if (this.wasPlayingBeforeHide) return; // already suspended
     // A Luna pipeline lives outside the page, so hiding always unloads it,
@@ -1422,6 +1424,7 @@ export class Player {
     this.liveFailure = null;
     this.vod = v;
     this.catchupCheckpointAt = Date.now();
+    this.vodCheckpoint = -1;
     if (playbackQueue(v)?.length) {
       this.upNextTiming = timing ?? StorageService.getUpNextTiming();
     }
@@ -1481,6 +1484,29 @@ export class Player {
       categoryId: v.categoryId,
       categoryIds: v.categoryIds,
     }, { keepStart: v.holdsSeriesPlace === true });
+  }
+
+  // A periodic or hide-time save moves the point and never ends, drops or
+  // advances the title: its first seconds and its credits keep the last
+  // point, and only an end, Back or a skip finishes it. A point not yet
+  // landed or lost to a reconnect is no point: false then.
+  private checkpointVod(): boolean {
+    const v = this.vod;
+    const el = this.videoEl;
+    if (!v || !el || this.pendingResumeSecs > 0 || this.vodRetry.inOutage || this.episodeSkip.isSettling()) return false;
+    const duration = Number.isFinite(el.duration) ? el.duration : 0;
+    if (duration <= 0) return false;
+    const at = this.pendingSeekTarget ?? (el.currentTime || 0);
+    if (at >= duration - CONFIG.XTREAM.RESUME_FINISH_PAD) return true;
+    const early = at < CONFIG.XTREAM.RESUME_MIN_SECS;
+    if (early && !v.holdsSeriesPlace) return true;
+    const position = early ? 0 : at;
+    if (position === this.vodCheckpoint) return true;
+    this.vodCheckpoint = position;
+    if (!StorageService.setResumePoint(v.accountId, v.kind, v.itemId, position, duration)) {
+      this.saveVodResume({ advance: false, target: position });
+    }
+    return true;
   }
 
   private saveCatchupProgress(opts?: { completed?: boolean }): void {
@@ -3267,11 +3293,11 @@ export class Player {
         this.saveCatchupProgress();
         this.saveChannelResume();
       }
-    } else if (this.vod && this.pendingResumeSecs === 0 && !this.vodRetry.inOutage) {
+    } else if (this.vod) {
       const now = Date.now();
-      if (now - this.catchupCheckpointAt >= CONFIG.CATCHUP.CHECKPOINT_INTERVAL) {
+      // A point not yet landed waits, rather than waiting a whole interval.
+      if (now - this.catchupCheckpointAt >= CONFIG.CATCHUP.CHECKPOINT_INTERVAL && this.checkpointVod()) {
         this.catchupCheckpointAt = now;
-        this.saveVodResume();
       }
     }
     this.osd.refreshProgress();
