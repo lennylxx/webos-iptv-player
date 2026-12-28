@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { forceCloseDatabase } from 'fake-indexeddb';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, onTestFinished, vi } from 'vitest';
 import { openPersistenceDb, USER_META_STORE } from './idb-database';
 
 // A trivial read that fails with "The database connection is closing" if the
@@ -34,5 +34,24 @@ describe('openPersistenceDb reconnection', () => {
     // The new connection actually works — this is what a stale cached
     // connection would fail at.
     await expect(probe(second!)).resolves.toBeUndefined();
+  });
+});
+
+describe('openPersistenceDb failures', () => {
+  it.each([
+    ['opening throws', { open: () => { throw new DOMException('denied', 'SecurityError'); } }],
+    ['indexedDB is null', null],
+  ])('reports no database when %s, and tries again on the next call', async (_name, factory) => {
+    onTestFinished(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+    vi.resetModules();
+    const { openPersistenceDb: open } = await import('./idb-database');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    vi.stubGlobal('indexedDB', factory);
+    await expect(open()).resolves.toBeNull();
+    expect(warn.mock.calls.flat()).toContain('event=persistence.db.open.failed');
+
+    vi.unstubAllGlobals();
+    await expect(open()).resolves.not.toBeNull();
   });
 });

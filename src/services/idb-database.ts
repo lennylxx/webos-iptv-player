@@ -56,7 +56,7 @@ function ensureCacheIndexes(store: IDBObjectStore): void {
 
 export function openPersistenceDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve) => {
+  dbPromise = new Promise<IDBDatabase | null>((resolve) => {
     if (typeof indexedDB === 'undefined') {
       log.warn(
         'IndexedDB unavailable',
@@ -145,6 +145,16 @@ export function openPersistenceDb(): Promise<IDBDatabase | null> {
       dbPromise = null;
       resolve(null);
     };
+  }).catch((err: unknown) => {
+    // open() can throw instead of failing its request.
+    log.warn(
+      'Open failed',
+      'event=persistence.db.open.failed',
+      'operation=open',
+      err,
+    );
+    dbPromise = null;
+    return null;
   });
   return dbPromise;
 }
