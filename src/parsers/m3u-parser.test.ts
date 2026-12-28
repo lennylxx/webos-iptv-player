@@ -836,6 +836,34 @@ describe('parseM3U', () => {
     }
   });
 
+  it('reads a long line that arrives in many chunks in linear time', () => {
+    const parser = new M3UStreamParser();
+    const chunk = 'x'.repeat(4096);
+    const started = Date.now();
+    for (let index = 0; index < 2048; index++) parser.write(chunk);
+    parser.write('\n#EXTINF:-1,Alpha\r');
+    parser.write('\nhttp://host/a');
+    expect(parser.finish().channels.map(channel => channel.url)).toEqual(['http://host/a']);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('is done as soon as the input proves to be another document', () => {
+    for (const [text, format] of [
+      ['{"a":1}', 'json'], ['<html></html>', 'html'], ['<tv></tv>', 'xmltv'], ['<MPD></MPD>', 'dash'],
+    ]) {
+      const parser = new M3UStreamParser('http://host/a');
+      parser.write(text);
+      expect(parser.done).toBe(false);
+      parser.write(' '.repeat(64 * 1024));
+      expect(parser.done).toBe(true);
+      expect(parser.finish()).toEqual(parseM3U(text, 'http://host/a'));
+      expect(parseM3U(text).format).toBe(format);
+    }
+    const playlist = new M3UStreamParser();
+    playlist.write('#EXTM3U\n' + '#EXTINF:-1,Alpha\nhttp://host/a\n'.repeat(3000));
+    expect(playlist.done).toBe(false);
+  });
+
   it('filters a completed entry before retaining its groups', () => {
     const parser = new M3UStreamParser('', {
       channelPostfilter: channel => channel.url.endsWith('/keep'),

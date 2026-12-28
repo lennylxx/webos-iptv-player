@@ -110,8 +110,15 @@ export class M3UStreamParser {
       this.sample += chunk.slice(0, SAMPLE_CHARS - this.sample.length);
     }
     this.lineBuffer += chunk;
-    this.drainLines(false);
+    // A chunk without a line end only makes the open line longer. Scanning that
+    // line again with each one would take quadratic time.
+    if (/[\r\n]/.test(chunk)) this.drainLines(false);
     if (!this.detection && this.sample.length >= SAMPLE_CHARS) this.activate();
+  }
+
+  /** Whether the rest of the input can no longer change the result. */
+  get done(): boolean {
+    return this.stopped;
   }
 
   writeComplete(input: string): void {
@@ -120,7 +127,7 @@ export class M3UStreamParser {
       throw new Error('M3U parser already contains streamed input');
     }
     this.sample = input.slice(0, SAMPLE_CHARS);
-    this.detection = detectPlaylistFormat(this.sample);
+    this.activate();
     let position = 0;
     while (position < input.length && !this.stopped) {
       const lineStart = position;
@@ -256,6 +263,10 @@ export class M3UStreamParser {
 
   private activate(): void {
     this.detection = detectPlaylistFormat(this.sample);
+    const { format } = this.detection;
+    // These hold no channels. Neither does an HLS playlist, but its header lines
+    // still count.
+    if (format === 'dash' || isWrongDocumentFormat(format)) this.stopped = true;
     const pending = this.pendingLines.splice(0);
     for (const line of pending) this.processLine(line);
   }
@@ -266,7 +277,6 @@ export class M3UStreamParser {
     const line = (this.lineNo === 1 ? stripBom(rawLine) : rawLine).trim();
     if (!line) return;
     const detection = this.detection!;
-    if (detection.format === 'dash' || isWrongDocumentFormat(detection.format)) return;
 
     const tagEnd = directiveEnd(line);
     const tag = tagEnd > 0 ? line.slice(0, tagEnd).toUpperCase() : '';

@@ -381,6 +381,7 @@ export async function fetchAndParseM3UInWorker(
         emitM3UProgress();
         stage = 'decode_parse';
         decoder.write(next.value);
+        if (parser.done) break;
       }
       stage = 'decode_parse';
       decoder.finish();
