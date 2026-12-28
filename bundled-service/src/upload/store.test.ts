@@ -33,6 +33,8 @@ describe('UploadStore', () => {
   });
   afterEach(() => {
     vi.mocked(fs.writeFileSync).mockReset();
+    vi.mocked(fs.renameSync).mockReset();
+    vi.mocked(fs.unlinkSync).mockReset();
     fs.rmSync(dataDir, { recursive: true });
   });
 
@@ -61,5 +63,79 @@ describe('UploadStore', () => {
     expect(store.read('list')).toBe(OLD);
     expect(store.list()).toEqual([old]);
     expect(fs.readdirSync(dataDir).sort()).toEqual(['list.json', 'list.m3u']);
+  });
+
+  // Fails the nth rename from now, and with `stopped` every later file change too,
+  // as if the service had stopped there.
+  async function failRename(nth: number, stopped = false) {
+    const real = await vi.importActual<typeof fs>('fs');
+    let calls = 0;
+    const error = () => Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
+    vi.mocked(fs.renameSync).mockImplementation((from, to) => {
+      calls++;
+      if (calls === nth || (stopped && calls > nth)) throw error();
+      real.renameSync(from, to);
+    });
+    vi.mocked(fs.unlinkSync).mockImplementation((file) => {
+      if (stopped && calls >= nth) throw error();
+      real.unlinkSync(file);
+    });
+  }
+  function restoreFs() {
+    vi.mocked(fs.renameSync).mockReset();
+    vi.mocked(fs.unlinkSync).mockReset();
+  }
+
+  it.each([
+    ['setting the old playlist aside', 1],
+    ['moving the new playlist', 2],
+    ['moving the new metadata', 3],
+  ])('keeps the old upload when %s fails', async (_step, nth) => {
+    const store = new UploadStore(dataDir);
+    const old = store.save('list.m3u', OLD);
+    await failRename(nth);
+
+    expect(() => store.save('list.m3u', NEW)).toThrow('EIO');
+
+    expect(store.read('list')).toBe(OLD);
+    expect(store.list()).toEqual([old]);
+    expect(fs.readdirSync(dataDir).sort()).toEqual(['list.json', 'list.m3u']);
+  });
+
+  it.each([1, 2, 3])('brings the old upload back after the service stopped at move %i', async (nth) => {
+    const old = new UploadStore(dataDir).save('list.m3u', OLD);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const store = new UploadStore(dataDir);
+    await failRename(nth, true);
+    expect(() => store.save('list.m3u', NEW)).toThrow('EIO');
+    expect(warn.mock.calls.join()).toContain('event=upload.recover_failed code=EIO');
+    warn.mockRestore();
+    restoreFs();
+
+    const restarted = new UploadStore(dataDir);
+
+    expect(restarted.read('list')).toBe(OLD);
+    expect(restarted.list()).toEqual([old]);
+    expect(fs.readdirSync(dataDir).sort()).toEqual(['list.json', 'list.m3u']);
+  });
+
+  it('keeps the new upload when the service stopped before removing the old playlist', () => {
+    const meta = new UploadStore(dataDir).save('list.m3u', NEW);
+    fs.writeFileSync(path.join(dataDir, 'list.m3u.old'), OLD);
+
+    const restarted = new UploadStore(dataDir);
+
+    expect(restarted.read('list')).toBe(NEW);
+    expect(restarted.list()).toEqual([meta]);
+    expect(fs.readdirSync(dataDir).sort()).toEqual(['list.json', 'list.m3u']);
+  });
+
+  it('leaves nothing behind when the metadata of a first upload cannot be moved', async () => {
+    const store = new UploadStore(dataDir);
+    await failRename(2);
+
+    expect(() => store.save('list.m3u', NEW)).toThrow('EIO');
+
+    expect(fs.readdirSync(dataDir)).toEqual([]);
   });
 });

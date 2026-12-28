@@ -545,7 +545,10 @@ Rejected uploads (HTTP 400) and missing-id deletes (HTTP 404) do **not**
 fire the event.
 
 An upload replaces the stored playlist of the same name only once it is
-written in full, so a full disk (HTTP 400) leaves the stored one whole.
+written in full, so a full disk (HTTP 400) leaves the stored one whole. A
+replacement that fails or is interrupted partway is undone, at the latest
+when the server next starts, so a playlist never pairs with the metadata of
+another upload.
 
 Uploaded files remain server-authoritative. Setup actions remain in a shared
 in-memory queue until the TV acknowledges them. If the app misses a push,
