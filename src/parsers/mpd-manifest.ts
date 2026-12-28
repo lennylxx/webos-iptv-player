@@ -439,7 +439,8 @@ function addressedSegments(
   const media = templateAttr(scopes, 'media');
   if (media) {
     const timescale = parseInt(templateAttr(scopes, 'timescale') || '1', 10) || 1;
-    const startNumber = parseInt(templateAttr(scopes, 'startNumber') || '1', 10) || 1;
+    const firstNumber = parseInt(templateAttr(scopes, 'startNumber'), 10);
+    const startNumber = Number.isFinite(firstNumber) ? firstNumber : 1; // 0 is a valid start
     const presentationTimeOffset = parseInt(
       templateAttr(scopes, 'presentationTimeOffset') || '0',
       10,
