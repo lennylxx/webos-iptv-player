@@ -25,11 +25,13 @@ import type {
 import type { HeldWriteResult } from '../services/held-records';
 import type { HeldEpgMatchRequest, HeldValueWriteRequest } from './held-values';
 import type { TidyChannel, TidySuggestion } from '../services/channel-tidy';
+import type { LivePageOptions, LivePage } from '../services/xtream-live-pages';
 import type { LiveChannelBlock } from '../services/live-channel-block';
 
 export interface M3UWorkerRequest {
   url: string;
   timeout: number;
+  liveToken?: string;
   xtreamLive?: XtreamLiveReference[];
   xtreamBaseUrl?: string;
   xtreamGroupFilter?: XtreamGroupNameFilter;
@@ -115,6 +117,7 @@ export interface XMLTVWorkerRequest {
     channelIds?: string[];
     channelNames?: string[];
     retainChannelCatalog?: boolean;
+    paged?: boolean;
     maxProgrammes?: number;
     pastWeight?: number;
     catchupIdChannelIds?: string[];
@@ -265,7 +268,14 @@ export interface SearchCatalogRecord {
  * One slice of a source posted from the main thread. The worker stages slices
  * in order and swaps the source in once `total` documents have arrived.
  */
+export interface SearchPostedGuide {
+  channels: Uint32Array;
+  schedules: Uint32Array;
+  counts: Uint32Array;
+}
+
 export interface SearchIndexChunk {
+  guide?: SearchPostedGuide;
   source: SearchIndexSource;
   start: number;
   total: number;
@@ -662,6 +672,10 @@ export interface AppWorkerTasks {
   'xtream.live-streams': {
     request: XtreamLiveStreamsRequest;
     response: XtreamLiveStreamsResponse;
+  };
+  'xtream.live-streams.page': {
+    request: { token: string; options?: LivePageOptions };
+    response: LivePage | null;
   };
   'xtream.live-streams.cancel': {
     request: { token: string };

@@ -21,7 +21,7 @@ import type { SearchScript } from '../utils/transliterate';
 import { forEachLetterNumberToken, isLetterOrNumber } from '../utils/unicode-text';
 import { runLookupOf, verifySamples } from './search-cache-documents';
 import { SearchCacheError } from './search-cache-reader';
-import { sourceIndexValue, type SourceIndex } from './search-source-index';
+import { sourceText, sourceIndexValue, type SourceIndex } from './search-source-index';
 import type { SearchCachedProgrammes } from './tasks';
 
 export interface FieldRanking {
@@ -123,7 +123,12 @@ class GuideBlocks {
   /** Non-empty fields per item: the rank its channel's fields start at. */
   readonly filled: Uint8Array;
   private readonly bases: Uint32Array;
-  private readonly texts: string[];
+  readonly order: number[];
+  private readonly paged: boolean;
+  private readonly ordinal: Uint32Array;
+  private batch: number[] = [];
+  private lastBlock = -1;
+  private lastText = '';
   private classes: Uint8Array | null = null;
   private readonly tokens: Tokens[];
   private readonly tokenFields: Uint32Array;
@@ -137,7 +142,11 @@ class GuideBlocks {
     const blocks = guideOf.length;
     this.firsts = new Uint32Array(blocks);
     this.bases = new Uint32Array(blocks);
-    this.texts = new Array<string>(blocks);
+    this.paged = indexes.some(index => !!index.pages);
+    this.order = Array.from({ length: blocks }, (_, i) => i);
+    if (this.paged) this.order.sort((a, b) => guideOf[a] - guideOf[b] || positions[a] - positions[b]);
+    this.ordinal = new Uint32Array(blocks);
+    this.order.forEach((block, i) => { this.ordinal[block] = i; });
     this.tokens = new Array<Tokens>(blocks);
     this.tokenFields = new Uint32Array(blocks);
     let count = 0;
@@ -148,11 +157,10 @@ class GuideBlocks {
     this.count = count;
     this.filled = new Uint8Array(count);
     for (let block = 0; block < blocks; block++) {
-      const { text, ends, fields } = this.indexOf(block);
+      const { ends, fields } = this.indexOf(block);
       const first = positions[block] * fields;
       const last = (positions[block] + counts[block]) * fields;
       this.bases[block] = first ? ends[first - 1] : 0;
-      this.texts[block] = text.slice(this.bases[block], last ? ends[last - 1] : 0);
       for (let slot = first; slot < last; slot++) {
         if (ends[slot] > startOf(ends, slot)) this.filled[this.firsts[block] + Math.floor((slot - first) / fields)]++;
       }
@@ -172,9 +180,9 @@ class GuideBlocks {
   scriptClasses(): Uint8Array {
     if (!this.classes) {
       this.classes = new Uint8Array(this.count);
-      for (let block = 0; block < this.blocks; block++) {
+      for (const block of this.order) {
         const { ends, fields } = this.indexOf(block);
-        const text = this.texts[block];
+        const text = this.textOf(block);
         const base = this.bases[block];
         for (let offset = 0; offset < this.counts[block]; offset++) {
           const slot = (this.positions[block] + offset) * fields;
@@ -193,10 +201,10 @@ class GuideBlocks {
    */
   directScores(query: string, strict: boolean, wanted: Uint8Array): Int32Array {
     const scores = new Int32Array(this.count).fill(NONE);
-    for (let block = 0; block < this.blocks; block++) {
+    for (const block of this.order) {
       if (!wanted[block]) continue;
       const { ends, fields } = this.indexOf(block);
-      const text = this.texts[block];
+      const text = this.textOf(block);
       const base = this.bases[block];
       const first = this.positions[block] * fields;
       let slot = first;
@@ -224,9 +232,9 @@ class GuideBlocks {
   /** An item's best score for one query term, weighted by field; NONE without a match. */
   termScore(block: number, offset: number, term: FuzzyTerm, wanted: Uint8Array): number {
     const { ends, fields } = this.indexOf(block);
-    if (!this.tokens[block]) this.locateTokens(wanted);
+    if (!this.tokens[block]) this.locateTokens(wanted, block);
     const tokens = this.tokens[block];
-    const text = this.texts[block];
+    const text = this.textOf(block);
     const slot = (this.positions[block] + offset) * fields;
     const item = this.tokenFields[block] + offset * fields;
     let best = NONE;
@@ -246,20 +254,36 @@ class GuideBlocks {
     return best;
   }
 
+  private textOf(block: number): string {
+    if (this.lastBlock !== block) {
+      const index = this.indexOf(block);
+      const last = (this.positions[block] + this.counts[block]) * index.fields;
+      this.lastText = sourceText(index, this.bases[block], last ? index.ends[last - 1] : 0);
+      this.lastBlock = block;
+    }
+    return this.lastText;
+  }
+
   private indexOf(block: number): SourceIndex {
     return this.indexes[this.guideOf[block]];
   }
 
   // Share one allocation across newly visible blocks, even across mask changes.
-  private locateTokens(wanted: Uint8Array): void {
+  private locateTokens(wanted: Uint8Array, current: number): void {
+    // Drop the previous token offsets as the scan enters the next batch.
+    if (this.paged) for (const old of this.batch) delete this.tokens[old];
     let slots = 0;
     const pending: number[] = [];
-    for (let block = 0; block < this.blocks; block++) {
+    const start = this.paged ? this.ordinal[current] : 0;
+    for (let i = start; i < this.blocks; i++) {
+      const block = this.order[i];
       if (!wanted[block] || this.tokens[block]) continue;
       pending.push(block);
       this.tokenFields[block] = slots;
       slots += this.counts[block] * this.indexOf(block).fields;
+      if (this.paged && slots >= 2048) break;
     }
+    if (this.paged) this.batch = pending;
     const ends = new Uint32Array(slots);
     let starts = new Uint32Array(1024);
     let lengths = new Uint16Array(1024);
@@ -270,7 +294,7 @@ class GuideBlocks {
       const first = this.positions[block] * fields;
       const item = this.tokenFields[block];
       const blockEnds = index.ends.subarray(first, first + this.counts[block] * fields);
-      forEachLetterNumberToken(this.texts[block], blockEnds, (slot, at, length) => {
+      forEachLetterNumberToken(this.textOf(block), blockEnds, (slot, at, length) => {
         if (count === starts.length) {
           const capacity = Math.ceil(count * 1.5);
           starts = grown(starts, new Uint32Array(capacity));
@@ -531,7 +555,7 @@ export class GuideProgrammes implements ProgrammeList {
         if (total !== NONE) add(firsts[run] + i, total);
       }
     };
-    for (let block = 0; block < heads.length; block++) {
+    for (const block of blocks.order) {
       const head = heads[block];
       if (head === -1) continue;
       const count = counts[head];

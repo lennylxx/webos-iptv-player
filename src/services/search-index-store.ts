@@ -1,7 +1,7 @@
 import { CONFIG } from '../config';
 import { createLogger } from '../utils/logger';
 import { retainAppWorker, runAppWorkerTask } from '../workers/app-worker-client';
-import type { SearchIndexCandidate, SearchPrewarmSource } from '../workers/tasks';
+import type { SearchIndexCandidate, SearchPrewarmResponse, SearchPrewarmSource } from '../workers/tasks';
 import {
   onPlaylistCacheWritten,
   reserveSearchIndex,
@@ -219,7 +219,18 @@ export class SearchIndexPrewarmer {
     const startedAt = Date.now();
     try {
       const reoffer = takeDeclinedIndexes();
-      const response = await runAppWorkerTask('search.prewarm', reoffer ? { sources, reoffer } : { sources });
+      const response: SearchPrewarmResponse = { persist: [] };
+      for (const source of sources) {
+        if (this.blocked()) {
+          this.deferred = true;
+          break;
+        }
+        const part = await runAppWorkerTask('search.prewarm', {
+          sources: [source], ...(reoffer && source === sources[0] ? { reoffer } : {}),
+        });
+        for (const item of part.persist) response.persist.push(item);
+        for (const item of part.skipped ?? []) (response.skipped ??= []).push(item);
+      }
       const skipped = response.skipped ?? [];
       for (const entry of skipped) {
         log.info(

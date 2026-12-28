@@ -157,3 +157,34 @@ describe('FetchSession', () => {
     expect(refused.cancel).toHaveBeenCalled();
   });
 });
+
+it.each([200, 206])('never buffers a non-streaming video prefix (%s)', async status => {
+  const arrayBuffer = vi.fn(async () => new ArrayBuffer(16 * 1024 * 1024));
+  vi.stubGlobal('fetch', vi.fn(async () => ({ body: null, status, arrayBuffer })));
+  const session = new FetchSession('http://host/file', { timeout: 5000 });
+  try {
+    await session.open();
+    const bytes = await session.readPrefix(2 * 1024 * 1024);
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(bytes.byteLength).toBe(0);
+  } finally {
+    session.close();
+  }
+});
+
+it('stops at 2 MiB of a logical 100 MiB stream and releases the reader', async () => {
+  const size = 1024 * 1024;
+  const read = vi.fn(async () => ({ done: false, value: new Uint8Array(65536) }));
+  const cancel = vi.fn(async () => {});
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    headers: new Headers({ 'Content-Length': String(100 * size) }),
+    body: { getReader: () => ({ read, cancel }) },
+  })));
+  const session = new FetchSession('http://host/file', { timeout: 5000 });
+  await session.open();
+  const bytes = await session.readPrefix(2 * size);
+  session.close();
+  expect(bytes.buffer.byteLength).toBe(2 * size);
+  expect(read).toHaveBeenCalledTimes(32);
+  expect(cancel).toHaveBeenCalledTimes(1);
+});

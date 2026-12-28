@@ -364,3 +364,37 @@ describe('SearchWorkerIndex memory', () => {
     expect(await index.query({ ...session, query: 'bravx 7', limit: 3, includeCatalog: false })).toBeNull();
   });
 });
+
+it('keeps paged guide ranking across cache restore, reversed runs and fuzzy queries', async () => {
+  const { XmltvBlocks } = await import('../parsers/xmltv-blocks');
+  const { parseSourceIndex, sourceIndexRecord } = await import('./search-source-index');
+  const sink = new XmltvBlocks();
+  const guide: Record<string, Programme[]> = {};
+  const runs = [];
+  for (let i = 0; i < 1600; i++) {
+    const id = 'c' + String(i);
+    const p = {
+      title: 'Item ' + String(i), category: 'A', icon: '',
+      description: 'example '.repeat(40) + (i === 1599 ? 'needle' : ''),
+      start: new Date(1000), stop: new Date(2000),
+    };
+    guide[id] = [p];
+    sink.programme(id, p);
+    runs.push({ channel: 0, record: 0, id });
+  }
+  const data = sink.finish({ channels: {}, programmes: {}, tzOffsetMinutes: null });
+  const selection = request([guide], runs.reverse());
+  const ref = selection.records[0];
+  const raw = sourceIndexRecord(buildSourceIndex(ref, { data, timestamp: 1 }));
+  expect((raw.text as string).length).toBeLessThan(65536);
+  const index = parseSourceIndex(ref, raw)!;
+  const docs = [['ch1', 'group']];
+  const make = (source: SourceIndex) =>
+    GuideProgrammes.from([source], selection, docs, prepareSearchDocuments(docs, 'folded'));
+  const paged = make(index);
+  const plain = make(guideIndex(ref.key, guide));
+  for (const query of ['needle', 'needlz', 'item 1243', 'ch1', 'item 0']) {
+    const ranking = { limit: 3, fuzzyFill: 200, strict: false, multilingual: false, byScript: false };
+    expect(paged.rank(query, ranking)).toEqual(plain.rank(query, ranking));
+  }
+});

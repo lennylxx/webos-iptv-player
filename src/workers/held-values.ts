@@ -1,3 +1,5 @@
+import { LivePages, type LivePage, type LivePageOptions } from '../services/xtream-live-pages';
+import type { XtreamLiveStream } from '../services/xtream-client';
 import { CONFIG } from '../config';
 import { sameCachedValue } from '../services/cache-equality';
 import { isPackedEpgRecord, type PackedEpgFilter } from '../services/epg-cache-codec';
@@ -18,6 +20,7 @@ export interface HeldValueWriteRequest extends HeldWriteRequest {
 }
 
 interface HeldValue {
+  live?: LivePages;
   playlistBlocks?: unknown[];
   read(): unknown;
   measure(): number;
@@ -25,14 +28,14 @@ interface HeldValue {
   pool: HoldPool;
 }
 
-type HoldPool = 'lists' | 'epg';
+type HoldPool = 'lists' | 'epg' | 'live';
 
 // lists: vod and series lists for the active account, one being replaced,
 // and the loaded playlist's channels. EPG sources get their own pool, so a
 // guide never evicts a catalog list the page has no copy of. Every source
 // parses at once while writes queue, so a guide is never evicted either:
 // each load releases its own, and the expiry covers the rest.
-const HOLD_LIMITS: Record<HoldPool, number> = { lists: 4, epg: Number.POSITIVE_INFINITY };
+const HOLD_LIMITS: Record<HoldPool, number> = { lists: 4, live: 2, epg: Number.POSITIVE_INFINITY };
 
 const values = new Map<string, HeldValue>();
 let counter = 0;
@@ -51,6 +54,31 @@ function hold(read: () => unknown, pool: HoldPool = 'lists', measure = () => ser
     timer: setTimeout(() => releaseHeldValue(token), CONFIG.XTREAM.HELD_LIST_MS),
   });
   return token;
+}
+
+export function holdLiveStreams(streams: XtreamLiveStream[]): string {
+  return hold(() => streams, 'live');
+}
+
+export function heldLiveStreams(token: string): XtreamLiveStream[] | null {
+  const held = values.get(token);
+  return held?.pool === 'live' && !held.live ? held.read() as XtreamLiveStream[] : null;
+}
+
+export function livePage(token: string, options?: LivePageOptions): LivePage | null {
+  const held = values.get(token);
+  if (!held || held.pool !== 'live') return null;
+  if (options && !held.live) held.live = new LivePages(held.read() as XtreamLiveStream[], options, true);
+  if (!held.live) return null;
+  const page = held.live.next();
+  if (page.done) releaseHeldValue(token);
+  return page;
+}
+
+export function takeLiveStreams(token: string): XtreamLiveStream[] | null {
+  const streams = heldLiveStreams(token);
+  if (streams) releaseHeldValue(token);
+  return streams;
 }
 
 export function holdValue(value: unknown): string {
@@ -158,7 +186,9 @@ export async function writeHeldValue(
     ? chunkedPlaylistWrites(first.store, value, request.chunkKeyPath, held.playlistBlocks)
     : [{ store: first.store, value }];
   const batch = [...writes, ...rest];
-  const plan = request.search;
+  // Let the first explicit search build a paged guide index after startup.
+  const plan = first.store === EPG_STORE && isPackedEpgRecord(value)
+    && value.data.programmes[0]?.[0] === 'z' ? undefined : request.search;
   let index = indexForWrite(first.store, value, plan);
   try {
     if (plan && index) {

@@ -46,6 +46,22 @@ describe('PlaylistRefresher.yieldTo', () => {
     refresh.mockReset();
   });
 
+  it('holds a timed playlist download during playback startup', async () => {
+    let busy = true;
+    const host: PlaylistRefreshHost = {
+      loadGeneration: () => 0, loading: () => false, sourceIds: () => 'a',
+      backgroundDelay: () => busy ? 500 : 0, apply: async () => true,
+    };
+    const refresher = new PlaylistRefresher(host);
+    refresher.schedule(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(refresh).not.toHaveBeenCalled();
+    busy = false;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    refresher.stop();
+  });
+
   it('stops a running refresh of other sources and leaves nothing to wait for', () => {
     const run = startRefresh('a');
     expect(run.refresher.yieldTo('b')).toBeNull();

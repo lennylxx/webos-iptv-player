@@ -1,5 +1,6 @@
 import type { Channel, PlaylistEntry, Programme, SeriesItem, VodItem } from '../../types';
 import { PlaylistService } from '../playlist-service';
+import { PageProgrammes } from './page-programmes';
 import { EpgService } from '../epg-service';
 import { discardBrokenCatalog } from '../idb-cache';
 import { ChannelCustomizationService } from '../channel-customization';
@@ -57,7 +58,6 @@ import {
   interleave,
   namesByCount,
   narrowsPrograms,
-  programDocument,
   programKey,
   rankNames,
   matchPrograms,
@@ -158,6 +158,11 @@ function workerProgramAt(runs: WorkerPrograms, index: number): ProgramResult | n
   const channelIndex = runs.runChannels[low];
   const channel = runs.channels[channelIndex];
   const id = channel ? EpgService.findChannelId(channel) : null;
+  const compact = id && EpgService.compactSchedule(id);
+  if (compact) {
+    if (compact.length !== runs.counts[low]) return null;
+    return { channel, channelIndex, programme: compact.programme(index - runs.starts[low]) };
+  }
   const programmes = id ? EpgService.getProgrammes(id) : null;
   if (!programmes || programmes.length !== runs.counts[low]) return null;
   return { channel, channelIndex, programme: programmes[index - runs.starts[low]] };
@@ -349,7 +354,7 @@ export class SearchSession {
   private isActive = false;
   private allVod: VodItem[] = [];
   private allSeries: SeriesItem[] = [];
-  private programIndex: ProgramResult[] = [];
+  private programIndex = new PageProgrammes();
   // AI search can reuse the current page index's lists by guide channel ID.
   private pageGuideLists: Map<string, Programme[]> | null = null;
   private programRuns = new ProgrammeRuns();
@@ -792,7 +797,7 @@ export class SearchSession {
     this.indexedGuideRevision = null;
     this.indexedGuideKey = null;
     this.workerPrograms = null;
-    this.programIndex = [];
+    this.programIndex = new PageProgrammes();
     this.pageGuideLists = null;
     this.programRuns = new ProgrammeRuns();
     this.pageProgrammesFor = null;
@@ -958,7 +963,7 @@ export class SearchSession {
     this.completion = null;
     this.workerSession++;
     this.invalidateWorkerIndex();
-    this.programIndex = [];
+    this.programIndex = new PageProgrammes();
     this.pageGuideLists = null;
     this.programRuns = new ProgrammeRuns();
     this.workerPrograms = null;
@@ -1459,7 +1464,7 @@ export class SearchSession {
       // Matched in the worker, which answers this session's programme
       // queries itself and names none of its runs.
       this.workerPrograms = null;
-      this.programIndex = [];
+      this.programIndex = new PageProgrammes();
       this.pageGuideLists = null;
       this.programRuns = new ProgrammeRuns();
       this.indexedChannels = channels;
@@ -1479,7 +1484,7 @@ export class SearchSession {
       return 'fallback';
     }
     this.workerPrograms = workerPrograms(channels, guideRevision, runs);
-    this.programIndex = [];
+    this.programIndex = new PageProgrammes();
     this.pageGuideLists = null;
     this.programRuns = new ProgrammeRuns();
     this.indexedChannels = channels;
@@ -1513,51 +1518,23 @@ export class SearchSession {
     const channels = PlaylistService.channels;
     const guideRevision = EpgService.guideRevision;
     const guideKey = guideView();
-    const programs: ProgramResult[] = [];
+    const programs = new PageProgrammes(channels);
     const runs = new ProgrammeRuns();
     let channelIndex = 0;
-    let channelPrograms: Programme[] = [];
-    let programmeIndex = 0;
-    // Playlist channels sharing a guide channel share one shifted copy of it.
-    const byGuideId = new Map<string, Programme[]>();
     const shouldContinue = (): boolean =>
       this.active && generation === this.programIndexGeneration;
-    // Before the first guide is published there is nothing to match, even on a large playlist.
     const collected = !EpgService.loaded || await runInFrameSlices(() => {
-      if (programmeIndex < channelPrograms.length) {
-        programs.push({
-          channel: channels[channelIndex - 1],
-          channelIndex: channelIndex - 1,
-          programme: channelPrograms[programmeIndex++],
-        });
-        return false;
-      }
       if (channelIndex >= channels.length) return true;
-      const channel = channels[channelIndex++];
-      const epgId = EpgService.findChannelId(channel);
-      channelPrograms = [];
-      if (epgId) {
-        let listed = byGuideId.get(epgId);
-        if (!listed) {
-          byGuideId.set(epgId, listed = EpgService.scanProgrammes(epgId) ?? []);
-        }
-        channelPrograms = listed;
-      }
-      programmeIndex = 0;
-      if (epgId && channelPrograms.length) {
-        runs.add(
-          channelIndex - 1,
-          EpgService.programmeCacheOrigin(epgId),
-          channelPrograms.length,
-          EpgService.programmeShiftMinutes(epgId),
-        );
-      }
+      const index = channelIndex++;
+      const id = EpgService.findChannelId(channels[index]);
+      const count = id && programs.add(id, index);
+      if (id && count) runs.add(index, EpgService.programmeCacheOrigin(id), count, EpgService.programmeShiftMinutes(id));
       return false;
     }, this.options.pageFallback ? { shouldContinue } : { shouldContinue, maxWaitMs: FRAME_WAIT_MS });
-    if (!collected) return false;
+    if (!collected || !shouldContinue() || guideRevision !== EpgService.guideRevision) return false;
 
     this.programIndex = programs;
-    this.pageGuideLists = byGuideId;
+    this.pageGuideLists = programs.lists;
     this.programRuns = runs;
     this.workerPrograms = null;
     this.indexedChannels = channels;
@@ -1581,7 +1558,7 @@ export class SearchSession {
 
   private programsAt(indices: number[]): ProgramResult[] {
     const runs = this.workerPrograms;
-    if (!runs) return itemsAt(this.programIndex, indices);
+    if (!runs) return this.programIndex.results(indices);
     // A newer guide is being matched; its refresh reruns the query.
     if (runs.guideRevision !== EpgService.guideRevision) return [];
     const results: ProgramResult[] = [];
@@ -1619,14 +1596,15 @@ export class SearchSession {
       sessionId,
       'programmes',
       programs.length,
-      index => programDocument(programs[index]),
+      index => programs.document(index),
+      programs,
     );
     // Cached programme documents join the worker's channel documents, so
     // they must come from the very channel list the program index walked.
     const cachedProgrammes = this.workerChannels === this.indexedChannels
       && sessionId === this.workerSession
       ? this.programRuns.request(
-        sampleDocuments(programs.length, index => programDocument(programs[index])),
+        sampleDocuments(programs.length, index => programs.document(index)),
       )
       : null;
     return cachedProgrammes
@@ -1849,6 +1827,7 @@ export class SearchSession {
     source: SearchIndexSource,
     total: number,
     documentAt: (index: number) => string[] | string,
+    programs?: PageProgrammes,
   ): Promise<boolean> {
     const previous = this.sourcePosts[source];
     if (total && this.pendingSources && sessionId === this.workerSession) this.indexStats.posted++;
@@ -1863,7 +1842,9 @@ export class SearchSession {
       let posts: Promise<boolean>[] | null;
       try {
         if (previous) await previous.sent;
-        posts = await this.postChunks(post.id, sessionId, source, total, documentAt);
+        posts = programs && total > CONFIG.SEARCH.INDEX_CHUNK_SIZE
+          ? await this.postChunks(post.id, sessionId, source, programs.unique, i => programs.uniqueDocument(i), programs)
+          : await this.postChunks(post.id, sessionId, source, total, documentAt);
       } finally {
         sent();
       }
@@ -1882,6 +1863,7 @@ export class SearchSession {
     source: SearchIndexSource,
     total: number,
     documentAt: (index: number) => string[] | string,
+    programs?: PageProgrammes,
   ): Promise<Promise<boolean>[] | null> {
     const size = CONFIG.SEARCH.INDEX_CHUNK_SIZE;
     const posts: Promise<boolean>[] = [];
@@ -1909,7 +1891,10 @@ export class SearchSession {
         for (let index = start; index < end; index++) documents.push(documentAt(index) as string[]);
         chunk.documents = documents;
       }
-      posts.push(this.indexWorker({ owner: this.owner, sessionId, chunk }));
+      if (programs && start === 0) chunk.guide = programs.mapping();
+      const posted = this.indexWorker({ owner: this.owner, sessionId, chunk });
+      posts.push(posted);
+      if (programs && !await posted) break;
       start = end;
     } while (start < total);
     return posts;
@@ -2073,7 +2058,7 @@ export class SearchSession {
     let built = await this.ensureProgramIndex();
     while (!built && this.active && sessionId === this.workerSession) built = await this.ensureProgramIndex();
     if (!built || sessionId !== this.workerSession) return false;
-    const posted: Partial<Record<SearchIndexSource, { list: unknown[]; post?: SourcePost }>> = {};
+    const posted: Partial<Record<SearchIndexSource, { list: unknown[] | PageProgrammes; post?: SourcePost }>> = {};
     let channels: Channel[];
     let channelsComplete = false;
     let changed: boolean;
@@ -2085,9 +2070,9 @@ export class SearchSession {
       const series = this.allSeries;
       channels = current;
       channelsComplete = PlaylistService.complete;
-      const sources: Array<[SearchIndexSource, unknown[], (index: number) => string[] | string]> = [
+      const sources: Array<[SearchIndexSource, unknown[] | PageProgrammes, (index: number) => string[] | string]> = [
         ['channels', current, index => channelDocument(current[index])],
-        ['programmes', programs, index => programDocument(programs[index])],
+        ['programmes', programs, index => programs.document(index)],
         ['movies', movies, index => movies[index].name],
         ['series', series, index => series[index].name],
       ];
@@ -2095,7 +2080,7 @@ export class SearchSession {
         const last = posted[source];
         if (last && last.list === list && last.post === this.sourcePosts[source]) continue;
         changed = true;
-        if (isRecordList(list)) {
+        if (Array.isArray(list) && isRecordList(list)) {
           // The worker reads the record again, or a fallback posts the loaded
           // list; either way the list it adopted is what it now holds.
           if (!await this.indexCatalog(sessionId, source === 'movies', source === 'series')
@@ -2106,7 +2091,8 @@ export class SearchSession {
           };
           continue;
         }
-        const result = this.postSource(sessionId, source, list.length, documentAt);
+        const result = this.postSource(sessionId, source, list.length, documentAt,
+          list instanceof PageProgrammes ? list : undefined);
         const post = this.sourcePosts[source];
         if (!await result || sessionId !== this.workerSession) return false;
         posted[source] = { list, post };

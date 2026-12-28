@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { Channel } from '../types';
 import { fnv1a } from '../utils/channel-identity';
 import { initialLiveKeys, originalKeys } from './xtream-live-keys';
@@ -12,8 +12,15 @@ const accounts = ['a', 'b'].map(id => ({
 }));
 const old = fnv1a('http://host/panel/live/b/old/101.ts?profile=hd');
 
-async function boot() {
+async function resetSession() {
   vi.resetModules();
+  // Each simulated boot owns a separate delayed playlist write to the same test database.
+  const { clearCachedPlaylist } = await import('./idb-cache');
+  onTestFinished(() => clearCachedPlaylist());
+}
+
+async function boot() {
+  await resetSession();
   const { StorageService } = await import('./storage-service');
   await StorageService.init();
   return StorageService;
@@ -126,7 +133,7 @@ it('keeps loaded favorites and locks when only the first upgrade marker write fa
   await db.applyUserChanges('favorites', [{ key: 'favorite:' + old, value: old }]);
   const itemRules = { ['live-channel|' + old]: 'protect' };
   await db.applyUserChanges('parental-control', [{ key: 'config', value: { itemRules } }]);
-  vi.resetModules();
+  await resetSession();
   const writes = await import('./idb-user-data');
   const failed = vi.spyOn(writes, 'applyUserChanges').mockRejectedValueOnce(new Error('marker failed'));
   try {
@@ -359,7 +366,7 @@ it('uses read-only matches when IndexedDB is unavailable and migrates on recover
     title: 'Show', startMs: 1000, stopMs: 2000 }]));
   vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
     ? '#EXTM3U\n#EXTINF:-1,Alpha\nhttp://host/panel/live/b/old/101.m3u8?profile=hd' : '[{"stream_id":101}]'));
-  vi.resetModules();
+  await resetSession();
   const db = await import('./idb-database');
   const unavailable = vi.spyOn(db, 'openPersistenceDb').mockResolvedValue(null);
   try {

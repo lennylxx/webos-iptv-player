@@ -108,6 +108,10 @@ class PlainRuns implements ProgrammeRuns {
 /** The columns every view of one decoded guide shares. */
 interface Columns {
   strings: unknown[];
+  page?: {
+    read(run: number, offset: number): { flat: unknown[]; start: number };
+    select(keep: (id: string) => boolean): { programmes: string[]; catchupIds?: string[] };
+  };
   starts: Float64Array;
   stops: Float64Array;
   titles: Uint32Array;
@@ -141,29 +145,62 @@ export class CompactProgrammes implements ProgrammeRuns {
     return own(this.index, id) ? this.columns.runLengths[this.index[id]] : 0;
   }
 
-  list(id: string, offsetMs: number): Programme[] {
-    if (!own(this.index, id)) return [];
+  get paged(): boolean {
+    return !!this.columns.page;
+  }
+
+  selectedPages() {
+    return this.columns.page?.select(id => this.has(id));
+  }
+
+  fields(id: string, index: number): [string, string, string, string] {
     const c = this.columns;
     const run = this.index[id];
-    const first = c.runStarts[run];
-    const length = c.runLengths[run];
-    const strings = c.strings as string[];
-    const list = new Array<Programme>(length);
-    for (let k = 0; k < length; k++) {
-      const at = first + k;
-      const programme: Programme = {
-        start: new Date(c.starts[at] + offsetMs),
-        stop: new Date(c.stops[at] + offsetMs),
-        title: strings[c.titles[at]],
-        description: strings[c.descriptions[at]],
-        category: strings[c.categories[at]],
-        icon: strings[c.icons[at]],
-      };
-      const catchupId = c.catchupIds[at];
-      if (catchupId) programme.catchupId = strings[catchupId - 1];
-      list[k] = programme;
+    const part = c.page?.read(run, index);
+    if (part) {
+      const at = (index - part.start) * FIELDS;
+      const values = part.flat as string[];
+      return [values[at + 2], values[at + 4], values[at + 3], values[at + 5]];
     }
+    const at = c.runStarts[run] + index;
+    const strings = c.strings as string[];
+    return [strings[c.titles[at]], strings[c.categories[at]], strings[c.descriptions[at]], strings[c.icons[at]]];
+  }
+
+  programme(id: string, index: number, offsetMs: number): Programme {
+    const c = this.columns;
+    const at = c.runStarts[this.index[id]] + index;
+    const [title, category, description, icon] = this.fields(id, index);
+    const programme: Programme = {
+      start: new Date(c.starts[at] + offsetMs), stop: new Date(c.stops[at] + offsetMs),
+      title, category, description, icon,
+    };
+    const catchup = c.catchupIds[at];
+    if (catchup) programme.catchupId = c.strings[catchup - 1] as string;
+    return programme;
+  }
+
+  list(id: string, offsetMs: number): Programme[] {
+    const list = new Array<Programme>(this.count(id));
+    for (let i = 0; i < list.length; i++) list[i] = this.programme(id, i, offsetMs);
     return list;
+  }
+
+  // A long earlier broadcast may overlap several later ones. Check its
+  // stop column before decompressing any descriptions.
+  window(id: string, offset: number, from: number, to: number, overlap: boolean, limit = Infinity, skip = 0): Programme[] {
+    const result: Programme[] = [];
+    const run = this.index[id];
+    const c = this.columns;
+    const first = c.runStarts[run];
+    for (let i = 0; i < c.runLengths[run] && result.length < limit; i++) {
+      const start = c.starts[first + i] + offset;
+      if (start >= to) break;
+      if (overlap ? c.stops[first + i] + offset <= from : start < from) continue;
+      if (skip-- > 0) continue;
+      result.push(this.programme(id, i, offset));
+    }
+    return result;
   }
 
   startBounds(id: string): [number, number] | null {
@@ -226,12 +263,13 @@ export class CompactProgrammes implements ProgrammeRuns {
     for (let k = 0; k < length; k++) {
       const at = first + k;
       const base = k * FIELDS;
+      const [title, category, description, icon] = this.fields(id, k);
       flat[base] = c.starts[at];
       flat[base + 1] = c.stops[at];
-      flat[base + 2] = c.strings[c.titles[at]];
-      flat[base + 3] = c.strings[c.descriptions[at]];
-      flat[base + 4] = c.strings[c.categories[at]];
-      flat[base + 5] = c.strings[c.icons[at]];
+      flat[base + 2] = title;
+      flat[base + 3] = description;
+      flat[base + 4] = category;
+      flat[base + 5] = icon;
       const catchupId = c.catchupIds[at];
       if (catchupId) (ids ??= []).push(k, c.strings[catchupId - 1]);
     }
@@ -310,16 +348,16 @@ export class CompactProgrammesBuilder {
   private runLengths: number[] = [];
   private index: RunIndex = Object.create(null) as RunIndex;
 
-  constructor(programmeCount = INITIAL_CAPACITY) {
-    // Only a download knows the count up front. The blocks still determine the final size.
+  constructor(programmeCount = INITIAL_CAPACITY, private readonly page?: Columns['page']) {
+    // Cap speculative allocation, never retention.
     const capacity = Number.isSafeInteger(programmeCount) && programmeCount > 0
-      && programmeCount <= CONFIG.EPG.MAX_RETAINED_PROGRAMMES ? programmeCount : INITIAL_CAPACITY;
+      && programmeCount <= (page ? 1_000_000 : CONFIG.EPG.MAX_RETAINED_PROGRAMMES) ? programmeCount : INITIAL_CAPACITY;
     this.starts = new Float64Array(capacity);
     this.stops = new Float64Array(capacity);
-    this.titles = new Uint32Array(capacity);
-    this.descriptions = new Uint32Array(capacity);
-    this.categories = new Uint32Array(capacity);
-    this.icons = new Uint32Array(capacity);
+    this.titles = new Uint32Array(page ? 0 : capacity);
+    this.descriptions = new Uint32Array(page ? 0 : capacity);
+    this.categories = new Uint32Array(page ? 0 : capacity);
+    this.icons = new Uint32Array(page ? 0 : capacity);
     this.catchupIds = new Uint32Array(capacity);
   }
 
@@ -339,10 +377,10 @@ export class CompactProgrammesBuilder {
     while (capacity < needed) capacity *= 2;
     this.starts = grown(this.starts, capacity);
     this.stops = grown(this.stops, capacity);
-    this.titles = grown(this.titles, capacity);
-    this.descriptions = grown(this.descriptions, capacity);
-    this.categories = grown(this.categories, capacity);
-    this.icons = grown(this.icons, capacity);
+    if (!this.page) this.titles = grown(this.titles, capacity);
+    if (!this.page) this.descriptions = grown(this.descriptions, capacity);
+    if (!this.page) this.categories = grown(this.categories, capacity);
+    if (!this.page) this.icons = grown(this.icons, capacity);
     this.catchupIds = grown(this.catchupIds, capacity);
   }
 
@@ -356,12 +394,19 @@ export class CompactProgrammesBuilder {
       const at = first + k;
       this.starts[at] = flat[base] as number;
       this.stops[at] = flat[base + 1] as number;
+      if (this.page) continue;
       this.titles[at] = this.intern(flat[base + 2]);
       this.descriptions[at] = this.intern(flat[base + 3]);
       this.categories[at] = this.intern(flat[base + 4]);
       this.icons[at] = this.intern(flat[base + 5]);
     }
     this.size += length;
+    if (this.page && own(this.index, id)) {
+      const run = this.index[id];
+      if (run !== this.runStarts.length - 1) throw new TypeError('Noncontiguous guide run');
+      this.runLengths[run] += length;
+      return;
+    }
     this.index[id] = this.runStarts.length;
     this.runStarts.push(first);
     this.runLengths.push(length);
@@ -381,18 +426,20 @@ export class CompactProgrammesBuilder {
     }
   }
 
-  finish(): CompactProgrammes {
+  finish(expected?: number): CompactProgrammes {
     const size = this.size;
+    if (expected !== undefined && expected !== size) throw new TypeError('Guide count mismatch');
     // The lookup table only serves the build; the strings stay.
     this.interned = null;
     return new CompactProgrammes({
       strings: this.strings,
+      page: this.page,
       starts: trimmed(this.starts, size),
       stops: trimmed(this.stops, size),
-      titles: trimmed(this.titles, size),
-      descriptions: trimmed(this.descriptions, size),
-      categories: trimmed(this.categories, size),
-      icons: trimmed(this.icons, size),
+      titles: this.page ? this.titles : trimmed(this.titles, size),
+      descriptions: this.page ? this.descriptions : trimmed(this.descriptions, size),
+      categories: this.page ? this.categories : trimmed(this.categories, size),
+      icons: this.page ? this.icons : trimmed(this.icons, size),
       catchupIds: trimmed(this.catchupIds, size),
       runStarts: new Uint32Array(this.runStarts),
       runLengths: new Uint32Array(this.runLengths),

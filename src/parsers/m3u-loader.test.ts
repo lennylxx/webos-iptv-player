@@ -1100,3 +1100,25 @@ describe('decodedResponseLength', () => {
     expect(decodedResponseLength(new Headers())).toBe(0);
   });
 });
+
+it('filters against a worker-held Live catalog without posting provider rows', async () => {
+  const { loadLiveStreamsCatalog } = await import('../services/xtream-client');
+  const { takeLiveStreams } = await import('../workers/held-values');
+  const url = 'http://host/live';
+  const lines = ['#EXTM3U', '#EXTINF:-1,Alpha', 'http://host/live/u1/p1/101.ts',
+    '#EXTINF:-1,Bravo', 'http://host/live/u1/p1/102.ts'].join('\n');
+  vi.stubGlobal('fetch', vi.fn(async (target: string) => new Response(target === url
+    ? JSON.stringify([{ stream_id: 101, category_id: 'a' }, { stream_id: 102, category_id: 'b' }]) : lines)));
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const response = await loadLiveStreamsCatalog({
+    url, timeout: 1000, maxBytes: 5000, forPlaylist: { filter: { mode: 'include', ids: ['b'] } },
+  });
+  expect(response.streams).toEqual([]);
+  expect(response.held).toMatchObject({ total: 2, kept: 1, counts: { a: 1, b: 1 } });
+  const request = { url: 'http://host/a', timeout: 1000, xtreamBaseUrl: 'http://host', liveToken: response.held!.token };
+  const result = await fetchAndParseM3UInWorker(request);
+  expect(result.data.channels.map(ch => ch.name)).toEqual(['Bravo']);
+  expect(takeLiveStreams(request.liveToken)?.map(row => row.streamId)).toEqual(['102']);
+  expect(takeLiveStreams(request.liveToken)).toBeNull();
+  await expect(fetchAndParseM3UInWorker(request)).rejects.toThrow();
+});

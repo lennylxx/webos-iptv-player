@@ -337,9 +337,11 @@ describe('SearchWorkerIndex with cached documents', () => {
     expect((await answered)?.programmes.indices).toEqual([]);
   });
 
-  it('extracts each EPG record before reading the next one', async () => {
+  it('renews the read budget when the next guide starts', async () => {
+    vi.useFakeTimers();
     const { channels } = displayedChannels();
     const memory = reader();
+    memory.delayMs = Math.floor(CONFIG.SEARCH.CACHE_READ_TIMEOUT_MS * 0.6);
     const second = { url: 'http://host/epg2', timestamp: 22 };
     const record = (url: string, timestamp: number, data: object): CachedRecord => {
       const raw: CachedRecord = { url, timestamp };

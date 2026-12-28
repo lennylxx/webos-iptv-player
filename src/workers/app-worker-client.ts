@@ -53,8 +53,8 @@ export async function runAppWorkerTask<TaskName extends keyof AppWorkerTasks & s
   ) => void,
 ): Promise<AppWorkerTasks[TaskName]['response']> {
   clearIdleTimer();
-  activeRequests++;
   const taskClient = appWorkerClient();
+  activeRequests++;
   const generation = currentGeneration;
   const started = Date.now();
   let batches = 0;

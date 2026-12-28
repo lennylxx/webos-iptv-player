@@ -264,3 +264,35 @@ describe('comparing a guide with a cached one', () => {
     expect(await sameEpgData(decoded, guide(3, 400), pause, 1000)).toBe(false);
   });
 });
+
+it('reuses unaffected compressed blocks without expanding a retained channel', async () => {
+  const packed = packEpg(guide(20, 130), true);
+  const full = await unpackEpgSliced(packed, async () => undefined, 10);
+  const compact = compactProgrammesOf(full.programmes)!;
+  const ids = compact.ids().slice(1);
+  const subset = compact.subset(new Set(ids));
+  const part = compactProgrammesOf(subset.programmes)!;
+  const spy = vi.spyOn(part, 'packRun');
+  const next = packEpg({ ...full, programmes: subset.programmes });
+  expect(spy).not.toHaveBeenCalled();
+  expect(next.programmes.slice(1)).toEqual(packed.programmes.slice(1));
+  expect(Object.keys(unpackEpg(next).programmes)).toEqual(ids);
+});
+
+it('rejects a compressed guide missing rows before making its partial schedule visible', async () => {
+  const packed = packEpg(guide(8, 130), true);
+  expect(packed.programmeCount).toBe(1040);
+  packed.programmes.pop();
+  await expect(unpackEpgSliced(packed, async () => undefined, 100)).rejects.toThrow(/count/);
+});
+
+it('repages an older dense block on its next write', async () => {
+  const { compressText } = await import('../utils/text-block');
+  const old = packEpg(guide(1, 1200));
+  old.programmes = old.programmes.map(text => 'z' + compressText(text));
+  const restored = await unpackEpgSliced(old, async () => undefined, 10);
+  const rewritten = packEpg(restored);
+  expect(rewritten.programmes.length).toBeGreaterThan(2);
+  const next = await unpackEpgSliced(rewritten, async () => undefined, 10);
+  expect(next.programmes.ch0).toEqual(restored.programmes.ch0);
+});

@@ -23,7 +23,7 @@ const INFO: MediaInfo = { videoCodec: 'avc1', audioCodec: 'mp4a', width: 1920, h
 // `bytes` in `chunkSize` pieces, mirroring how probeMedia reads a capped prefix.
 // A 206 carries a Content-Range with the total; a 200 (server ignored Range)
 // carries none. The cancel spy lets a test assert the body was released early.
-function streamResponse(bytes: Uint8Array, total: number, status = 206, chunkSize = bytes.length || 1) {
+function streamResponse(bytes: Uint8Array, total: number, status = 206, chunkSize = bytes.length || 1, start = 0) {
   const cancel = vi.fn(async () => {});
   const response = {
     status,
@@ -44,7 +44,7 @@ function streamResponse(bytes: Uint8Array, total: number, status = 206, chunkSiz
     arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     headers: {
       get: (k: string) =>
-        k.toLowerCase() === 'content-range' && status === 206 ? `bytes 0-${bytes.length - 1}/${total}` : null,
+        k.toLowerCase() === 'content-range' && status === 206 ? `bytes ${start}-${start + bytes.length - 1}/${total}` : null,
     },
   } as unknown as Response;
   return { response, cancel };
@@ -95,7 +95,7 @@ describe('probeMedia', () => {
     const total = 5_000_000;
     fetchMock
       .mockResolvedValueOnce(streamResponse(new Uint8Array(FRONT_BYTES), total).response)
-      .mockResolvedValueOnce(streamResponse(new Uint8Array([9, 9, 9]), total).response);
+      .mockResolvedValueOnce(streamResponse(new Uint8Array([9, 9, 9]), total, 206, 3, total - TAIL_BYTES).response);
     const result = await probeMedia('http://host/movie/10.mp4', 'k');
     expect(result).toEqual(INFO);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -179,4 +179,38 @@ describe('probeMedia', () => {
     await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT + 10);
     expect(result).toBeNull();
   });
+});
+
+it.each([
+  ['bytes 10-12/20', '3'], ['bytes 0-3/3', '4'], ['bytes 0-2/20', '8'],
+  ['invalid', '3'], ['bytes 0-2/20', '-1'], ['bytes 0-5/20', '6'],
+])('rejects mismatched media headers %s with length %s', async (range, length) => {
+  mp4.mockReturnValue(INFO);
+  fetchMock.mockResolvedValue(new Response('abc', { status: 206,
+    headers: { 'Content-Range': range, 'Content-Length': length } }));
+  expect(await probeMedia('http://host/a.mp4', 'k')).toBeNull();
+  expect(mp4).not.toHaveBeenCalled();
+  expect(setCache).not.toHaveBeenCalled();
+});
+
+it('cancels an active range after headers without caching stale metadata', async () => {
+  const controller = new AbortController();
+  const { response, cancel } = streamResponse(new Uint8Array(FRONT_BYTES), FRONT_BYTES);
+  const read = vi.fn(async () => {
+    controller.abort();
+    return { done: false, value: new Uint8Array(FRONT_BYTES) };
+  });
+  fetchMock.mockResolvedValue({ ...response, body: { getReader: () => ({ read, cancel }) } });
+  mp4.mockReturnValue(INFO);
+  expect(await probeMedia('http://host/a.mp4', 'k', { signal: controller.signal })).toBeNull();
+  expect(cancel).toHaveBeenCalled();
+  expect(mp4).not.toHaveBeenCalled();
+  expect(setCache).not.toHaveBeenCalled();
+});
+
+it('uses a shared MKV header or cache without opening another connection', async () => {
+  const signal = new AbortController().signal;
+  expect(await probeMedia('http://host/a.mkv', 'k', { signal, shared: INFO })).toEqual(INFO);
+  expect(await probeMedia('http://host/a.mp4', 'k', { signal, cacheOnly: true })).toBeNull();
+  expect(fetchMock).not.toHaveBeenCalled();
 });

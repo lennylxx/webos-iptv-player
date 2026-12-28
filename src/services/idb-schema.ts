@@ -6,8 +6,8 @@ export const DB_VERSION = 8;
 export const CACHE_FORMAT = {
   playlist: 6,
   catalog: 3, // Older lists discarded secondary memberships during deduplication.
-  epg: 3,
-  search: 6, // Older indexes kept ł and ı, which queries now fold.
+  epg: 3, // Paged records carry their own version. Keep earlier complete guides.
+  search: 7, // Both paged guide text and the new folding of ł and ı used version 6.
 } as const;
 
 export const EPG_STORE = 'epg-cache';

@@ -247,3 +247,69 @@ describe('a cached channel\'s base name', () => {
     expect(cached.slice(1, 5)).toEqual(['σ', 'bravo', 'charlie', 'delta']);
   });
 });
+
+it('keeps a paged guide compressed when numeric channel IDs arrive in descending order', async () => {
+  const { XmltvBlocks } = await import('../parsers/xmltv-blocks');
+  const blocks = new XmltvBlocks();
+  for (let n = 1000; n > 0; n--) blocks.programme(String(n), programme('Item ' + String(n), '', 100));
+  const data = blocks.finish({ channels: {}, programmes: {} });
+  const index = buildSourceIndex(epgRef, { timestamp: epgRef.timestamp, data });
+  expect(index.pages).toBeDefined();
+  for (const id of ['1', '500', '1000']) {
+    const row = index.runIds!.indexOf(id);
+    expect(sourceIndexValue(index, row, 0)).toBe('item ' + id);
+  }
+});
+
+it('keeps dense channels paged through a filtered rewrite and joins their search runs', async () => {
+  const { XmltvBlocks } = await import('../parsers/xmltv-blocks');
+  const { unpackEpgSliced } = await import('../services/epg-cache-codec');
+  const { programmeRunsOf } = await import('../services/epg-programme-store');
+  const { expandText } = await import('../utils/text-block');
+  const sink = new XmltvBlocks();
+  sink.programme('other', programme('Other', '', 1));
+  for (let i = 2351; i >= 0; i--) {
+    sink.programme('ch1', {
+      ...programme(String(i), '', i), description: 'detail "'.repeat(44),
+      ...(i % 499 === 0 ? { catchupId: 'id' + String(i) } : {}),
+    });
+  }
+  const packed = sink.finish({ channels: {}, programmes: {} });
+  const restored = await unpackEpgSliced(packed, async () => undefined, 10);
+  const filtered = programmeRunsOf(restored.programmes).subset(new Set(['ch1']));
+  const rewritten = packEpg({ ...restored, programmes: filtered.programmes });
+  for (const data of [packed, rewritten]) {
+    expect(data.programmes.length).toBeGreaterThan(4);
+    for (const block of data.programmes) {
+      expect(block[0]).toBe('z');
+      expect(expandText(block.slice(1)).length).toBeLessThanOrEqual(128 * 1024);
+    }
+    const guide = await unpackEpgSliced(data, async () => undefined, 10);
+    const rows = guide.programmes.ch1;
+    expect(rows).toHaveLength(2352);
+    expect(rows[1996]).toMatchObject({ title: '1996', catchupId: 'id1996' });
+    expect(rows[2351].title).toBe('2351');
+    expect(unpackEpg(data).programmes.ch1).toEqual(rows);
+    vi.mocked(unpackEpg).mockClear();
+    const index = buildSourceIndex(epgRef, { url: epgRef.key, timestamp: 20, data });
+    expect(unpackEpg).not.toHaveBeenCalled();
+    expect(index.runCounts![index.runIds!.indexOf('ch1')]).toBe(2352);
+    expect(index.text).toBe('');
+    expect(index.pages).toBeDefined();
+  }
+});
+
+it('retains interleaved guide IDs that coincide with object properties', async () => {
+  const { XmltvBlocks } = await import('../parsers/xmltv-blocks');
+  const { unpackEpgSliced } = await import('../services/epg-cache-codec');
+  const sink = new XmltvBlocks();
+  for (const id of ['__proto__', 'ch1']) sink.channel(id, { name: id, icon: '' });
+  for (let i = 0; i < 1200; i++) sink.programme(i % 2 ? 'ch1' : '__proto__', programme(String(i), '', i));
+  const data = sink.finish({ channels: {}, programmes: {} });
+  const restored = await unpackEpgSliced(data, async () => undefined, 10);
+  expect(restored.programmes['__proto__']).toHaveLength(600);
+  expect(restored.programmes.ch1).toHaveLength(600);
+  const index = buildSourceIndex(epgRef, { url: epgRef.key, timestamp: 20, data });
+  expect(index.channelIds).toContain('__proto__');
+  expect(index.length).toBe(1200);
+});

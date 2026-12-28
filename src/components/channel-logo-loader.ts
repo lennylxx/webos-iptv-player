@@ -1,3 +1,4 @@
+import { playbackMemory } from '../services/playback-memory';
 import { html, type Safe } from '../utils/dom';
 import { CONFIG } from '../config';
 
@@ -8,6 +9,9 @@ export class ChannelLogoLoader {
   private readonly decoded = new Set<string>();
   private readonly failed = new Set<string>();
   private generation = 0;
+  private waiting: Array<() => void> = [];
+  private loading = 0;
+  private readonly aborts = new Map<string, () => void>();
   private readonly active = new Map<HTMLElement, string>();
   private fallback?: LogoFallback;
   private queue: HTMLElement[] = [];
@@ -52,6 +56,7 @@ export class ChannelLogoLoader {
     }
     this.position = position;
     this.deferred = [];
+    this.waiting = [];
     this.generation++;
     this.active.clear();
     this.fallback = fallback;
@@ -79,23 +84,43 @@ export class ChannelLogoLoader {
       else sources.set(src, [slot]);
     }
     sources.forEach((slots, src) => {
-      const ready = this.decoded.has(src) ? Promise.resolve(true) : this.preload(src);
-      void ready.then(ok => {
+      const done = (ok: boolean) => {
         if (generation !== this.generation) return;
         if (!ok) {
           this.fail(src);
           return;
         }
-        this.decoded.add(src);
+        this.remember(this.decoded, src);
         this.queue.push(...slots);
         this.reveal();
+      };
+      if (this.decoded.has(src)) done(true);
+      else if (this.pending.has(src)) void this.pending.get(src)!.then(done);
+      else this.waiting.push(() => {
+        this.loading++;
+        void this.preload(src).then(ok => {
+          this.loading--;
+          done(ok);
+          this.pump();
+        });
       });
     });
+    this.pump();
+  }
+
+  private pump(): void {
+    const limit = playbackMemory.compact() ? 1 : 2;
+    while (this.loading < limit && this.waiting.length) this.waiting.shift()!();
+  }
+
+  private remember(set: Set<string>, src: string): void {
+    if (set.size >= 512) set.delete(set.values().next().value!);
+    set.add(src);
   }
 
   private fail(src: string): void {
     if (this.failed.has(src)) return;
-    this.failed.add(src);
+    this.remember(this.failed, src);
     const retry: HTMLElement[] = [];
     this.active.forEach((current, slot) => {
       if (current !== src) return;
@@ -138,9 +163,12 @@ export class ChannelLogoLoader {
     this.deferred = [];
     this.position = null;
     this.lastMove = -Infinity;
+    this.waiting = [];
     this.generation++;
     this.active.clear();
     this.fallback = undefined;
+    this.aborts.forEach(abort => abort());
+    this.pending.clear();
     this.decoded.clear();
     this.queue = [];
     if (this.frame !== null) cancelAnimationFrame(this.frame);
@@ -153,11 +181,22 @@ export class ChannelLogoLoader {
 
     const promise = new Promise<boolean>((resolve) => {
       const image = new Image();
+      let settled = false;
       const finish = (decoded: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.aborts.delete(src);
         image.onload = null;
         image.onerror = null;
         resolve(decoded);
       };
+      const abort = () => {
+        finish(false);
+        image.removeAttribute?.('src');
+      };
+      const timer = setTimeout(abort, CONFIG.CHANNEL_LOGO_TIMEOUT_MS);
+      this.aborts.set(src, abort);
       image.decoding = 'async';
       image.onload = () => {
         const decoded = typeof image.decode === 'function' ? image.decode() : Promise.resolve();

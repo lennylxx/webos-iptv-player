@@ -1,3 +1,4 @@
+import { readMediaRange } from '../utils/media-range';
 import {
   CLUSTER_HEADER_MAX,
   CLUSTER_HEADER_MIN,
@@ -39,7 +40,7 @@ export const REQUEST_TIMEOUT = 15000;
 // of one file go one at a time, at most one a second: a native player reading
 // the subtitles along with the video asks about as often.
 export const MIN_REQUEST_GAP_MS = 1000;
-// The video and the app's own stream probe open the file first.
+// Give the video a head start even when the first playing event is immediate.
 export const PROBE_DELAY_MS = 3000;
 // Cues load this far ahead of the playback position, and from this far before it.
 export const LOOKAHEAD_S = 180;
@@ -85,6 +86,7 @@ export class RangeReader {
   private current: string;
   private queue: Promise<unknown> = Promise.resolve();
   private lastStart = -Infinity;
+  canProbe?: () => boolean;
 
   constructor(private readonly url: string, private readonly gapMs = MIN_REQUEST_GAP_MS) {
     this.current = url;
@@ -114,6 +116,10 @@ export class RangeReader {
     if (signal.aborted) throw new RangeReadError('cancelled');
     await wait(Math.min(this.gapMs, this.lastStart + this.gapMs - Date.now()), signal);
     if (signal.aborted) throw new RangeReadError('cancelled');
+    while (this.canProbe && !this.canProbe()) {
+      await wait(250, signal);
+      if (signal.aborted) throw new RangeReadError('cancelled');
+    }
     this.lastStart = Date.now();
   }
 
@@ -123,8 +129,10 @@ export class RangeReader {
       const res = await session.open({ headers: { Range: `bytes=${start}-${start + length - 1}` } });
       // A 200 ignored the range and would send the whole file.
       if (res.status !== 206) throw new RangeReadError(`http_${res.status}`);
+      const range = await readMediaRange(session, res, start, length);
+      if (!range) throw new RangeReadError('invalid_range');
       if (res.url) this.current = res.url;
-      return await session.readPrefix(length);
+      return range.bytes;
     } finally {
       session.close();
     }
@@ -364,6 +372,8 @@ export type MkvSubtitleProbe =
   | { outcome: 'none' | 'no_index' | 'failed' };
 
 export interface ProbeOptions {
+  canProbe?: () => boolean;
+  onHeader?: (bytes: Uint8Array) => void;
   delayMs?: number;
   gapMs?: number;
   /** Saves the file's index and cues under this key, and reads them back next time. */
@@ -381,11 +391,15 @@ export async function probeMkvSubtitles(
   options: ProbeOptions = {},
 ): Promise<MkvSubtitleProbe> {
   const reader = new RangeReader(url, options.gapMs ?? MIN_REQUEST_GAP_MS);
+  reader.canProbe = options.canProbe;
   let outcome: MkvSubtitleProbe;
   try {
     await wait(options.delayMs ?? PROBE_DELAY_MS, signal);
     if (signal.aborted) return { outcome: 'failed' };
-    outcome = await probe(reader, signal, options.cacheKey ? { key: options.cacheKey, store: options.store ?? idbCueStore } : null);
+    outcome = await probe(reader, signal, options.cacheKey ? { key: options.cacheKey, store: options.store ?? idbCueStore } : null,
+      options.onHeader);
+    // Selected and forced cues stay available while playback recovers.
+    reader.canProbe = undefined;
   } catch (error) {
     if (signal.aborted) return { outcome: 'failed' };
     log.warn('Embedded subtitle probe failed', 'event=vod.subtitle.embedded', 'outcome=failed',
@@ -420,8 +434,11 @@ async function probe(
   reader: RangeReader,
   signal: AbortSignal,
   cache: { key: string; store: CueStore } | null,
+  onHeader?: (bytes: Uint8Array) => void,
 ): Promise<MkvSubtitleProbe> {
-  const header = parseMkvSubtitleHeader(await reader.read(0, HEADER_BYTES, signal));
+  const bytes = await reader.read(0, HEADER_BYTES, signal);
+  onHeader?.(bytes);
+  const header = parseMkvSubtitleHeader(bytes);
   if (!header || !header.tracks.length) return { outcome: 'none' };
   const file = mkvFileId(header);
   const saved = cache ? await readSavedTracks(cache.store, cache.key, file) : null;

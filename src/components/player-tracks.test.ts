@@ -2163,7 +2163,7 @@ describe('PlayerTracks', () => {
       tracks.attachVod(request);
       await vi.waitFor(() => expect(tracks.getSubtitleTracks()).toHaveLength(2));
 
-      expect(probeMkvSubtitles).toHaveBeenCalledWith('http://host/movie/1.mkv', expect.anything(), { cacheKey: 'x1:vod:10' });
+      expect(probeMkvSubtitles).toHaveBeenCalledWith('http://host/movie/1.mkv', expect.anything(), { cacheKey: 'x1:vod:10', onHeader: expect.any(Function) });
       expect(tracks.getSubtitleTracks().map(item => item.label)).toEqual(['Track 1', 'l2']);
     });
 

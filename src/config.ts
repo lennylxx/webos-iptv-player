@@ -36,6 +36,7 @@ export const CONFIG = {
   CHANNEL_SCROLLBAR_HIDE_MS: 900,
   // Longer than a held remote's roughly 80 ms repeat interval.
   CHANNEL_LOGO_SETTLE_MS: 120,
+  CHANNEL_LOGO_TIMEOUT_MS: 5000,
   NAVIGATION: {
     // Treat fast successive focus changes as held-key navigation. The repeat
     // interval measured on LG remotes is around 80 ms; leave room for load.
@@ -68,6 +69,10 @@ export const CONFIG = {
     LIVE_PREVIEW_REFRESH_MS: 1000,
     DEFAULT_PLAYER_OSD_TIMEOUT_MS: 5000,
     BUFFER_LENGTH: 30,
+    COMPACT_CHANNELS: 5000,
+    PROBE_DELAY_MS: 6000,
+    BACKGROUND_GAP_MS: 4000,
+    MAX_BACKGROUND_DELAY_MS: 30000,
     MANIFEST_TIMEOUT: 5000,
     // Streams remembered per session as offering no variant choice, so a
     // Video quality skips their master read.
@@ -184,6 +189,7 @@ export const CONFIG = {
   },
 
   EPG: {
+    PLAYBACK_HOLD_CHANNELS: 1000,
     VISIBLE_HOURS: 6,
     PIXELS_PER_MINUTE: (1920 - 200) / (6 * 60),
     TIME_SLOT_MINUTES: 30,
@@ -227,6 +233,7 @@ export const CONFIG = {
   XTREAM: {
     YOUTUBE_CHECK_TIMEOUT_MS: 3000,      // an unanswered YouTube app check then shows the trailer anyway
     DEFAULT_CATALOG_REFRESH_INTERVAL_MS: 6 * 60 * 60 * 1000,
+    LIVE_STARTUP_RETRY_MS: 5000,
     CATALOG_RETRY_DELAY_MS: 60 * 1000,
     CATALOG_LOAD_BUDGET_MS: 60 * 1000,
     CATALOG_LOAD_CONCURRENCY: 2,
@@ -253,6 +260,7 @@ export const CONFIG = {
     DETAIL_MAX_BYTES: 8 * 1024 * 1024,   // VOD/series detail and episode response budget
     BACKGROUND_REFRESH_CONCURRENCY: 2,   // stale catalog lists re-fetched at once; the rest queue
     RAIL_CATEGORIES: 6,                  // categories preloaded as rails in the browse view
+    PLAYBACK_TRIM_ITEMS: 5000,
     RAIL_ITEMS: 20,                      // posters shown per rail before the "all categories" drill-in
     RESUME_MIN_SECS: 15,                 // below this, treat as "start over" (don't store a resume point)
     RESUME_FINISH_PAD: 30,               // within this of the end = finished (clear the resume point)

@@ -77,6 +77,7 @@ vi.mock('./idb-cache', () => ({
 }));
 
 import {
+  setCatalogRefreshDelay,
   getSearchCatalogExpiresAt,
   loadAllSeries,
   loadAllVodStreams,
@@ -319,6 +320,28 @@ describe('xtream-catalog', () => {
 
     expect(setCachedCatalog).not.toHaveBeenCalled();
     expect(cacheStore.size).toBe(0);
+  });
+
+  it('holds stale downloads while tuning and resumes them without delaying an explicit cache miss', async () => {
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    for (const id of ['1', '2']) {
+      const key = 'x1|vod_streams|' + id;
+      cacheStore.set(key, { key, timestamp: stale, data: [{ accountId: 'x1', streamId: 'old' }] });
+    }
+    clientMock.getVodStreams.mockResolvedValue([{ accountId: 'x1', streamId: 'new' }]);
+    setCatalogRefreshDelay(() => 10000);
+    try {
+      await loadVodStreams(account, '1');
+      await loadVodStreams(account, '2');
+      expect(clientMock.getVodStreams).not.toHaveBeenCalled();
+      cacheStore.delete('x1|vod_streams|2');
+      expect((await loadVodStreams(account, '2'))[0].streamId).toBe('new');
+      expect(clientMock.getVodStreams.mock.calls.map(call => call[0])).toEqual(['2']);
+    } finally {
+      setCatalogRefreshDelay(() => 0);
+    }
+    await settle();
+    expect(clientMock.getVodStreams.mock.calls.map(call => call[0])).toEqual(['2', '1']);
   });
 
   it('runs at most two background refreshes at a time and queues the rest', async () => {
@@ -1845,6 +1868,22 @@ describe('xtream-catalog whole-catalog (search)', () => {
     const out = await loadAllVodStreams(account);
     expect(out).toEqual([{ accountId: 'x1', streamId: '10' }]);
     expect(clientMock.getVodStreams).not.toHaveBeenCalled();
+  });
+
+  it('promotes a held whole-catalog refresh when a foreground caller loses the cached rows', async () => {
+    const stale = Date.now() - CONFIG.XTREAM.DEFAULT_CATALOG_REFRESH_INTERVAL_MS - 1;
+    seedWholeList('x1|vod_all', [{ accountId: 'x1', streamId: 'old' }], stale);
+    clientMock.getVodStreams.mockResolvedValue([{ accountId: 'x1', streamId: '10' }]);
+    setCatalogRefreshDelay(() => 10000);
+    try {
+      expect((await loadAllVodStreams(account))[0].streamId).toBe('old');
+      expect(clientMock.getVodStreams).not.toHaveBeenCalled();
+      cacheStore.delete('x1|vod_all');
+      expect((await loadAllVodStreams(account))[0].streamId).toBe('10');
+      expect(clientMock.getVodStreams).toHaveBeenCalledOnce();
+    } finally {
+      setCatalogRefreshDelay(() => 0);
+    }
   });
 
   it('serves a stale full VOD catalog and refreshes it in the background', async () => {

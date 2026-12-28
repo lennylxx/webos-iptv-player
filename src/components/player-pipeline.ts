@@ -351,6 +351,7 @@ export class PlayerPipeline {
   private msePending = false;
   private loadToken = 0;
   private hlsRecoveries = 0;
+  private classification: FetchSession | null = null;
   private manifestSeq = 0;
   private manifestController: AbortController | null = null;
   private clearKeyController: AbortController | null = null;
@@ -1259,6 +1260,8 @@ export class PlayerPipeline {
   }
 
   private destroyLoaders(): void {
+    this.classification?.stop('cancelled');
+    this.classification = null;
     this.nativeAudio.reset();
     this.msePending = false;
     if (this.luna) {
@@ -1309,7 +1312,9 @@ export class PlayerPipeline {
   // real signal. Headers are enough, so cancel the body. Returns '' on a
   // CORS/network failure, leaving the caller on its URL heuristic (default HLS).
   private async detectContentType(url: string, loadToken: number): Promise<string> {
+    this.classification?.stop('cancelled');
     const session = new FetchSession(url, { timeout: CONFIG.PLAYER.MANIFEST_TIMEOUT });
+    this.classification = session;
     try {
       const res = await session.open();
       // An error page's type says nothing about the stream.
@@ -1322,11 +1327,13 @@ export class PlayerPipeline {
       if (!sniffBody || !session.streaming) return ct;
       return sniffStreamContentType(ct, await session.readPrefix(4096));
     } catch (error) {
+      if (session.stopReason === 'cancelled') return '';
       log.warn('Content-type classification failed', 'event=playback.classify.failed',
         this.callbacks.playbackLabel(loadToken),
         error instanceof Error ? error.name : 'Error');
       return '';
     } finally {
+      if (this.classification === session) this.classification = null;
       // Headers are all most streams need; this releases the rest of the body.
       session.close();
     }

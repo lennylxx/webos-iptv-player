@@ -31,7 +31,7 @@ import { xtreamCatchupSource } from '../utils/xtream-url';
 import { catchupStringSharer } from '../utils/catchup-strings';
 import { catchupYieldsToArchive, clearDerivedCatchup, revokeInheritedCatchup } from '../utils/catchup-url';
 import { CONFIG } from '../config';
-import { holdBatches } from '../workers/held-values';
+import { heldLiveStreams, holdBatches } from '../workers/held-values';
 import { holdWorkerValue } from '../services/worker-held-records';
 import { channelRows, LIVE_BLOCK_SIZE, packChannels } from '../services/live-channel-block';
 
@@ -65,6 +65,7 @@ export async function fetchAndParseM3U(
   xtreamCatchup?: XtreamCatchupRequest,
   onChannels?: (channels: Channel[]) => void,
   signal?: AbortSignal,
+  heldLive?: { token: string; kept: number },
 ): Promise<M3ULoadResult> {
   if (signal?.aborted) throw new FetchStopError('cancelled');
   const inWorker = typeof Worker !== 'undefined';
@@ -79,13 +80,14 @@ export async function fetchAndParseM3U(
     'M3U stream load started',
     'event=playlist.m3u.load.started',
     `filter=${filter}`,
-    `items=${String(liveStreams?.length ?? 0)}`,
+    `items=${String(heldLive?.kept ?? liveStreams?.length ?? 0)}`,
     `timeoutMs=${String(timeout)}`,
   );
   const request: M3UWorkerRequest = {
     url,
     timeout,
-    xtreamLive: liveStreams
+    ...(heldLive ? { liveToken: heldLive.token } : {}),
+    xtreamLive: !heldLive && liveStreams
       ? liveStreams.map(stream => {
           const ref: XtreamLiveReference = { streamId: stream.streamId, directSource: stream.directSource };
           if (stream.directExactOnly) ref.directExactOnly = true;
@@ -248,11 +250,13 @@ export async function fetchAndParseM3UInWorker(
   emitChunk?: (chunk: M3UWorkerChunk, transfer?: ArrayBuffer[]) => void,
 ): Promise<M3UWorkerResponse> {
   const started = Date.now();
-  const catchup: XtreamCatchupStamp | undefined = request.xtreamLive && request.xtreamCatchup
+  const references = request.liveToken ? heldLiveStreams(request.liveToken) : request.xtreamLive;
+  if (references === null) throw new Error('Live catalog expired');
+  const catchup: XtreamCatchupStamp | undefined = references && request.xtreamCatchup
     ? { ...request.xtreamCatchup, clock: null }
     : undefined;
   const liveFilters = createXtreamM3ULiveFilters(
-    request.xtreamLive,
+    references,
     request.xtreamBaseUrl,
     request.xtreamGroupFilter,
     catchup,
@@ -342,7 +346,7 @@ export async function fetchAndParseM3UInWorker(
   const clockStop = new AbortController();
   let clockSettled: XtreamServerClockResult | null = null;
   const clockReady = loadXtreamCatchupClock(
-    request.xtreamLive,
+    references,
     request.xtreamCatchup,
     clockStop.signal,
   ).then(result => (clockSettled = result));

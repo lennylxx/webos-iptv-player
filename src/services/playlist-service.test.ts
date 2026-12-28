@@ -691,6 +691,23 @@ http://host:8080/live/u1/p1/102.ts`;
     });
   });
 
+  it('discovers a one-connection Xtream account on webOS 4 without an M3U header', async () => {
+    resetConnectionLimits();
+    vi.stubGlobal('navigator', { userAgent: 'Web0S Chrome/53' });
+    try {
+      fetchTextMock.mockImplementation((url: string) => {
+        if (url.includes('action=get_live_streams')) return Promise.resolve('[]');
+        if (url.includes('player_api.php')) return Promise.resolve('{"user_info":{"max_connections":1}}');
+        return Promise.resolve(XT);
+      });
+      await PlaylistService.refresh();
+      expect(connectionLimit(['x'])).toBe(1);
+    } finally {
+      resetConnectionLimits();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('fetches the derived get.php playlist URL, not the bare base', async () => {
     await PlaylistService.refresh();
     expect(fetchTextMock).toHaveBeenCalledWith(
@@ -1174,6 +1191,67 @@ http://host:8080/panel/live/u1/p1/101.ts`);
     });
   });
 
+  it('caches the complete API retry and keeps it through a later panel outage', async () => {
+    let requests = 0;
+    fetchTextMock.mockImplementation(async (url: string) => {
+      if (url.includes('action=get_live_categories')) return '[]';
+      if (url.includes('action=get_live_streams') && ++requests === 2) {
+        return '[{"stream_id":101,"name":"Alpha"}]';
+      }
+      throw new Error('offline');
+    });
+    const [first] = await PlaylistService.load();
+    expect(channelKey(first)).toBe('xc:x:101');
+    expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledOnce();
+    expect(await PlaylistService.refresh()).toEqual([first]);
+    expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledOnce();
+  });
+
+  it('does not cache an unverified M3U when the Live catalog fails', async () => {
+    fetchTextMock.mockImplementation(async (url: string) => {
+      if (url.includes('action=get_live_streams')) throw new Error('offline');
+      return XT;
+    });
+    expect(await PlaylistService.load()).toHaveLength(2);
+    expect(cacheMock.scheduleCachedPlaylist).not.toHaveBeenCalled();
+  });
+
+  it('allows the network to come up before retrying a failed Xtream startup with no channels', async () => {
+    fetchTextMock.mockRejectedValue(new Error('offline'));
+    expect(await PlaylistService.load()).toEqual([]);
+    expect(PlaylistService.getNextRefreshDelayMs(60000)).toBe(CONFIG.XTREAM.LIVE_STARTUP_RETRY_MS);
+    expect(cacheMock.scheduleCachedPlaylist).not.toHaveBeenCalled();
+  });
+
+  it.each(['', '<html>Unavailable</html>'])('retries an invalid M3U response (%j) after both Live requests fail', async body => {
+    fetchTextMock.mockImplementation(async (url: string) => {
+      if (url.includes('action=get_live_streams')) throw new Error('offline');
+      return url.includes('player_api.php') ? '[]' : body;
+    });
+    expect(await PlaylistService.load()).toEqual([]);
+    expect(PlaylistService.hasFailedSource(['x'])).toBe(true);
+    expect(PlaylistService.getNextRefreshDelayMs(60000)).toBe(CONFIG.XTREAM.LIVE_STARTUP_RETRY_MS);
+    expect(cacheMock.scheduleCachedPlaylist).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a header-only playlist', '#EXTM3U', false],
+    ['an empty API retry', '<html>Unavailable</html>', true],
+  ] as const)('keeps the regular refresh interval for %s', async (_label, body, recovered) => {
+    let attempts = 0;
+    fetchTextMock.mockImplementation(async (url: string) => {
+      if (url.includes('action=get_live_streams')) {
+        if (++attempts === 2 && recovered) return '[]';
+        throw new Error('offline');
+      }
+      return url.includes('player_api.php') ? '[]' : body;
+    });
+    expect(await PlaylistService.load()).toEqual([]);
+    expect(attempts).toBe(2);
+    expect(PlaylistService.hasFailedSource(['x'])).toBe(false);
+    expect(PlaylistService.getNextRefreshDelayMs(60000)).toBeGreaterThan(50000);
+  });
+
   it('treats a successful empty Live catalog as authoritative', async () => {
     fetchTextMock.mockImplementation((url: string) => {
       if (url.includes('action=get_live_streams')) return Promise.resolve('[]');
@@ -1276,6 +1354,26 @@ http://host/series/u1/p1/301.mkv`);
       url: 'http://host:8080/live/u1/p1/202.ts',
       sourceAttributes: { adult: '1' },
       catchupSource: '',
+    });
+  });
+
+  it('keeps large API-only lists compact without dropping duplicate checks or archive metadata', async () => {
+    const { LIVE_BLOCK_SIZE, LiveChannel } = await import('./live-channel-block');
+    const streams = Array.from({ length: LIVE_BLOCK_SIZE + 1 }, (_, i) => ({
+      stream_id: i + 1, name: 'Item ' + String(i), category_id: '1',
+      tv_archive: i === LIVE_BLOCK_SIZE ? 1 : 0, tv_archive_duration: 3,
+    }));
+    fetchTextMock.mockImplementation((url: string) => {
+      if (url.includes('action=get_live_categories')) return Promise.resolve('[]');
+      if (url.includes('action=get_live_streams')) return Promise.resolve(JSON.stringify([...streams, streams[0]]));
+      if (url.includes('player_api.php')) return Promise.resolve('{}');
+      return Promise.resolve('#EXTM3U');
+    });
+    const channels = await PlaylistService.refresh();
+    expect(channels).toHaveLength(streams.length);
+    expect(channels[0]).toBeInstanceOf(LiveChannel);
+    expect(channels[LIVE_BLOCK_SIZE]).toMatchObject({
+      name: 'Item ' + String(LIVE_BLOCK_SIZE), catchup: 'xtream', catchupDays: 3,
     });
   });
 
@@ -1842,6 +1940,35 @@ http://host:8080/live/u1/p1/102.ts`;
 
     expect(channels.map(channel => channel.name)).toEqual(['Bravo']);
     expect(channels[0].group).toBe('Sports');
+  });
+
+  it.each([
+    ['c1', ['Alpha', 'Charlie']],
+    ['missing', []],
+  ] as const)('updates counts before filtering a recovered catalog to %s', async (id, names) => {
+    account({ mode: 'include', ids: [id] });
+    storageMock.liveCategorySnapshots.set('x', {
+      knownIds: ['c1', 'c2'], announcedIds: [], counts: { c1: 1 },
+    });
+    let attempts = 0;
+    fetchTextMock.mockImplementation(async (url: string) => {
+      if (url.includes('action=get_live_streams')) {
+        if (++attempts === 1) throw new Error('offline');
+        return JSON.stringify([
+          { stream_id: 101, name: 'Alpha', category_id: 'c1' },
+          { stream_id: 102, name: 'Bravo', category_id: 'c2' },
+          { stream_id: 103, name: 'Charlie', category_id: 'c1' },
+        ]);
+      }
+      if (url.includes('action=get_live_categories')) return categoriesBody;
+      if (url.includes('player_api.php')) return '{}';
+      throw new Error('playlist unavailable');
+    });
+    const channels = await PlaylistService.load();
+    expect(channels.map(channel => channel.name)).toEqual(names);
+    expect(storageMock.liveCategorySnapshots.get('x')).toMatchObject({ counts: { c1: 2, c2: 1 } });
+    expect(PlaylistService.hasLiveCategoryNotices()).toBe(false);
+    expect(PlaylistService.getNextRefreshDelayMs(60000)).toBeGreaterThan(50000);
   });
 
   it('seeds a snapshot on first load and announces each new category set once', async () => {

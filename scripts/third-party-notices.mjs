@@ -6,6 +6,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 const PACKAGES = [
   ['assjs', 'MIT', 'LICENSE'],
+  ['snappyjs', 'MIT', 'LICENSE'],
   ['fflate', 'MIT', 'LICENSE'],
   ['iso-639-1', 'MIT', 'LICENSE'],
   ['iso-639-2', 'MIT', 'license'],

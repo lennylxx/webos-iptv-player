@@ -245,8 +245,21 @@ test('large sidebar decodes visible logos before revealing one per frame', async
         return this.value;
       }
 
+      private release?: () => void;
+
+      removeAttribute(name: string): void {
+        if (name !== 'src' || !this.release) return;
+        const index = pending.indexOf(this.release);
+        if (index >= 0) pending.splice(index, 1);
+        this.release();
+      }
+
       decode(): Promise<void> {
-        return new Promise(resolve => pending.push(resolve));
+        if (!document.querySelector('#player-sidebar .sidebar-ch-item')) return Promise.resolve();
+        return new Promise(resolve => {
+          this.release = resolve;
+          pending.push(resolve);
+        });
       }
     }
     Object.defineProperty(window, 'Image', { configurable: true, value: DeferredImage });
@@ -264,10 +277,6 @@ test('large sidebar decodes visible logos before revealing one per frame', async
   await seedPlaylist(page);
   await page.goto('/');
   await liveLoaded(page);
-  // Live uses the same decoder. Drain its requests before measuring the sidebar.
-  await expect.poll(() => page.evaluate(() =>
-    (window as unknown as { resolveSidebarLogoDecodes: () => number })
-      .resolveSidebarLogoDecodes())).toBeGreaterThan(1);
   await expect(page.locator('.channel-main img.channel-logo').first()).toHaveCSS('width', '48px');
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
@@ -2006,4 +2015,26 @@ test('the info OSD keeps translation in the tools row while long titles truncate
   await expect(hint).toHaveText('Original anzeigen');
   await expect(page.locator('#player-osd .osd-next-title')).toContainText('Programm 2');
   expect({ ...await layout(), titleTruncated: true }).toEqual(expected);
+});
+
+test('two interrupted startups skip automatic tune-in once and keep manual playback available', async ({ page }) => {
+  await routePlaylist(page, SEARCH_M3U);
+  await seedPlaylist(page);
+  await neuterVideo(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Web0S Chrome/53.0' });
+    if (sessionStorage.seeded) return;
+    sessionStorage.seeded = '1';
+    localStorage.iptv_auto_play = 'true';
+    localStorage.iptv_last_channel = JSON.stringify({ index: 0 });
+    localStorage.iptv_playback_start = JSON.stringify({ time: Date.now(), count: 2 });
+  });
+  await page.goto('/');
+  await liveLoaded(page);
+  await expect(page.locator('#view-player')).toBeHidden();
+  expect(await page.evaluate(() => localStorage.iptv_auto_play)).toBe('true');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#view-player')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#view-player')).toBeVisible();
 });

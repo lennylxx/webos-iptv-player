@@ -1,3 +1,5 @@
+import { XmltvBlocks } from './xmltv-blocks';
+import type { PackedEpg } from '../services/epg-cache-codec';
 import { Gunzip } from 'fflate';
 import { XMLTVStreamParser, type XMLTVParseOptions, type XMLTVStreamOptions } from './xmltv-parser';
 import { runAppWorkerTask } from '../workers/app-worker-client';
@@ -62,6 +64,7 @@ export async function fetchAndParseXMLTV(
         channelIds: options.channelIds ? Array.from(options.channelIds) : undefined,
         channelNames: options.channelNames ? Array.from(options.channelNames) : undefined,
         retainChannelCatalog: options.retainChannelCatalog,
+        ...(options.paged ? { paged: true } : {}),
         maxProgrammes: options.maxProgrammes,
         pastWeight: options.pastWeight,
         catchupIdChannelIds: options.catchupIdChannelIds
@@ -285,19 +288,20 @@ export async function fetchAndParseXMLTVInWorker(
       emitChunk,
       1,
       abort?.signal,
+      request.options.paged,
     );
     if (!first.parser.needsOrderRetry()) {
-      return deliverGuide(createResponse(first, 1, Date.now() - started), first.guide, request, emitChunk);
+      return deliverGuide(createResponse(first, 1, Date.now() - started), first, request, emitChunk);
     }
     const retryOptions = first.parser.retryOptions(options);
     const { inputBytes, chunks } = first;
     // Its parser's sink holds the whole first guide, which the retry rebuilds.
     first = null;
     const retry = await parsePass(
-      request.url, request.timeout, retryOptions, 'retry', true, emitChunk, 2, abort?.signal);
+      request.url, request.timeout, retryOptions, 'retry', true, emitChunk, 2, abort?.signal, request.options.paged);
     retry.inputBytes += inputBytes;
     retry.chunks += chunks;
-    return deliverGuide(createResponse(retry, 2, Date.now() - started), retry.guide, request, emitChunk);
+    return deliverGuide(createResponse(retry, 2, Date.now() - started), retry, request, emitChunk);
   } finally {
     if (token) activeLoads.delete(token);
   }
@@ -308,7 +312,7 @@ export async function fetchAndParseXMLTVInWorker(
 // held for the cache write, which only a complete guide with programmes gets.
 function deliverGuide(
   response: XMLTVWorkerResponse,
-  guide: ParsedEpg,
+  pass: PassResult,
   request: XMLTVWorkerRequest,
   emitChunk: (chunk: XMLTVWorkerChunk) => void,
 ): XMLTVWorkerResponse {
@@ -316,7 +320,7 @@ function deliverGuide(
     && response.stats.droppedBudget === 0
     && !response.stats.incomplete
     && response.stats.programmesKept > 0;
-  const packed = packEpg(guide);
+  const packed = pass.packed ?? packEpg(pass.guide);
   sendBlocks('channels', packed.channels, emitChunk);
   sendBlocks('programmes', packed.programmes, emitChunk);
   if (packed.catchupIds) sendBlocks('catchupIds', packed.catchupIds, emitChunk);
@@ -343,6 +347,7 @@ function sendBlocks(
 }
 
 interface PassResult {
+  packed?: PackedEpg;
   guide: ParsedEpg;
   parser: XMLTVStreamParser;
   encoding: 'gzip' | 'plain';
@@ -360,6 +365,7 @@ async function parsePass(
   emitChunk: (chunk: XMLTVWorkerChunk) => void,
   attempt = 1,
   signal?: AbortSignal,
+  paged = false,
 ): Promise<PassResult> {
   const session = new FetchSession(url, progressTimeouts(timeout, signal));
   let stage = 'fetch';
@@ -373,7 +379,8 @@ async function parsePass(
     const response = await session.open();
     if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     stage = 'read';
-    const parser = new XMLTVStreamParser(options);
+    const sink = paged ? new XmltvBlocks() : undefined;
+    const parser = new XMLTVStreamParser(paged ? { ...options, maxProgrammes: undefined } : options, sink);
     if (!session.streaming) {
       transport = 'array_buffer';
       stage = 'decode_parse';
@@ -434,8 +441,12 @@ async function parsePass(
       if (tail) parser.write(tail);
     }
     stage = 'finish';
+    const guide = parser.finish();
+    const retry = parser.needsOrderRetry();
+    if (retried && retry) parser.stats.incomplete = true;
     return {
-      guide: parser.finish(),
+      guide,
+      packed: sink && (retried || !retry) ? sink.finish(guide) : undefined,
       parser,
       encoding,
       transport,

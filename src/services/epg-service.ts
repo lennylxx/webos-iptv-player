@@ -13,7 +13,7 @@ import { EpgTimeIndex } from '../utils/epg-time-index';
 import { supplementGuide } from '../utils/epg-supplement';
 import { XtreamEpg } from './xtream-epg';
 import { yieldToEventLoop } from '../utils/yield';
-import { programmeRunsOf, type ProgrammeRuns } from './epg-programme-store';
+import { CompactProgrammes, programmeRunsOf, type ProgrammeRuns } from './epg-programme-store';
 import { CONFIG } from '../config';
 import { getCachedEpg, setCachedEpg } from './idb-cache';
 import { sameEpgData } from './epg-cache-codec';
@@ -362,6 +362,24 @@ async function filterKeySliced(
   return key.digest();
 }
 
+function usesPaging(source: EpgSource): boolean {
+  return source.kind === 'xtream' || !!source.includesXtream;
+}
+
+// Avoid overlapping the largest provider loads, including their cache writes.
+async function mapSources<T>(
+  sources: EpgSource[], visit: (source: EpgSource) => Promise<T>, serial = false,
+): Promise<T[]> {
+  if (sources.length < 2 || (!serial && !sources.some(source => usesPaging(source)))) {
+    return Promise.all(sources.map(visit));
+  }
+  const results: T[] = [];
+  for (const source of sources) results.push(await visit(source));
+  return results;
+}
+
+export type PlaybackGate = (signal: AbortSignal) => Promise<void>;
+
 class EpgServiceImpl {
   private indexedSources = new Map<string, IndexedSource>();
   private derivedEntries = new Map<string, DerivedEntry>();
@@ -420,6 +438,17 @@ class EpgServiceImpl {
     if (!includeNext) return false;
     const next = this.getUpcoming(id, 1)[0];
     return !next || next.start.getTime() > current.stop.getTime();
+  }
+
+  compactSchedule(channelId: string) {
+    const raw = this.rawProgrammesOf(channelId);
+    const runs = raw?.runs;
+    if (!raw || !(runs instanceof CompactProgrammes)) return null;
+    return {
+      origin: runs, id: raw.id, length: runs.count(raw.id),
+      fields: (index: number) => runs.fields(raw.id, index).slice(0, 3),
+      programme: (index: number) => runs.programme(raw.id, index, raw.offsetMs),
+    };
   }
 
   /** A channel's programmes for a walk over the whole guide: neither kept
@@ -544,11 +573,13 @@ class EpgServiceImpl {
     sources: EpgSource[],
     channels?: Channel[],
     onDataPublished?: () => void,
+    gate?: PlaybackGate,
   ): Promise<void> {
     const { signal } = this.jobsAbort;
-    return this.enqueue(() => signal.aborted
-      ? Promise.resolve()
-      : this.runLoad(sources, channels, onDataPublished, signal));
+    return this.enqueue(async () => {
+      if (!signal.aborted && gate) await gate(signal);
+      if (!signal.aborted) await this.runLoad(sources, channels, onDataPublished, signal, gate);
+    });
   }
 
   // `ready` holds the restore at the head of the queue, so work queued after
@@ -557,6 +588,7 @@ class EpgServiceImpl {
     sources: EpgSource[],
     channels?: Channel[],
     ready?: Promise<unknown>,
+    gate?: PlaybackGate,
   ): Promise<void> {
     const epoch = this.resetEpoch;
     const { signal } = this.jobsAbort;
@@ -566,7 +598,7 @@ class EpgServiceImpl {
       if (epoch !== this.resetEpoch || signal.aborted) return;
       // Resolves even when it fails, so the caller still starts refreshes.
       try {
-        await this.runRestoreCached(sources, channels);
+        await this.runRestoreCached(sources, channels, signal, gate);
       } catch (err) {
         log.error('Cached guide restore failed:', err);
       }
@@ -575,8 +607,12 @@ class EpgServiceImpl {
 
   private async runRestoreCached(
     sources: EpgSource[],
-    channels?: Channel[],
+    channels: Channel[] | undefined,
+    signal: AbortSignal,
+    gate?: PlaybackGate,
   ): Promise<void> {
+    if (gate) await gate(signal);
+    if (signal.aborted) return;
     this.playlistChannels = channels ?? null;
     this.setSources(sources);
     this.mappedChannelIds = this.collectMappedChannelIds();
@@ -588,7 +624,11 @@ class EpgServiceImpl {
     }
     this.applied = { memo, sources: this.sources };
     const revision = ++this.revision;
-    const restored = await Promise.all(this.sources.map(async (source) => {
+    let first = true;
+    const restored = await mapSources(this.sources, async source => {
+      if (!first && gate) await gate(signal);
+      first = false;
+      if (signal.aborted) return { source, result: 'missing' as const };
       try {
         return {
           source,
@@ -598,8 +638,8 @@ class EpgServiceImpl {
         log.warn('Cache read failed:', source.url, err);
         return { source, result: 'missing' as const };
       }
-    }));
-    if (revision !== this.revision) return;
+    }, !!gate);
+    if (revision !== this.revision || signal.aborted) return;
     for (const { source, result } of restored) {
       if (result !== 'missing') continue;
       this.states.delete(source.url);
@@ -637,6 +677,7 @@ class EpgServiceImpl {
     channels?: Channel[],
     onDataPublished?: () => void,
     signal?: AbortSignal,
+    gate?: PlaybackGate,
   ): Promise<void> {
     const previousSources = this.sources;
     this.playlistChannels = channels ?? null;
@@ -672,25 +713,26 @@ class EpgServiceImpl {
     // guide, or start a second parse, for an identical filter.
     if (unchanged) return;
     const revision = ++this.revision;
-    await Promise.all(this.sources.map((source) =>
-      this.loadSource(source, revision, onDataPublished, signal)));
+    await mapSources(this.sources, source =>
+      this.loadSource(source, revision, onDataPublished, signal, gate), !!gate);
     // Half loaded: the same sources must not pass for unchanged next time.
     if (signal?.aborted) this.applied = null;
     if (revision !== this.revision || signal?.aborted) return;
     this.publish(revision);
   }
 
-  refresh(onDataPublished?: () => void, force = false): Promise<boolean> {
+  refresh(onDataPublished?: () => void, force = false, gate?: PlaybackGate): Promise<boolean> {
     const { signal } = this.jobsAbort;
     return this.enqueue(() => signal.aborted
       ? Promise.resolve(false)
-      : this.runRefresh(onDataPublished, force, signal));
+      : this.runRefresh(onDataPublished, force, signal, gate));
   }
 
   private async runRefresh(
-    onDataPublished?: () => void,
+    onDataPublished: (() => void) | undefined,
     force = false,
-    signal?: AbortSignal,
+    signal: AbortSignal,
+    gate?: PlaybackGate,
   ): Promise<boolean> {
     const refreshIntervalMs = StorageService.getEpgRefreshIntervalMs();
     const idle = new Set<string>();
@@ -717,6 +759,8 @@ class EpgServiceImpl {
       return force || !state || Date.now() >= this.refreshDueAt(state, refreshIntervalMs);
     });
     if (!sourcesToRefresh.length) return true;
+    if (gate) await gate(signal);
+    if (signal.aborted) return false;
 
     this.mappedChannelIds = this.collectMappedChannelIds();
     const startRevision = this.revision;
@@ -726,8 +770,13 @@ class EpgServiceImpl {
       if (this.revision !== startRevision) return false;
     }
     const revision = ++this.revision;
-    const refreshed = await Promise.all(sourcesToRefresh.map(source =>
-      this.fetchSource(source, this.filterFor(source), revision, onDataPublished, signal)));
+    let first = true;
+    const refreshed = await mapSources(sourcesToRefresh, async source => {
+      if (gate && (!first || pending)) await gate(signal);
+      first = false;
+      if (signal.aborted || revision !== this.revision) return false;
+      return this.fetchSource(source, this.filterFor(source), revision, onDataPublished, signal);
+    }, !!gate);
     if (revision !== this.revision || signal?.aborted) return false;
     this.rebuildIndexes();
     this.loaded = this.sources.length > 0;
@@ -736,27 +785,44 @@ class EpgServiceImpl {
   }
 
   getNowPlaying(channelId: string): Programme | null {
-    return this.getTimeIndex(channelId)?.currentAt(Date.now()) ?? null;
+    return this.getProgrammeAt(channelId, Date.now());
+  }
+
+  private pagedWindow(
+    key: string, from: number, to: number, overlap: boolean, limit?: number, skip?: number,
+  ): Programme[] | null {
+    const raw = this.rawProgrammesOf(key);
+    return raw?.runs instanceof CompactProgrammes && raw.runs.paged
+      ? raw.runs.window(raw.id, raw.offsetMs, from, to, overlap, limit, skip) : null;
   }
 
   getProgrammeAt(channelId: string, timestamp: number): Programme | null {
+    const rows = this.pagedWindow(channelId, timestamp, Math.floor(timestamp) + 1, true, 1);
+    if (rows) return rows[0] ?? null;
     return this.getTimeIndex(channelId)?.currentAt(timestamp) ?? null;
   }
 
   getUpcoming(channelId: string, count = 5, after = Date.now()): Programme[] {
-    return this.getTimeIndex(channelId)?.upcomingAfter(after, count) ?? [];
+    return this.pagedWindow(channelId, Math.floor(after) + 1, Infinity, false, count)
+      ?? this.getTimeIndex(channelId)?.upcomingAfter(after, count) ?? [];
   }
 
   getProgrammesStartingInRange(channelId: string, from: number, to: number): Programme[] {
-    return this.getTimeIndex(channelId)?.startingInRange(from, to) ?? [];
+    if (to <= from) return [];
+    return this.pagedWindow(channelId, from, to, false)
+      ?? this.getTimeIndex(channelId)?.startingInRange(from, to) ?? [];
   }
 
   getProgrammesIntersectingRange(channelId: string, from: number, to: number): Programme[] {
-    return this.getTimeIndex(channelId)?.intersectingRange(from, to) ?? [];
+    if (to <= from) return [];
+    return this.pagedWindow(channelId, from, to, true)
+      ?? this.getTimeIndex(channelId)?.intersectingRange(from, to) ?? [];
   }
 
   // `ordinal`: which of the programmes starting then, in the guide's order.
   getProgrammeAtStart(channelId: string, timestamp: number, ordinal = 0): Programme | null {
+    const rows = this.pagedWindow(channelId, timestamp, Math.floor(timestamp) + 1, false, 1, ordinal);
+    if (rows) return rows[0] ?? null;
     return this.getTimeIndex(channelId)?.atStart(timestamp, ordinal) ?? null;
   }
 
@@ -851,6 +917,7 @@ class EpgServiceImpl {
   getProgrammeCacheRecords(): Array<{ url: string; timestamp: number }> {
     const records: Array<{ url: string; timestamp: number }> = [];
     for (const source of this.sources) {
+      if (usesPaging(source)) continue;
       const timestamp = this.states.get(source.url)?.cacheTimestamp;
       if (timestamp !== undefined) records.push({ url: source.url, timestamp });
     }
@@ -1074,6 +1141,7 @@ class EpgServiceImpl {
       if (!source.url) continue;
       const existing = merged.find((item) => item.url === source.url);
       if (existing) {
+        if (usesPaging(source) || usesPaging(existing)) existing.includesXtream = true;
         const globalManual =
           (existing.kind === 'manual' && existing.playlistIds.length === 0)
           || (source.kind === 'manual' && source.playlistIds.length === 0);
@@ -1107,7 +1175,10 @@ class EpgServiceImpl {
     revision: number,
     onDataPublished?: () => void,
     signal?: AbortSignal,
+    gate?: PlaybackGate,
   ): Promise<void> {
+    if (signal && gate) await gate(signal);
+    if (signal?.aborted || revision !== this.revision) return;
     let cached: CacheRestoreResult = 'missing';
     try {
       cached = await this.restoreCachedSource(source, revision);
@@ -1117,6 +1188,8 @@ class EpgServiceImpl {
     if (cached === 'fresh') return;
     if (signal?.aborted) return;
     if (cached === 'stale') this.publish(revision, onDataPublished);
+    if (signal && gate) await gate(signal);
+    if (signal?.aborted || revision !== this.revision) return;
     const filter = this.filterFor(source);
     await this.fetchSource(source, filter, revision, onDataPublished, signal);
   }
@@ -1172,33 +1245,35 @@ class EpgServiceImpl {
     const idsCovered = trusted || !filter || catchupIdsCovered(cached.filter, filter);
     const hasChannelCatalog = !cached.filter
       || cached.data.channelCatalogComplete === true;
-    // A filtered rewrite below keeps the timestamp and the kept id arrays.
-    const stored = await this.setState(source.url, {
+    const state: SourceState = {
       data: filtered.data,
       timestamp: refreshedAt,
       needsRefresh: !hasTzField || !idsCovered || !hasChannelCatalog || !covered,
       catchupIdsKnown: idsCovered,
       cacheTimestamp: cached.timestamp,
-      // A filtered copy may be written back under the same timestamp.
       cacheExact: !filtered.changed,
       ...(covered && filter ? { filterKey: filter.key } : cached.filter?.key !== undefined
         ? { filterKey: cached.filter.key } : {}),
-    }, revision);
-    if (!stored) return 'missing';
+    };
+    if (!await this.setState(source.url, state, revision)) return 'missing';
     const fresh = (refreshIntervalMs === null || age < refreshIntervalMs)
       && hasTzField
       && idsCovered
       && hasChannelCatalog
       && covered;
     if (fresh && !trusted && (filtered.changed || !filtersEqual(cached.filter, filter))) {
-      await setCachedEpg(
+      const version = await setCachedEpg(
         source.url,
         filtered.data,
         serializeFilter(filter),
-        cached.timestamp,
+        filtered.changed ? Math.max(Date.now(), cached.timestamp + 1) : cached.timestamp,
         refreshIntervalMs,
         { refreshedAt },
       );
+      if (version != null && revision === this.revision && this.states.get(source.url) === state) {
+        state.cacheTimestamp = version;
+        state.cacheExact = true;
+      }
     }
     if (fresh) {
       log.info('Loaded cache:', source.url, '|', programmeRunsOf(filtered.data.programmes).ids().length,
@@ -1232,6 +1307,9 @@ class EpgServiceImpl {
     const done = log.time(`fetch '${source.url}'`);
     let result: ParsedEpg | null = null;
     try {
+      const retention = usesPaging(source)
+        ? { paged: true, maxProgrammes: undefined }
+        : { maxProgrammes: CONFIG.EPG.MAX_RETAINED_PROGRAMMES };
       const loaded = await fetchAndParseXMLTV(source.url, 120000, filter
         ? {
             channelIds: filter.ids,
@@ -1239,11 +1317,11 @@ class EpgServiceImpl {
             catchupIdChannelIds: filter.catchupIds,
             catchupIdChannelNames: filter.catchupNames,
             retainChannelCatalog: true,
-            maxProgrammes: CONFIG.EPG.MAX_RETAINED_PROGRAMMES,
+            ...retention,
             pastWeight: CONFIG.EPG.RETAINED_PAST_WEIGHT,
           }
         : {
-            maxProgrammes: CONFIG.EPG.MAX_RETAINED_PROGRAMMES,
+            ...retention,
             pastWeight: CONFIG.EPG.RETAINED_PAST_WEIGHT,
           }, true, signal);
       result = loaded.data;
@@ -1303,7 +1381,9 @@ class EpgServiceImpl {
         done();
         return false;
       }
-      if (onDataPublished) this.publish(revision, onDataPublished);
+      // A Search opened on publication can use the stored runs immediately.
+      const publishAfterWrite = usesPaging(source) && !truncated && programmeCount > 0;
+      if (onDataPublished && !publishAfterWrite) this.publish(revision, onDataPublished);
       log.info('Loaded', source.url, '|', Object.keys(result.channels).length, 'channels,',
         programmeCount, 'programmes', filter ? `(of ${String(stats.programmesSeen)} seen)` : '');
       if (stats.incomplete) {
@@ -1320,7 +1400,7 @@ class EpgServiceImpl {
           'hint=hide the channels you do not watch',
         );
       } else if (programmeCount > 0) {
-        const cachedAt = Date.now();
+        const cachedAt = Math.max(Date.now(), (current?.cacheTimestamp ?? 0) + 1);
         // An unchanged guide keeps its record, so its version stays too.
         const version = await setCachedEpg(
           source.url,
@@ -1338,6 +1418,7 @@ class EpgServiceImpl {
       } else {
         log.warn('EPG has 0 programmes — not caching:', source.url);
       }
+      if (onDataPublished && publishAfterWrite) this.publish(revision, onDataPublished);
       done();
       // A trimmed guide is as whole as this selection allows; refreshDueAt
       // fetches it again before it runs out.
@@ -1685,6 +1766,7 @@ function sameSourceList(current: EpgSource[], next: EpgSource[]): boolean {
   if (current.length !== next.length) return false;
   for (let i = 0; i < current.length; i++) {
     if (current[i].url !== next[i].url) return false;
+    if (usesPaging(current[i]) !== usesPaging(next[i])) return false;
     if (current[i].kind !== next[i].kind) return false;
     if ((current[i].offsetMinutes ?? 0) !== (next[i].offsetMinutes ?? 0)) return false;
   }

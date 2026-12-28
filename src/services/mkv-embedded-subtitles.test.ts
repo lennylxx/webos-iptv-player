@@ -189,6 +189,30 @@ describe('probeMkvSubtitles', () => {
     expect(requests).toEqual([]);
   });
 
+  it('holds index requests before playback and during buffering, and cancels the wait on switch', async () => {
+    vi.useFakeTimers();
+    try {
+      serve(buildMkv([VIDEO, TEXT_1], BLOCKS).bytes);
+      const controller = new AbortController();
+      let playing = false;
+      const pending = probeMkvSubtitles(URL_1, controller.signal, {
+        delayMs: 0, gapMs: 500, canProbe: () => playing,
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(requests).toHaveLength(0);
+      playing = true;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(requests).toHaveLength(1);
+      playing = false;
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(requests).toHaveLength(1);
+      controller.abort();
+      await expect(pending).resolves.toEqual({ outcome: 'failed' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('follows a second SeekHead to the Cues', async () => {
     serve(buildMkv([VIDEO, TEXT_1], BLOCKS, { secondSeekHead: true }).bytes);
 
@@ -518,4 +542,10 @@ describe('MkvTrackCues', () => {
     cues.focus(0);
     await expect(cues.done).resolves.toHaveLength(6);
   });
+});
+
+it('rejects subtitle bytes from a different range even on a 206', async () => {
+  const { RangeReader } = await import('./mkv-embedded-subtitles');
+  fetchMock.mockResolvedValue(new Response('abc', { status: 206, headers: { 'Content-Range': 'bytes 0-2/20' } }));
+  await expect(new RangeReader(URL_1).read(5, 3, new AbortController().signal)).rejects.toThrow();
 });

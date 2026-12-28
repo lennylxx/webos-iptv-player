@@ -67,3 +67,54 @@ it('cancels deferred requests on exit and loads immediately on reentry', async (
   show(3);
   expect(preload).toHaveBeenCalledWith('http://host/3');
 });
+
+it('limits concurrent logo loads and discards obsolete queued rows', async () => {
+  const loader = new ChannelLogoLoader();
+  const slots = Array.from({ length: 6 }, (_, n) => {
+    const slot = document.createElement('div');
+    slot.dataset.logoSrc = 'http://host/' + String(n);
+    return slot;
+  });
+  const finish: Array<(ok: boolean) => void> = [];
+  const preload = vi.spyOn(loader, 'preload').mockImplementation(() =>
+    new Promise<boolean>(resolve => finish.push(resolve)));
+  loader.load(slots.slice(0, 5), 0);
+  expect(preload).toHaveBeenCalledTimes(2);
+  loader.load([slots[5]], 1);
+  finish[0](true);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(preload.mock.calls.map(([url]) => url)).toEqual(['http://host/0', 'http://host/1', 'http://host/5']);
+  finish[2](true);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(slots[5].querySelector('img')).not.toBeNull();
+  expect(slots[0].firstChild).toBeNull();
+  loader.cancel();
+});
+
+it('frees stalled logo slots on cancel and times out stalled decodes', async () => {
+  const loader = new ChannelLogoLoader();
+  const images: HTMLImageElement[] = [];
+  vi.spyOn(window, 'Image').mockImplementation(function () {
+    const image = document.createElement('img');
+    images.push(image);
+    return image;
+  });
+  const slots = Array.from({ length: 5 }, (_, i) => {
+    const slot = document.createElement('div');
+    slot.dataset.logoSrc = 'http://host/' + String(i);
+    return slot;
+  });
+  loader.load(slots.slice(0, 2), 0);
+  loader.cancel();
+  loader.load(slots.slice(2), 0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(images).toHaveLength(4);
+  images[2].decode = () => new Promise(() => undefined);
+  images[2].dispatchEvent(new Event('load'));
+  await vi.advanceTimersByTimeAsync(5100);
+  expect(images).toHaveLength(5);
+  images[4].dispatchEvent(new Event('load'));
+  await vi.advanceTimersByTimeAsync(40);
+  expect(slots[4].querySelector('img')).not.toBeNull();
+  loader.cancel();
+});

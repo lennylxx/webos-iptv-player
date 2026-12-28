@@ -542,6 +542,19 @@ describe('PlayerPipeline desktop Local proxy', () => {
 });
 
 describe('PlayerPipeline loader lifecycle', () => {
+  it('aborts pending stream classification on channel change and teardown', () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetch);
+    const pipeline = new PlayerPipeline(callbacks());
+    pipeline.setVideoElement(videoElement());
+    pipeline.load('http://host/a', null);
+    pipeline.load('http://host/b', null);
+    const signals = fetch.mock.calls.map(([, init]) => init?.signal);
+    expect(signals.map(s => s?.aborted)).toEqual([true, false]);
+    pipeline.destroy();
+    expect(signals[1]?.aborted).toBe(true);
+  });
+
   it('ignores a content-type result that arrives after destroy', async () => {
     let resolveProbe: ((response: Response) => void) | undefined;
     const probe = new Promise<Response>(resolve => { resolveProbe = resolve; });

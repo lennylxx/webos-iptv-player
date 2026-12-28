@@ -172,6 +172,14 @@ function installAbortController(): void {
       nativeFetch(input, rest).then(
         response => {
           signal.removeEventListener('abort', onAbort);
+          // A legacy abort rejects only the wrapper. Release any late body as well.
+          if (signal.aborted) {
+            try {
+              const body = response.body;
+              if (body) void (body.cancel ? body.cancel() : body.getReader().cancel()).catch(() => undefined);
+            } catch { /* The body may already be closed. */ }
+            return;
+          }
           resolve(response);
         },
         error => {

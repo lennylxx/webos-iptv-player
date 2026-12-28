@@ -1,3 +1,4 @@
+import { compressText, expandText } from '../utils/text-block';
 import type { EpgChannel, ParsedEpg, Programme } from '../types';
 import { PACKED_EPG_FORMAT } from './idb-schema';
 import { CompactProgrammesBuilder, compactProgrammesOf } from './epg-programme-store';
@@ -11,6 +12,7 @@ import { sameCachedValue } from './cache-equality';
 // Small enough that one block decodes well inside a frame on a TV.
 const CHANNELS_PER_BLOCK = 500;
 const PROGRAMMES_PER_BLOCK = 500;
+const MAX_PAGE_CHARS = 128 * 1024;
 const PROGRAMME_FIELDS = 6;
 const CATCHUP_IDS_PER_BLOCK = 500;
 const META_KEYS = ['channelCatalogComplete', 'sourceName', 'tzOffsetMinutes'] as const;
@@ -24,6 +26,7 @@ export interface PackedEpg {
   channels: string[];
   // [id, [start, stop, title, description, category, icon, ...], ..., optional base seconds]
   programmes: string[];
+  programmeCount?: number;
   // [id, [programIndex, catchupId, ...], ...] for the channels with any;
   // absent when no program has one.
   catchupIds?: string[];
@@ -32,6 +35,17 @@ export interface PackedEpg {
 export function isPackedEpg(value: unknown): value is PackedEpg {
   return !!value && typeof value === 'object'
     && (value as { format?: unknown }).format === PACKED_EPG_FORMAT;
+}
+
+// Earlier paged records have no count. Never size typed arrays from an
+// unbounded header, and check the decoded count before publication.
+export function pagedCount(packed: PackedEpg): number | undefined {
+  const count = packed.programmeCount;
+  if (count === undefined) return undefined;
+  if (!Number.isSafeInteger(count) || count < 0 || count > packed.programmes.length * PROGRAMMES_PER_BLOCK) {
+    throw new TypeError('Invalid guide count');
+  }
+  return count;
 }
 
 type PackedEpgPart = 'channels' | 'programmes' | 'catchupIds';
@@ -84,7 +98,7 @@ function compactTimes(block: unknown[]): void {
 }
 
 export function readProgrammeBlock(text: string): unknown[] {
-  const block = JSON.parse(text) as unknown[];
+  const block = JSON.parse(text[0] === 'z' ? expandText(text.slice(1)) : text) as unknown[];
   if (block.length % 2 === 0) return block;
   const base = block.pop();
   if (typeof base !== 'number' || !Number.isSafeInteger(base)) throw new TypeError('Invalid guide time base');
@@ -103,9 +117,44 @@ export function readProgrammeBlock(text: string): unknown[] {
   return block;
 }
 
+// A logical run can span physical pages. Sparse catch-up ordinals remain
+// relative to the logical run, even when a single description fills a page.
+function emitPages(
+  block: unknown[], rows: number, emit: (part: PackedEpgPart, text: string) => boolean,
+): boolean {
+  const base = block.length % 2 ? block.pop() : undefined;
+  const write = (values: unknown[], count: number): boolean => {
+    if (count <= PROGRAMMES_PER_BLOCK) {
+      if (base !== undefined) values.push(base);
+      const text = JSON.stringify(values);
+      if (base !== undefined) values.pop();
+      if (count <= 1 || text.length <= MAX_PAGE_CHARS) return emit('programmes', 'z' + compressText(text));
+    }
+    const half = Math.floor(count / 2);
+    let left = half;
+    const before: unknown[] = [];
+    const after: unknown[] = [];
+    for (let i = 0; i < values.length; i += 2) {
+      const id = values[i];
+      const flat = values[i + 1] as unknown[];
+      const length = flat.length / PROGRAMME_FIELDS;
+      if (!left) after.push(id, flat);
+      else if (length <= left) before.push(id, flat);
+      else {
+        before.push(id, flat.slice(0, left * PROGRAMME_FIELDS));
+        after.push(id, flat.slice(left * PROGRAMME_FIELDS));
+      }
+      left = Math.max(0, left - length);
+    }
+    return write(before, half) && write(after, count - half);
+  };
+  return write(block, rows);
+}
+
 // Produces a guide's packed blocks in order, handing each to `emit`, so a
 // caller can compare them one at a time instead of holding them all.
 class EpgBlockPacker {
+  programmeCount = 0;
   private readonly channelIds: string[];
   private readonly runs: PackedRuns;
   private channelIndex = 0;
@@ -119,6 +168,7 @@ class EpgBlockPacker {
   constructor(
     private readonly data: ParsedEpg,
     private readonly emit: (part: PackedEpgPart, text: string) => boolean,
+    private readonly paged = compactProgrammesOf(data.programmes)?.paged ?? false,
   ) {
     this.channelIds = Object.keys(data.channels);
     this.runs = packedRuns(data);
@@ -158,6 +208,7 @@ class EpgBlockPacker {
             emitted = true;
           }
         }
+        this.programmeCount += flat.length / PROGRAMME_FIELDS;
         this.count += flat.length / PROGRAMME_FIELDS;
         if (this.count >= PROGRAMMES_PER_BLOCK) {
           if (!this.flush('programmes')) return 'stopped';
@@ -174,10 +225,12 @@ class EpgBlockPacker {
 
   private flush(part: 'channels' | 'programmes'): boolean {
     if (part === 'programmes' && this.count > 1) compactTimes(this.block);
-    const text = JSON.stringify(this.block);
+    const accepted = part === 'programmes' && this.paged
+      ? emitPages(this.block, this.count, this.emit)
+      : this.emit(part, JSON.stringify(this.block));
     this.block = [];
     this.count = 0;
-    return this.emit(part, text);
+    return accepted;
   }
 }
 
@@ -219,17 +272,21 @@ export async function sameEpgData(
   return true;
 }
 
-export function packEpg(data: ParsedEpg): PackedEpg {
+export function packEpg(data: ParsedEpg, paged?: boolean): PackedEpg {
+  const selected = paged === false ? undefined : compactProgrammesOf(data.programmes)?.selectedPages();
+  if (selected) return { ...packEpg({ ...data, programmes: {} }, false), ...selected };
   const parts: Record<PackedEpgPart, string[]> = { channels: [], programmes: [], catchupIds: [] };
-  new EpgBlockPacker(data, (part, text) => {
+  const packer = new EpgBlockPacker(data, (part, text) => {
     parts[part].push(text);
     return true;
-  }).step(() => false);
+  }, paged);
+  packer.step(() => false);
   return {
     format: PACKED_EPG_FORMAT,
     meta: packEpgMeta(data),
     channels: parts.channels,
     programmes: parts.programmes,
+    ...(paged ? { programmeCount: packer.programmeCount } : {}),
     ...(parts.catchupIds.length ? { catchupIds: parts.catchupIds } : {}),
   };
 }
@@ -249,6 +306,7 @@ export async function packedEpgMatches(
   release = false,
 ): Promise<boolean> {
   if (!sameCachedValue(packEpgMeta(data), stored.meta)) return false;
+  if (compactProgrammesOf(data.programmes)?.paged) return sameCachedValue(packEpg(data), stored);
   const seen: Record<PackedEpgPart, number> = { channels: 0, programmes: 0, catchupIds: 0 };
   const lengths = {
     channels: stored.channels.length,
@@ -307,7 +365,8 @@ function decodeProgrammes(text: string, into: Record<string, Programme[]>): void
   const block = readProgrammeBlock(text);
   for (let i = 0; i < block.length; i += 2) {
     const flat = block[i + 1] as unknown[];
-    const list: Programme[] = [];
+    const id = block[i] as string;
+    const list: Programme[] = text[0] === 'z' && Object.prototype.hasOwnProperty.call(into, id) ? into[id] : [];
     for (let j = 0; j < flat.length; j += PROGRAMME_FIELDS) {
       list.push({
         start: new Date(flat[j] as number),
@@ -335,9 +394,110 @@ function decodeCatchupIds(text: string, into: Record<string, Programme[]>): void
   }
 }
 
-function decodeCompactProgrammes(text: string, into: CompactProgrammesBuilder): void {
+// Times and run positions stay searchable. Inflate the other fields only
+// for channels a view actually reads. Keep adjacent rows on the same page.
+class ProgrammePages {
+  private readonly ids: string[] = [];
+  private readonly first: number[] = [];
+  private readonly blocks: number[] = [];
+  private readonly slots: number[] = [];
+  private readonly starts: number[] = [];
+  private readonly counts: number[] = [];
+  private readonly recent = new Map<number, unknown[]>();
+  private lastId?: string;
+  private length = 0;
+
+  constructor(
+    private readonly texts: string[],
+    private readonly catchup: string[] = [],
+    private readonly bounded = false,
+  ) {}
+
+  // Only pages straddling a filter boundary have to be decoded and rewritten.
+  select(keep: (id: string) => boolean) {
+    const programmes: string[] = [];
+    let programmeCount = 0;
+    let pos = 0;
+    for (let block = 0; block < this.texts.length; block++) {
+      const first = pos;
+      let kept = 0;
+      let rows = 0;
+      while (this.blocks[pos] === block) {
+        if (keep(this.ids[pos])) {
+          kept++;
+          rows += this.counts[pos];
+        }
+        pos++;
+      }
+      if (!kept) continue;
+      programmeCount += rows;
+      if (kept === pos - first && rows <= PROGRAMMES_PER_BLOCK
+        && (this.bounded || expandText(this.texts[block].slice(1)).length <= MAX_PAGE_CHARS)) {
+        programmes.push(this.texts[block]);
+        continue;
+      }
+      const values = readProgrammeBlock(this.texts[block]);
+      const selected: unknown[] = [];
+      for (let i = first; i < pos; i++) {
+        if (keep(this.ids[i])) selected.push(this.ids[i], values[this.slots[i]]);
+      }
+      if (rows > 1) compactTimes(selected);
+      emitPages(selected, rows, (_part, text) => {
+        programmes.push(text);
+        return true;
+      });
+    }
+    const catchupIds: string[] = [];
+    for (const text of this.catchup) {
+      const ids = JSON.parse(text) as unknown[];
+      const selected: unknown[] = [];
+      for (let i = 0; i < ids.length; i += 2) {
+        if (keep(ids[i] as string)) selected.push(ids[i], ids[i + 1]);
+      }
+      if (selected.length) catchupIds.push(selected.length === ids.length ? text : JSON.stringify(selected));
+    }
+    return { programmes, programmeCount, ...(catchupIds.length ? { catchupIds } : {}) };
+  }
+
+  add(id: string, block: number, slot: number, count: number): void {
+    if (id !== this.lastId) {
+      this.first.push(this.blocks.length);
+      this.lastId = id;
+      this.length = 0;
+    }
+    this.ids.push(id);
+    this.starts.push(this.length);
+    this.length += count;
+    this.counts.push(count);
+    this.blocks.push(block);
+    this.slots.push(slot);
+  }
+
+  read(run: number, offset: number): { flat: unknown[]; start: number } {
+    let at = this.first[run];
+    let end = this.first[run + 1] ?? this.blocks.length;
+    while (at + 1 < end) {
+      const mid = (at + end) >>> 1;
+      if (this.starts[mid] <= offset) at = mid;
+      else end = mid;
+    }
+    const block = this.blocks[at];
+    let values = this.recent.get(block);
+    if (!values) {
+      values = readProgrammeBlock(this.texts[block]);
+      if (this.recent.size >= 4) this.recent.delete(this.recent.keys().next().value!);
+      this.recent.set(block, values);
+    }
+    return { flat: values[this.slots[at]] as unknown[], start: this.starts[at] };
+  }
+}
+
+function decodeCompactProgrammes(text: string, into: CompactProgrammesBuilder, index: number, pages?: ProgrammePages): void {
   const block = readProgrammeBlock(text);
-  for (let i = 0; i < block.length; i += 2) into.addRun(block[i] as string, block[i + 1] as unknown[]);
+  for (let i = 0; i < block.length; i += 2) {
+    pages?.add(block[i] as string, index, i + 1, (block[i + 1] as unknown[]).length / PROGRAMME_FIELDS);
+    into.addRun(block[i] as string, block[i + 1] as unknown[]);
+  }
 }
 
 function decodeCompactCatchupIds(text: string, into: CompactProgrammesBuilder): void {
@@ -354,7 +514,7 @@ function decodeTasks(packed: PackedEpg, data: ParsedEpg): Array<() => void> {
 }
 
 function emptyGuide(packed: PackedEpg): ParsedEpg {
-  return { channels: {}, programmes: {}, ...packed.meta };
+  return { channels: Object.create(null), programmes: Object.create(null), ...packed.meta };
 }
 
 /** Decodes into plain Programme objects, for a one-off walk such as a
@@ -378,10 +538,14 @@ export async function unpackEpgSliced(
   programmeCount?: number,
 ): Promise<ParsedEpg> {
   const data = emptyGuide(packed);
-  const builder = new CompactProgrammesBuilder(programmeCount);
+  const expected = pagedCount(packed);
+  const pages = packed.programmes[0]?.[0] === 'z'
+    ? new ProgrammePages(packed.programmes, packed.catchupIds, expected !== undefined || programmeCount !== undefined)
+    : undefined;
+  const builder = new CompactProgrammesBuilder(expected ?? programmeCount, pages);
   const tasks: Array<() => void> = [
     ...packed.channels.map(text => () => decodeChannels(text, data.channels)),
-    ...packed.programmes.map(text => () => decodeCompactProgrammes(text, builder)),
+    ...packed.programmes.map((text, i) => () => decodeCompactProgrammes(text, builder, i, pages)),
     ...(packed.catchupIds ?? []).map(text => () => decodeCompactCatchupIds(text, builder)),
   ];
   let sliceStart = now();
@@ -392,7 +556,7 @@ export async function unpackEpgSliced(
     }
     task();
   }
-  data.programmes = builder.finish().record;
+  data.programmes = builder.finish(expected).record;
   return data;
 }
 

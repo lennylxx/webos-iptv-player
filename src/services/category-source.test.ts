@@ -150,3 +150,18 @@ it('does not deliver a sort result after the category has closed', async () => {
   expect(source.count).toBe(0);
   expect(source.itemAt(0)).toBeUndefined();
 });
+
+it('drops a cached inactive category during playback but can still reopen the last row', async () => {
+  const rows = Array.from({ length: 6000 }, (_, i) => row(i));
+  await setCachedCatalog('x1|vod_streams|1', rows, null);
+  const source = movieCategory(account, '1', options);
+  await source.initialize(new AbortController().signal);
+  expect(source.itemAt(5999)?.streamId).toBe('5999');
+  source.suspendForPlayback();
+  expect(source.total).toBe(6000);
+  expect(source.itemAt(5999)).toBeUndefined();
+  expect(source.find('0')?.streamId).toBe('0');
+  source.configure({ ...options, filter: grid });
+  await vi.waitFor(() => expect(source.itemAt(5999)?.streamId).toBe('5999'));
+  source.close();
+});

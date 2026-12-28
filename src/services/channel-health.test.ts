@@ -93,6 +93,26 @@ describe('ChannelHealthService', () => {
     await expect(checking).resolves.toBeDefined();
   });
 
+  it('leaves the channel unknown when no bounded body reader is available', async () => {
+    const arrayBuffer = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, body: null, headers: new Headers(), arrayBuffer })));
+    const item = channel('http://host/a');
+    const result = await ChannelHealthService.checkAll([item]);
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(result.unknown).toBe(1);
+    expect(ChannelHealthService.getRecord(item)).toBeNull();
+  });
+
+  it('checks decoded 200 manifests even if the encoded length differs', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response('#EXTM3U\n#EXTINF:6,\na.ts\n', {
+        headers: { 'content-type': 'application/vnd.apple.mpegurl', 'content-length': '45' },
+      }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([0x47, 0x40]))));
+    const result = await ChannelHealthService.checkAll([channel('http://host/a.m3u8')]);
+    expect(result.healthy).toBe(1);
+  });
+
   it('marks a stream healthy after receiving media bytes', async () => {
     vi.stubGlobal('fetch', vi.fn(async () =>
       new Response(new Uint8Array([0x47, 0x40, 0x00, 0x10]), {

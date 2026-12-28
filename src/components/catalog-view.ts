@@ -145,7 +145,8 @@ interface GridSource {
 }
 
 interface BrowseReturn {
-  el: HTMLElement;
+  el: HTMLElement | null;
+  key: string;
   railKey: string;
   index: number;
 }
@@ -295,6 +296,9 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   private gridLoad: AbortController | null = null;
   private readonly layers: Record<Mode, HTMLElement>;
   private browseReturn: BrowseReturn | null = null;
+  protected playbackSuspended = false;
+  private suspendedBase: 'grid' | 'browse' | null = null;
+  private railOffsets: { top: number; left: Map<string, number> } | null = null;
   private gridRequest = 0;
   private browseStale = false;
   readonly focusScope: FocusScope;
@@ -542,6 +546,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   }
 
   protected showLayer(mode: Mode): void {
+    if (mode !== 'detail') this.suspendedBase = null;
     if (mode !== 'grid') this.pendingGridFocus = false;
     if (mode !== this.mode) this.dismissSort(null);
     if (this.mode === 'browse' && mode !== 'browse') {
@@ -828,7 +833,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       ? Array.from(rail.querySelectorAll<HTMLElement>('[data-focusable]'))
       : [];
     this.browseReturn = {
-      el,
+      el, key: this.keyFor(el),
       railKey: rail?.dataset.railKey ?? '',
       index: Math.max(0, tiles.indexOf(el)),
     };
@@ -842,8 +847,9 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     this.browseReturn = null;
     const browse = this.layers.browse;
     const via = this.placementVia();
-    if (origin && origin.el.isConnected && browse.contains(origin.el)) {
-      this.place(origin.el, via);
+    const original = origin && (origin.el ?? this.resolveKey(origin.key));
+    if (original?.isConnected && browse.contains(original)) {
+      this.place(original, via);
       return;
     }
     // Rail keys embed provider category ids, so compare rather than build a selector.
@@ -896,7 +902,48 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     return this.requestController.signal;
   }
 
+  suspendForPlayback(): void {
+    if (this.playbackSuspended || this.mode !== 'detail') return;
+    this.playbackSuspended = true;
+    if (this.layers.grid.querySelector('.catalog-grid')) this.suspendedBase = 'grid';
+    else if (this.layers.browse.querySelector('.catalog-browse')) this.suspendedBase = 'browse';
+    const rails = this.layers.browse.querySelector<HTMLElement>('.catalog-rails');
+    if (rails) {
+      const left = new Map<string, number>();
+      rails.querySelectorAll<HTMLElement>('[data-rail-key]').forEach(row => {
+        const offset = row.querySelector('.catalog-rail-track')?.scrollLeft;
+        if (offset) left.set(row.dataset.railKey!, offset);
+      });
+      this.railOffsets = { top: rails.scrollTop, left };
+    }
+    if (this.browseReturn) this.browseReturn.el = null;
+    if (this.heroTimer !== null) clearTimeout(this.heroTimer);
+    this.heroTimer = null;
+    this.artRequests.forEach((_, url) => this.retireArt(url));
+    this.railGeneration++;
+    this.requestController?.abort();
+    this.requestController = null;
+    this.railRequests = {};
+    for (const slot of this.railSlots) if (slot.state === 'loading') slot.state = 'pending';
+    for (const source of this.sources.values()) source.suspendForPlayback();
+    const focus = this.focusScope.focusKey;
+    this.place(null, null);
+    this.nav.resetRecovery();
+    this.focusScope.track(focus);
+    this.openedName = this.instantRow = this.heldName = null;
+    this.clearLayer('detail');
+    this.clearLayer('browse');
+    // Keep the grid's return key and virtual scroll position.
+    this.sidebarLayout = null;
+    this.sidebarContent = '';
+    morph(this.layers.grid, html``);
+  }
+
   refreshPlaybackState(): void {
+    if (this.playbackSuspended) {
+      this.playbackSuspended = false;
+      this.requestController = new AbortController();
+    }
     this.refreshMarks();
     if (this.mode === 'detail') {
       this.refreshResume();
@@ -910,6 +957,9 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   }
 
   deactivate(): void {
+    this.suspendedBase = null;
+    this.playbackSuspended = false;
+    this.railOffsets = null;
     ProgramTranslation.release(this);
     if (this.heroTimer !== null) clearTimeout(this.heroTimer);
     this.heroTimer = null;
@@ -953,6 +1003,9 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   }
 
   async open(account: PlaylistEntry): Promise<void> {
+    this.suspendedBase = null;
+    this.playbackSuspended = false;
+    this.railOffsets = null;
     this.closeSources();
     ProgramTranslation.release(this);
     this.clearPrompt.hide();
@@ -1033,6 +1086,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   // Deep-link entry (from Search): open this item's detail directly. Back returns
   // to the caller via onDetailBack (no browse is loaded underneath).
   async openItem(account: PlaylistEntry, item: I, onDetailBack: () => void): Promise<void> {
+    this.playbackSuspended = false;
     this.beginRequests();
     if (this.account?.id !== account.id) {
       this.memberships = undefined;
@@ -1041,7 +1095,9 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     // Showing this detail; deep-link Back recomputes whether browse is stale.
     this.browseStale = false;
     if (this.account && this.account.id !== account.id
-        && this.layers.browse.querySelector('.catalog-view')) {
+        && (this.suspendedBase || this.layers.browse.querySelector('.catalog-view'))) {
+      this.suspendedBase = null;
+      this.railOffsets = null;
       this.gridCategory = null;
       this.collection = null;
       this.managing = false;
@@ -1060,7 +1116,8 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   // A detail the deep link replaced is not restored: Back skips to its grid or
   // browse.
   private restoreBeneathDeepLink(): void {
-    if ((this.gridCategory || this.collection) && this.layers.grid.querySelector('.catalog-grid')) {
+    if ((this.gridCategory || this.collection)
+        && (this.suspendedBase === 'grid' || this.layers.grid.querySelector('.catalog-grid'))) {
       this.renderGrid();
       // The deep link cut short a category the sidebar was loading.
       const category = this.gridCategory;
@@ -1069,7 +1126,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     }
     this.gridCategory = null;
     this.clearLayer('grid');
-    if (this.layers.browse.querySelector('.catalog-browse')) {
+    if (this.suspendedBase === 'browse' || this.layers.browse.querySelector('.catalog-browse')) {
       this.renderBrowse();
       return;
     }
@@ -2783,6 +2840,19 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
           `}
       </div>
     `);
+    const offsets = this.railOffsets;
+    if (offsets) {
+      this.railOffsets = null;
+      const rails = browse.querySelector<HTMLElement>('.catalog-rails');
+      if (rails) {
+        this.scrollGuard.syncOffset(rails, 'vertical', offsets.top, true);
+        rails.querySelectorAll<HTMLElement>('[data-rail-key]').forEach(row => {
+          const track = row.querySelector<HTMLElement>('.catalog-rail-track');
+          const left = offsets.left.get(row.dataset.railKey!);
+          if (track && left) this.scrollGuard.syncOffset(track, 'horizontal', left, true);
+        });
+      }
+    }
     if (this.resetBrowseRailOffsets) {
       browse.querySelectorAll<HTMLElement>(
         '[data-rail-key^="cat:"] .catalog-rail-track',

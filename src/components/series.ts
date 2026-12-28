@@ -654,6 +654,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
   protected trailerId(): string { return this.currentInfo?.trailer ?? ''; }
 
   protected renderDetail(restoreFocus = true): void {
+    if (this.playbackSuspended) return;
     const series = this.currentSeries;
     const a = this.account;
     if (!series || !a) return;

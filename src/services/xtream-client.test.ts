@@ -195,9 +195,12 @@ describe('XtreamClient live archive metadata', () => {
     ]);
     expect(fetchTextMock).toHaveBeenCalledWith(
       expect.stringContaining('action=get_live_streams'),
-      expect.any(Number),
-      expect.any(Number),
+      CONFIG.XTREAM.CATALOG_MAX_BYTES,
+      { headersTimeout: 30000, idleTimeout: 30000, timeout: CONFIG.XTREAM.WHOLE_CATALOG_TIMEOUT_MS },
       undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
     );
   });
 
@@ -1065,4 +1068,20 @@ describe('XtreamClient Series', () => {
       { id: '1', name: 'Track 1', lang: 'l1', url: 'http://host/e.srt' },
     ]);
   });
+});
+
+it('normalizes live streams in chunks without publishing a truncated array', async () => {
+  const request = { url: 'http://host/a', timeout: 1000, maxBytes: 1000 };
+  const source = '[{"stream_id":1,"name":"a,é","category_ids":[1,2]},';
+  fetchTextMock.mockImplementationOnce((...args: unknown[]) => {
+    (args[6] as (text: string) => void)(source);
+    return '{"stream_id":2,"name":"b"}]';
+  });
+  const result = await loadLiveStreamsCatalog(request);
+  expect(result.streams.map(row => row.name)).toEqual(['a,é', 'b']);
+  fetchTextMock.mockImplementationOnce((...args: unknown[]) => {
+    (args[6] as (text: string) => void)(source);
+    return '';
+  });
+  expect(await loadLiveStreamsCatalog(request)).toEqual({ available: false, streams: [], failure: 'invalid_json' });
 });

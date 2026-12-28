@@ -60,7 +60,7 @@ import { holdRecord, type HeldWriteRequest, type HeldWriteResult } from './held-
 import { serializedBytes } from '../utils/serialized-bytes';
 import { CATALOG_CHUNK_SIZE } from './catalog-chunks';
 import { CACHE_FORMAT, cacheEntryMetaId } from './idb-schema';
-import { isPackedEpg, packEpg, packEpgFilter } from './epg-cache-codec';
+import { isPackedEpg, packEpg, packEpgFilter, unpackEpgSliced } from './epg-cache-codec';
 import { PLAYLIST_CHUNK_SIZE, PLAYLIST_FIRST_CHUNK_SIZE, playlistChunkKey } from './playlist-chunks';
 import { LiveChannel, plainChannel } from './live-channel-block';
 
@@ -2529,6 +2529,26 @@ describe('idb-cache', () => {
       warn.mockRestore();
     });
 
+    it('reuses compressed pages if the worker loses the guide before writing it', async () => {
+      const packed = packEpg(guide(), true);
+      const data = await unpackEpgSliced(packed, async () => undefined, 10);
+      const held = holdInWorker(data, undefined, false, false, packed);
+      releaseHeldValue(held.token);
+      const key = 'http://host/recover';
+      await setCachedEpg(key, data, null, 1000, null);
+      const worker = new IdbSearchCacheReader(indexedDB);
+      expect((await worker.read({ store: 'epg-cache', key }, 1200))?.data).toEqual(packed);
+      const db = (await openPersistenceDb())!;
+      const tx = db.transaction('epg-cache', 'readwrite');
+      tx.objectStore('epg-cache').delete([key, 0]);
+      await transactionDone(tx);
+      expect(await getCachedEpg(key)).toBeNull();
+      await flushCacheWrites();
+      await vi.waitFor(async () => {
+        expect(await requestResult(db.transaction('epg-cache').objectStore('epg-cache').count(key))).toBe(0);
+      });
+    });
+
     it('packs the page\'s guide when the worker loses it during the write', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const data = guide();
@@ -2980,4 +3000,92 @@ describe('idb-cache', () => {
       }
     });
   });
+});
+
+it('stores paged guides atomically, rejects missing blocks and clears them on replacement', async () => {
+  const { XmltvBlocks } = await import('../parsers/xmltv-blocks');
+  const sink = new XmltvBlocks();
+  for (let i = 0; i < 1200; i++) {
+    sink.programme('c' + String(i), {
+      title: 'item' + String(i), description: 'details', category: '', icon: '',
+      start: new Date(10000), stop: new Date(20000),
+    });
+  }
+  const data = sink.finish({ channels: {}, programmes: {} });
+  const db = (await openPersistenceDb())!;
+  const key = 'http://host/guide';
+  const store = 'epg-cache';
+  const worker = new IdbSearchCacheReader(indexedDB);
+  const count = () => requestResult(db.transaction(store).objectStore(store).count());
+  await worker.write(store, { url: key, timestamp: 10, data }, 1200);
+  expect(await count()).toBeGreaterThan(1);
+  expect((await worker.read({ store, key }, 1200))?.data).toEqual(data);
+  const tx = db.transaction(store, 'readwrite');
+  tx.objectStore(store).delete([key, 0]);
+  await transactionDone(tx);
+  expect(await worker.read({ store, key }, 1200)).toBeNull();
+  await worker.write(store, { url: key, timestamp: 11, data: packEpg({ channels: {}, programmes: {} }) }, 1200);
+  expect(await count()).toBe(1);
+});
+
+it('keeps existing version 3 guide data available across the paged format upgrade', async () => {
+  const key = 'http://host/previous';
+  const data = packEpg({ channels: { ch1: { name: 'Alpha', icon: '' } }, programmes: {} });
+  const worker = new IdbSearchCacheReader(indexedDB);
+  await openPersistenceDb();
+  await worker.write('epg-cache', { url: key, timestamp: 1, data: { ...data, format: 'epg-packed-v3' } }, 1200);
+  expect((await worker.read({ store: 'epg-cache', key }, 1200))?.data).toEqual(data);
+});
+
+it('protects the previous guide across two failed quota writes', async () => {
+  const key = 'http://host/guide';
+  const data = { channels: {}, programmes: {} };
+  await setCachedEpg(key, data, null, 1, null);
+  const put = IDBObjectStore.prototype.put;
+  let calls = 0;
+  const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+    this: IDBObjectStore, ...args: Parameters<IDBObjectStore['put']>
+  ) {
+    if (this.name === 'epg-cache') {
+      calls++;
+      throw new DOMException('full', 'QuotaExceededError');
+    }
+    return put.apply(this, args);
+  });
+  try {
+    expect(await setCachedEpg(key, data, null, 2, null)).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
+  expect(calls).toBe(2);
+  expect((await getCachedEpg(key))?.timestamp).toBe(1);
+});
+
+it.each([false, true])('discards damaged guide payloads without evicting a concurrent replacement (%s)', async replace => {
+  const key = 'http://host/corrupt';
+  const store = 'epg-cache';
+  const data = await unpackEpgSliced(packEpg({
+    channels: {}, programmes: {
+      c1: [{ title: 'Alpha', start: new Date(0), stop: new Date(1), description: '', category: '', icon: '' }],
+    },
+  }, true), async () => undefined, 10);
+  await setCachedEpg(key, data, null, 1000, null);
+  const db = (await openPersistenceDb())!;
+  const tx = db.transaction(store, 'readwrite');
+  const records = tx.objectStore(store);
+  const entry = records.get(key);
+  entry.onsuccess = () => {
+    entry.result.data.programmeCount++;
+    records.put(entry.result);
+  };
+  await transactionDone(tx);
+  const read = getCachedEpg(key);
+  if (replace) await setCachedEpg(key, data, null, 2000, null);
+  const restored = await read;
+  if (replace) expect([null, 2000]).toContain(restored?.timestamp ?? null);
+  else expect(restored).toBeNull();
+  await flushCacheWrites();
+  const count = await requestResult(db.transaction(store).objectStore(store).count(key));
+  expect(count).toBe(replace ? 1 : 0);
+  if (replace) expect((await getCachedEpg(key))?.timestamp).toBe(2000);
 });

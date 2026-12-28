@@ -1,3 +1,8 @@
+import { holdLiveStreams } from '../workers/held-values';
+import { filterLiveStreams, liveCategoryCounts } from '../utils/xtream-category-filter';
+import { markSharedDirectSources } from '../utils/xtream-live-match';
+import type { XtreamLiveCategoryFilter } from '../types';
+import { JsonArrayStream, JsonArrayStreamError } from '../parsers/json-array-stream';
 import { FetchTextError, fetchLimitedText } from '../utils/fetch-helper';
 import { xtreamPlayerApi, type XtreamCredentials } from '../utils/xtream-url';
 import { createLogger } from '../utils/logger';
@@ -68,6 +73,7 @@ export interface XtreamLiveStream {
 }
 
 export interface XtreamLiveCatalogResult {
+  held?: { token: string; total: number; kept: number; archived: number; counts: Record<string, number> };
   available: boolean;
   streams: XtreamLiveStream[];
 }
@@ -237,6 +243,7 @@ async function fetchJsonStrict(
 }
 
 export interface XtreamLiveStreamsRequest {
+  forPlaylist?: { filter?: XtreamLiveCategoryFilter };
   url: string;
   timeout: number;
   maxBytes: number;
@@ -255,21 +262,46 @@ export function cancelLiveStreamsCatalog(token: string): void {
   liveStreamsLoads.get(token)?.abort();
 }
 
-/** Worker side of `getLiveStreamsResult`: never throws, so the main thread logs. */
+// The worker and the page fallback share one bounded streaming parser.
 export async function loadLiveStreamsCatalog(
   request: XtreamLiveStreamsRequest,
+  signal?: AbortSignal,
 ): Promise<XtreamLiveStreamsResponse> {
   const { token } = request;
   const abort = token ? new AbortController() : null;
   if (token && abort) liveStreamsLoads.set(token, abort);
   try {
-    const value = await fetchJsonValue(request.url, request.timeout, request.maxBytes, abort?.signal);
-    return { available: Array.isArray(value), streams: parseLiveStreams(value) };
+    const streams: XtreamLiveStream[] = [];
+    const parser = new JsonArrayStream(row => {
+      if (row && typeof row === 'object') appendLiveStream(streams, row as Record<string, unknown>);
+    });
+    const tail = await fetchLimitedText(request.url, request.maxBytes, {
+      timeout: CONFIG.XTREAM.WHOLE_CATALOG_TIMEOUT_MS,
+      headersTimeout: request.timeout,
+      idleTimeout: request.timeout,
+    }, abort?.signal ?? signal, undefined, undefined, chunk => parser.write(chunk));
+    parser.write(tail);
+    parser.finish();
+    if (request.forPlaylist && streams.length && !abort?.signal.aborted) {
+      markSharedDirectSources(streams);
+      const filter = request.forPlaylist.filter;
+      const selected = filter ? filterLiveStreams(filter, streams) : streams;
+      let archived = 0;
+      for (const stream of streams) if (stream.archive) archived++;
+      return {
+        available: true, streams: [],
+        held: {
+          token: holdLiveStreams(selected), total: streams.length, kept: selected.length,
+          archived, counts: liveCategoryCounts(streams),
+        },
+      };
+    }
+    return { available: true, streams };
   } catch (err) {
     return {
       available: false,
       streams: [],
-      failure: err instanceof XtreamRequestError ? err.code : 'request_failed',
+      failure: err instanceof JsonArrayStreamError ? 'invalid_json' : mapFetchError(err).code,
     };
   } finally {
     if (token) liveStreamsLoads.delete(token);
@@ -605,27 +637,38 @@ function catalogCategory(row: Record<string, unknown>): VodCategory {
   return category;
 }
 
-function parseLiveStreams(value: unknown): XtreamLiveStream[] {
-  const streams: XtreamLiveStream[] = [];
-  for (const stream of asArray(value)) {
-    const streamId = toStr(stream.stream_id);
-    if (!streamId) continue;
-    const primary = categoryId(stream.category_id);
-    const item: XtreamLiveStream = {
-      streamId,
-      name: toStr(stream.name),
-      icon: toStr(stream.stream_icon),
-      epgChannelId: toStr(stream.epg_channel_id),
-      categoryId: primary,
-      categoryIds: Array.isArray(stream.category_ids) ? categoryIds(stream) : primary ? [primary] : [],
-      directSource: toStr(stream.direct_source),
-      archive: panelFlag(stream.tv_archive) === true,
-      archiveDurationDays: Math.max(0, toNumber(stream.tv_archive_duration)),
-    };
-    if (panelFlag(stream.is_adult)) item.isAdult = true;
-    streams.push(item);
+function liveCatalogResult(url: string, result: XtreamLiveStreamsResponse): XtreamLiveCatalogResult {
+  if (result.failure) {
+    const error = new XtreamRequestError(result.failure, 'Xtream request failed');
+    if (isXtreamRequestCancelled(error)) throw error;
+    logRequestFailure(url, error, CATALOG_TIMEOUT, CONFIG.XTREAM.CATALOG_MAX_BYTES);
   }
-  return streams;
+  return { available: result.available, streams: result.streams, ...(result.held ? { held: result.held } : {}) };
+}
+
+async function liveCatalogOnPage(url: string, signal?: AbortSignal): Promise<XtreamLiveCatalogResult> {
+  return liveCatalogResult(url, await loadLiveStreamsCatalog({
+    url, timeout: CATALOG_TIMEOUT, maxBytes: CONFIG.XTREAM.CATALOG_MAX_BYTES,
+  }, signal));
+}
+
+function appendLiveStream(streams: XtreamLiveStream[], stream: Record<string, unknown>): void {
+  const streamId = toStr(stream.stream_id);
+  if (!streamId) return;
+  const primary = categoryId(stream.category_id);
+  const item: XtreamLiveStream = {
+    streamId,
+    name: toStr(stream.name),
+    icon: toStr(stream.stream_icon),
+    epgChannelId: toStr(stream.epg_channel_id),
+    categoryId: primary,
+    categoryIds: Array.isArray(stream.category_ids) ? categoryIds(stream) : primary ? [primary] : [],
+    directSource: toStr(stream.direct_source),
+    archive: panelFlag(stream.tv_archive) === true,
+    archiveDurationDays: Math.max(0, toNumber(stream.tv_archive_duration)),
+  };
+  if (panelFlag(stream.is_adult)) item.isAdult = true;
+  streams.push(item);
 }
 
 // Sidecar subtitles from a VOD / episode info block. Only entries with an
@@ -661,6 +704,8 @@ function parseServerOffset(server: Record<string, unknown>): number | null {
 /** A per-account handle over the Xtream `player_api.php` JSON endpoint. Flat
  *  composition (no inheritance); catalog methods grow on the same factory. */
 export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
+  const getLiveStreamsOnPage = (signal?: AbortSignal) =>
+    liveCatalogOnPage(xtreamPlayerApi(creds, 'get_live_streams'), signal);
   return {
     /** Account status, or null when the panel is unreachable / returns non-JSON. */
     async getAccountInfo(signal?: AbortSignal): Promise<XtreamAccountInfo | null> {
@@ -682,16 +727,15 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
       };
     },
 
+    getLiveStreamsOnPage,
+
     async getLiveStreams(signal?: AbortSignal): Promise<XtreamLiveStream[]> {
-      return parseLiveStreams(await fetchJson(
-        xtreamPlayerApi(creds, 'get_live_streams'),
-        CATALOG_TIMEOUT,
-        CONFIG.XTREAM.CATALOG_MAX_BYTES,
-        signal,
-      ));
+      return (await getLiveStreamsOnPage(signal)).streams;
     },
 
-    async getLiveStreamsResult(signal?: AbortSignal): Promise<XtreamLiveCatalogResult> {
+    async getLiveStreamsResult(
+      signal?: AbortSignal, forPlaylist?: XtreamLiveStreamsRequest['forPlaylist'],
+    ): Promise<XtreamLiveCatalogResult> {
       const url = xtreamPlayerApi(creds, 'get_live_streams');
       const maxBytes = CONFIG.XTREAM.CATALOG_MAX_BYTES;
       // A 50k-stream catalog parses for seconds on a TV; keep it off the UI
@@ -703,6 +747,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         const token = signal ? `live-${String(nextLiveStreamsToken++)}` : undefined;
         const task = runAppWorkerTask('xtream.live-streams', {
           url,
+          ...(forPlaylist ? { forPlaylist } : {}),
           timeout: CATALOG_TIMEOUT,
           maxBytes,
           ...(token ? { token } : {}),
@@ -710,6 +755,9 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         let onAbort = (): void => undefined;
         const aborted = new Promise<never>((_, reject) => {
           onAbort = () => {
+            if (forPlaylist) void task.then(late => {
+              return late.held && runAppWorkerTask('cache.release-held', { token: late.held.token });
+            }).catch(() => undefined);
             if (token) runAppWorkerTask('xtream.live-streams.cancel', { token }).catch(() => undefined);
             reject(cancelled());
           };
@@ -725,33 +773,9 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         } finally {
           signal?.removeEventListener('abort', onAbort);
         }
-        if (result) {
-          if (result.failure) {
-            logRequestFailure(
-              url,
-              new XtreamRequestError(result.failure, 'Xtream request failed'),
-              CATALOG_TIMEOUT,
-              maxBytes,
-            );
-          }
-          return { available: result.available, streams: result.streams };
-        }
+        if (result) return liveCatalogResult(url, result);
       }
-      try {
-        const value = await fetchJsonStrict(
-          url,
-          CATALOG_TIMEOUT,
-          maxBytes,
-          signal,
-        );
-        return {
-          available: Array.isArray(value),
-          streams: parseLiveStreams(value),
-        };
-      } catch (err) {
-        if (isXtreamRequestCancelled(err)) throw err;
-        return { available: false, streams: [] };
-      }
+      return liveCatalogOnPage(url, signal);
     },
 
     async getLiveCategories(signal?: AbortSignal): Promise<XtreamLiveCategory[]> {

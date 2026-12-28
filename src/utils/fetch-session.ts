@@ -143,20 +143,23 @@ export class FetchSession {
 
   /** Up to `maxBytes` of the body; close() releases the rest. */
   async readPrefix(maxBytes: number): Promise<Uint8Array> {
-    if (!this.streaming) {
-      const all = await this.readAll();
-      return all.length > maxBytes ? all.subarray(0, maxBytes) : all;
-    }
-    const chunks: Uint8Array[] = [];
+    if (!this.streaming || maxBytes <= 0) return new Uint8Array(0);
+    let bytes = new Uint8Array(0);
     let length = 0;
     while (length < maxBytes) {
       const next = await this.read();
       if (next.done) break;
       if (!next.value?.length) continue;
-      chunks.push(next.value);
-      length += next.value.length;
+      const take = Math.min(next.value.length, maxBytes - length);
+      if (length + take > bytes.length) {
+        const grown = new Uint8Array(Math.min(maxBytes, Math.max(length + take, bytes.length * 2)));
+        grown.set(bytes);
+        bytes = grown;
+      }
+      bytes.set(next.value.subarray(0, take), length);
+      length += take;
     }
-    return joinBytes(chunks, Math.min(length, maxBytes));
+    return bytes.length === length ? bytes : bytes.slice(0, length);
   }
 
   async readBody(): Promise<Uint8Array> {

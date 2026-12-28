@@ -1,3 +1,4 @@
+import { epgRange, putEpg, readEpg } from './epg-chunks';
 import { CONFIG } from '../config';
 import { PageBlockCache } from './paged-data-source';
 import {
@@ -564,7 +565,13 @@ async function readRaw(store: CacheStore, key: IDBValidKey): Promise<StoredRecor
   try {
     let raw: Record<string, unknown> | null | undefined;
     if (SEARCH_SOURCE_STORES.includes(store) && !await ensureMetadata()) return null;
-    if (store === CATALOG_STORE && categoryKey(key)) {
+    if (store === EPG_STORE && typeof key === 'string') {
+      const tx = db.transaction(store, 'readonly');
+      const guide = readEpg(tx.objectStore(store), key, IDBKeyRange);
+      await transactionDone(tx);
+      raw = guide.finish();
+      if (!raw && guide.head.result) discardInvalidRecord(store, key);
+    } else if (store === CATALOG_STORE && categoryKey(key)) {
       const records = db.transaction(CATALOG_STORE, 'readonly').objectStore(CATALOG_STORE);
       const flat = await requestResult<Record<string, unknown> | undefined>(records.get(key));
       if (flat) {
@@ -689,6 +696,14 @@ async function rebuildMetadata(db: IDBDatabase): Promise<void> {
       const cursor = req.result;
       if (!cursor) return;
       const key = cursor.primaryKey;
+      if (storeName === EPG_STORE && Array.isArray(key)) {
+        const id = entryMetaId(storeName, key[0]);
+        if (Array.isArray(cursor.value.blocks)) {
+          chunkBytes.set(id, (chunkBytes.get(id) ?? 0) + serializedBytes(cursor.value.blocks));
+        } else cursor.delete();
+        cursor.continue();
+        return;
+      }
       // Without a format table, check each source rather than clearing valid restored data.
       if ((storeName === CATALOG_STORE && cursor.value.format !== CACHE_FORMAT.catalog)
         || (storeName === EPG_STORE && !isPackedEpgRecord(cursor.value))
@@ -991,7 +1006,9 @@ async function collectCandidates(): Promise<CacheCandidate[]> {
 
 function deleteRecord(store: IDBObjectStore, key: IDBValidKey): void {
   store.delete(key);
-  if (store.name === PLAYLIST_STORE && typeof key === 'string') {
+  if (store.name === EPG_STORE && typeof key === 'string') {
+    store.delete(epgRange(key, IDBKeyRange));
+  } else if (store.name === PLAYLIST_STORE && typeof key === 'string') {
     const [lower, upper] = playlistChunkRange(key);
     store.delete(IDBKeyRange.bound(lower, upper));
   } else if (store.name === CATALOG_STORE && chunkableCatalogKey(key)) {
@@ -1064,19 +1081,30 @@ async function removeEntry(
   }]);
 }
 
-function discardInvalidRecord(store: CacheStore, key: IDBValidKey): void {
-  void removeUnusableRecord(store, key).catch((error: unknown) => {
+interface DamagedGuide { timestamp: number; data: unknown }
+
+function discardInvalidRecord(store: CacheStore, key: IDBValidKey, damaged?: DamagedGuide): void {
+  void removeUnusableRecord(store, key, damaged).catch((error: unknown) => {
     log.warn('Cache eviction failed', 'event=persistence.cache.eviction.failed',
       'operation=evict', `category=${categoryForStore(store)}`, error);
   });
 }
 
-async function removeUnusableRecord(store: CacheStore, key: IDBValidKey): Promise<void> {
+async function removeUnusableRecord(store: CacheStore, key: IDBValidKey, damaged?: DamagedGuide): Promise<void> {
   await enqueueMutation(async () => {
     const db = await openDb();
     if (!db || !await ensureMetadata()) return;
     // A refresh queued before cleanup may already have replaced this record.
     const records = db.transaction(store, 'readonly').objectStore(store);
+    if (store === EPG_STORE && typeof key === 'string') {
+      const guide = readEpg(records, key, IDBKeyRange);
+      await transactionDone(records.transaction);
+      const current = guide.finish();
+      if (current && isStoredRecord(store, current) && (!damaged
+        || cacheRecordTimestamp(current) !== damaged.timestamp || !sameCachedValue(current.data, damaged.data))) return;
+      if (guide.head.result) await removeEntry(db, store, key, await readEntryMeta(store, key));
+      return;
+    }
     const [flat, head] = await Promise.all([
       requestResult<Record<string, unknown> | undefined>(records.get(key)),
       store === CATALOG_STORE && chunkableCatalogKey(key)
@@ -1093,10 +1121,12 @@ async function removeUnusableRecord(store: CacheStore, key: IDBValidKey): Promis
 async function pruneBytes(
   targetBytes: number,
   order: readonly CacheCategory[] = EVICTION_ORDER,
+  keepGuide?: IDBValidKey,
 ): Promise<number> {
   if (targetBytes <= 0) return 0;
   const now = Date.now();
-  const candidates = (await collectCandidates()).filter((item) => order.includes(item.category));
+  const candidates = (await collectCandidates()).filter(item => order.includes(item.category)
+    && !(item.store === EPG_STORE && item.key === keepGuide));
   const selected: CacheCandidate[] = [];
   const selectedKeys = new Set<string>();
   let bytes = 0;
@@ -1127,7 +1157,7 @@ function cleanupMargin(budgetBytes: number): number {
   return Math.min(CLEANUP_MARGIN_BYTES, Math.floor(budgetBytes * 0.1));
 }
 
-async function ensureCapacity(deltaBytes: number): Promise<void> {
+async function ensureCapacity(deltaBytes: number, keepGuide?: IDBValidKey): Promise<void> {
   if (deltaBytes <= 0) return;
   const metadata = await readMetadata();
   const estimate = await cachedStorageEstimate();
@@ -1152,7 +1182,7 @@ async function ensureCapacity(deltaBytes: number): Promise<void> {
     );
     await pruneBytes(
       required + Math.max(cleanupMargin(budgetBytes), Math.floor(deltaBytes * 0.1)),
-      BUDGET_EVICTION_ORDER,
+      BUDGET_EVICTION_ORDER, keepGuide,
     );
   }
 }
@@ -1261,6 +1291,8 @@ async function commitRecord(
       }
     } else if (store === CATALOG_STORE) {
       putCatalogRecord(records, record, IDBKeyRange, wholeCatalogKey(key) || !!previous?.chunkCount);
+    } else if (store === EPG_STORE) {
+      putEpg(records, record, IDBKeyRange);
     } else {
       records.put(record);
     }
@@ -1381,8 +1413,9 @@ async function putRawNow(
     ? { record: recordForWrite(store, extra.companion.raw), settle: extra.companion.settle }
     : null;
   // Room for the small companion as if new; each commit counts its copy afresh.
+  const keepGuide = store === EPG_STORE ? key : undefined;
   await ensureCapacity(Math.max(0, record.byteSize - (previous?.byteSize ?? 0))
-    + (companion?.record.byteSize ?? 0));
+    + (companion?.record.byteSize ?? 0), keepGuide);
   const target = { held };
   try {
     await commitWithFallback(store, key, record, target, companion);
@@ -1396,7 +1429,8 @@ async function putRawNow(
         `category=${categoryForStore(store)}`,
         `recordBytes=${record.byteSize}`,
       );
-      await pruneBytes(record.byteSize + (companion?.record.byteSize ?? 0) + CLEANUP_MARGIN_BYTES);
+      await pruneBytes(record.byteSize + (companion?.record.byteSize ?? 0) + CLEANUP_MARGIN_BYTES,
+        EVICTION_ORDER, keepGuide);
       try {
         await commitWithFallback(store, key, record, target, companion, false);
         return true;
@@ -1612,11 +1646,19 @@ export async function getCachedEpg(url: string): Promise<CachedEpgEntry | null> 
     return null;
   }
   const timestamp = cacheRecordTimestamp(raw);
+  let data: ParsedEpg;
+  try {
+    data = await unpackEpgSliced(raw.data, yieldToEventLoop, CONFIG.EPG.CACHE_DECODE_SLICE_MS);
+  } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError)) throw error;
+    discardInvalidRecord(EPG_STORE, url, { timestamp, data: raw.data });
+    return null;
+  }
   return {
     url,
     timestamp,
     refreshedAt: await readRefreshedAt(EPG_STORE, url, timestamp),
-    data: await unpackEpgSliced(raw.data, yieldToEventLoop, CONFIG.EPG.CACHE_DECODE_SLICE_MS),
+    data,
     filter: unpackEpgFilter(raw.filter),
   };
 }

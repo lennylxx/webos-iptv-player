@@ -14,6 +14,8 @@ import type {
   TranslationLanguageOption,
   VodPlayback,
 } from '../types';
+import { parseMkvInfo } from '../parsers/mkv-info';
+import type { MediaInfo } from '../utils/stream-info';
 import { StorageService } from '../services/storage-service';
 import { SUBTITLE_PRESETS } from '../../shared/subtitle-languages';
 import {
@@ -110,6 +112,7 @@ function sidecarName(sidecar: SidecarSubtitle): string {
 }
 
 interface PlayerTracksOptions {
+  canProbe?: () => boolean;
   getVideoElement: () => HTMLVideoElement | null;
   getChannel: () => Channel | null;
   getVod: () => VodPlayback | null;
@@ -217,7 +220,7 @@ export class PlayerTracks {
     if (manifest.closedCaptions.length) this.applyNativeSubtitleSelection();
   }
 
-  attachVod(vod: VodPlayback): void {
+  attachVod(vod: VodPlayback): Promise<MediaInfo | null> | undefined {
     const video = this.options.getVideoElement();
     if (!video) return;
     this.attachedVod = vod;
@@ -230,7 +233,11 @@ export class PlayerTracks {
     this.assSubs.attach(video, video.parentElement ?? document.body, this.vodAssSidecars);
     void this.restoreOnlineSubtitle(vod);
     if (this.embedded && this.embedded.url !== vod.url) this.releaseEmbedded();
-    if (extFromUrl(vod.url) === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
+    if (extFromUrl(vod.url) !== 'mkv') return;
+    let info: MediaInfo | null = null;
+    return this.loadEmbeddedSubtitles(vod, video, bytes => {
+      try { info = parseMkvInfo(bytes); } catch { /* Optional badges must not interrupt subtitles. */ }
+    }).then(() => info, () => null);
   }
 
   private releaseEmbedded(): void {
@@ -239,13 +246,17 @@ export class PlayerTracks {
   }
 
   // Keep every entry indexed: the TV can expose native tracks after the probe.
-  private async loadEmbeddedSubtitles(vod: VodPlayback, video: HTMLVideoElement): Promise<void> {
+  private async loadEmbeddedSubtitles(
+    vod: VodPlayback, video: HTMLVideoElement, onHeader: (bytes: Uint8Array) => void,
+  ): Promise<void> {
     let found = this.embedded?.url === vod.url ? this.embedded.tracks : null;
     let audioTracks = this.embedded?.url === vod.url ? this.embedded.audioTracks : [];
     if (!found) {
       const probe = new AbortController();
       this.embeddedProbe = probe;
-      const result = await probeMkvSubtitles(vod.url, probe.signal, { cacheKey: `${vod.accountId}:${vod.kind}:${vod.itemId}` });
+      const result = await probeMkvSubtitles(vod.url, probe.signal, {
+        onHeader, canProbe: this.options.canProbe, cacheKey: `${vod.accountId}:${vod.kind}:${vod.itemId}`,
+      });
       if (probe.signal.aborted || this.embeddedProbe !== probe || this.options.getVod() !== vod) {
         if (result.outcome === 'found') result.tracks.forEach(track => track.stop());
         return;

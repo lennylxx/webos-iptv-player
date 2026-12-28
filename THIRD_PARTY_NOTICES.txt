@@ -7,6 +7,11 @@ The following notices and the referenced licenses directory accompany the
 application distribution. Installed npm package versions are appended at build
 time from the packages actually used to produce that distribution.
 
+Guide compression
+-----------------
+SnappyJS, Copyright (c) 2016 Zhipeng Jia, MIT
+  licenses/snappyjs.txt
+
 Shaka Player
 ------------
 https://github.com/shaka-project/shaka-player

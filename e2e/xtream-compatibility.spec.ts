@@ -473,6 +473,58 @@ test('loads live channels from Player API when get.php is unavailable', async ({
   await directRequest;
 });
 
+test('a recovered Live catalog survives a restart with the panel offline', async ({ page }) => {
+  const server = await startServer('player-api-only');
+  server.respondOnce('get_live_streams', 503, '');
+  await seedAccount(page, server);
+  const saved = page.waitForEvent('console',
+    msg => msg.text().includes('event=playlist.cache.write.completed'));
+  await page.goto('/');
+  const channels = page.locator('.channel-main .channel-item');
+  await expect(channels).toHaveCount(2);
+  await saved;
+  expect(server.actions().filter(action => action === 'get_live_streams')).toHaveLength(2);
+
+  await page.route(server.origin + '/**', route => route.abort());
+  const restored = page.waitForEvent('console', msg => msg.text().includes('event=playlist.load.completed'));
+  await page.reload();
+  expect((await restored).text()).toContain('source=cache channels=2');
+  await expect(channels.nth(0)).toContainText('Alpha');
+  await expect(channels.nth(1)).toContainText('Bravo');
+  expect(await readUserDataStore(page, 'channel-state')).toContainEqual({
+    key: 'live-categories:x1', value: expect.objectContaining({ counts: { '1': 1, '9': 1 } }),
+  });
+});
+
+for (const response of ['404', '200 HTML']) {
+  test(`Live recovers after a clean start with a ${response} playlist response`, async ({ page }) => {
+    const server = await startServer('player-api-only');
+    await seedAccount(page, server);
+    await startClock(page);
+    const catalog = /player_api\.php\?.*action=get_live_streams\b/;
+    let attempts = 0;
+    await page.route(catalog, route => {
+      attempts++;
+      return route.abort();
+    });
+    if (response === '200 HTML') {
+      await page.route(server.origin + '/get.php?*', route => route.fulfill({
+        status: 200, headers: { 'Access-Control-Allow-Origin': '*' },
+        contentType: 'text/html', body: '<html>Unavailable</html>',
+      }));
+    }
+    await page.goto('/');
+    await expect(page.locator('.channel-main .empty-state')).toHaveText('No channels found');
+    await runTimers(page, CONFIG.XTREAM.LIVE_STARTUP_RETRY_MS / 2);
+    expect(attempts).toBe(2);
+
+    await page.unroute(catalog);
+    await runTimers(page, CONFIG.XTREAM.LIVE_STARTUP_RETRY_MS);
+    await expect(page.locator('.channel-main .channel-item')).toHaveCount(2);
+    expect(server.actions().filter(action => action === 'get_live_streams')).toHaveLength(1);
+  });
+}
+
 test('constructs an HLS live URL when categories are unsupported', async ({ page }) => {
   const server = await startServer('uncategorized-hls');
   await seedAccount(page, server, 'm3u8');

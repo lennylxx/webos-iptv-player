@@ -1,3 +1,4 @@
+import { putEpg, readEpg } from '../services/epg-chunks';
 import {
   CACHE_FORMAT, CACHE_META_STORE, CATALOG_STORE, DB_NAME, DB_VERSION, EPG_STORE, PLAYLIST_STORE, SEARCH_INDEX_STORE,
   cacheEntryMetaId, indexBelongsTo,
@@ -102,10 +103,15 @@ export class IdbSearchCacheReader implements SearchCacheReader {
   ) {}
 
   read(record: SearchCacheKey, timeoutMs: number): Promise<CachedRecord | null> {
+    let guide: ReturnType<typeof readEpg> | undefined;
     const chunked = record.store === PLAYLIST_STORE && !!this.keyRange;
     let chunks: IDBRequest | null = null;
-    return this.run([record.store], 'readonly', timeoutMs, (tx) => {
+    return this.run([record.store], 'readonly', timeoutMs, (tx, progress) => {
       const store = tx.objectStore(record.store);
+      if (record.store === EPG_STORE && this.keyRange) {
+        guide = readEpg(store, record.key, this.keyRange, progress);
+        return guide.head;
+      }
       const head = store.get(record.key);
       // A chunked playlist comes back whole, as the readers expect it.
       if (chunked) {
@@ -116,6 +122,7 @@ export class IdbSearchCacheReader implements SearchCacheReader {
       }
       return head;
     }, (result) => {
+      if (guide) return guide.finish();
       const parts = chunks as IDBRequest | null;
       const head = result && typeof result === 'object' ? result as CachedRecord : undefined;
       if (record.store === CATALOG_STORE && chunkableCatalogKey(record.key)) {
@@ -166,6 +173,10 @@ export class IdbSearchCacheReader implements SearchCacheReader {
             last = replaceIndex(tx, this.keyRange, write.replaceIndexPrefix, write.value);
             continue;
           }
+          if (write.store === EPG_STORE && this.keyRange) {
+            last = putEpg(store, write.value, this.keyRange);
+            continue;
+          }
           last = write.store === CATALOG_STORE && this.keyRange
             ? putCatalogRecord(store, write.value, this.keyRange)
             : store.put(write.value);
@@ -179,7 +190,7 @@ export class IdbSearchCacheReader implements SearchCacheReader {
     storeNames: string[],
     mode: IDBTransactionMode,
     timeoutMs: number,
-    issue: (tx: IDBTransaction) => IDBRequest,
+    issue: (tx: IDBTransaction, progress: () => void) => IDBRequest,
     map: (result: unknown) => T,
   ): Promise<T> {
     if (this.unavailable || !this.factory) {
@@ -199,7 +210,7 @@ export class IdbSearchCacheReader implements SearchCacheReader {
       };
       // A result arriving after this is dropped with its aborted transaction;
       // a pending open keeps running and is reused by the next call.
-      const timer = setTimeout(() => {
+      const expire = () => {
         if (!settle()) return;
         if (tx) {
           try {
@@ -209,7 +220,13 @@ export class IdbSearchCacheReader implements SearchCacheReader {
           }
         }
         reject(new SearchCacheError(mode === 'readwrite' ? 'write_timeout' : 'read_timeout'));
-      }, Math.max(0, timeoutMs));
+      };
+      let timer = setTimeout(expire, Math.max(0, timeoutMs));
+      const progress = () => {
+        if (settled) return;
+        clearTimeout(timer);
+        timer = setTimeout(expire, Math.max(0, timeoutMs));
+      };
       this.open().then((db) => {
         if (settled) return;
         if (!storeNames.length || storeNames.some(name => !db.objectStoreNames.contains(name))) {
@@ -219,7 +236,7 @@ export class IdbSearchCacheReader implements SearchCacheReader {
         let request: IDBRequest;
         try {
           tx = db.transaction(storeNames.length === 1 ? storeNames[0] : storeNames, mode);
-          request = issue(tx);
+          request = issue(tx, progress);
         } catch (error) {
           if (!tx) this.forget(db);
           else if (mode === 'readwrite') tx.abort();

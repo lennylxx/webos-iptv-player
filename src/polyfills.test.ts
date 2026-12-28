@@ -351,6 +351,18 @@ describe('installAbortController (fetch cancellation polyfill)', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 
+  it('releases the response body if headers arrive after a legacy abort', async () => {
+    stubMissingAbortController();
+    const cancel = vi.fn(async () => {});
+    vi.stubGlobal('fetch', vi.fn(async () => ({ body: { cancel } })));
+    await import('./polyfills');
+    const controller = new AbortController();
+    const pending = fetch('http://host/a', { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it('rejects immediately when fetch is called with an already-aborted signal', async () => {
     stubMissingAbortController();
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
