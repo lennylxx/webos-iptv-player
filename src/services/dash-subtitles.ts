@@ -11,15 +11,20 @@ const log = createLogger('DashSubs');
 const POLL_MS = 2000;
 const CUE_RETENTION_S = 30;
 
+interface SeenSegment {
+  end: number;
+  cues: VTTCue[] | null; // null until it has loaded
+}
+
 export class DashSubtitles {
   private video: HTMLVideoElement | null = null;
   private cueTrack = new WebVttCueTrack();
   private timer: ReturnType<typeof setInterval> | null = null;
-  private seen = new Set<string>();
+  // A segment leaves together with its cues, by playback position: polls overlap, so
+  // no one manifest tells which segments another poll still needs.
+  private seen = new Map<string, SeenSegment>();
   private requests: AbortController | null = null; // aborted on stop(), releasing held reads
   private gen = 0;
-  private polls = 0;
-  private windowPoll = 0; // the newest poll whose manifest has been read
   private _active = false;
   private clock: (() => number) | null = null;
   private manifestText: string | undefined;
@@ -130,12 +135,9 @@ export class DashSubtitles {
     gen: number,
   ): Promise<void> {
     if (gen !== this.gen || !this.video || !this.cueTrack.current) return;
-    const poll = ++this.polls;
     try {
       const subtitle = await this.loadSubtitle(manifestUrl, want, gen);
       if (gen !== this.gen || !subtitle || !this.cueTrack.current) return;
-      if (poll < this.windowPoll) return; // its manifest came after a newer one
-      this.windowPoll = poll;
       const source = subtitle.dash;
       if (!source || source.kind !== 'webvtt') return;
       const segments = source.segments?.length
@@ -144,6 +146,7 @@ export class DashSubtitles {
       const currentTime = this.now();
       // No cue can be placed before the clock reports a position.
       if (!Number.isFinite(currentTime)) return;
+      this.dropPlayed(currentTime - CUE_RETENTION_S);
       const seekable = this.clock ? null : this.video.seekable;
       const ahead = seekable?.length
         ? seekable.end(seekable.length - 1) + 5
@@ -152,19 +155,15 @@ export class DashSubtitles {
         !segment.duration
         || (segment.start <= ahead && segment.start + segment.duration >= currentTime - 4),
       );
-      const currentKeys = new Set(segments.map(segment =>
-        segment.range ? `${segment.url}|${segment.range}` : segment.url));
-      // Before any segment loads: by then a newer poll may have marked keys this window lacks.
-      for (const key of Array.from(this.seen)) {
-        if (!currentKeys.has(key)) this.seen.delete(key);
-      }
       for (const segment of relevant) {
-        // A newer poll loads the rest; it may have dropped keys this one would load again.
-        if (poll !== this.windowPoll) break;
         const key = segment.range ? `${segment.url}|${segment.range}` : segment.url;
         if (this.seen.has(key)) continue;
         // Marked before it loads: a slow one is still loading when the next poll starts.
-        this.seen.add(key);
+        const seen: SeenSegment = {
+          end: segment.duration ? segment.start + segment.duration : Infinity,
+          cues: null,
+        };
+        this.seen.set(key, seen);
         let response: TextResult | undefined;
         try {
           response = await this.fetchText(
@@ -189,16 +188,25 @@ export class DashSubtitles {
         const parsed = parseWebVTT(response.text);
         if (gen !== this.gen || !this.cueTrack.current) return;
         this.loadedSegment = true;
+        seen.cues = [];
         for (const cue of parsed.cues) {
           const start = cueMediaTime(segment, cue.start, parsed.mapLocal);
           const end = start + cue.end - cue.start;
-          this.cueTrack.add(start, end, cue.text, cue.settings);
+          const added = this.cueTrack.addCue(start, end, cue.text, cue.settings);
+          if (added) seen.cues.push(added);
         }
       }
-      this.cueTrack.prune(this.now() - CUE_RETENTION_S);
     } catch (e) {
       log.debug('subtitles refresh failed:', e);
     }
+  }
+
+  private dropPlayed(cutoff: number): void {
+    this.seen.forEach(({ end, cues }, key) => {
+      if (!cues || end >= cutoff || cues.some(cue => cue.endTime >= cutoff)) return;
+      this.seen.delete(key);
+      this.cueTrack.remove(cues);
+    });
   }
 
   private unavailable(reason: string): void {

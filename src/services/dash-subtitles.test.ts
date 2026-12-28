@@ -328,7 +328,7 @@ describe('DashSubtitles helpers', () => {
     vi.unstubAllGlobals();
   });
 
-  it('keeps dedupe keys bounded to the current manifest window', async () => {
+  it('keeps dedupe keys bounded as playback moves on', async () => {
     vi.useFakeTimers();
     let segmentTime = 20;
     const manifest = () => `<?xml version="1.0"?><MPD
@@ -367,16 +367,16 @@ describe('DashSubtitles helpers', () => {
     const service = new DashSubtitles();
 
     await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
-    segmentTime = 24;
-    video.currentTime = 24;
+    segmentTime = 60;
+    video.currentTime = 60;
     await (service as unknown as {
       refresh(url: string, want: { lang: string }, gen: number): Promise<void>;
       gen: number;
     }).refresh('http://host/stream.mpd', { lang: 'l1' },
       (service as unknown as { gen: number }).gen);
 
-    expect(Array.from((service as unknown as { seen: Set<string> }).seen))
-      .toEqual(['http://host/sub-24.vtt']);
+    expect(Array.from((service as unknown as { seen: Map<string, unknown> }).seen.keys()))
+      .toEqual(['http://host/sub-60.vtt']);
     service.stop();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -498,7 +498,7 @@ describe('DashSubtitles over a failing server', () => {
       expect(result.loads(24)).toBe(1);
     });
 
-    it('ignores a manifest that arrives after a newer one', async () => {
+    it('shows each line once when an older manifest arrives after a newer one', async () => {
       const result = await play({
         [MANIFEST]: [
           { body: window(20, 1) }, { body: window(20, 1) },
@@ -513,7 +513,7 @@ describe('DashSubtitles over a failing server', () => {
       expect(result.loads(24)).toBe(1);
     });
 
-    it('leaves the rest of its window to a newer poll once one has read the manifest', async () => {
+    it('shows each line once when newer polls load the rest of a slow window', async () => {
       const result = await play({
         [MANIFEST]: [
           { body: window(16, 1) }, { body: window(16, 1) },
@@ -527,6 +527,114 @@ describe('DashSubtitles over a failing server', () => {
 
       expect(result.lines).toEqual(['Alpha', 'Bravo', 'Charlie']);
       expect(result.loads(24)).toBe(1);
+    });
+
+    it('loads a segment that only the window of a slow poll lists', async () => {
+      const result = await play({
+        [MANIFEST]: [
+          { body: window(16, 1) }, { body: window(16, 1) },
+          { body: window(16, 3) }, { status: 503 }, { body: window(28, 1) },
+        ],
+        [segment(16)]: { body: 'WEBVTT\n' },
+        [segment(20)]: { body: lines('Alpha'), delayMs: 5500 },
+        [segment(24)]: { body: lines('Bravo') },
+        [segment(28)]: { body: lines('Charlie') },
+      });
+
+      expect(result.lines).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    });
+
+    // As when a CDN serves the live manifest from two caches of different ages.
+    it('shows the newest line once when a manifest leaves its segment out for a moment', async () => {
+      const result = await play({
+        [MANIFEST]: [
+          { body: window(16, 1) }, { body: window(16, 1) },
+          { body: window(16, 2) }, { body: window(16, 1) }, { body: window(16, 2) },
+        ],
+        [segment(16)]: { body: 'WEBVTT\n' },
+        [segment(20)]: { body: lines('Alpha') },
+      });
+
+      expect(result.lines).toEqual(['Alpha']);
+      expect(result.loads(20)).toBe(1);
+    });
+  });
+
+  it('loads a segment without lines once', async () => {
+    const { video, service } = harness();
+    const fetch = faultFetch({ 'http://host/stream.mpd': { body: MPD }, [SEGMENT]: { body: 'WEBVTT\n' } });
+    vi.stubGlobal('fetch', fetch);
+
+    await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+    await vi.advanceTimersByTimeAsync(6000);
+
+    expect(fetch.calls.filter(call => call.url === SEGMENT)).toHaveLength(1);
+    service.stop();
+  });
+
+  describe('as the playhead moves', () => {
+    // 100 s of video with one line per 4 s segment, named by the segment's time.
+    const TIMES = Array.from({ length: 25 }, (_, i) => i * 4);
+    const TEMPLATE = /<SegmentTemplate[^]*<\/SegmentTemplate>/;
+    const TIMELINE = MPD.replace('<S t="20" d="4"/>', '<S t="0" d="4" r="24"/>');
+    const LIST = MPD.replace(TEMPLATE, `<SegmentList timescale="1" duration="4">${
+      TIMES.map(time => `<SegmentURL media="sub-${String(time)}.vtt"/>`).join('')
+    }</SegmentList>`);
+    const FILE = MPD.replace(TEMPLATE, '')
+      .replace('<Representation id="s1"/>', '<Representation id="s1"><BaseURL>all.vtt</BaseURL></Representation>');
+    const stamp = (time: number) => `00:0${String(Math.floor(time / 60))}:${String(time % 60).padStart(2, '0')}.000`;
+    const ALL_LINES = `WEBVTT\n\n${
+      TIMES.map(time => `${stamp(time + 1)} --> ${stamp(time + 2)}\n${String(time)}\n`).join('\n')}`;
+
+    async function play(manifest: string, { refused = '', offset = 0 } = {}) {
+      const { cues, video, service } = harness();
+      service.setOffset(offset);
+      Object.assign(video, { seekable: { length: 1, start: () => 0, end: () => video.currentTime + 40 } });
+      vi.stubGlobal('fetch', faultFetch(url => {
+        if (url === refused) return { status: 404 };
+        if (url.endsWith('.mpd')) return { body: manifest };
+        return { body: url.endsWith('all.vtt') ? ALL_LINES : VTT.replace('Alpha', url.replace(/\D/g, '')) };
+      }));
+      onTestFinished(() => { service.stop(); });
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+      return {
+        lines: () => cues.map(cue => Number(cue.text)).sort((a, b) => a - b),
+        seek: async (time: number) => {
+          video.currentTime = time;
+          await vi.advanceTimersByTimeAsync(2000);
+        },
+      };
+    }
+
+    it.each([
+      ['20 s in a SegmentTimeline', TIMELINE, 60],
+      ['50 s in a SegmentTimeline', TIMELINE, 90],
+      ['20 s in a SegmentList', LIST, 60],
+      ['50 s in a SegmentList', LIST, 90],
+      ['50 s in a single file', FILE, 90],
+    ])('shows each line once after a seek back of %s', async (_name, manifest, from) => {
+      const { lines, seek } = await play(manifest);
+
+      await seek(from);
+      await seek(40);
+
+      expect(lines().filter(time => time >= 40)).toEqual(TIMES.filter(time => time >= 40));
+    });
+
+    it('drops played lines even when every poll ends at a refused segment', async () => {
+      const { lines, seek } = await play(TIMELINE, { refused: 'http://host/sub-64.vtt' });
+
+      await seek(60);
+
+      expect(lines()[0]).toBeGreaterThanOrEqual(28);
+    });
+
+    it('keeps a played line that a subtitle offset has yet to show', async () => {
+      const { lines, seek } = await play(TIMELINE, { offset: 40 });
+
+      await seek(60);
+
+      expect(lines()).toContain(20);
     });
   });
 

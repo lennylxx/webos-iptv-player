@@ -133,6 +133,13 @@ export class WebVttCueTrack {
     this.sync();
   }
 
+  /** Removes cues that `addCue` returned. */
+  remove(cues: readonly VTTCue[]): void {
+    if (!this.track) return;
+    for (const cue of cues) this.track.removeCue(cue);
+    this.sync();
+  }
+
   clear(): void {
     this.clearDisplay();
     const cues = this.track?.cues;
