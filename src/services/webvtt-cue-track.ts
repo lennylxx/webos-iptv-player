@@ -2,6 +2,7 @@ import { applyCueSettings, type VttCueSettings } from '../utils/webvtt';
 
 const CUE_SYNC_MS = 250;
 const SHOWN_CUE_END_S = 1e6;
+const SAME_TIME_S = 0.001;
 const CUE_LAYOUT = [
   'vertical', 'snapToLines', 'line', 'lineAlign', 'position', 'positionAlign', 'size', 'align',
 ] as const;
@@ -95,6 +96,18 @@ export class WebVttCueTrack {
     } catch {
       return null;
     }
+  }
+
+  /** Whether this cue, timed as for `add`, is on the track. */
+  has(start: number, end: number, text: string): boolean {
+    const cues = this.track?.cues;
+    for (let i = 0; cues && i < cues.length; i++) {
+      const cue = cues[i] as VTTCue;
+      if (cue.text === text
+        && Math.abs(cue.startTime - this.offset - start) < SAME_TIME_S
+        && Math.abs(cue.endTime - this.offset - end) < SAME_TIME_S) return true;
+    }
+    return false;
   }
 
   // Blink keeps drawing a removed or rewritten cue while the media is paused,

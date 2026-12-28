@@ -1,6 +1,6 @@
 import { parseMpd } from '../parsers/mpd-manifest';
 import type { DashSubtitleSegment, ManifestSubtitle } from '../types';
-import { parseWebVTT } from '../utils/webvtt';
+import { parseWebVTT, type VttCue } from '../utils/webvtt';
 import { createLogger } from '../utils/logger';
 import { fetchTextResult, type TextResult } from '../utils/fetch-helper';
 import { CONFIG } from '../config';
@@ -190,7 +190,8 @@ export class DashSubtitles {
         if (gen !== this.gen || !this.cueTrack.current) return;
         this.loadedSegment = true;
         for (const cue of parsed.cues) {
-          const start = cueMediaTime(segment, cue.start, parsed.mapLocal);
+          const start = cueMediaTime(segment, cue.start, parsed.mapLocal, cue.end);
+          if (this.isRepeated(segment, start, cue)) continue;
           const end = start + cue.end - cue.start;
           this.cueTrack.add(start, end, cue.text, cue.settings);
         }
@@ -207,16 +208,30 @@ export class DashSubtitles {
     report?.(reason);
   }
 
+  // A line that runs on into another segment comes with both.
+  private isRepeated(segment: DashSubtitleSegment, start: number, cue: VttCue): boolean {
+    if (!segment.duration) return false;
+    const end = start + cue.end - cue.start;
+    if ((start <= segment.start || end >= segment.start + segment.duration)
+      && this.cueTrack.has(start, end, cue.text)) return true;
+    // In the first seconds, a copy can pass for a segment-relative line. An end that only
+    // rounds past the segment's start is no overlap.
+    return cue.start < segment.start && cue.end > segment.start + 0.001
+      && this.cueTrack.has(cue.start, cue.end, cue.text);
+  }
 }
 
 export function cueMediaTime(
   segment: DashSubtitleSegment,
   cueStart: number,
   mapLocal: number,
+  cueEnd = cueStart,
 ): number {
   if (!segment.duration) return cueStart;
   const relative = cueStart - mapLocal;
-  const looksAbsolute = cueStart >= segment.start - 1
+  // A segment-relative line starts within the segment; this one began in an earlier one.
+  const carriedOver = relative >= segment.duration && cueEnd >= segment.start - 1;
+  const looksAbsolute = (cueStart >= segment.start - 1 || carriedOver)
     && cueStart <= segment.start + segment.duration + 1;
   return looksAbsolute ? cueStart : segment.start + relative;
 }
