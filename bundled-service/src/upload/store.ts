@@ -66,6 +66,18 @@ function removeIfPresent(file: string): void {
   if (fs.existsSync(file)) fs.unlinkSync(file);
 }
 
+// The disk may write a moved file's content long after the move, so a power cut
+// in between would leave the file empty.
+function writeToDisk(file: string, content: string): void {
+  fs.writeFileSync(file, content, 'utf-8');
+  const fd = fs.openSync(file, 'r+');
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export class UploadStore {
   constructor(private readonly dataDir: string) {
     this.recoverAll();
@@ -94,9 +106,10 @@ export class UploadStore {
     const json = this.metaPath(id);
     this.recover(id);
     try {
-      fs.writeFileSync(m3u + '.new', content, 'utf-8');
-      fs.writeFileSync(json + '.new', meta, 'utf-8');
+      writeToDisk(m3u + '.new', content);
+      writeToDisk(json + '.new', meta);
       if (fs.existsSync(m3u)) fs.renameSync(m3u, m3u + '.old');
+      else removeIfPresent(json); // left by a delete that stopped partway
       fs.renameSync(m3u + '.new', m3u);
       fs.renameSync(json + '.new', json);
     } catch (e) {
@@ -110,11 +123,12 @@ export class UploadStore {
   private recover(id: string): void {
     const m3u = this.filePath(id);
     const json = this.metaPath(id);
+    const committed = !fs.existsSync(json + '.new');
     if (fs.existsSync(m3u + '.old')) {
-      if (fs.existsSync(json + '.new')) fs.renameSync(m3u + '.old', m3u);
-      else fs.unlinkSync(m3u + '.old');
+      if (committed) fs.unlinkSync(m3u + '.old');
+      else fs.renameSync(m3u + '.old', m3u);
     }
-    if (!fs.existsSync(json)) removeIfPresent(m3u); // a first upload never committed
+    if (!committed && !fs.existsSync(json)) removeIfPresent(m3u); // a first upload
     removeIfPresent(m3u + '.new');
     removeIfPresent(json + '.new');
   }
