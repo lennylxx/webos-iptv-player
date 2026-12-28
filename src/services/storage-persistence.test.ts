@@ -535,4 +535,60 @@ describe('StorageService IndexedDB migration', () => {
     expect(watchKeys).not.toContain('watch:x1|series|s1');
     await Stored.clearUserData();
   });
+
+  it('keeps an episode queue in a record of its own that a checkpoint leaves alone', async () => {
+    localStorage.clear();
+    vi.resetModules();
+    const { StorageService: Stored } = await import('./storage-service');
+    await Stored.init();
+    await Stored.clearUserData();
+    await Stored.init();
+    const queue = [{
+      url: 'http://host/e2.mp4', title: 'Series Alpha — S1E2', poster: '', accountId: 'x1',
+      itemId: 'e2', kind: 'episode' as const, subtitles: [],
+    }];
+    const progress = async () => new Map((await loadUserRecords('playback-progress'))
+      .map(item => [item.key, item.value]));
+    Stored.setResume(resumeEntry({ kind: 'episode', itemId: 'e1', episodeQueue: queue }));
+    await Stored.flush();
+    let stored = await progress();
+    expect(stored.get('resume:x1|episode|e1')).not.toHaveProperty('episodeQueue');
+    expect(stored.get('resume-queue:x1|episode|e1')).toEqual(queue);
+
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, 'put');
+    try {
+      expect(Stored.setResumePoint('x1', 'episode', 'e1', 200, 6_000)).toBe(true);
+      expect(Stored.setResumePoint('x1', 'episode', 'e1', 200, 6_000)).toBe(true);
+      expect(Stored.setResumePoint('x1', 'vod', 'm9', 200, 6_000)).toBe(false);
+      await Stored.flush();
+      expect(putSpy.mock.calls.map(([value]) => (value as { key: string }).key))
+        .toEqual(['resume:x1|episode|e1']);
+    } finally {
+      putSpy.mockRestore();
+    }
+
+    // An entry saved with its queue inline moves it apart on its first checkpoint.
+    const { applyUserChanges } = await import('./idb-user-data');
+    const legacy = resumeEntry({ kind: 'episode', itemId: 'e5', episodeQueue: queue });
+    await applyUserChanges('playback-progress', [{ key: 'resume:x1|episode|e5', value: legacy, updatedAt: 1_000 }]);
+    vi.resetModules();
+    const { StorageService: Relaunched } = await import('./storage-service');
+    await Relaunched.init();
+    expect(Relaunched.getResume('x1', 'episode', 'e1')).toMatchObject({ position: 200, episodeQueue: queue });
+    expect(Relaunched.getResume('x1', 'episode', 'e5')).toMatchObject({ episodeQueue: queue });
+    Relaunched.setResumePoint('x1', 'episode', 'e5', 300, 6_000);
+    Relaunched.clearResume('x1', 'episode', 'e1');
+    await Relaunched.flush();
+    stored = await progress();
+    expect(stored.get('resume:x1|episode|e5')).not.toHaveProperty('episodeQueue');
+    expect(stored.get('resume-queue:x1|episode|e5')).toEqual(queue);
+    expect(stored.has('resume:x1|episode|e1')).toBe(false);
+    expect(stored.has('resume-queue:x1|episode|e1')).toBe(false);
+
+    vi.resetModules();
+    const { StorageService: Again } = await import('./storage-service');
+    await Again.init();
+    expect(Again.getResume('x1', 'episode', 'e5')).toMatchObject({ position: 300, episodeQueue: queue });
+    await Again.clearUserData();
+  });
 });

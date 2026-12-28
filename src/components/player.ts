@@ -175,10 +175,13 @@ export class Player {
   // can pick the copy a refresh put in its place.
   private rebinds = 0;
   private dvrPauseTick: ReturnType<typeof setInterval> | null = null;
-  // Catch-up and movie-file progress checkpointing. Wall-clock time of the
-  // last periodic save; every play() resets it to Date.now() so the first
-  // checkpoint fires CHECKPOINT_INTERVAL after tune-in, not immediately.
+  // Catch-up, movie-file and VOD progress checkpointing. Wall-clock time of
+  // the last periodic save; every play() and playVod() resets it to
+  // Date.now() so the first checkpoint fires CHECKPOINT_INTERVAL after
+  // tune-in, not immediately.
   private catchupCheckpointAt = 0;
+  // The VOD position the last checkpoint saved, so a pause writes nothing.
+  private vodCheckpoint = -1;
   // The playing channel's URL names a movie file (see isMovieFile()).
   private movieFile = false;
   // A `.ts` channel, which may be live, becomes a movie file once the TV
@@ -765,6 +768,8 @@ export class Player {
     this.startupWatchdog.stop();
     // A pending skip waits for resume(); its kept origin marks it.
     this.episodeSkip.hold();
+    // The TV may close a hidden app, as at power-off, with no stop().
+    this.checkpointVod();
     if (this.vod) this.tracks.suspend();
     if (!this.videoEl || !this.currentChannel) return;
     if (this.wasPlayingBeforeHide) return; // already suspended
@@ -1421,6 +1426,8 @@ export class Player {
     this.catchupSession = null;
     this.liveFailure = null;
     this.vod = v;
+    this.catchupCheckpointAt = Date.now();
+    this.vodCheckpoint = -1;
     if (playbackQueue(v)?.length) {
       this.upNextTiming = timing ?? StorageService.getUpNextTiming();
     }
@@ -1480,6 +1487,29 @@ export class Player {
       categoryId: v.categoryId,
       categoryIds: v.categoryIds,
     }, { keepStart: v.holdsSeriesPlace === true });
+  }
+
+  // A periodic or hide-time save moves the point and never ends, drops or
+  // advances the title: its first seconds and its credits keep the last
+  // point, and only an end, Back or a skip finishes it. A point not yet
+  // landed or lost to a reconnect is no point: false then.
+  private checkpointVod(): boolean {
+    const v = this.vod;
+    const el = this.videoEl;
+    if (!v || !el || this.pendingResumeSecs > 0 || this.vodRetry.inOutage || this.episodeSkip.isSettling()) return false;
+    const duration = Number.isFinite(el.duration) ? el.duration : 0;
+    if (duration <= 0) return false;
+    const at = this.pendingSeekTarget ?? (el.currentTime || 0);
+    if (at >= duration - CONFIG.XTREAM.RESUME_FINISH_PAD) return true;
+    const early = at < CONFIG.XTREAM.RESUME_MIN_SECS;
+    if (early && !v.holdsSeriesPlace) return true;
+    const position = early ? 0 : at;
+    if (position === this.vodCheckpoint) return true;
+    this.vodCheckpoint = position;
+    if (!StorageService.setResumePoint(v.accountId, v.kind, v.itemId, position, duration)) {
+      this.saveVodResume({ advance: false, target: position });
+    }
+    return true;
   }
 
   private saveCatchupProgress(opts?: { completed?: boolean }): void {
@@ -1837,8 +1867,9 @@ export class Player {
   skipEpisode(step: 1 | -1): boolean {
     const v = this.vod;
     if (!v || v.kind !== 'episode') return false;
-    // Counting down to the next episode: forward starts it now.
-    if (this.upNext.isRunning()) {
+    // Counting down to the next episode, or prompting for it in the credits:
+    // forward starts it now.
+    if (this.upNext.isRunning() || (step > 0 && this.upNextPromptVisible())) {
       if (step < 0) return false;
       this.playNextItem();
       return true;
@@ -3264,6 +3295,12 @@ export class Player {
         this.catchupCheckpointAt = now;
         this.saveCatchupProgress();
         this.saveChannelResume();
+      }
+    } else if (this.vod) {
+      const now = Date.now();
+      // A point not yet landed waits, rather than waiting a whole interval.
+      if (now - this.catchupCheckpointAt >= CONFIG.CATCHUP.CHECKPOINT_INTERVAL && this.checkpointVod()) {
+        this.catchupCheckpointAt = now;
       }
     }
     this.osd.refreshProgress();
