@@ -35,6 +35,19 @@ export type FetchPrefixValidator = (
 
 const NULL_BODY_STATUSES = [204, 205];
 
+// Far more than any subtitle or API reply needs. A server can answer with a
+// whole movie instead, which would fill a TV's memory.
+export const MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+async function readBody(session: FetchSession): Promise<Uint8Array> {
+  // One more byte tells a longer body from one of exactly the limit.
+  const bytes = await session.readPrefix(MAX_BODY_BYTES + 1);
+  if (bytes.length > MAX_BODY_BYTES) {
+    throw new FetchTextError('too_large', `Response exceeds ${MAX_BODY_BYTES} bytes`);
+  }
+  return bytes;
+}
+
 /** Resolves with the body already read, so the timeout covers it too. */
 export async function fetchWithTimeout(
   url: string,
@@ -47,7 +60,7 @@ export async function fetchWithTimeout(
     if (!response.ok) {
       throw new FetchTextError('http', `HTTP ${response.status}: ${response.statusText}`, response.status);
     }
-    const bytes = await session.readBody();
+    const bytes = await readBody(session);
     const nullBody = NULL_BODY_STATUSES.indexOf(response.status) >= 0;
     return new Response(nullBody ? null : bytes as Uint8Array<ArrayBuffer>, {
       status: response.status,
@@ -94,7 +107,7 @@ export async function fetchText(url: string, timeout = 30000): Promise<string> {
     if (!response.ok) {
       throw new FetchTextError('http', `HTTP ${response.status}: ${response.statusText}`, response.status);
     }
-    return new TextDecoder().decode(await session.readBody());
+    return new TextDecoder().decode(await readBody(session));
   } finally {
     session.close();
   }

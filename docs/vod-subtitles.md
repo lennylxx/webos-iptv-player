@@ -180,7 +180,9 @@ Memory is unchanged: an ASS pick is remembered by name/lang under the same
 (native and ASS), so it restores like any other pick.
 
 **Fetch:** the sidecar is a plain cross-origin GET of the panel-provided URL. It works on-device
-(as the HLS subtitle-segment fetch does); the desktop preview is subject to CORS.
+(as the HLS subtitle-segment fetch does); the desktop preview is subject to CORS. A file over
+16 MiB (`MAX_BODY_BYTES` in `src/utils/fetch-helper.ts`) fails to load, so a movie sent in its
+place cannot fill the TV's memory. Subtitles found through online search have the same limit.
 
 ## Online subtitle search (SubDL, OpenSubtitles & Assrt)
 

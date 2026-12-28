@@ -5,6 +5,7 @@ import {
   fetchLimitedText,
   fetchText,
   fetchWithTimeout,
+  MAX_BODY_BYTES,
 } from './fetch-helper';
 import { mpdOpeningVerdict } from './url';
 
@@ -91,6 +92,24 @@ describe('fetchText / fetchWithTimeout', () => {
     await vi.advanceTimersByTimeAsync(10);
     caller.abort();
     await assertion;
+  });
+
+  it.each([
+    ['fetchText', (url: string) => fetchText(url)],
+    ['fetchWithTimeout', (url: string) => fetchWithTimeout(url)],
+  ])('stops a %s body past the size limit, whatever length it declares', async (_name, load) => {
+    const fetch = faultFetch(() => ({
+      body: new Uint8Array(MAX_BODY_BYTES + 2), chunkSize: 1024 * 1024, headers: { 'content-length': '1' },
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const error = await load('http://x').then(() => null, (e: unknown) => e);
+    expect(error).toMatchObject({ name: 'FetchTextError', code: 'too_large' });
+    expect(fetch.calls[0].init?.signal?.aborted).toBe(true);
+  });
+
+  it('reads a body of exactly the size limit', async () => {
+    vi.stubGlobal('fetch', faultFetch(() => ({ body: new Uint8Array(MAX_BODY_BYTES), chunkSize: 1024 * 1024 })));
+    expect((await (await fetchWithTimeout('http://x')).arrayBuffer()).byteLength).toBe(MAX_BODY_BYTES);
   });
 
   it('returns a readable response for a status that carries no body', async () => {
