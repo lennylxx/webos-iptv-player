@@ -8,10 +8,11 @@ const log = createLogger('upload');
 
 
 /**
- * Probe a list of candidate dirs and return the first writable one. The
- * service install dir is read-only and /tmp is wiped on reboot, so prefer
- * persistent storage. Logs each probe so failures are visible in the device
- * log (you can curl /info or check the service stdout to confirm).
+ * Probe a list of candidate dirs and return the first writable one, or a full
+ * one that holds uploads. The service install dir is read-only and /tmp is
+ * wiped on reboot, so prefer persistent storage. Logs each probe so failures
+ * are visible in the device log (you can curl /info or check the service
+ * stdout to confirm).
  */
 export function resolveDataDir(envOverride?: string): string {
   const candidates: string[] = [
@@ -22,6 +23,8 @@ export function resolveDataDir(envOverride?: string): string {
   ].filter((candidate): candidate is string => !!candidate);
 
   for (const dir of candidates) {
+    // Before the probe: clearing an interrupted upload may make room for it.
+    const uploads = new UploadStore(dir);
     try {
       mkdirRecursive(dir);
       const probe = path.join(dir, '.probe');
@@ -30,6 +33,11 @@ export function resolveDataDir(envOverride?: string): string {
       log.info('resolveDataDir: using ' + dir);
       return dir;
     } catch (e) {
+      // Its uploads still play, and can be deleted to make room.
+      if ((e as NodeJS.ErrnoException).code === 'ENOSPC' && uploads.list().length > 0) {
+        log.warn('event=upload.disk_full dir=' + dir);
+        return dir;
+      }
       log.info('resolveDataDir: candidate ' + dir + ' not writable: ' +
         (e instanceof Error ? e.message : String(e)));
     }
