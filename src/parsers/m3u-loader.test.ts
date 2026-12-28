@@ -272,6 +272,18 @@ describe('fetchAndParseM3UInWorker', () => {
     await assertion;
   });
 
+  it('stops downloading an answer that proves to be another document', async () => {
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const fetch = faultFetch(() => ({ body: `{"a":"${'x'.repeat(1024 * 1024)}"}`, chunkSize: 64 * 1024 }));
+    vi.stubGlobal('fetch', fetch);
+
+    const { data, metrics } = await fetchAndParseM3UInWorker({ url: 'http://host/a.m3u', timeout: 1000 });
+
+    expect(data).toMatchObject({ channels: [], format: 'json', issues: [{ code: 'wrong-format' }] });
+    expect(metrics.inputBytes).toBe(64 * 1024);
+    expect(fetch.calls[0].init?.signal?.aborted).toBe(true);
+  });
+
   it('times out a playlist server that never answers', async () => {
     vi.useFakeTimers();
     onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
