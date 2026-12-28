@@ -1024,7 +1024,10 @@ class PlaylistServiceImpl {
           log.warn('Playlist diagnostics:',
             parsed.issues.slice(0, 5).map(issue => `${issue.code}@${issue.line}`).join(', '));
         }
-        if ((pl.source === 'upload' || options.retainFailedSources) && isErrorDocument(parsed)) {
+        // An error page must not take the channels a source lists. One that lists
+        // none has nothing to lose, and would hold up every automatic refresh.
+        if (isErrorDocument(parsed) && (pl.source === 'upload' || options.retainFailedSources
+          || (options.preserveOnFailure && this.allChannels.some(ch => ch.playlistIds.includes(plKey))))) {
           failureReason = 'parse_error';
           throw new Error('Invalid playlist response');
         }

@@ -295,9 +295,11 @@ and cache state it started with; if either changes before it finishes, its
 result is not written to the cache.
 
 An incomplete automatic channel-list refresh keeps the previous complete list
-instead of publishing partial data. **Refresh All Data** remains available in
-Off mode; it reloads enabled channel sources, forces the configured guide
-sources to refresh, and clears Xtream catalog and related media-metadata caches.
+instead of publishing partial data. In such a refresh, a source with channels in
+the list also counts as failed when it answers with an error page instead of its
+playlist. **Refresh All Data** remains available in Off mode; it reloads enabled
+channel sources, forces the configured guide sources to refresh, and clears
+Xtream catalog and related media-metadata caches.
 
 The app does not provide account-based cloud sync or a remote backup of this
 data. Playlist providers and subtitle services still receive the requests
