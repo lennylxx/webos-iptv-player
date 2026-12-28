@@ -27,6 +27,7 @@ function channelBlock(channels: unknown[], start: number, end: number) {
     return channels.slice(start, end).map(storedRow);
   }
   const flat: unknown[] = [];
+  let live: boolean | undefined;
   for (let i = start; i < end; i++) {
     const channel = channels[i];
     const packed = channel instanceof LiveChannel && channel.playlistIds.length === 1
@@ -37,12 +38,19 @@ function channelBlock(channels: unknown[], start: number, end: number) {
       flat.push(storedRow(channel));
       continue;
     }
+    if (channel.catchupStreamId) {
+      live ??= channel.liveStreamId !== undefined;
+      if (live !== (channel.liveStreamId !== undefined)) {
+        flat.push(storedRow(channel));
+        continue;
+      }
+    }
     flat.push(channel.id, channel.name, channel.logo, channel.group, channel.url);
     if (channel.catchup) {
       flat.push(channel.catchupDays, channel.catchupStreamId, channel.catchupSource, channel.catchupTimeZone ?? null);
     } else flat.push(channel.catchupStreamId ?? null);
   }
-  return flat.length === end - start ? flat : { source, flat, count: end - start };
+  return flat.length === end - start ? flat : { source, flat, count: end - start, ...(live ? { live } : {}) };
 }
 
 export function playlistChannelsBytes(channels: unknown[], blocks?: unknown[]): number {
@@ -89,6 +97,7 @@ function unpackChannelBlock(value: Record<string, unknown>): Channel[] | null {
       if (zone !== null) channel.catchupTimeZone = zone;
     } else if (typeof tail === 'string') channel.catchupStreamId = tail;
     else if (tail !== null) return null;
+    if (value.live && channel.catchupStreamId) channel.liveStreamId = channel.catchupStreamId;
     rows[i] = channel;
   }
   return at === flat.length ? rows : null;

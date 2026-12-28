@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   applyUserChanges,
+  applyUserBatch,
   clearAllUserData,
   flushUserDataWrites,
   loadAllUserRecords,
@@ -12,6 +13,17 @@ import {
 describe('IndexedDB user-data write barrier', () => {
   beforeEach(async () => {
     await clearAllUserData();
+  });
+
+  it('rolls back earlier stores when a migration record cannot be cloned', async () => {
+    const row = { key: 'favorite:ch1', value: 'ch1' };
+    await applyUserChanges('favorites', [row]);
+    await expect(applyUserBatch([
+      { store: 'favorites', puts: [], deletes: [row.key] },
+      { store: 'channel-state', puts: [{ key: 'migration', value: () => 1 }], deletes: [] },
+    ])).rejects.toBeTruthy();
+    await expect(flushUserDataWrites()).rejects.toBeTruthy();
+    expect(await loadUserRecords('favorites')).toEqual([row]);
   });
 
   it('waits for queued writes before resolving', async () => {

@@ -1,5 +1,7 @@
-import { test, expect, type Page, enterTab, liveLoaded, pinClock, holdVideoReady, startClock, runTimers, CONFIG } from './helpers';
+import { test, expect, type Page, enterTab, liveLoaded, pinClock, holdVideoReady, startClock, runTimers, CONFIG, readUserDataStore } from './helpers';
 import { xtreamPlayerApi } from '../src/utils/xtream-url';
+import { channelKey } from '../src/utils/channel-identity';
+import type { Channel } from '../src/types';
 import { routeFault } from './fixtures/fault-route';
 import type { AppWorkerTasks } from '../src/workers/tasks';
 import {
@@ -218,6 +220,97 @@ test('the short guide starts on air and shares its listings with both archive sp
   expect(short.epg_listings[0].now_playing).toBe(1);
   expect(Buffer.from(short.epg_listings[0].title, 'base64').toString()).toBe('Live Show');
   expect((await request.get(server.origin + '/xmltv.php?username=u1&password=p1')).status()).toBe(404);
+});
+
+test('a live channel lock survives a stream format change and reload', async ({ page }) => {
+  const server = await startServer({ profile: 'full' });
+  const legacy = channelKey({ url: server.origin + '/live/u1/p1/101.ts' } as Channel);
+  await page.addInitScript(({ url, key, version }) => {
+    if (localStorage.getItem('iptv_playlists')) return;
+    localStorage.setItem('iptv_playlists', JSON.stringify([{
+      id: 'x1', name: 'Account 1', source: 'xtream', url, xtream: { username: 'u1', password: 'p1' },
+    }]));
+    localStorage.setItem('iptv_parental_control', JSON.stringify({
+      version, enabled: true, pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' },
+      approvedSources: ['live|x1', 'vod|x1', 'series|x1'], concealMode: 'show-locked',
+      unlockDuration: 'once', groupRules: {}, itemRules: { ['live-channel|' + key]: 'protect' },
+    }));
+  }, { url: server.origin, key: legacy, version: CONFIG.PARENTAL_CONTROL_VERSION });
+  await page.goto('/');
+  const row = page.locator('.channel-main .channel-item').first();
+  await expect(row.locator('.lock-badge.is-locked')).toBeVisible();
+  await enterTab(page, 'settings');
+  const password = page.locator('.xtream-password');
+  await password.fill('');
+  await page.click('#save-settings');
+  await expect(password).toBeFocused({ timeout: 2000 });
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('iptv_playlists')!)[0]?.id)).toBe('x1');
+  await password.fill('p1');
+  await page.locator('.xtream-output .dropdown-trigger').click();
+  await page.locator('[data-dropdown-value="m3u8"]').click();
+  await page.click('#save-settings');
+  await server.waitForRequest(r => r.pathname === '/get.php' && r.searchParams.get('output') === 'm3u8');
+  await liveLoaded(page);
+  await page.reload();
+  await expect(row).toHaveAttribute('data-channel-key', 'xc:x1:101');
+  await row.click();
+  await expect(page.locator('.parental-pin-prompt')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await enterTab(page, 'settings');
+  await page.locator('.xtream-username').fill('u2');
+  await page.click('#save-settings');
+  await page.locator('.confirmation-prompt [data-confirm-action="cancel"]').click();
+  await expect(page.locator('.parental-pin-prompt')).toBeVisible();
+  await page.keyboard.press('Escape');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('iptv_playlists')!)[0].id)).toBe('x1');
+});
+
+test('a legacy channel keeps its records only when the viewer keeps the account', async ({ page }) => {
+  const first = await startServer({ profile: 'full' });
+  const second = await startServer({ profile: 'full' });
+  const legacy = channelKey({ url: first.origin + '/live/u1/p1/101.ts' } as Channel);
+  await page.addInitScript(({ url, key, version }) => {
+    if (localStorage.getItem('iptv_playlists')) return;
+    localStorage.setItem('iptv_playlists', JSON.stringify([{
+      id: 'x1', name: 'Account 1', source: 'xtream', url, xtream: { username: 'u1', password: 'p1' },
+    }]));
+    localStorage.setItem('iptv_favorites', JSON.stringify([key]));
+    localStorage.setItem('iptv_reminders', JSON.stringify([{
+      channelKey: key, channelName: 'Alpha', title: 'Show One',
+      startMs: Date.now() + 3600000, stopMs: Date.now() + 7200000,
+    }]));
+    localStorage.setItem('iptv_channel_custom', JSON.stringify({
+      version, overrides: { [key]: { name: 'Charlie' } }, groupOverrides: {}, order: [], groupOrder: [], customGroups: [],
+    }));
+  }, { url: first.origin, key: legacy, version: CONFIG.CHANNEL_CUSTOMIZATION_VERSION });
+  await page.goto('/');
+  const row = page.locator('.channel-main .channel-item').first();
+  await expect(row).toContainText('Charlie');
+  const change = async (url: string) => {
+    await enterTab(page, 'settings');
+    await page.locator('.xtream-url').fill(url);
+    await page.click('#save-settings');
+    const prompt = page.locator('.confirmation-prompt:not(.hidden)');
+    await expect(prompt.locator('.confirmation-title')).toContainText('Account 1');
+    await expect(prompt.getByRole('button', { name: 'Keep saved data' })).toBeVisible();
+    await expect(prompt.locator('.focused')).toHaveText('Use as new account');
+  };
+  await change(second.origin);
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Enter');
+  await second.waitForRequest(r => r.pathname === '/get.php');
+  await liveLoaded(page);
+  await page.reload();
+  await expect(row).toContainText('Charlie');
+  await expect(row).toHaveAttribute('data-channel-key', 'xc:x1:101');
+  await expect(row.locator('.favorite-glyph.set')).toBeVisible();
+  expect(await readUserDataStore(page, 'favorites')).toEqual([{ key: 'favorite:xc:x1:101', value: 'xc:x1:101' }]);
+  expect(await readUserDataStore(page, 'reminders')).toMatchObject([{ value: { channelKey: 'xc:x1:101' } }]);
+  await change(first.origin);
+  await page.keyboard.press('Enter');
+  await expect(row).toContainText('Alpha');
+  await expect(row).not.toHaveAttribute('data-channel-key', 'xc:x1:101');
+  await expect(row.locator('.favorite-glyph.set')).toHaveCount(0);
 });
 
 test('checks and saves a new account, then tunes its only advertised format after reload', async ({ page }) => {

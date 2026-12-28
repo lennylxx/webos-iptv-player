@@ -127,7 +127,7 @@ vi.mock('../workers/app-worker-client', async () => {
 });
 
 import { ChannelList, type ChannelListOptions } from './channel-list';
-import { channelKey } from '../utils/channel';
+import { bindChannelKey, channelKey } from '../utils/channel';
 import { ChannelCustomizationService, groupKeyOf } from '../services/channel-customization';
 import { Focus } from '../navigation/focus-scope';
 import { CONFIG } from '../config';
@@ -364,6 +364,25 @@ describe('ChannelList edit mode', () => {
       hover(container.querySelector<HTMLElement>('[data-favorite-manage]')!);
       list.handleAction('select');
     }
+
+    it.each(['green', 'red'])('removes both favorites on a shared row with %s', action => {
+      const original = data.channels[0];
+      const shared = { ...original, playlistIds: ['m', 'x'] };
+      const manual = channelKey(shared);
+      bindChannelKey(shared, 'xc:x:101');
+      data.channels[0] = shared;
+      try {
+        if (action === 'red') manageFavorites();
+        else openFavorites();
+        data.favorites.push(manual);
+        hover(channelItems()[0]);
+        if (action === 'red') list.handleAction('select');
+        list.handleAction(action === 'red' ? 'red' : 'green');
+        expect(data.favorites).toEqual(data.channels.slice(1).map(channelKey));
+      } finally {
+        data.channels[0] = original;
+      }
+    });
 
     it('plays a favorite outside management mode', () => {
       openFavorites();

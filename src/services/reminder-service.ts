@@ -2,7 +2,9 @@ import type { Channel, Reminder } from '../types';
 import { CONFIG } from '../config';
 import { StorageService } from './storage-service';
 import { PlaylistService } from './playlist-service';
-import { channelKey } from '../utils/channel';
+import {
+  channelIdentityIndex, channelKey, matchesChannelKey, primaryChannelKey, reminderBelongsTo, reminderChannelKey,
+} from '../utils/channel';
 import { truncate } from '../utils/text';
 import { t } from '../i18n';
 import { createLogger } from '../utils/logger';
@@ -22,26 +24,39 @@ function activityName(chKey: string, startMs: number): string {
   return `iptvReminder-${chKey}-${startMs}`;
 }
 
-// PlaylistService replaces its channel arrays on every change, so an index
-// per array stays valid and saves rehashing every channel per lookup.
-const keyIndexes = new WeakMap<Channel[], Map<string, number>>();
 // The last count logged, so a repeated prune stays quiet.
 let loggedDormant = 0;
 
-function channelKeyIndex(channels: Channel[]): Map<string, number> {
-  let index = keyIndexes.get(channels);
-  if (index) return index;
-  index = new Map();
-  for (let i = 0; i < channels.length; i++) {
-    const key = channelKey(channels[i]);
-    if (!index.has(key)) index.set(key, i);
-  }
-  keyIndexes.set(channels, index);
-  return index;
+function indexOfChannelKey(channels: Channel[], chKey: string): number {
+  return channelIdentityIndex(channels).first.get(chKey) ?? -1;
 }
 
-function indexOfChannelKey(channels: Channel[], chKey: string): number {
-  return channelKeyIndex(channels).get(chKey) ?? -1;
+// A system alarm can outlive its local reminder. Never guess between token variants.
+function launchKey(raw: unknown): string | null {
+  const key = parseReminderChannelKey(raw);
+  if (!key || !/^[0-9a-f]{8}$/.test(key)) return key;
+  const migrated = StorageService.migratedAlarmKey(key);
+  if (migrated) return migrated;
+  const channels = PlaylistService.getUnconcealedChannels();
+  const alarms = StorageService.getReminders().filter(item => item.channelKey === key);
+  let match: string | null = null;
+  let address: string | undefined;
+  for (const channel of channels) {
+    if (!matchesChannelKey(channel, key)) continue;
+    if (alarms.some(item => !reminderBelongsTo(item, channel))) return null;
+    const current = channelKey(channel);
+    if (match && (match !== current || (current === key && address !== channel.url))) return null;
+    match = current;
+    address = channel.url;
+  }
+  return match;
+}
+
+function matchesReminder(item: Reminder, key: string, start: number): boolean {
+  if (item.startMs !== start) return false;
+  const channels = PlaylistService.getUnconcealedChannels();
+  if (!item.playlistIds?.length && item.channelKey === key) return true;
+  return primaryChannelKey(channels, key) === reminderChannelKey(channels, item);
 }
 
 class ReminderServiceImpl {
@@ -88,12 +103,12 @@ class ReminderServiceImpl {
   listManageable(now = Date.now()): Reminder[] {
     this.prune(now);
     return this.list()
-      .filter(r => now < r.startMs && this.resolveChannelIndex(r.channelKey) >= 0)
+      .filter(r => now < r.startMs && reminderChannelKey(PlaylistService.channels, r) !== null)
       .sort((a, b) => a.startMs - b.startMs);
   }
 
   has(chKey: string, startMs: number): boolean {
-    return this.list().some(r => r.channelKey === chKey && r.startMs === startMs);
+    return this.list().some(r => matchesReminder(r, chKey, startMs));
   }
 
   add(reminder: Reminder): void {
@@ -112,7 +127,7 @@ class ReminderServiceImpl {
 
   remove(chKey: string, startMs: number): void {
     const list = this.list();
-    const removed = list.filter(r => r.channelKey === chKey && r.startMs === startMs);
+    const removed = list.filter(r => matchesReminder(r, chKey, startMs));
     this.save(list.filter(r => !removed.includes(r)));
     for (const reminder of removed) this.cancelSchedule(reminder.channelKey, startMs);
     this.notifyChange();
@@ -143,7 +158,7 @@ class ReminderServiceImpl {
 
   markAnswered(chKey: string, startMs: number): void {
     const list = this.list();
-    const r = list.find(x => x.channelKey === chKey && x.startMs === startMs);
+    const r = list.find(x => matchesReminder(x, chKey, startMs));
     if (!r) return;
     r.answered = true;
     this.save(list);
@@ -168,20 +183,21 @@ class ReminderServiceImpl {
     for (const reminder of this.list()) {
       if (reminder.answered || reminder.startMs <= now || reminder.stopMs <= now) continue;
       const name = activityName(reminder.channelKey, reminder.startMs);
-      if (!this.channelExists(reminder.channelKey)) continue;
+      if (!this.channelExists(reminder)) continue;
       if (this.scheduledConcealed.get(name) !== this.concealedByParental(reminder.channelKey)) {
         this.schedule(reminder);
       }
     }
   }
 
-  private channelExists(chKey: string): boolean {
-    return indexOfChannelKey(PlaylistService.getUnconcealedChannels(), chKey) >= 0;
+  private channelExists(item: Reminder): boolean {
+    return reminderChannelKey(PlaylistService.getUnconcealedChannels(), item) !== null;
   }
 
   // A disabled source, an Xtream account the avatar has not selected, or one
   // whose last load failed may bring it back.
   private unavailableForNow(reminder: Reminder): boolean {
+    if (PlaylistService.mayRecoverLiveKey(reminder.channelKey)) return true;
     const ids = reminder.playlistIds;
     const loaded = new Set(StorageService.getLoadedPlaylists().map(source => source.id));
     // Older reminders name no source: any source not loaded now may hold it.
@@ -191,6 +207,10 @@ class ReminderServiceImpl {
     }
     const matching = StorageService.getPlaylists()
       .filter(source => ids.includes(source.id));
+    // A loaded manual source cannot stand in for an inactive account's key.
+    const owner = matching.find(source => source.source === 'xtream'
+      && reminder.channelKey.startsWith('xc:' + encodeURIComponent(source.id) + ':'));
+    if (owner) return !loaded.has(owner.id) || PlaylistService.hasFailedSource([owner.id]);
     return matching.length > 0 && matching.every(source =>
       !loaded.has(source.id) || PlaylistService.hasFailedSource([source.id]));
   }
@@ -255,7 +275,7 @@ class ReminderServiceImpl {
   // launch, object on webOSRelaunch) and resolve it to a channel index (-1 if
   // absent, malformed, or the channel is gone).
   resolveLaunchChannel(rawLaunchParams: unknown): number {
-    const key = parseReminderChannelKey(rawLaunchParams);
+    const key = launchKey(rawLaunchParams);
     return key ? this.resolveChannelIndex(key) : -1;
   }
 
@@ -268,7 +288,7 @@ class ReminderServiceImpl {
   }
 
   resolveConcealedLaunchChannel(rawLaunchParams: unknown): { key: string; channel: Channel } | null {
-    const key = parseReminderChannelKey(rawLaunchParams);
+    const key = launchKey(rawLaunchParams);
     const channel = key ? this.concealedChannel(key) : null;
     return key && channel ? { key, channel } : null;
   }
@@ -276,7 +296,7 @@ class ReminderServiceImpl {
   // Includes reminders for channels hide mode conceals; they prompt without names.
   dueNow(now = Date.now()): Reminder[] {
     return this.list().filter(r =>
-      !r.answered && r.startMs <= now && now < r.stopMs && this.channelExists(r.channelKey));
+      !r.answered && r.startMs <= now && now < r.stopMs && this.channelExists(r));
   }
 
   prune(now = Date.now()): void {
@@ -286,7 +306,7 @@ class ReminderServiceImpl {
     let dormant = 0;
     const kept = list.filter(r => {
       if (now >= r.stopMs) return false;
-      if (!complete || this.channelExists(r.channelKey)) return true;
+      if (!complete || this.channelExists(r)) return true;
       if (!this.unavailableForNow(r)) return false;
       dormant++;
       return true;
@@ -304,16 +324,23 @@ class ReminderServiceImpl {
       this.notifyChange();
     }
     for (const r of kept) {
-      if (complete && !this.channelExists(r.channelKey)) {
+      if (complete && !this.channelExists(r)) {
         this.cancelSchedule(r.channelKey, r.startMs);
       }
     }
   }
 
+  migrated(removed: Reminder[]): void {
+    this._revision++;
+    for (const item of removed) this.cancelSchedule(item.channelKey, item.startMs);
+    this.reschedulePending();
+    this.notifyChange();
+  }
+
   reschedulePending(now = Date.now()): void {
     for (const reminder of this.list()) {
       if (!reminder.answered && reminder.startMs > now && reminder.stopMs > now
-          && this.channelExists(reminder.channelKey)) {
+          && this.channelExists(reminder)) {
         this.schedule(reminder);
       }
     }

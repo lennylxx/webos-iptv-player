@@ -113,6 +113,7 @@ interface PlayerTracksOptions {
   getVideoElement: () => HTMLVideoElement | null;
   getChannel: () => Channel | null;
   getVod: () => VodPlayback | null;
+  isHidden?: () => boolean;
   playbackLabel: () => string;
   // The pick changed without a user action, e.g. a reset to Off.
   onChanged?: () => void;
@@ -140,6 +141,7 @@ export class PlayerTracks {
   private subtitlePick: 'saved' | 'forced' | 'user' = 'user';
   private subs = new HlsSubtitles(); // self-rendered subtitles on the webOS native path
   private dashSubs = new DashSubtitles(); // self-rendered DASH WebVTT on the native path
+  private attachedVod: VodPlayback | null = null;
   private vodSubs = new VodSubtitles(); // sidecar SRT/WebVTT tracks for VOD (Xtream)
   private assSubs = new AssSubtitles(); // sidecar ASS/SSA subtitles for VOD, drawn by assjs
   private vodTextSidecars: SidecarSubtitle[] = []; // SRT/WebVTT sidecars of the current VOD item
@@ -197,7 +199,7 @@ export class PlayerTracks {
     this.unavailableSubs.clear();
     this.subs.stop();
     this.dashSubs.stop();
-    this.clearVodSubtitles();
+    this.clearVodSubtitles(reload);
   }
 
   applyManifest(manifest: PipelineManifest): void {
@@ -218,6 +220,7 @@ export class PlayerTracks {
   attachVod(vod: VodPlayback): void {
     const video = this.options.getVideoElement();
     if (!video) return;
+    this.attachedVod = vod;
     // Split sidecars: SRT/WebVTT use a reusable application TextTrack; ASS/SSA
     // are drawn by assjs. Both attach after loadStream resets the video.
     this.activeAssIndex = -1;
@@ -310,6 +313,21 @@ export class PlayerTracks {
   suspend(): void {
     this.subs.stop();
     this.dashSubs.stop();
+    if (this.attachedVod && ParentalControlService.protects(vodParentalRequest(this.attachedVod))) {
+      this.closeSubtitleSearch();
+      this.translations.forEach(job => job.stop());
+    }
+  }
+
+  resumeVodTranslation(): void {
+    const vod = this.attachedVod;
+    if (!vod || !ParentalControlService.protects(vodParentalRequest(vod))) return;
+    const options = this.subtitleOptions();
+    const active = options.find(option => option.active);
+    if (!active) return;
+    const index = this.restoreTranslation(options, active.index, StorageService.getSubtitlePref(this.preferenceKey()));
+    if (index !== active.index) this.applySubtitleChoice(index);
+    else void this.runTranslation(index);
   }
 
   stop(): void {
@@ -319,7 +337,9 @@ export class PlayerTracks {
     this.releaseEmbedded();
   }
 
-  private clearVodSubtitles(): void {
+  private clearVodSubtitles(reload = false): void {
+    if (!reload && this.attachedVod) this.closeSubtitleSearch();
+    this.attachedVod = null;
     this.translations.forEach(job => job.stop());
     this.translations.clear();
     this.assRedraws.forEach(redraw => redraw.cancel());
@@ -579,11 +599,12 @@ export class PlayerTracks {
     return kind === 'text' ? sidecarName(sidecar) : sidecar.name;
   }
 
-  // Whether an AI feature may read what plays. A title that parental controls
-  // protect is never sent, also while the PIN holds it open.
+  // A queued title can be current before its PIN check. Only authorized
+  // playback attaches tracks, including when the PIN unlock lasts just once.
   private aiReady(feature: string): boolean {
     const vod = this.options.getVod();
-    return !!vod && LlmService.isReady(feature) && !ParentalControlService.protects(vodParentalRequest(vod));
+    return !!vod && LlmService.isReady(feature) && (!ParentalControlService.protects(vodParentalRequest(vod))
+      || (vod === this.attachedVod && !this.options.isHidden?.()));
   }
 
   // The subtitle a translation would come from: the shown SRT/WebVTT or ASS/SSA
@@ -809,7 +830,7 @@ export class PlayerTracks {
       job = this.translations.get(index) ?? made;
       this.translations.set(index, job);
     }
-    if (job.complete || job.running) return;
+    if (job.complete || job.running || !this.aiReady(SUBTITLE_TRANSLATION_FEATURE)) return;
     const report = await job.start();
     if (gen !== this.translationGen) return;
     if (at.kind === 'ass') this.assRedraws.get(at.entry)?.flush();
@@ -907,6 +928,7 @@ export class PlayerTracks {
     const overlay = this.subsOverlay;
     const vod = this.options.getVod();
     if (!vod) return;
+    const seq = this.searchSeq;
     overlay?.showStatus(t('subtitle.downloading'));
     try {
       const download = await subtitleSearchService.download(result);
@@ -952,6 +974,7 @@ export class PlayerTracks {
       // A menu opened during the download still lists the tracks before it.
       this.options.onChanged?.();
     } catch (e) {
+      if (seq !== this.searchSeq || this.options.getVod() !== vod) return;
       log.warn('online subtitle download failed:', e);
       overlay?.showStatus(t('subtitle.downloadFailed'), true);
     }

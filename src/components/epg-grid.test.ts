@@ -72,7 +72,7 @@ vi.mock('../services/xtream-archive', () => ({ XtreamArchiveService: archiveMock
 const { reminderMock, toastMock } = vi.hoisted(() => ({
   reminderMock: {
     has: vi.fn(() => false),
-    list: vi.fn((): Array<{ channelKey: string; startMs: number }> => []),
+    list: vi.fn((): Array<{ channelKey: string; startMs: number; playlistIds?: string[] }> => []),
     add: vi.fn(),
     remove: vi.fn(),
     revision: 0,
@@ -135,7 +135,7 @@ import { setLocale } from '../i18n';
 import { Focus } from '../navigation/focus-scope';
 import { setInputMode } from '../navigation/input-mode';
 import { CONFIG } from '../config';
-import { channelKey } from '../utils/channel';
+import { bindChannelKey, channelKey } from '../utils/channel';
 import { ParentalControlService } from '../services/parental-control';
 import { installEdgeScroll } from '../navigation/edge-scroll';
 import { LlmService } from '../services/llm/llm-service';
@@ -187,6 +187,7 @@ beforeEach(() => {
     ],
   };
   vi.clearAllMocks();
+  reminderMock.list.mockReset();
   reminderMock.listeners.length = 0;
   workerMock.failIndexes = false;
   archiveMock.getCached.mockReturnValue(null);
@@ -1474,10 +1475,39 @@ describe('EpgGrid reminders', () => {
     expect(container.querySelector('#epg-programmes .epg-bell-glyph.set')).toBeNull();
   });
 
-  it('renders an accent (set) bell on a reminded future program', () => {
-    reminderMock.has.mockReturnValue(true);
+  it('does not show an old reminder from another source sharing the address', () => {
+    const ch = state.channels[0];
+    ch.playlistIds = ['a'];
+    state.programmes['Chan A'] = [prog(13, 0, 14, 0, 'Afternoon')];
+    reminderMock.list.mockReturnValue([{ channelKey: channelKey(ch), playlistIds: ['b'],
+      startMs: new Date(Y, M, D, 13, 0).getTime() }]);
+    reminderMock.revision++;
     grid.render();
-    expect(container.querySelector('#epg-programmes .epg-bell-glyph.set')).not.toBeNull();
+    expect(container.querySelector('#epg-programmes .epg-bell-glyph.unset')).not.toBeNull();
+  });
+
+  it('reads the schedule bells once per reminder revision, including shared channels', () => {
+    const shared = state.channels[0];
+    const manual = channelKey(shared);
+    shared.playlistIds = ['m', 'x'];
+    bindChannelKey(shared, 'xc:x:101');
+    state.programmes['Chan A'] = [prog(13, 0, 14, 0, 'Afternoon'), prog(14, 0, 15, 0, 'Later')];
+    reminderMock.list.mockClear();
+    reminderMock.has.mockClear();
+    reminderMock.list.mockReturnValue([{ channelKey: manual, startMs: new Date(Y, M, D, 13, 0).getTime() }]);
+    reminderMock.revision++;
+    grid.render();
+    grid.render();
+    expect(container.querySelector('[data-prog-idx="0"] .epg-bell-glyph.set')).not.toBeNull();
+    expect(container.querySelector('[data-prog-idx="1"] .epg-bell-glyph.unset')).not.toBeNull();
+    expect(reminderMock.list).toHaveBeenCalledOnce();
+    expect(reminderMock.has).not.toHaveBeenCalled();
+
+    reminderMock.list.mockReturnValue([]);
+    reminderMock.revision++;
+    grid.render();
+    expect(container.querySelectorAll('#epg-programmes .epg-bell-glyph.unset')).toHaveLength(2);
+    expect(reminderMock.list).toHaveBeenCalledTimes(2);
   });
 
   it('OK on a live program still tunes (no reminder)', () => {
@@ -2137,6 +2167,19 @@ describe('EpgGrid timeline layout', () => {
     expect(detail()).toContain('Noon Show');
     expect(container.querySelector('.epg-now-pill')).toBeNull();
     expect(container.querySelectorAll('.focused')).toHaveLength(1);
+  });
+
+  it('shows an existing manual reminder on the merged timeline row', () => {
+    const shared = state.channels[0];
+    const manual = channelKey(shared);
+    shared.playlistIds = ['m', 'x'];
+    bindChannelKey(shared, 'xc:x:101');
+    reminderMock.list.mockReturnValue([{ channelKey: manual, startMs: new Date(Y, M, D, 13, 0).getTime() }]);
+    reminderMock.revision++;
+    grid.render();
+    grid.handleAction('right');
+    expect(container.querySelector('.epg-tl-detail .epg-bell-glyph.set')).not.toBeNull();
+    expect(container.querySelector('.epg-tl-detail .epg-tl-hint')?.textContent).toContain('Remove reminder');
   });
 
   it('tells what OK does to the focused program, and only while the timeline has the keys', () => {

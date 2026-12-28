@@ -155,6 +155,33 @@ export function restoreFallbackRecords(sets: FallbackRecordSet[]): Promise<void>
   });
 }
 
+export interface UserChangeSet {
+  store: UserDataStore;
+  puts: UserDataRecord[];
+  deletes: string[];
+}
+
+export function applyUserBatch(changes: UserChangeSet[]): Promise<void> {
+  return enqueueWrite(async () => {
+    const db = await openPersistenceDb();
+    if (!db) throw new Error('IndexedDB unavailable');
+    const tx = db.transaction([...new Set(changes.map(change => change.store))], 'readwrite');
+    const done = transactionDone(tx);
+    try {
+      for (const change of changes) {
+        const store = tx.objectStore(change.store);
+        for (const key of change.deletes) store.delete(key);
+        for (const row of change.puts) store.put(row);
+      }
+    } catch (error) {
+      tx.abort();
+      await done.catch(() => undefined);
+      throw error;
+    }
+    await done;
+  });
+}
+
 export function applyUserChanges(
   storeName: UserDataStore,
   puts: UserDataRecord[],

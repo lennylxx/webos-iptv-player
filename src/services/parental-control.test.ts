@@ -9,6 +9,7 @@ import type {
   VodQueueItem,
 } from '../types';
 import { CONFIG } from '../config';
+import { bindChannelKey, channelKey } from '../utils/channel';
 
 const storage = vi.hoisted(() => ({
   config: null as ParentalControlConfig | null,
@@ -24,6 +25,7 @@ const sources: PlaylistEntry[] = [
 
 vi.mock('./storage-service', () => ({
   StorageService: {
+    liveChannelKeys: () => ({ pending: { accounts: [{ id: 'a1' }], keys: ['11111111'] } }),
     getParentalControl: () => storage.config,
     getParentalThrottle: () => storage.throttle,
     getPlaylists: () => storage.playlists,
@@ -229,6 +231,38 @@ describe('ParentalControlService', () => {
     expect(ParentalControlService.snapshot().dismissedSuggestions).toEqual([]);
     expect(ParentalControlService.snapshot().aiSuggestions).toEqual({ [a]: 'adult-high' });
     expect(ParentalControlService.configured).toBe(true);
+  });
+
+  it.each(['xc:a1:102', '11111111'])('guards an account with only the live lock %s', key => {
+    ParentalControlService.setItemRule({ kind: 'live-channel', channelKey: key }, 'protect');
+    expect(ParentalControlService.guardsSourceRemoval('a1')).toBe(true);
+    expect(ParentalControlService.guardsSourceRemoval('a2')).toBe(false);
+  });
+
+  it('honors a deferred allow exception unless any channel key is protected', () => {
+    const ch: Channel = { id: 'ch1', url: 'http://host/a', name: 'Alpha', group: 'Group', playlistIds: ['a1'],
+      logo: '', extras: null, catchup: '', catchupSource: '', catchupDays: 0 };
+    ParentalControlService.setGroupProtected({ kind: 'live-group', playlistId: 'a1', groupKey: 'Group' }, true);
+    bindChannelKey(ch, 'xc:a1:101', ['11111111', '22222222']);
+    ParentalControlService.setItemRule({ kind: 'live-channel', channelKey: '11111111' }, 'allow');
+    expect(ParentalControlService.protects(liveParentalRequest(ch))).toBe(false);
+    ParentalControlService.setItemRule({ kind: 'live-channel', channelKey: '22222222' }, 'protect');
+    expect(ParentalControlService.protects(liveParentalRequest(ch))).toBe(true);
+    ParentalControlService.setItemRule({ kind: 'live-channel', channelKey: '22222222' }, null);
+    ParentalControlService.setItemRule({ kind: 'live-channel', channelKey: 'xc:a1:101' }, 'protect');
+    expect(ParentalControlService.protects(liveParentalRequest(ch))).toBe(true);
+  });
+
+  it('keeps a manual lock on a merged channel even when the account allows it', () => {
+    const ch: Channel = { id: 'ch1', url: 'http://host/a', name: 'Alpha', group: 'Group', playlistIds: ['p1', 'a1'],
+      logo: '', extras: null, catchup: '', catchupSource: '', catchupDays: 0 };
+    const manual = channelKey(ch);
+    ParentalControlService.setItemRule({ kind: 'live-channel', channelKey: manual }, 'protect');
+    bindChannelKey(ch, 'xc:a1:101');
+    ParentalControlService.setItemRule({ kind: 'live-channel', channelKey: 'xc:a1:101' }, 'allow');
+    expect(ParentalControlService.protects(liveParentalRequest(ch))).toBe(true);
+    ch.playlistIds = ['a1'];
+    expect(ParentalControlService.protects(liveParentalRequest(ch))).toBe(false);
   });
 
   it('guards removing only a source that owns a lock', async () => {

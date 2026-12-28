@@ -507,6 +507,8 @@ describe('fetchAndParseM3UInWorker', () => {
     });
     expect(result.data.channels.map(channel => channel.catchupStreamId))
       .toEqual(['101', '102', '103']);
+    expect(result.data.channels.filter(channel => channel.xtreamDirect).map(channel => channel.name))
+      .toEqual(['Charlie']);
     expect(result.data.epgUrl).toBe('http://host/guide.xml');
     expect(result.metrics).toMatchObject({
       transport: 'stream',
@@ -669,6 +671,7 @@ describe('fetchAndParseM3UInWorker', () => {
       catchup: 'default',
       catchupSource: 'http://host/archive/{utc}',
       catchupStreamId: '101',
+      liveStreamId: '101',
       catchupDays: 7,
     }]);
     expect(result.data).toMatchObject({

@@ -100,6 +100,38 @@ describe('XtreamArchiveService', () => {
     await Promise.all([preview, guide, replay]);
   });
 
+  it('loads guide listings for a shared live-only row without an archive account', async () => {
+    const ch = channel({ playlistIds: ['m', 'x1'], liveAccountId: 'x1', liveStreamId: '101',
+      catchupAccountId: undefined, catchupStreamId: undefined });
+    getShortEpg.mockResolvedValue([]);
+    getArchiveListings.mockResolvedValue([]);
+    await XtreamEpg.short(ch);
+    await XtreamEpg.load(ch, 'full');
+    expect(getShortEpg).toHaveBeenCalledWith('101', expect.anything());
+    expect(getArchiveListings).toHaveBeenCalledWith('101', expect.anything());
+  });
+
+  it('keeps archive titles out of the live guide when the streams differ', async () => {
+    const ch = channel({ liveStreamId: '101', catchupStreamId: '999' });
+    getArchiveListings.mockImplementation(async (id: string) => [
+      { start: START, stop: START + 60, title: id, hasArchive: id === '999' },
+    ]);
+    await XtreamArchiveService.load(ch);
+    expect(XtreamEpg.cached(ch, 'full')).toBeUndefined();
+    expect((await XtreamEpg.load(ch, 'full'))?.programmes[0].title).toBe('101');
+    expect(XtreamArchiveService.getCached(ch)?.get(START)).toBe(true);
+  });
+
+  it('looks up live listings by catalog ID and archive availability by archive ID', async () => {
+    const ch = channel({ liveStreamId: '101', catchupStreamId: '999' });
+    getShortEpg.mockResolvedValue([]);
+    getArchiveListings.mockResolvedValue([]);
+    await XtreamEpg.short(ch);
+    await XtreamArchiveService.load(ch);
+    expect(getShortEpg).toHaveBeenCalledWith('101', expect.anything());
+    expect(getArchiveListings).toHaveBeenCalledWith('999', expect.anything());
+  });
+
   it('shares an in-flight archive with the guide and skips a redundant short request', async () => {
     const now = Math.floor(Date.now() / 1000);
     getArchiveListings.mockResolvedValue([

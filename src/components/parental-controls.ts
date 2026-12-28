@@ -934,12 +934,12 @@ export class ParentalControls {
 
   private liveItem(channel: Channel): ItemEntry {
     const key = channelKey(channel);
-    const target: LiveChannelTarget = { kind: 'live-channel', channelKey: key };
+    const request = liveParentalRequest(channel);
     return {
       key: `live:${key}`,
       name: channel.name,
-      target,
-      parents: liveParentalRequest(channel).parents,
+      target: request.target,
+      parents: request.parents,
     };
   }
 

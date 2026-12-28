@@ -12,7 +12,7 @@ import type {
 } from '../types';
 import { html, inShownView, raw, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
-import { channelKey, groupDisplayLabel } from '../utils/channel';
+import { channelKey, groupDisplayLabel, reminderChannelKey } from '../utils/channel';
 import { playlistTabAfterReload } from '../utils/playlist';
 import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
@@ -265,7 +265,7 @@ export class EpgGrid {
   private wheelPointer: { x: number; y: number } | null = null;
   private edgeTzRev = -1;
   private timelineTick: ReturnType<typeof setTimeout> | null = null;
-  private reminderKeys: { revision: number; keys: Set<string> } | null = null;
+  private reminderKeys: { revision: number; groups: number; keys: Set<string> } | null = null;
   private lastWheelAt = 0;
 
   constructor(
@@ -416,7 +416,7 @@ export class EpgGrid {
   private guideRange(): { min: number; max: number } | null {
     const range = EpgService.getProgrammeStartRange();
     const channel = PlaylistService.channels[this.paneChannel()];
-    if (!channel?.catchupStreamId) return range;
+    if (!channel?.liveStreamId && !channel?.catchupStreamId) return range;
     const id = EpgService.findChannelId(channel, true);
     const rows = id ? EpgService.getProgrammes(id) : null;
     if (!rows?.length) return range;
@@ -955,7 +955,7 @@ export class EpgGrid {
                             ${current ? liveBadge() : ''}
                             <span>${view.title}</span>
                             ${programTitleLabel(view)}
-                            ${state === 'future' && channel ? raw(bellIcon(ReminderService.has(channelKey(channel), startMs))) : ''}
+                            ${state === 'future' && channel ? raw(bellIcon(this.hasReminder(channel, startMs))) : ''}
                             ${progress ? html`<span class="epg-catchup-badge ${progress.completed ? 'watched' : 'resume'}">${t(progress.completed ? 'epg.watched' : 'common.resume')}</span>` : ''}
                           </div>
                           ${progress && !progress.completed && progress.duration > 0 ? html`<div class="epg-catchup-progress"><div class="epg-catchup-progress-fill" style="width: ${Math.min(100, Math.max(0, Math.round(progress.position / progress.duration * 100)))}%"></div></div>` : ''}
@@ -1080,10 +1080,15 @@ export class EpgGrid {
   // A page of cells asks about every future programme; one read of the list serves them all.
   private hasReminder(channel: Channel, startMs: number): boolean {
     const revision = ReminderService.revision;
-    if (this.reminderKeys?.revision !== revision) {
+    const groups = PlaylistService.groupsRevision;
+    if (this.reminderKeys?.revision !== revision || this.reminderKeys.groups !== groups) {
       const keys = new Set<string>();
-      for (const r of ReminderService.list()) keys.add(`${r.channelKey}|${String(r.startMs)}`);
-      this.reminderKeys = { revision, keys };
+      const channels = PlaylistService.channels;
+      for (const r of ReminderService.list()) {
+        const key = reminderChannelKey(channels, r);
+        if (key) keys.add(`${key}|${String(r.startMs)}`);
+      }
+      this.reminderKeys = { revision, groups, keys };
     }
     return this.reminderKeys.keys.has(`${channelKey(channel)}|${String(startMs)}`);
   }
@@ -2284,11 +2289,11 @@ export class EpgGrid {
   }
 
   private loadArchiveAvailability(channel: Channel | undefined): void {
-    if (!channel?.catchupStreamId) return;
-    const archive = !!channel.catchupAccountId;
-    const account = channel.catchupAccountId || (channel.playlistIds.length === 1 && channel.playlistIds[0]);
+    if (!channel?.liveStreamId && !channel?.catchupStreamId) return;
+    const archive = !!channel.catchupAccountId && !!channel.catchupStreamId;
+    const account = channel.liveAccountId || channel.catchupAccountId || (channel.playlistIds.length === 1 && channel.playlistIds[0]);
     if (!account) return;
-    const key = JSON.stringify([account, channel.catchupStreamId]);
+    const key = JSON.stringify([account, channel.liveStreamId, channel.catchupStreamId]);
     if (this.archiveLoading.has(key)) return;
     let request: Promise<unknown>;
     if (archive && XtreamArchiveService.getCached(channel) === undefined) {
@@ -2303,7 +2308,7 @@ export class EpgGrid {
       const rows = id ? EpgService.getProgrammesIntersectingRange(id, from, to) : [];
       const current = from <= now && now < to;
       if (coversGuideWindow(rows, from, to)) return;
-      if (!archive && !XtreamEpg.cached(channel, 'full')) {
+      if ((!archive || !XtreamEpg.sharesArchive(channel)) && !XtreamEpg.cached(channel, 'full')) {
         request = XtreamEpg.load(channel, 'full', 'guide');
       } else {
         if (!current || XtreamEpg.cached(channel, 'short') || !EpgService.needsNowNext(channel)) return;

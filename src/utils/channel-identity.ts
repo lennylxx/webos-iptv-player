@@ -1,10 +1,9 @@
-import type { Channel, VodQueueItem } from '../types';
+import type { Channel, Reminder, VodQueueItem } from '../types';
 import { DRM_OPTION_KEYS } from '../services/drm-option-keys';
 
 // FNV-1a (32-bit) — fast, dependency-free, non-cryptographic. Good enough for a
 // stable short identity key; collisions are negligible at playlist scale.
-function fnv1a(s: string): string {
-  let h = 0x811c9dc5;
+export function fnv1a(s: string, h = 0x811c9dc5): string {
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
@@ -69,11 +68,17 @@ function withUrlSuffix(ch: Channel, url: string): string {
 interface KeyMemo {
   identity: string;
   key?: string;
+  alternates?: readonly string[];
 }
 
 // Every boot keys each channel several times (customization, indexes, EPG);
 // hashing 200k URLs once per pass dominated the main thread.
 const keyMemos = new WeakMap<Channel, KeyMemo>();
+
+// Bind on both cache and network loads, without changing the serialized playlist.
+export function bindChannelKey(ch: Channel, key: string, alternates?: readonly string[]): void {
+  keyMemos.set(ch, { identity: channelIdentityUrl(ch), key, alternates });
+}
 
 function keyMemo(ch: Channel): KeyMemo {
   const identity = channelIdentityUrl(ch);
@@ -83,6 +88,75 @@ function keyMemo(ch: Channel): KeyMemo {
     keyMemos.set(ch, memo);
   }
   return memo;
+}
+
+export function channelUrlKey(ch: Channel): string {
+  return fnv1a(stableStreamUrl(channelIdentityUrl(ch)));
+}
+
+const noKeys: readonly string[] = [];
+
+// A merged row also answers to its manual URL key, only while the sources overlap.
+export function alternateChannelKeys(ch: Channel, primary = channelKey(ch)): readonly string[] {
+  const keys = keyMemos.get(ch)?.alternates ?? noKeys;
+  if (!ch.playlistIds || ch.playlistIds.length < 2) return keys;
+  const manual = channelUrlKey(ch);
+  return manual !== primary && !keys.includes(manual) ? keys.concat(manual) : keys;
+}
+
+export function matchesChannelKey(ch: Channel, key: string): boolean {
+  const primary = channelKey(ch);
+  return primary === key || alternateChannelKeys(ch, primary).includes(key);
+}
+
+// Row order chooses what to play, never whether two keys identify the same channel.
+interface ChannelIdentityIndex {
+  first: Map<string, number>;
+  primary: Map<string, string>;
+  indexed: number;
+}
+
+const identityIndexes = new WeakMap<Channel[], ChannelIdentityIndex>();
+
+export function channelIdentityIndex(channels: Channel[]): ChannelIdentityIndex {
+  let index = identityIndexes.get(channels);
+  if (!index) {
+    index = { first: new Map(), primary: new Map(), indexed: 0 };
+    identityIndexes.set(channels, index);
+  }
+  // Progressive loads append to the same array before publishing the final list.
+  const { first, primary } = index;
+  for (let i = index.indexed; i < channels.length; i++) {
+    const key = channelKey(channels[i]);
+    if (!first.has(key)) first.set(key, i);
+    for (const alternate of alternateChannelKeys(channels[i], key)) {
+      if (!first.has(alternate)) first.set(alternate, i);
+      primary.set(alternate, key);
+    }
+  }
+  index.indexed = channels.length;
+  return index;
+}
+
+// A URL hash alone cannot identify the account that created a legacy reminder.
+export function reminderBelongsTo(item: Pick<Reminder, 'playlistIds'>, channel: Channel): boolean {
+  return !item.playlistIds?.length || item.playlistIds.some(id => channel.playlistIds.includes(id));
+}
+
+export function reminderChannelKey(channels: Channel[], item: Pick<Reminder, 'channelKey' | 'playlistIds'>): string | null {
+  const index = channelIdentityIndex(channels).first.get(item.channelKey);
+  if (index === undefined || !reminderBelongsTo(item, channels[index])) return null;
+  return channelKey(channels[index]);
+}
+
+export function primaryChannelKey(channels: Channel[], key: string): string {
+  return channelIdentityIndex(channels).primary.get(key) ?? key;
+}
+
+// A merged manual favorite stays on its manual key when the sources split.
+export function favoriteKey(ch: Channel, favorites: readonly string[]): string {
+  const key = channelKey(ch);
+  return alternateChannelKeys(ch, key).find(other => favorites.includes(other)) ?? key;
 }
 
 /** Stable per-stream identity used by all channel-scoped data. */

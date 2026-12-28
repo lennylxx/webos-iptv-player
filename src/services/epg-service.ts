@@ -812,14 +812,14 @@ class EpgServiceImpl {
     const override = ChannelCustomizationService.overrideFor(channelKey(channel));
     const baseId = this.findBaseChannelId(channel, override);
     const id = baseId ? this.applyChannelOffset(channel, baseId, override) : null;
-    if (!display || !channel.catchupStreamId) return id;
+    if (!display || (!channel.liveStreamId && !channel.catchupStreamId)) return id;
     const full = XtreamEpg.cached(channel, 'full')?.programmes;
     const short = XtreamEpg.cached(channel, 'short')?.programmes;
     if (!full?.length && !short?.length) return id;
     const xml = id ? this.getTimeIndex(id) : null;
     const offset = (override?.epgOffsetDeltaMinutes ?? 0) * 60000;
-    const key = JSON.stringify(['xtream', channel.catchupAccountId || channel.playlistIds[0],
-      channel.catchupStreamId, channelKey(channel)]);
+    const key = JSON.stringify(['xtream', channel.liveAccountId || channel.catchupAccountId || channel.playlistIds[0],
+      channel.liveStreamId, channel.catchupStreamId, channelKey(channel)]);
     let entry = this.displayGuides.get(key);
     if (!entry || entry.xml !== xml || entry.full !== full || entry.short !== short || entry.offset !== offset) {
       const index = supplementGuide(xml, full ?? [], short ?? [], offset, Date.now());

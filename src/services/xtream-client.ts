@@ -62,6 +62,7 @@ export interface XtreamLiveStream {
   /** `category_id` plus any extra ids from a panel's `category_ids` array. */
   categoryIds: string[];
   directSource: string;
+  directExactOnly?: boolean;
   archive: boolean;
   archiveDurationDays: number;
 }

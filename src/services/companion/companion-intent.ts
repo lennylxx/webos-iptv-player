@@ -10,8 +10,8 @@ import { askCatalogCategories, askCategoryIds, type AskCatalogCategories } from 
 import { interleave, wantsType, type AskProgram } from '../ask-search/execute';
 import { askWeekday, askWindows, type TimeWindow } from '../ask-search/time-window';
 import { foldSearchText } from '../../utils/channel-search';
-import { compactName, halfWidth } from '../../utils/compact-name';
-import { channelExactStreamKey, channelKey } from '../../utils/channel';
+import { baseName, compactChannelName, compactName, halfWidth } from '../../utils/compact-name';
+import { channelExactStreamKey, channelKey, favoriteKey } from '../../utils/channel';
 import { createLogger } from '../../utils/logger';
 import { CONFIG } from '../../config';
 import {
@@ -561,7 +561,8 @@ export class CompanionAsk {
     // The lookups took a while: only a phone that still waits changes favorites.
     if (!(await context.wanted()) || !context.current()) return { ok: false, error: 'cancelled' };
     const row = channelRow(channel);
-    const was = StorageService.getFavorites().indexOf(row.key) >= 0;
+    const favorites = StorageService.getFavorites();
+    const was = favorites.includes(favoriteKey(channel, favorites));
     const set = this.host.setFavorite(row.key, on);
     if (!set.ok) return set;
     return { ok: true, done: {
@@ -575,7 +576,7 @@ export class CompanionAsk {
   // undefined when the worker can't say which it names.
   private async namedChannel(filter: AskFilter, context: ActContext): Promise<Channel | null | undefined> {
     const channel = filter.keywords.length
-      ? await this.search.exactChannel(filter.keywords.map(compactName).filter(Boolean), [])
+      ? await this.search.exactChannel(filter.keywords.map(compactChannelName).filter(Boolean), [])
       : null;
     if (channel === undefined) return undefined;
     return channel ?? context.placed ?? null;
@@ -851,15 +852,21 @@ export class CompanionAsk {
     }
     let candidates = recent;
     if (filter.groups.length) candidates = candidates.filter(channel => filter.groups.indexOf(channel.group.trim()) >= 0);
+    const wanted = filter.keywords.map(compactChannelName).filter(Boolean);
+    let exact = wanted.length ? candidates.find(channel => wanted.includes(compactChannelName(channel.name))) : null;
+    if (!exact && wanted.length) {
+      const bases = filter.keywords.map(baseName).filter(Boolean);
+      exact = candidates.find(channel => bases.includes(baseName(channel.name)));
+    }
     // A word that names neither a recent channel nor any channel exactly
     // ("live", which some other name may hold) names none to go back to.
     const keywords: string[] = [];
     const limit = Math.max(1, recent.length);
-    for (const keyword of filter.keywords) {
+    for (const keyword of exact ? [] : filter.keywords) {
       const ranked = await this.search.rankChannels([keyword], limit, false, recent);
-      const exact = await this.search.exactChannel([compactName(keyword)].filter(Boolean), []);
-      if (!ranked || exact === undefined) return UNAVAILABLE;
-      if (ranked[0].length || exact) keywords.push(keyword);
+      const listed = await this.search.exactChannel([compactChannelName(keyword)].filter(Boolean), []);
+      if (!ranked || listed === undefined) return UNAVAILABLE;
+      if (ranked[0].length || listed) keywords.push(keyword);
     }
     if (keywords.length) {
       const lists = await this.search.rankChannels(keywords, limit, false, candidates);
@@ -869,7 +876,7 @@ export class CompanionAsk {
       else if (!filter.groups.length) candidates = [];
     }
     if (!context.current()) return { ok: false, error: 'cancelled' };
-    const channel = candidates[0];
+    const channel = exact ?? candidates[0];
     if (!channel) return { ok: true, results: empty() };
     if (!(await context.wanted()) || !context.current()) return { ok: false, error: 'cancelled' };
     const row = channelRow(channel);
@@ -897,7 +904,7 @@ export class CompanionAsk {
     // where the AI read only a number. Where another channel sits at that
     // number, the viewer picks between the two. A guarded name reads as no
     // name, so how the request goes never tells it is there.
-    const spoken = await this.search.spokenChannel(compactName(plain), written);
+    const spoken = await this.search.spokenChannel(compactChannelName(plain), written);
     // Which channel the request names can't be told: the number tunes nothing.
     if (spoken === undefined) return null;
     if (!current()) return { ok: false, error: 'cancelled' };
@@ -934,8 +941,8 @@ export class CompanionAsk {
     const written = String(number);
     // A keyword in digits that is the number alone is a title ("play 4096");
     // the same number in words ("五") is how the request said the number.
-    if (filter.keywords.some(keyword => /\d/.test(halfWidth(keyword)) && compactName(keyword) === written)) return false;
-    const named = filter.keywords.map(compactName).filter(keyword => keyword !== written && keyword.indexOf(written) >= 0);
+    if (filter.keywords.some(keyword => /\d/.test(halfWidth(keyword)) && compactChannelName(keyword) === written)) return false;
+    const named = filter.keywords.map(compactChannelName).filter(keyword => keyword !== written && keyword.indexOf(written) >= 0);
     // A worker that can't tell lets no number through: it might be a name's.
     return await this.search.numberInName(named, written) === false;
   }
@@ -1009,9 +1016,9 @@ export class CompanionAsk {
       // a quality is taken off ("News" for "XX: News HD") stays a title word.
       const named: Array<{ keyword: string; channel: Channel | null }> = [];
       for (const keyword of filter.keywords) {
-        const channel = await this.search.exactChannel([compactName(keyword)].filter(Boolean), []);
+        const channel = await this.search.exactChannel([compactChannelName(keyword)].filter(Boolean), []);
         if (channel === undefined) programsUnavailable = true;
-        named.push({ keyword, channel: channel && compactName(channel.name) === compactName(keyword) ? channel : null });
+        named.push({ keyword, channel: channel && compactChannelName(channel.name) === compactChannelName(keyword) ? channel : null });
       }
       if (!context.current()) return { ok: false, error: 'cancelled' };
       const placed = context.placed ? [context.placed] : [];
@@ -1186,7 +1193,7 @@ export class CompanionAsk {
       };
       // However the name is spaced, marked, or numbered ("Alpha 5", "Alpha-5",
       // "Alpha五"), the AI's first keyword naming a channel wins.
-      const wanted = filter.keywords.map(compactName).filter(Boolean);
+      const wanted = filter.keywords.map(compactChannelName).filter(Boolean);
       // With a list that could not answer, the title found, or none, is no sure pick.
       const title = titlesUnsure ? undefined : results.titles[0];
       // A channel the request names exactly comes first, then a program on air

@@ -69,7 +69,8 @@ vi.mock('../search-index-store', () => ({
 }));
 // The real service, so groups and shifts reach the worker as the app sets them.
 vi.mock('../channel-customization', async importOriginal => importOriginal());
-vi.mock('../../utils/channel', () => ({
+vi.mock('../../utils/channel', async importOriginal => ({
+  ...await importOriginal<typeof import('../../utils/channel')>(),
   channelKey: (channel: Channel) => channel.id,
   channelExactStreamKey: (channel: Channel) => `cid:${channel.id}`,
 }));
@@ -733,6 +734,59 @@ describe('the phone remote\'s search stays to what it began on', () => {
         ? { unavailable: true }
         : harness.direct('search.channels', payload)));
   }
+
+  it.each([true, false])('tunes the spelling requested among loose search matches, cached: %s', async cached => {
+    harness.channelsCached = cached;
+    state.channels = [
+      channel('ch1', 'Alpha', 'News'), channel('ch2', 'Ałpha', 'News'),
+      channel('ch3', 'Brıght', 'News'), channel('ch4', 'Bright', 'News'),
+    ];
+    const { run, host } = asker();
+    for (const index of [1, 3, 0, 2]) {
+      const { id, name } = state.channels[index];
+      await run({ action: 'play', keywords: [name] }, 'play ' + name);
+      expect(host.playChannel).toHaveBeenLastCalledWith(id, 'cid:' + id);
+    }
+  });
+
+  it.each([true, false])('prefers exact spelling over recency within the requested group, cached: %s', async cached => {
+    harness.channelsCached = cached;
+    state.channels = [
+      channel('ch1', 'Alpha', 'News'), channel('ch2', 'Ałpha', 'News'),
+      channel('ch3', 'Brıght', 'News'), channel('ch4', 'Bright', 'News'),
+    ];
+    const { run, host } = asker();
+    for (const index of [1, 0, 3, 2]) {
+      const { id, name } = state.channels[index];
+      state.recent = [state.channels[index ^ 1].id, id];
+      const reply = await run({ action: 'recent', keywords: [name] }, 'back to ' + name);
+      expect(reply.done?.title).toBe(name);
+      expect(host.playChannel).toHaveBeenLastCalledWith(id, 'cid:' + id);
+    }
+    state.recent = ['ch1', 'ch2'];
+    state.channels[1].group = 'Sports';
+    const fallback = await run({ action: 'recent', groups: ['News'], keywords: ['Ałpha'] });
+    expect(fallback.done?.title).toBe('Alpha');
+  });
+
+  it.each([true, false])('matches recent spellings past tags and quality, after full names, cached: %s', async cached => {
+    harness.channelsCached = cached;
+    state.channels = [
+      channel('ch1', 'XX: Alpha', 'News'), channel('ch2', 'XX: Ałpha', 'News'),
+      channel('ch3', 'Bright HD', 'News'), channel('ch4', 'Brıght HD', 'News'),
+      channel('ch5', 'Ałpha', 'News'),
+    ];
+    const { run, host } = asker();
+    for (const [index, name] of ['Alpha', 'Ałpha', 'Bright', 'Brıght'].entries()) {
+      const { id } = state.channels[index];
+      state.recent = [state.channels[index ^ 1].id, id];
+      await run({ action: 'recent', keywords: [name] }, 'back to ' + name);
+      expect(host.playChannel).toHaveBeenLastCalledWith(id, 'cid:' + id);
+    }
+    state.recent = ['ch2', 'ch5'];
+    await run({ action: 'recent', keywords: ['Ałpha'] });
+    expect(host.playChannel).toHaveBeenLastCalledWith('ch5', 'cid:ch5');
+  });
 
   it.each([true, false])('finds a tagged channel by its name past the tag, its list cached: %s', async (cached) => {
     harness.channelsCached = cached;

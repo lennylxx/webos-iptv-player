@@ -26,7 +26,7 @@ import { catalogCategoryIds } from '../utils/catalog-items';
 import { LIVE_GROUP_SEPARATOR } from '../utils/live-protection';
 import { StorageService } from './storage-service';
 import { createParentalPin, verifyParentalPin } from './parental-pin';
-import { channelKey } from '../utils/channel';
+import { alternateChannelKeys, channelKey } from '../utils/channel';
 import { groupKeyOf } from './channel-customization';
 import { createLogger } from '../utils/logger';
 
@@ -152,8 +152,10 @@ export function liveParentalRequest(
   intent: ParentalAccessRequest['intent'] = 'play',
 ): ParentalAccessRequest {
   const groupKey = groupKeyOf(channel);
+  const key = channelKey(channel);
+  const alternateKeys = alternateChannelKeys(channel, key);
   return {
-    target: { kind: 'live-channel', channelKey: channelKey(channel) },
+    target: { kind: 'live-channel', channelKey: key, ...(alternateKeys.length ? { alternateKeys } : {}) },
     parents: channel.playlistIds.map(playlistId => ({
       kind: 'live-group' as const,
       playlistId,
@@ -262,6 +264,11 @@ class ParentalControlServiceImpl {
   private ruleRevision = 0;
   private suggestionTables: [object, object] | null = null;
   private suggestionRevision = 0;
+
+  refreshLiveRules(): void {
+    const stored = StorageService.getParentalControl();
+    if (stored) this.config = { ...this.config, itemRules: stored.itemRules };
+  }
 
   reload(): void {
     const stored = StorageService.getParentalControl();
@@ -575,6 +582,14 @@ class ParentalControlServiceImpl {
     if (!id || !this.enabled) return false;
     const source = part(id);
     const owned = (key: string) => key.split('|')[1] === source;
+    if (StorageService.getPlaylists().some(pl => pl.id === id && pl.source === 'xtream')) {
+      const prefix = 'xc:' + source + ':';
+      const protectedKey = (key: string) => this.config.itemRules['live-channel|' + part(key)] === 'protect';
+      const { pending } = StorageService.liveChannelKeys();
+      if (pending?.accounts.some(account => account.id === id) && pending.keys.some(protectedKey)) return true;
+      if (Object.keys(this.config.itemRules).some(key => key.startsWith('live-channel|' + part(prefix))
+        && this.config.itemRules[key] === 'protect')) return true;
+    }
     return Object.keys(this.config.groupRules).some(owned)
       || Object.keys(this.config.itemRules).some(key =>
         this.config.itemRules[key] === 'protect' && /^(vod|series)-item\|/.test(key) && owned(key));
@@ -613,7 +628,13 @@ class ParentalControlServiceImpl {
   private ruleDecision(
     request: Pick<ParentalAccessRequest, 'target' | 'parents'>,
   ): ParentalAccessDecision {
-    const itemRule = this.config.itemRules[parentalTargetKey(request.target)];
+    let itemRule = this.config.itemRules[parentalTargetKey(request.target)];
+    if (request.target.kind === 'live-channel' && request.target.alternateKeys) {
+      for (const key of request.target.alternateKeys) {
+        if (itemRule === 'protect') break;
+        itemRule = this.config.itemRules['live-channel|' + part(key)] ?? itemRule;
+      }
+    }
     if (itemRule === 'allow') return { allowed: true };
     if (itemRule === 'protect' || this.parentsLocked(request.parents)) {
       return {
@@ -910,6 +931,9 @@ class ParentalControlServiceImpl {
   ): void {
     const itemRules = { ...this.config.itemRules };
     const key = parentalTargetKey(target);
+    if (target.kind === 'live-channel' && target.alternateKeys && rule !== 'protect') {
+      for (const other of target.alternateKeys) delete itemRules['live-channel|' + part(other)];
+    }
     if (rule) itemRules[key] = rule;
     else delete itemRules[key];
     this.config = { ...this.config, itemRules };

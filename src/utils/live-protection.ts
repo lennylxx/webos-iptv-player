@@ -32,8 +32,8 @@ export function liveProtectionTest(rules: LiveProtection | null): LiveProtection
   const approved = new Set(rules.approvedPlaylists);
   return (channel, playlistIds, groupKey) => {
     if (rules.exhaustive) return guarded.has(channel);
-    if (allowed.has(channel)) return false;
     if (guarded.has(channel)) return true;
+    if (allowed.has(channel)) return false;
     return playlistIds.some(id => !approved.has(id) || locked.has(`${id}${LIVE_GROUP_SEPARATOR}${groupKey}`));
   };
 }

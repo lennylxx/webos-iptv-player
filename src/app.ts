@@ -53,7 +53,8 @@ import {
 import { setDisplayTz } from './utils/time';
 import { initTheme, applyTheme, applyOverlayStyle, applyTextSize } from './services/theme-service';
 import { applyAnimationMode } from './services/motion-service';
-import { channelKey } from './utils/channel';
+import { favoriteKey } from './utils/channel';
+import { toggleChannelFavorite } from './services/channel-favorites';
 import { isSourceEnabled, playlistLoadFraction, selectedXtreamAccount } from './utils/playlist';
 import { truncate } from './utils/text';
 import { $, show, hide } from './utils/dom';
@@ -144,6 +145,7 @@ class App {
     const done = log.time('init');
     log.info('Initializing app');
     await StorageService.init();
+    StorageService.setMigratedReminderHandler(removed => ReminderService.migrated(removed));
     ParentalControlService.reload();
     // The phone shows the recent and favorite channels as soon as they change.
     StorageService.setChannelListsChangedHandler(() => this.companion?.notify());
@@ -275,7 +277,10 @@ class App {
       playFullscreen: (index, catchup, scope) => this.playChannel(index, catchup, scope),
       blurTabBar: () => this.tabBar.blur(),
       expansionBlocked: () => this.reminderPrompt.visible,
-      isFavorite: channel => StorageService.getFavorites().includes(channelKey(channel)),
+      isFavorite: channel => {
+        const favorites = StorageService.getFavorites();
+        return favorites.includes(favoriteKey(channel, favorites));
+      },
       toggleFavorite: channel => this.toggleChannelFavorite(channel),
     });
     window.addEventListener('resize', () => this.livePreview.refreshLayout());
@@ -1182,7 +1187,7 @@ class App {
   }
 
   private loadLiveGuide(channel: Channel | null | undefined, owner: 'live' | 'osd'): number {
-    if (!channel?.catchupStreamId) {
+    if (!channel?.liveStreamId && !channel?.catchupStreamId) {
       XtreamEpg.release(owner);
       return Infinity;
     }
@@ -1481,7 +1486,8 @@ class App {
         else this.player.channelDown();
       },
       setFavorite: (channel, on) => {
-        if (StorageService.getFavorites().includes(channelKey(channel)) !== on) this.toggleChannelFavorite(channel);
+        const favorites = StorageService.getFavorites();
+        if (favorites.includes(favoriteKey(channel, favorites)) !== on) this.toggleChannelFavorite(channel);
       },
       skipEpisode: next => this.player.skipEpisode(next ? 1 : -1),
       seekState: () => this.player.seekState(),
@@ -1972,9 +1978,9 @@ class App {
   }
 
   private toggleChannelFavorite(ch: Channel): void {
-    const key = channelKey(ch);
-    StorageService.toggleFavorite(key);
-    showToast(StorageService.getFavorites().includes(key)
+    toggleChannelFavorite(ch);
+    const favorites = StorageService.getFavorites();
+    showToast(favorites.includes(favoriteKey(ch, favorites))
       ? t('channel.favoriteAdded', { name: ch.name })
       : t('channel.favoriteRemoved', { name: ch.name }));
     this.channelList.render();

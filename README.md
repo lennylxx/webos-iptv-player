@@ -56,6 +56,7 @@
 
 - **M3U playlists** — load multiple M3U/M3U8 lists, auto-deduplicated, and temporarily disable a source without deleting its setup
 - **Xtream Codes accounts** — add or temporarily disable accounts, or switch between accounts from the top-bar avatar; playlists and EPG data are derived from their credentials
+  - Changing the password or live stream format keeps data for identifiable channels. If only the server address or username changed, choose **Keep saved data** to retain favorites, channel settings, and reminders. If you switched accounts or providers, choose **Use as new account** (default). Back cancels the save.
 - **LAN setup** — scan a QR code to configure playlists, Xtream accounts, XMLTV guides, online subtitles, and the AI server, or upload `.m3u` files, from a phone or computer on the same network ([LAN service](docs/lan-service.md))
 - **Phone remote** — the same QR code turns the phone into a remote: D-pad, section shortcuts, volume and mute, channels, audio and subtitle tracks, recent and favorite channels, and a search whose results play, replay, or set reminders on the TV ([phone remote](docs/lan-service.md#phone-remote))
 - **Scheduled refresh** — refresh channel lists, program guides, and Xtream Movies/Series catalogs on separate schedules, turn channel-list or guide refresh off, or reload everything on demand with Refresh All Data
@@ -116,7 +117,7 @@ Off by default: turn on **Use AI features** and enter an OpenAI-compatible serve
 - **AI search** — find channels, programs, movies, and series from a request such as "football tonight", with AI-enhanced multilingual search and AI program genres
 - **AI suggestions** — for EPG mapping, parental controls, and channel tidy-up, and cleaner titles for online subtitle search
 - **Phone remote requests** — ask in your own words to find and play something, set a reminder, replay an aired program, seek or start over, switch episodes, or add favorites and Watchlist titles; most actions can be undone ([phone remote](docs/lan-service.md#phone-remote))
-- **Privacy** — each feature sends only the text it needs, never viewing history, login details, stream URLs, or hidden or locked items; daily limits cap usage
+- **Privacy** — AI features send only the text they need, never viewing history, login details, or stream URLs. Background AI tasks skip hidden and locked content. A PIN authorizes playback, not AI use. If AI is enabled, during authorized playback of a locked movie or episode, subtitle search may send the title to your AI server. Translation may send subtitle text, including when a saved translation automatically resumes to finish missing parts. Daily limits cap usage.
 
 **Development**
 

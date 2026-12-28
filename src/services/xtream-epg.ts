@@ -5,6 +5,7 @@ import { StorageService } from './storage-service';
 import { createXtreamClient, type XtreamArchiveListing } from './xtream-client';
 
 type Kind = 'full' | 'short';
+type Listing = Kind | 'archive';
 interface Guide {
   expiresAt: number;
   programmes: Programme[];
@@ -29,17 +30,25 @@ interface Job {
 const pending = new Map<string, Job>();
 let generation = 0;
 
-function accountId(channel: Channel): string {
-  return channel.catchupAccountId || (channel.playlistIds.length === 1 ? channel.playlistIds[0] : '');
+function accountId(channel: Channel, kind: Listing): string {
+  if (kind === 'archive') return channel.catchupAccountId ?? '';
+  return channel.liveAccountId || channel.catchupAccountId || (channel.playlistIds.length === 1 ? channel.playlistIds[0] : '');
 }
 
-function keyFor(channel: Channel, kind: Kind): string {
-  if (!channel.catchupStreamId) return '';
-  const id = accountId(channel);
-  return id ? JSON.stringify([id, channel.catchupStreamId, kind]) : '';
+function listingId(channel: Channel, kind: Listing): string | undefined {
+  if (kind === 'archive') return channel.catchupStreamId;
+  return channel.liveStreamId ?? channel.catchupStreamId;
 }
 
-function cached(channel: Channel, kind: Kind, now = Date.now()): Guide | undefined {
+function keyFor(channel: Channel, kind: Listing): string {
+  const streamId = listingId(channel, kind);
+  if (!streamId) return '';
+  const id = accountId(channel, kind);
+  // Archive availability and full guide listings share a request only for the same stream.
+  return id ? JSON.stringify([id, streamId, kind === 'archive' ? 'full' : kind]) : '';
+}
+
+function cached(channel: Channel, kind: Listing, now = Date.now()): Guide | undefined {
   const key = keyFor(channel, kind);
   const entry = cache.get(key);
   if (!entry || entry.expiresAt > now) return entry;
@@ -110,7 +119,7 @@ function release(owner: Prefetch, keep = ''): void {
   }
 }
 
-async function load(channel: Channel, kind: Kind, owner?: Prefetch): Promise<Guide | null> {
+async function load(channel: Channel, kind: Listing, owner?: Prefetch): Promise<Guide | null> {
   const key = keyFor(channel, kind);
   if (owner) release(owner, key);
   if (!key) return null;
@@ -121,7 +130,8 @@ async function load(channel: Channel, kind: Kind, owner?: Prefetch): Promise<Gui
     let finish!: Job['finish'];
     const result = new Promise<Guide | null>(resolve => { finish = resolve; });
     job = {
-      key, id: accountId(channel), streamId: channel.catchupStreamId!, kind, result, finish,
+      key, id: accountId(channel, kind), streamId: listingId(channel, kind)!,
+      kind: kind === 'archive' ? 'full' : kind, result, finish,
       owners: new Set(), confirmed: false, started: false, controller: new AbortController(),
     };
     pending.set(key, job);
@@ -133,6 +143,10 @@ async function load(channel: Channel, kind: Kind, owner?: Prefetch): Promise<Gui
 }
 
 export const XtreamEpg = {
+  sharesArchive(channel: Channel): boolean {
+    return accountId(channel, 'archive') === accountId(channel, 'full')
+      && listingId(channel, 'archive') === listingId(channel, 'full');
+  },
   cached,
   load,
   release,

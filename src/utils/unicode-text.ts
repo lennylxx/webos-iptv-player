@@ -167,14 +167,19 @@ function foldWholeLetters(value: string): string {
 // Arabic text, the marks and the letter differences people type
 // interchangeably.
 export function foldNonAsciiSearchText(value: string): string {
+  return foldWholeLetters(foldChannelName(value));
+}
+
+// Search can equate whole letters that distinguish two channel names.
+export function foldChannelName(value: string): string {
   if (!ARABIC_SCRIPT_RE.test(value)) {
-    return foldWholeLetters(value.normalize('NFD').replace(COMBINING_DIACRITIC_MARKS_RE, '').toLowerCase());
+    return value.normalize('NFD').replace(COMBINING_DIACRITIC_MARKS_RE, '').toLowerCase();
   }
   if (ARABIC_PRESENTATION_FORM_RE.test(value)) value = decomposePresentationForms(value);
   // Arabic has no case, so only ASCII letters need lowercasing.
   const basic = foldBasicArabic(ASCII_UPPERCASE_RE.test(value) ? value.toLowerCase() : value);
   if (basic !== null) return basic;
-  return foldWholeLetters(unifyArabicLetters(value).normalize('NFD').replace(SEARCH_MARKS_RE, '').toLowerCase());
+  return unifyArabicLetters(value).normalize('NFD').replace(SEARCH_MARKS_RE, '').toLowerCase();
 }
 
 // May include empty parts at the edges; index builders skip them while copying.

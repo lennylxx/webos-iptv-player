@@ -1728,17 +1728,19 @@ describe('PlayerTracks', () => {
         expect(lines()).toMatch(/event=subtitle\.search\.ai_title outcome=found_original results=1/);
       });
 
-      it('keeps the title of a locked item from the AI model', async () => {
+      it('only asks AI about the locked title attached for playback, not a queued title', async () => {
         vi.mocked(LlmService.isReady).mockReturnValue(true);
         const protects = vi.spyOn(ParentalControlService, 'protects').mockReturnValue(true);
-        subtitleSearchServiceMock.search.mockResolvedValueOnce([]);
+        subtitleSearchServiceMock.search.mockResolvedValue([]);
+        suggestSearchTitle.mockResolvedValue(null);
         vod = vodRequest({ title: 'Alpha' });
-
+        tracks.attachVod(vod);
+        await run(null);
+        expect(suggestSearchTitle).toHaveBeenCalledTimes(1);
+        vod = vodRequest({ title: 'Bravo' });
         await run(null);
         protects.mockRestore();
-
-        expect(subtitleSearchServiceMock.search).toHaveBeenCalledTimes(1);
-        expect(suggestSearchTitle).not.toHaveBeenCalled();
+        expect(suggestSearchTitle).toHaveBeenCalledTimes(1);
       });
 
       it('searches by the cleaned title alone when ids found nothing, even if the AI agrees', async () => {
@@ -1802,6 +1804,34 @@ describe('PlayerTracks', () => {
         expect((trackInternals(tracks).subsOverlay as { visible: boolean }).visible).toBe(false);
       });
 
+      it.each(['stop', 'switch to live', 'reload'])('handles a queued locked episode AI lookup on %s', async transition => {
+        vi.mocked(LlmService.isReady).mockReturnValue(true);
+        const protects = vi.spyOn(ParentalControlService, 'protects').mockReturnValue(true);
+        subtitleSearchServiceMock.search.mockResolvedValueOnce([]);
+        let dispatch!: () => void;
+        const queued = new Promise<void>(resolve => { dispatch = resolve; });
+        const sent: string[] = [];
+        suggestSearchTitle.mockImplementation(async (title: string, _type: string, signal: AbortSignal) => {
+          await queued;
+          if (!signal.aborted) sent.push(title);
+          return null;
+        });
+        vod = vodRequest({ kind: 'episode', title: 'Alpha' });
+        tracks.attachVod(vod);
+        const search = run(null);
+        await vi.waitFor(() => expect(suggestSearchTitle).toHaveBeenCalled());
+        if (transition !== 'reload') vod = null;
+        if (transition === 'stop') tracks.stop();
+        else tracks.resetForLoad(transition === 'reload');
+        if (vod) tracks.attachVod(vod);
+        dispatch();
+        await search;
+        protects.mockRestore();
+
+        expect(sent).toEqual(transition === 'reload' ? ['Alpha'] : []);
+        expect(tracks.isSubtitleSearchOpen()).toBe(transition === 'reload');
+      });
+
       it('skips an AI title that only repeats the title already searched', async () => {
         vi.mocked(LlmService.isReady).mockReturnValue(true);
         subtitleSearchServiceMock.search.mockResolvedValue([]);
@@ -1813,6 +1843,40 @@ describe('PlayerTracks', () => {
         expect(subtitleSearchServiceMock.search).toHaveBeenCalledTimes(1);
         expect(lines()).toMatch(/outcome=unchanged results=0/);
       });
+
+      it.each(['suspend', 'stop', 'switch', 'new search', 'active'])(
+        'shows a late download failure only for the current search: %s', async transition => {
+          const protects = vi.spyOn(ParentalControlService, 'protects').mockReturnValue(true);
+          subtitleSearchServiceMock.search.mockResolvedValue([result]);
+          vod = vodRequest({ title: 'Alpha' });
+          tracks.attachVod(vod);
+          await tracks.openSubtitleSearch();
+          let fail!: (error: Error) => void;
+          subtitleSearchServiceMock.download.mockImplementationOnce(() => new Promise((_, reject) => {
+            fail = reject;
+          }));
+          const download = (tracks as unknown as {
+            applyOnlineSubtitle(pick: typeof result): Promise<void>;
+          }).applyOnlineSubtitle(result);
+
+          if (transition === 'suspend') tracks.suspend();
+          if (transition === 'stop') tracks.stop();
+          if (transition === 'switch') {
+            vod = vodRequest({ title: 'Bravo', itemId: 'm2' });
+            tracks.resetForLoad();
+            tracks.attachVod(vod);
+          }
+          if (transition === 'new search') await run('Bravo');
+          fail(new Error('offline'));
+          await download;
+          protects.mockRestore();
+
+          expect(tracks.isSubtitleSearchOpen()).toBe(transition === 'active' || transition === 'new search');
+          if (transition === 'active') expect(host.textContent).toContain('Download failed');
+          if (transition === 'new search') expect(host.textContent).toContain('Track 1');
+          tracks.closeSubtitleSearch();
+        },
+      );
 
       it('keeps the overlay closed after a download when a typed search answers later', async () => {
         let answer: (value: unknown) => void = () => {};
@@ -2774,6 +2838,7 @@ describe('PlayerTracks subtitle translation', () => {
   let cueList: Array<{ startTime: number; endTime: number; text: string }>;
   let vod: VodPlayback;
   let tracks: PlayerTracks;
+  let hidden: boolean;
   const onChanged = vi.fn();
 
   function config(preferredLanguage: string): ReturnType<typeof StorageService.getOnlineSubtitleConfig> {
@@ -2813,10 +2878,12 @@ describe('PlayerTracks subtitle translation', () => {
       cached: false,
     }));
     vod = vodRequest({ subtitles: [{ id: '1', name: 'Track 1', lang: 'l1', url: '', text: SRT }] });
+    hidden = false;
     tracks = new PlayerTracks(pipeline(), {
       getVideoElement: () => video,
       getChannel: () => null,
       getVod: () => vod,
+      isHidden: () => hidden,
       playbackLabel: () => 'session=1 load=7',
       onChanged,
     });
@@ -2962,27 +3029,33 @@ describe('PlayerTracks subtitle translation', () => {
     expect(restores()).toBe(2);
   });
 
-  it('keeps the subtitles of a locked item from the AI model, also while the PIN holds it open', async () => {
-    const protects = vi.spyOn(ParentalControlService, 'protects')
-      .mockImplementation(({ target }) => target.kind === 'vod-item' && target.itemId === vod.itemId);
+  it('waits for reauthorization when a locked movie loads subtitles in the background', async () => {
+    const protects = vi.spyOn(ParentalControlService, 'protects').mockReturnValue(true);
     vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 1', lang: 'l1', translateTo: 'l2' });
 
+    hidden = true;
+    tracks.suspend();
     tracks.applyNativeSubtitleSelection();
-
     await vi.waitFor(() => expect(cueList.map(cue => cue.text)).toEqual(['Alpha', 'Bravo']));
-    expect(tracks.getSubtitleTracks()).toHaveLength(1);
-    expect(tracks.subtitleTranslationLabel()).toBeNull();
-    expect(tracks.subtitleTranslationLanguages()).toBeNull();
-    tracks.translateSubtitles('de');
     expect(LlmService.runText).not.toHaveBeenCalled();
-    expect(vi.mocked(console.log).mock.calls.map(args => args.join(' ')).join('\n'))
-      .toMatch(/event=subtitle\.translate\.restore outcome=locked target=l2/);
-
+    hidden = false;
+    tracks.resumeVodTranslation();
+    await vi.waitFor(() => expect(cueList.map(cue => cue.text)).toEqual(['Alpha (de)', 'Bravo (de)']));
     protects.mockRestore();
+  });
+
+  it('allows manual translation of a locked item without starting it on load', async () => {
+    const protects = vi.spyOn(ParentalControlService, 'protects').mockReturnValue(true);
+    await showSource();
+    expect(LlmService.runText).not.toHaveBeenCalled();
     expect(tracks.subtitleTranslationLabel()).toBe('Translate to Deutsch');
+    tracks.translateSubtitles();
+    await vi.waitFor(() => expect(cueList.map(cue => cue.text)).toEqual(['Alpha (de)', 'Bravo (de)']));
+    protects.mockRestore();
   });
 
   it('keeps the source when AI features are off', async () => {
+    const protects = vi.spyOn(ParentalControlService, 'protects').mockReturnValue(true);
     vi.mocked(LlmService.isReady).mockReturnValue(false);
     vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 1', lang: 'l1', translateTo: 'l2' });
 
@@ -2993,6 +3066,7 @@ describe('PlayerTracks subtitle translation', () => {
     expect(LlmService.runText).not.toHaveBeenCalled();
     expect(vi.mocked(console.log).mock.calls.map(args => args.join(' ')).join('\n'))
       .toMatch(/event=subtitle\.translate\.restore outcome=ai_off target=l2/);
+    protects.mockRestore();
   });
 
   it('names a translation picked from the list, and leaves Translate to the OSD and its progress', async () => {
