@@ -62,8 +62,14 @@ function countChannels(content: string): number {
   return matches ? matches.length : 0;
 }
 
+function removeIfPresent(file: string): void {
+  if (fs.existsSync(file)) fs.unlinkSync(file);
+}
+
 export class UploadStore {
-  constructor(private readonly dataDir: string) {}
+  constructor(private readonly dataDir: string) {
+    this.recoverAll();
+  }
 
   private storagePath(id: string, extension: '.json' | '.m3u'): string {
     if (!isValidUploadId(id)) throw new Error('Invalid upload id');
@@ -79,6 +85,60 @@ export class UploadStore {
 
   private filePath(id: string): string {
     return this.storagePath(id, '.m3u');
+  }
+
+  // Copies are written first, so a full disk leaves the old pair whole. Moving
+  // the metadata is the commit: until then, recover() brings the old pair back.
+  private replace(id: string, content: string, meta: string): void {
+    const m3u = this.filePath(id);
+    const json = this.metaPath(id);
+    this.recover(id);
+    try {
+      fs.writeFileSync(m3u + '.new', content, 'utf-8');
+      fs.writeFileSync(json + '.new', meta, 'utf-8');
+      if (fs.existsSync(m3u)) fs.renameSync(m3u, m3u + '.old');
+      fs.renameSync(m3u + '.new', m3u);
+      fs.renameSync(json + '.new', json);
+    } catch (e) {
+      this.tryRecover(id);
+      throw e;
+    }
+    this.tryRecover(id);
+  }
+
+  // Finishes or undoes a replacement that stopped at any step.
+  private recover(id: string): void {
+    const m3u = this.filePath(id);
+    const json = this.metaPath(id);
+    if (fs.existsSync(m3u + '.old')) {
+      if (fs.existsSync(json + '.new')) fs.renameSync(m3u + '.old', m3u);
+      else fs.unlinkSync(m3u + '.old');
+    }
+    if (!fs.existsSync(json)) removeIfPresent(m3u); // a first upload never committed
+    removeIfPresent(m3u + '.new');
+    removeIfPresent(json + '.new');
+  }
+
+  private tryRecover(id: string): void {
+    try {
+      this.recover(id);
+    } catch (e) {
+      log.warn('event=upload.recover_failed code=' +
+        String((e as NodeJS.ErrnoException).code || 'unknown'));
+    }
+  }
+
+  private recoverAll(): void {
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(this.dataDir);
+    } catch {
+      return;
+    }
+    for (const file of entries) {
+      const match = /^(.+)\.(?:m3u\.new|m3u\.old|json\.new)$/.exec(file);
+      if (match && isValidUploadId(match[1])) this.tryRecover(match[1]);
+    }
   }
 
   list(): UploadMeta[] {
@@ -118,8 +178,7 @@ export class UploadStore {
     };
     const m3uPath = this.filePath(id);
     const jsonPath = this.metaPath(id);
-    fs.writeFileSync(m3uPath, content, 'utf-8');
-    fs.writeFileSync(jsonPath, JSON.stringify(meta), 'utf-8');
+    this.replace(id, content, JSON.stringify(meta));
     log.info('wrote ' + m3uPath + ' (' + content.length + ' bytes)');
     log.info('wrote ' + jsonPath);
     return meta;
