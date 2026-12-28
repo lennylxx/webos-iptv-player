@@ -611,6 +611,31 @@ describe('PlaylistService.refresh', () => {
     expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledOnce();
   });
 
+  it.each(invalidResponses)('keeps the current list when an automatic refresh gets %j', async body => {
+    await PlaylistService.refresh();
+    const previousChannels = PlaylistService.channels;
+    fetchTextMock.mockResolvedValueOnce(body);
+
+    await PlaylistService.refresh(undefined, { preserveOnFailure: true });
+
+    expect(PlaylistService.channels).toBe(previousChannels);
+    expect(PlaylistService.hasFailedSource(['a'])).toBe(true);
+    expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes the other sources when one that never gave channels answers with an error page', async () => {
+    let list = P2;
+    fetchTextMock.mockImplementation((url: string) =>
+      Promise.resolve(url.includes('p1') ? '<html>Unavailable</html>' : list));
+    await PlaylistService.refresh();
+    expect(PlaylistService.channels.map(ch => ch.name)).toEqual(['Bravo Dup', 'Charlie']);
+
+    list = '#EXTM3U\n#EXTINF:-1,Delta\nhttp://stream/u4';
+    await PlaylistService.refresh(undefined, { preserveOnFailure: true });
+
+    expect(PlaylistService.channels.map(ch => ch.name)).toEqual(['Delta']);
+  });
+
   it('clears unresolved source state when the catalog is reset', async () => {
     fetchTextMock.mockRejectedValue(new Error('offline'));
     await PlaylistService.refresh();
