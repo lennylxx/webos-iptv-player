@@ -487,7 +487,9 @@ WEBOS_UPLOAD_DIR environment override
 ```
 
 The first two usable locations are intended to survive reboot. `/tmp` is only a
-last-resort fallback and is not persistent across reboot.
+last-resort fallback and is not persistent across reboot. A directory that holds
+uploads stays in use while its disk is full, so they still play and can be
+deleted to make room.
 
 Each upload creates two files:
 
