@@ -544,11 +544,10 @@ and the phone clears their masks as soon as the address changes.
 Rejected uploads (HTTP 400) and missing-id deletes (HTTP 404) do **not**
 fire the event.
 
-An upload replaces the stored playlist of the same name only once it is
-written in full, so a full disk (HTTP 400) leaves the stored one whole. A
-replacement that fails or is interrupted partway is undone, at the latest
-when the server next starts, so a playlist never pairs with the metadata of
-another upload.
+An upload replaces the stored playlist of the same name only once its copy is
+on disk, so a full disk (HTTP 400) or a power cut leaves a whole playlist. A
+replacement that fails or stops partway is undone, or finished if only the
+old copy was left to remove, at the latest when the server next starts.
 
 Uploaded files remain server-authoritative. Setup actions remain in a shared
 in-memory queue until the TV acknowledges them. If the app misses a push,
