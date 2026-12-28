@@ -18,6 +18,8 @@ export class DashSubtitles {
   private seen = new Set<string>();
   private requests: AbortController | null = null; // aborted on stop(), releasing held reads
   private gen = 0;
+  private polls = 0;
+  private windowPoll = 0; // the newest poll whose manifest has been read
   private _active = false;
   private clock: (() => number) | null = null;
   private manifestText: string | undefined;
@@ -128,9 +130,12 @@ export class DashSubtitles {
     gen: number,
   ): Promise<void> {
     if (gen !== this.gen || !this.video || !this.cueTrack.current) return;
+    const poll = ++this.polls;
     try {
       const subtitle = await this.loadSubtitle(manifestUrl, want, gen);
       if (gen !== this.gen || !subtitle || !this.cueTrack.current) return;
+      if (poll < this.windowPoll) return; // its manifest came after a newer one
+      this.windowPoll = poll;
       const source = subtitle.dash;
       if (!source || source.kind !== 'webvtt') return;
       const segments = source.segments?.length
@@ -149,7 +154,13 @@ export class DashSubtitles {
       );
       const currentKeys = new Set(segments.map(segment =>
         segment.range ? `${segment.url}|${segment.range}` : segment.url));
+      // Before any segment loads: by then a newer poll may have marked keys this window lacks.
+      for (const key of Array.from(this.seen)) {
+        if (!currentKeys.has(key)) this.seen.delete(key);
+      }
       for (const segment of relevant) {
+        // A newer poll loads the rest; it may have dropped keys this one would load again.
+        if (poll !== this.windowPoll) break;
         const key = segment.range ? `${segment.url}|${segment.range}` : segment.url;
         if (this.seen.has(key)) continue;
         // Marked before it loads: a slow one is still loading when the next poll starts.
@@ -183,9 +194,6 @@ export class DashSubtitles {
           const end = start + cue.end - cue.start;
           this.cueTrack.add(start, end, cue.text, cue.settings);
         }
-      }
-      for (const key of Array.from(this.seen)) {
-        if (!currentKeys.has(key)) this.seen.delete(key);
       }
       this.cueTrack.prune(this.now() - CUE_RETENTION_S);
     } catch (e) {
