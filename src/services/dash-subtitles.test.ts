@@ -446,6 +446,66 @@ describe('DashSubtitles over a failing server', () => {
     service.stop();
   });
 
+  it.each([403, 404, 410])('loads the segments after one the server answers %i for', async (status) => {
+    const { cues, video, service } = harness();
+    vi.stubGlobal('fetch', faultFetch({
+      'http://host/stream.mpd': { body: MPD.replace('d="4"', 'd="4" r="2"') },
+      [SEGMENT]: { body: VTT },
+      'http://host/sub-24.vtt': { status },
+      'http://host/sub-28.vtt': { body: VTT.replace('Alpha', 'Bravo') },
+    }));
+
+    await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+
+    expect(cues.map(cue => cue.text)).toEqual(['Alpha', 'Bravo']);
+    service.stop();
+  });
+
+  it.each([
+    ['ends a poll at the third segment the server lacks', 20, 404, [24, 32, 40, 44], [20, 24, 28, 32, 36, 40]],
+    ['does not count the ones that have played', 32, 404, [28, 32, 36, 44], [28, 32, 36, 40, 44]],
+    ['ends a poll at a server error', 20, 503, [24], [20, 24]],
+  ])('%s', async (_name, currentTime, status, failing, requested) => {
+    const { video, service } = harness();
+    Object.assign(video, { currentTime, seekable: { length: 1, start: () => 0, end: () => 100 } });
+    const segment = (time: number) => `http://host/sub-${String(time)}.vtt`;
+    const fetch = faultFetch(url => failing.map(segment).indexOf(url) >= 0 ? { status }
+      : { body: url.endsWith('.mpd') ? MPD.replace('d="4"', 'd="4" r="19"') : VTT });
+    vi.stubGlobal('fetch', fetch);
+
+    await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+
+    expect(fetch.calls.map(call => call.url).filter(url => url.endsWith('.vtt')))
+      .toEqual(requested.map(segment));
+    service.stop();
+  });
+
+  describe('at the live edge, 60 s into the stream', () => {
+    const listed = MPD.replace('static', 'dynamic').replace('t="20" d="4"', 't="40" d="4" r="4"');
+    const numbered = MPD.replace('type="static"', 'type="dynamic" availabilityStartTime="2020-01-01T00:00:00Z"')
+      .replace(/<SegmentTemplate[^]*<\/SegmentTemplate>/, '<SegmentTemplate media="sub-$Number$.vtt" startNumber="1" duration="4"/>');
+
+    it.each([
+      ['passes over a listed segment', listed, [40, 44, 48, 52, 56], 52, [40, 44, 48, 52, 56]],
+      ['passes over a numbered segment once it has been out for a while', numbered, [11, 12, 13, 14, 15], 12, [11, 12, 13, 14, 15, 16]],
+      ['ends a poll at a numbered segment that may only be early', numbered, [11, 12, 13, 14, 15], 13, [11, 12, 13]],
+    ])('%s', async (_name, manifest, published, lacking, requested) => {
+      const { video, service } = harness();
+      vi.setSystemTime(Date.parse('2020-01-01T00:01:00Z'));
+      Object.assign(video, { currentTime: 46, seekable: { length: 1, start: () => 0, end: () => 60 } });
+      const segment = (name: number) => `http://host/sub-${String(name)}.vtt`;
+      const fetch = faultFetch(url => url.endsWith('.mpd') ? { body: manifest }
+        : url !== segment(lacking) && published.map(segment).indexOf(url) >= 0 ? { body: VTT } : { status: 404 });
+      vi.stubGlobal('fetch', fetch);
+
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+
+      expect(fetch.calls.map(call => call.url).filter(url => url.endsWith('.vtt')))
+        .toEqual(requested.map(segment));
+      service.stop();
+    });
+  });
+
   it('shows the lines of a segment slower than the poll once', async () => {
     const { cues, video, service } = harness();
     const fetch = faultFetch({
