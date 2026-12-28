@@ -190,6 +190,21 @@ describe('parseMpd', () => {
     });
   });
 
+  it.each([
+    ['0', ['00000', '00001']],
+    ['', ['00001', '00002']],
+  ])('numbers template segments from startNumber="%s"', (startNumber, numbers) => {
+    const segments = (template: string) => parseMpd(mpd(`<Period duration="PT4S">
+      <AdaptationSet contentType="text" mimeType="text/vtt" lang="l1">
+        <SegmentTemplate media="sub-$Number%05d$.vtt" startNumber="${startNumber}" ${template}
+        <Representation id="s1"/>
+      </AdaptationSet></Period>`), 'http://host/stream.mpd').subtitles[0].dash?.segments;
+    const expected = numbers.map((number, i) => ({ url: `http://host/sub-${number}.vtt`, start: i * 2, duration: 2 }));
+
+    expect(segments('duration="2"/>')).toEqual(expected);
+    expect(segments('><SegmentTimeline><S t="0" d="2" r="1"/></SegmentTimeline></SegmentTemplate>')).toEqual(expected);
+  });
+
   it('formats DASH template identifiers and preserves escaped dollars', () => {
     const r = parseMpd(mpd(`<Period>
       <AdaptationSet contentType="text" mimeType="text/vtt" lang="l1">
