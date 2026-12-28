@@ -446,6 +446,90 @@ describe('DashSubtitles over a failing server', () => {
     service.stop();
   });
 
+  it('shows the lines of a segment slower than the poll once', async () => {
+    const { cues, video, service } = harness();
+    const fetch = faultFetch({
+      // The second segment appears after start(), which reads the manifest twice.
+      'http://host/stream.mpd': [{ body: MPD }, { body: MPD }, { body: MPD.replace('d="4"', 'd="4" r="1"') }],
+      [SEGMENT]: { body: 'WEBVTT\n' },
+      'http://host/sub-24.vtt': { body: VTT, delayMs: 5500 },
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+    await vi.advanceTimersByTimeAsync(14_000);
+
+    expect(cues.map(cue => cue.text)).toEqual(['Alpha']);
+    expect(fetch.calls.filter(call => call.url === 'http://host/sub-24.vtt')).toHaveLength(1);
+    service.stop();
+  });
+
+  describe('with overlapping polls over a sliding window', () => {
+    const MANIFEST = 'http://host/stream.mpd';
+    const window = (start: number, count: number) =>
+      MPD.replace('<S t="20" d="4"/>', `<S t="${String(start)}" d="4" r="${String(count - 1)}"/>`);
+    const segment = (time: number) => `http://host/sub-${String(time)}.vtt`;
+    const lines = (text: string) => VTT.replace('Alpha', text);
+
+    async function play(plan: Record<string, Fault | Fault[]>) {
+      const { cues, video, service } = harness();
+      const fetch = faultFetch(plan);
+      vi.stubGlobal('fetch', fetch);
+      await service.start(video, MANIFEST, { lang: 'l1' });
+      await vi.advanceTimersByTimeAsync(20_000);
+      const shown = cues.map(cue => cue.text).sort();
+      service.stop();
+      return {
+        lines: shown,
+        loads: (time: number) => fetch.calls.filter(call => call.url === segment(time)).length,
+      };
+    }
+
+    it('keeps the keys a newer poll added when a slow older poll ends', async () => {
+      const result = await play({
+        // start() reads the manifest twice.
+        [MANIFEST]: [{ body: window(16, 1) }, { body: window(16, 1) }, { body: window(16, 2) }, { body: window(20, 2) }],
+        [segment(16)]: { body: 'WEBVTT\n' },
+        [segment(20)]: { body: lines('Alpha'), delayMs: 5500 },
+        [segment(24)]: { body: lines('Bravo') },
+      });
+
+      expect(result.lines).toEqual(['Alpha', 'Bravo']);
+      expect(result.loads(24)).toBe(1);
+    });
+
+    it('ignores a manifest that arrives after a newer one', async () => {
+      const result = await play({
+        [MANIFEST]: [
+          { body: window(20, 1) }, { body: window(20, 1) },
+          { body: window(20, 1), delayMs: 3000 }, { body: window(24, 1) },
+        ],
+        [segment(20)]: { body: lines('Alpha') },
+        [segment(24)]: { body: lines('Bravo') },
+      });
+
+      expect(result.lines).toEqual(['Alpha', 'Bravo']);
+      expect(result.loads(20)).toBe(1);
+      expect(result.loads(24)).toBe(1);
+    });
+
+    it('leaves the rest of its window to a newer poll once one has read the manifest', async () => {
+      const result = await play({
+        [MANIFEST]: [
+          { body: window(16, 1) }, { body: window(16, 1) },
+          { body: window(16, 3) }, { body: window(20, 2) }, { body: window(28, 1) },
+        ],
+        [segment(16)]: { body: 'WEBVTT\n' },
+        [segment(20)]: { body: lines('Alpha'), delayMs: 5500 },
+        [segment(24)]: { body: lines('Bravo') },
+        [segment(28)]: { body: lines('Charlie') },
+      });
+
+      expect(result.lines).toEqual(['Alpha', 'Bravo', 'Charlie']);
+      expect(result.loads(24)).toBe(1);
+    });
+  });
+
   // Segments of an MPD only the service could read go out without its headers.
   it('turns off when a service-read MPD has its first segment refused', async () => {
     const { video, service } = harness();
