@@ -194,9 +194,11 @@ export class DashSubtitles {
             return;
           }
           // Some servers have no file for a segment without lines; the next ones still load.
+          // Without timing, nothing tells that one has played.
           const end = segment.start + segment.duration;
+          const played = !!segment.duration && end <= currentTime;
           if (ABSENT.indexOf(response.status) >= 0 && end <= settled
-            && (end <= currentTime || ++absent < MAX_ABSENT)) continue;
+            && (played || ++absent < MAX_ABSENT)) continue;
           throw new Error(`HTTP ${String(response.status)}`);
         }
         const parsed = parseWebVTT(response.text);

@@ -480,6 +480,22 @@ describe('DashSubtitles over a failing server', () => {
     service.stop();
   });
 
+  // Nothing tells which of them have played.
+  it('ends a poll at the third missing segment of a list without timing', async () => {
+    const { video, service } = harness();
+    const files = Array.from({ length: 8 }, (_, i) => `http://host/${String(i)}.vtt`);
+    const manifest = MPD.replace(/<SegmentTemplate[^]*<\/SegmentTemplate>/,
+      `<SegmentList>${files.map(url => `<SegmentURL media="${url}"/>`).join('')}</SegmentList>`);
+    const fetch = faultFetch(url => url.endsWith('.mpd') ? { body: manifest }
+      : files.indexOf(url) === 1 ? { body: VTT } : { status: 404 });
+    vi.stubGlobal('fetch', fetch);
+
+    await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+
+    expect(fetch.calls.map(call => call.url).filter(url => url.endsWith('.vtt'))).toEqual(files.slice(0, 4));
+    service.stop();
+  });
+
   describe('at the live edge, 60 s into the stream', () => {
     const listed = MPD.replace('static', 'dynamic').replace('t="20" d="4"', 't="40" d="4" r="4"');
     const numbered = MPD.replace('type="static"', 'type="dynamic" availabilityStartTime="2020-01-01T00:00:00Z"')
