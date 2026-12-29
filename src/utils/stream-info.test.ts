@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import type { AudioTrackOption, SubtitleTrackOption } from '../types';
-import { nominalHeight, resolutionBadge, hdrLabel, hdrFromTransfer, frameRateLabel, parseVariants, pickVariant, codecName, audioSummary, subtitleSummary } from './stream-info';
+import { hdrLabel, hdrFromTransfer, frameRateLabel, parseVariants, pickVariant, codecName, audioSummary, subtitleSummary } from './stream-info';
 
 const a = (over: Partial<AudioTrackOption>): AudioTrackOption => ({ index: 0, label: '', active: false, ...over });
 const s = (over: Partial<SubtitleTrackOption>): SubtitleTrackOption => ({ index: 0, label: '', active: false, ...over });
@@ -15,33 +15,6 @@ const MASTER = [
   '#EXT-X-STREAM-INF:BANDWIDTH=800000',
   'v2.m3u8',
 ].join('\n');
-
-describe('nominalHeight', () => {
-  it('counts a widescreen film by its width', () => {
-    const sizes = [[3832, 1600], [3840, 2160], [2560, 1068], [1920, 802], [1280, 534], [854, 356], [1440, 1080], [1920, 1088], [1916, 1076], [1416, 1072], [720, 576], [0, 720], [0, 0]];
-    expect(sizes.map(([w, h]) => nominalHeight(w, h))).toEqual([2160, 2160, 1440, 1080, 720, 480, 1080, 1080, 1080, 1080, 576, 720, 0]);
-  });
-});
-
-describe('nominalHeight of a wider standard size', () => {
-  it('keeps the height', () => {
-    const sizes = [[4096, 2160], [3440, 1440], [2048, 1080], [1998, 1080]];
-    expect(sizes.map(([w, h]) => nominalHeight(w, h))).toEqual([2160, 1440, 1080, 1080]);
-  });
-});
-
-describe('resolutionBadge', () => {
-  it('tiers by height', () => {
-    expect(resolutionBadge(2160)).toEqual({ label: '4K', tier: 'uhd' });
-    expect(resolutionBadge(1080)).toEqual({ label: '1080p', tier: 'fhd' });
-    expect(resolutionBadge(1088)).toEqual({ label: '1080p', tier: 'fhd' });
-    expect(resolutionBadge(720)).toEqual({ label: '720p', tier: 'hd' });
-    expect(resolutionBadge(576)).toEqual({ label: 'SD', tier: 'sd' });
-  });
-  it('returns null for unknown height', () => {
-    expect(resolutionBadge(0)).toBeNull();
-  });
-});
 
 describe('hdrLabel', () => {
   it('maps VIDEO-RANGE to an HDR label', () => {

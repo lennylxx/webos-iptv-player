@@ -56,6 +56,9 @@ class FakeHls {
   }> = [];
   startLevel = -1;
   autoLevelCapping = -1;
+  removeLevel(index: number): void {
+    this.levels.splice(index, 1);
+  }
   loadLevel = -1;
   loadLevelObj = {
     videoCodec: 'avc1.640028',
@@ -96,7 +99,8 @@ class FakeShakaPlayer {
   static pendingAttach: Promise<void> | null = null;
 
   readonly attach = vi.fn(() => FakeShakaPlayer.pendingAttach ?? Promise.resolve());
-  readonly configure = vi.fn(() => true);
+  readonly configure = vi.fn((_config: Record<string, unknown>) => true);
+  readonly selectVariantTrack = vi.fn();
   readonly destroy = vi.fn().mockResolvedValue(undefined);
   readonly load = vi.fn().mockResolvedValue(undefined);
   readonly requestFilters: Array<
@@ -325,6 +329,83 @@ describe('PlayerPipeline desktop routing', () => {
     expect(hls.startLevel).toBe(start);
     expect(hls.startLoad).toHaveBeenCalledOnce();
     expect(pipeline.engineQualityTiers()).toHaveLength(4);
+  });
+
+  it.each([
+    { kind: 'tier', height: 1088, bandwidth: 6000000 } as const,
+    { kind: 'max', height: 720 } as const,
+  ])('pins the cheapest hls.js level despite height order for %o', async rule => {
+    installPreviewGlobals();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(contentTypeResponse('application/vnd.apple.mpegurl')));
+    const pipeline = new PlayerPipeline(callbacks({
+      qualityRule: () => rule,
+    }));
+    pipeline.setVideoElement(videoElement());
+    pipeline.load('http://host/a', null);
+    await settle();
+    const hls = FakeHls.instances[FakeHls.instances.length - 1];
+    hls.levels = [[2560, 1068, 8000000], [1920, 1088, 6000000]]
+      .map(([width, height, maxBitrate]) => ({
+        width, height, maxBitrate, averageBitrate: maxBitrate, videoCodec: 'avc1.640028', attrs: {},
+      }));
+    hls.emit('manifest');
+    expect(hls.startLevel).toBe(1);
+    expect(hls.loadLevel).toBe(1);
+  });
+
+  it('keeps both equal-rate HLS pictures and pins the selected width', async () => {
+    installPreviewGlobals();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(contentTypeResponse('application/vnd.apple.mpegurl')));
+    const pipeline = new PlayerPipeline(callbacks({
+      qualityRule: () => ({ kind: 'tier', width: 2560, height: 1080, bandwidth: 4000000 }),
+    }));
+    pipeline.setVideoElement(videoElement());
+    pipeline.load('http://host/a', null);
+    await settle();
+    const hls = FakeHls.instances[FakeHls.instances.length - 1];
+    hls.levels = [1920, 2560].map(width => ({
+      width, height: 1080, maxBitrate: 4000000, averageBitrate: 4000000, videoCodec: 'avc1.640028', attrs: {},
+    }));
+    hls.emit('manifest');
+    expect(pipeline.engineQualityTiers()?.map(tier => tier.width)).toEqual([1920, 2560]);
+    expect(hls.loadLevel).toBe(1);
+  });
+
+  it('keeps HLS levels with equal peaks but distinct declared averages', async () => {
+    installPreviewGlobals();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(contentTypeResponse('application/vnd.apple.mpegurl')));
+    const pipeline = new PlayerPipeline(callbacks({
+      qualityRule: () => ({ kind: 'tier', width: 1280, height: 720, bandwidth: 2400000 }),
+    }));
+    pipeline.setVideoElement(videoElement());
+    pipeline.load('http://host/a', null);
+    await settle();
+    const hls = FakeHls.instances[FakeHls.instances.length - 1];
+    hls.levels = [1800000, 2400000].map(averageBitrate => ({
+      width: 1280, height: 720, maxBitrate: 3000000, averageBitrate, videoCodec: 'avc1.640028',
+      attrs: { 'AVERAGE-BANDWIDTH': String(averageBitrate) },
+    }));
+    hls.emit('manifest');
+    expect(pipeline.engineQualityTiers()).toHaveLength(2);
+    expect(hls.loadLevel).toBe(1);
+  });
+
+  it('does not let a cropped 1440p level through a 1080p hls.js cap', async () => {
+    installPreviewGlobals();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(contentTypeResponse('application/vnd.apple.mpegurl')));
+    const pipeline = new PlayerPipeline(callbacks({ qualityRule: () => ({ kind: 'max', height: 1080 }) }));
+    pipeline.setVideoElement(videoElement());
+    pipeline.load('http://host/a', null);
+    await settle();
+    const hls = FakeHls.instances[FakeHls.instances.length - 1];
+    hls.levels = [[1280, 720, 3000000], [2560, 1068, 8000000], [1920, 1088, 6000000]]
+      .map(([width, height, maxBitrate]) => ({
+        width, height, maxBitrate, averageBitrate: maxBitrate, videoCodec: 'avc1.640028', attrs: {},
+      }));
+    hls.emit('manifest');
+    expect(hls.levels.map(level => level.width)).toEqual([1280, 1920]);
+    expect(hls.loadLevel).toBe(-1);
+    expect(pipeline.engineQualityTiers()?.map(tier => tier.width)).toEqual([1280, 1920, 2560]);
   });
 
   it.each([
@@ -720,7 +801,7 @@ describe('PlayerPipeline desktop DASH', () => {
     [[480, 1000000], [720, 2000000], [1080, 4000000]].flatMap(([height, video], videoId) =>
       [[10, 128000], [11, 384000]].map(([audioId, audio]) => ({
         active: height === 1080 && audioId === 10, audioCodec: 'mp4a.40.2', channelsCount: 2, frameRate: 25,
-        hdr: null, videoCodec: 'avc1.640028', bandwidth: video + audio, width: height * 16 / 9, height,
+        hdr: null, videoCodec: 'avc1.640028', bandwidth: video + audio, width: Math.round(height * 16 / 9), height,
         videoId, audioId,
       }))) as unknown as FakeShakaPlayer['variantTracks'],
   );
@@ -738,9 +819,44 @@ describe('PlayerPipeline desktop DASH', () => {
     }));
     expect(player?.configure).toHaveBeenLastCalledWith({ restrictions: {
       minBandwidth: 2128000, maxBandwidth: 2384000, minHeight: 720, maxHeight: 720,
+      minWidth: 1280, maxWidth: 1280,
     } });
     expect(pipeline.engineQualityTiers()?.map(tier => tier.bandwidth)).toEqual([1128000, 2128000, 4128000]);
     expect(pipeline.drmLabel()).toBe('Widevine');
+  });
+
+  it('pins the requested Shaka video across audio changes with overlapping rates', async () => {
+    const tracks = [4000000, 4200000].flatMap((rate, videoId) =>
+      [128000, 384000].map((audio, audioId) => ({
+        width: 1920, height: 1080, videoId, audioId, bandwidth: rate + audio, active: videoId === 1 && audioId === 0,
+      })));
+    vi.spyOn(FakeShakaPlayer.prototype, 'getVariantTracks').mockReturnValue(
+      tracks as unknown as FakeShakaPlayer['variantTracks'],
+    );
+    await loadDash('http://host/a.mpd', 'application/dash+xml', null, {
+      qualityRule: () => ({ kind: 'tier', height: 1080, bandwidth: 4128000 }),
+    });
+    const player = lastShakaPlayer()!;
+    expect(player.configure).toHaveBeenCalledWith(expect.objectContaining({ abr: { enabled: false } }));
+    expect(player.selectVariantTrack).toHaveBeenLastCalledWith(tracks[0], true);
+    tracks[2].active = false;
+    tracks[3].active = true;
+    player.emit('variantchanged');
+    expect(player.selectVariantTrack).toHaveBeenLastCalledWith(tracks[1], true);
+    tracks[3].active = false;
+    tracks[1].active = true;
+    player.emit('variantchanged');
+    expect(player.selectVariantTrack).toHaveBeenCalledTimes(2);
+  });
+
+  it('updates even hidden Shaka tiers when the active audio changes', async () => {
+    const getTracks = multiAudio();
+    const { pipeline } = await loadDash('http://host/a.mpd', 'application/dash+xml', null, {
+      qualityRule: () => ({ kind: 'max', height: 720 }),
+    });
+    const visible = lastShakaPlayer()!.getVariantTracks().slice(0, 4);
+    getTracks.mockReturnValue(visible.map((track, index) => ({ ...track, active: index === 3 })));
+    expect(pipeline.engineQualityTiers()?.map(tier => tier.bandwidth)).toEqual([1384000, 2384000, 4384000]);
   });
 
   it('plays the lowest Shaka video when the cap is below every one', async () => {
@@ -750,6 +866,7 @@ describe('PlayerPipeline desktop DASH', () => {
     });
     expect(lastShakaPlayer()?.configure).toHaveBeenLastCalledWith({ restrictions: {
       minBandwidth: 1128000, maxBandwidth: 1384000, minHeight: 480, maxHeight: 480,
+      minWidth: 853, maxWidth: 853,
     } });
   });
 
@@ -759,6 +876,70 @@ describe('PlayerPipeline desktop DASH', () => {
       qualityRule: () => ({ kind: 'max', height: 720 }),
     });
     expect(lastShakaPlayer()?.configure).toHaveBeenLastCalledWith({ restrictions: { maxHeight: 720 } });
+  });
+
+  it.each([
+    [[720, 1080, 3000000], [2560, 1068, 6000000]],
+    [[640, 360, 1000000], [1920, 800, 4000000], [3440, 900, 7000000], [2560, 1068, 6000000]],
+  ])('keeps all compliant Shaka tracks under a 1080p cap starting with %j', async (...sizes) => {
+    const tracks = sizes.map(([width, height, bandwidth], videoId) => ({ width, height, bandwidth, videoId }));
+    vi.spyOn(FakeShakaPlayer.prototype, 'getVariantTracks').mockReturnValue(
+      tracks as unknown as FakeShakaPlayer['variantTracks'],
+    );
+    await loadDash('http://host/a.mpd', 'application/dash+xml', null, {
+      qualityRule: () => ({ kind: 'max', height: 1080 }),
+    });
+    const calls = lastShakaPlayer()!.configure.mock.calls;
+    const limits = calls[calls.length - 1][0].restrictions as Record<string, number>;
+    const playable = tracks.filter(({ width, height, bandwidth }) =>
+      Math.max(width, height) <= (limits.maxWidth ?? Infinity)
+      && Math.min(width, height) <= limits.maxHeight
+      && bandwidth <= (limits.maxBandwidth ?? Infinity));
+    expect(playable).toEqual(tracks.slice(0, -1));
+  });
+
+  it('lets Shaka play padded 1080p but excludes cropped 1440p', async () => {
+    vi.spyOn(FakeShakaPlayer.prototype, 'getVariantTracks').mockReturnValue(
+      [[1280, 720, 3000000], [1920, 1088, 6000000], [2560, 1068, 8000000]]
+        .map(([width, height, bandwidth], videoId) => ({ width, height, bandwidth, videoId })) as unknown as FakeShakaPlayer['variantTracks'],
+    );
+    await loadDash('http://host/a.mpd', 'application/dash+xml', null, {
+      qualityRule: () => ({ kind: 'max', height: 1080 }),
+    });
+    expect(lastShakaPlayer()?.configure).toHaveBeenLastCalledWith({
+      restrictions: { maxHeight: 1088, maxWidth: 1920 },
+    });
+  });
+
+  it.each([
+    { kind: 'max', height: 720 } as const,
+    { kind: 'tier', height: 720, bandwidth: 3000000 } as const,
+  ])('keeps the full menu after Shaka filters tracks for %o', async rule => {
+    const tracks = [[1280, 720, 3000000], [2560, 1068, 8000000]]
+      .map(([width, height, bandwidth], videoId) => ({ width, height, bandwidth, videoId })) as unknown as FakeShakaPlayer['variantTracks'];
+    vi.spyOn(FakeShakaPlayer.prototype, 'getVariantTracks').mockImplementation(function (this: FakeShakaPlayer) {
+      const restricted = this.configure.mock.calls.some(([config]) => 'restrictions' in config);
+      return restricted ? tracks.slice(0, 1) : tracks;
+    });
+    const { pipeline } = await loadDash('http://host/a.mpd', 'application/dash+xml', null, { qualityRule: () => rule });
+    expect(lastShakaPlayer()?.getVariantTracks()).toHaveLength(1);
+    expect(pipeline.engineQualityTiers()?.map(tier => tier.width)).toEqual([1280, 2560]);
+  });
+
+  it.each([
+    [8000000, { maxHeight: 1088, maxBandwidth: 7000000 }],
+    [4000000, { maxHeight: 1088, minBandwidth: 6000000 }],
+    [6500000, { minHeight: 1080, maxHeight: 1088 }],
+  ])('excludes a %i bps Shaka video inside the allowed width and height bounds', async (rate, restrictions) => {
+    const tracks = [[1920, 1088, 6000000], [3440, 1080, 7000000], [2560, 1068, rate]]
+      .map(([width, height, bandwidth], videoId) => ({ width, height, bandwidth, videoId }));
+    vi.spyOn(FakeShakaPlayer.prototype, 'getVariantTracks').mockReturnValue(
+      tracks as unknown as FakeShakaPlayer['variantTracks'],
+    );
+    await loadDash('http://host/a.mpd', 'application/dash+xml', null, {
+      qualityRule: () => ({ kind: 'max', height: 1080 }),
+    });
+    expect(lastShakaPlayer()?.configure).toHaveBeenLastCalledWith({ restrictions });
   });
 
   it('seeds Shaka with a high estimate for Highest', async () => {

@@ -47,7 +47,7 @@ a new term after review, add a row here.
 | Player aspect ratio setting | Aspect Ratio | 画面比例 |
 | Aspect ratio modes | Auto / 16:9 / 4:3 / Zoom | 自动 / 16:9 / 4:3 / 缩放 |
 | Video quality setting | Video quality (menu: Video Quality) | 画质 |
-| Video quality options | Auto / Highest / Up to 4K / Up to 1080p / Up to 720p / Lowest | 自动 / 最高画质 / 最高 4K / 最高 1080p / 最高 720p / 最低画质 |
+| Video quality options | Auto / Highest / Up to 4K / Up to 1440p / Up to 1080p / Up to 720p / Lowest | 自动 / 最高画质 / 最高 4K / 最高 1440p / 最高 1080p / 最高 720p / 最低画质 |
 | Following the setting (menu row) | Default · {value} | 默认 · {value} |
 | A variant (menu row) | {resolution} · {bitrate} Mbps | {resolution} · {bitrate} Mbps |
 | Guide layout setting | Program guide layout | 节目指南布局 |

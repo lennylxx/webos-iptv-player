@@ -1,6 +1,6 @@
 import { formatNumber, t } from '../i18n';
-import { capHeight, resolutionName, type QualityTier, type VideoQuality } from '../utils/video-quality';
-import { nominalHeight } from '../utils/stream-info';
+import { nominalHeight, resolutionName } from '../utils/resolution';
+import { capHeight, type QualityTier, type VideoQuality } from '../utils/video-quality';
 
 export function videoQualityLabel(quality: VideoQuality): string {
   if (quality === 'auto') return t('player.qualityAuto');

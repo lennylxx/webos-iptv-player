@@ -15,7 +15,7 @@ import { Focus, type FocusScope, type Via } from '../navigation/focus-scope';
 import { InputMode } from '../navigation/input-mode';
 import { positionRowRing, rowFocusLayer } from '../navigation/row-focus-band';
 import { ASPECT_RATIOS, type AspectRatio } from '../services/aspect-ratio';
-import { tierRate, type QualityOverride, type QualityTier, type VideoQuality } from '../utils/video-quality';
+import { qualityKey, qualityPick, type QualityOverride, type QualityTier, type VideoQuality } from '../utils/video-quality';
 import { qualityTierLabel, videoQualityLabel } from './video-quality-labels';
 
 export interface QualityMenuState {
@@ -455,7 +455,7 @@ export class PlayerMenu {
       const tier = state?.tiers[Number(item.dataset.tierIndex)];
       if (pick === 'default') this.selectQuality(null);
       else if (pick === 'auto') this.selectQuality('auto');
-      else if (tier) this.selectQuality({ height: tier.height, bandwidth: tier.bandwidth });
+      else if (tier) this.selectQuality(qualityPick(tier));
       this.openMain();
     } else if (action === PICK_SPEED) {
       const rate = Number(item.dataset.playbackRate) as PlaybackRate;
@@ -549,7 +549,7 @@ export class PlayerMenu {
     // With the setting on Auto, an Auto pick is the Default row.
     if (state.override === 'auto') return state.setting === 'auto' ? 'quality:default' : 'quality:auto';
     const pinned = state.tiers[state.pinned];
-    return pinned ? `quality:${tierRate(pinned)}` : 'quality:default';
+    return pinned ? qualityKey(pinned) : 'quality:default';
   }
 
   private openMain(): void {
@@ -749,10 +749,10 @@ export class PlayerMenu {
           </div>
         ` : ''}
         ${tiers.map(({ tier, index }) => html`
-          <div class="menu-item" data-key="quality:${tierRate(tier)}"
+          <div class="menu-item" data-key="${qualityKey(tier)}"
                data-focusable data-menu-action="${PICK_QUALITY}" data-quality="tier"
                data-tier-index="${index}">
-            <span class="menu-check">${check(`quality:${tierRate(tier)}`)}</span>
+            <span class="menu-check">${check(qualityKey(tier))}</span>
             <span class="menu-track-label">${qualityTierLabel(tier)}</span>
           </div>
         `)}

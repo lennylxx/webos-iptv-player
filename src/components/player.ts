@@ -64,7 +64,8 @@ import type { QualityMenuState } from './player-menu';
 import { CONFIG } from '../config';
 import { StallWatchdog, type StallProbe, type StallRecovery } from '../utils/stall-watchdog';
 import { StartupWatchdog, type StartupFailure, type StartupProbe } from '../utils/startup-watchdog';
-import { nominalHeight, resolutionBadge, hdrLabel, frameRateLabel, pickVariant, nativeAtmos, codecName, surroundLabel, audioSummary, subtitleSummary, type StreamVariant, type MediaInfo } from '../utils/stream-info';
+import { resolutionBadge } from '../utils/resolution';
+import { hdrLabel, frameRateLabel, pickVariant, nativeAtmos, codecName, surroundLabel, audioSummary, subtitleSummary, type StreamVariant, type MediaInfo } from '../utils/stream-info';
 import { extFromUrl, diagnosticStreamUrl, isMovieFileUrl, streamUrlMime } from '../utils/url';
 import { isWebOS } from '../utils/platform';
 import { VodReconnect, type VodOutage } from './vod-reconnect';
@@ -3317,8 +3318,8 @@ export class Player {
     const v = this.videoEl;
     const lvl = this.pipeline.streamInfo();
     const info = this.vod ? this.vodInfo : null; // container-header readout for VOD; null on the Live path
-    const badge = resolutionBadge(v?.videoHeight ? nominalHeight(v.videoWidth, v.videoHeight)
-      : info ? nominalHeight(info.width, info.height) : 0);
+    const badge = v?.videoHeight ? resolutionBadge(v.videoWidth, v.videoHeight)
+      : info ? resolutionBadge(info.width, info.height) : null;
     const variant = !this.pipeline.isMseActive() && v
       ? pickVariant(this.manifestVariants, v.videoWidth, v.videoHeight)
       : null;

@@ -51,6 +51,62 @@ describe('qualityTiers', () => {
 });
 
 describe('bpsOption', () => {
+  it('does not let a lower resolution peak open the cap to a higher tier', () => {
+    const tiers = qualityTiers([
+      variant(720, 8000000, 4000000),
+      variant(1080, 6000000, 5000000),
+      variant(1440, 7700000, 7000000),
+    ]);
+    const cap = bpsOption(qualityRule('max1080', null), tiers);
+    expect(selected(cap, tiers, 'bandwidth')).toEqual([1]);
+    expect(selected(cap, tiers, 'average')).toEqual([0, 1]);
+  });
+
+  it('preserves adaptive switching when a single cheap variant is separated from the rest', () => {
+    const tiers = qualityTiers([
+      variant(360, 1000000), variant(1440, 2000000), variant(720, 3000000), variant(1080, 4000000),
+    ]);
+    expect(tiersInRange(bpsOption(qualityRule('max1080', null), tiers), tiers)).toEqual([2, 3]);
+  });
+
+  it('bounds both sides when peak and average rates rank the variants differently', () => {
+    const tiers = qualityTiers([
+      { ...variant(1068, 9000000, 4000000), width: 2560 },
+      variant(1080, 6000000, 5000000),
+    ]);
+    const cap = bpsOption(qualityRule('max1080', null), tiers);
+    expect(selected(cap, tiers, 'bandwidth')).toEqual([1]);
+    expect(selected(cap, tiers, 'average')).toEqual([1]);
+  });
+
+  it('excludes cheaper and costlier over-cap variants under either bandwidth attribute', () => {
+    const tiers = qualityTiers([
+      { ...variant(1068, 4000000, 3500000), width: 2560 },
+      { ...variant(1088, 6000000, 5000000), width: 1920 },
+      variant(1080, 8000000, 7000000),
+      variant(2160, 16000000, 12000000),
+    ]);
+    for (const ladder of [tiers, tiers.slice(0, 2)]) {
+      const cap = bpsOption(qualityRule('max1080', null), ladder);
+      for (const by of ['bandwidth', 'average'] as const) {
+        expect(selected(cap, ladder, by)).toEqual(ladder.length === 2 ? [1] : [1, 2]);
+      }
+    }
+  });
+
+  it('caps cropped and padded video by nominal height without changing a manual pick', () => {
+    const tiers = qualityTiers([
+      variant(720, 3000000),
+      { ...variant(1088, 6000000), width: 1920 },
+      { ...variant(1068, 8000000), width: 2560 },
+      { ...variant(1600, 16000000), width: 3840 },
+    ]);
+    expect(tiersInRange(bpsOption(qualityRule('max1080', null), tiers), tiers)).toEqual([0, 1]);
+    expect(tiersInRange(bpsOption(qualityRule('max1440', null), tiers), tiers)).toEqual([0, 1, 2]);
+    const pin = qualityRule('max1080', { height: 1068, bandwidth: 8000000 });
+    expect(tiersInRange(bpsOption(pin, tiers), tiers)).toEqual([2]);
+  });
+
   it('leaves Auto to the TV and starts Highest above every variant', () => {
     expect(bpsOption(qualityRule('auto', null), LADDER)).toBeNull();
     expect(bpsOption(qualityRule('highest', null), [])).toEqual({ start: 1000000000 });
@@ -98,7 +154,12 @@ describe('bpsOption', () => {
 });
 
 describe('tierIndex', () => {
-  it('finds a pick by bandwidth, then by height, then the highest tier below it', () => {
+  it('does not change height when an audio switch makes a different video match the saved bitrate', () => {
+    const tiers = qualityTiers([variant(1080, 4128000), variant(1068, 4384000)]);
+    expect(tierIndex(qualityRule('auto', { height: 1080, bandwidth: 4384000 }), tiers)).toBe(0);
+  });
+
+  it('finds the nearest bitrate at the saved height, then the highest tier below it', () => {
     expect(tierIndex(qualityRule('auto', { height: 720, bandwidth: 3000000 }), LADDER)).toBe(2);
     expect(tierIndex(qualityRule('auto', { height: 720, bandwidth: 2800000 }), LADDER)).toBe(2);
     expect(tierIndex(qualityRule('auto', { height: 900, bandwidth: 5000000 }), LADDER)).toBe(2);
@@ -114,6 +175,12 @@ describe('tiersInRange', () => {
 });
 
 describe('override', () => {
+  it('stores a width for new MSE picks and still reads old picks', () => {
+    const pick = { width: 2560, height: 1080, bandwidth: 4000000 };
+    expect(parseOverride(serializeOverride(pick))).toEqual(pick);
+    expect(parseOverride('tier:1080:4000000')).toEqual({ height: 1080, bandwidth: 4000000 });
+  });
+
   it('round-trips and rejects malformed values', () => {
     const pick = { height: 1080, bandwidth: 6000000 };
     expect(parseOverride(serializeOverride(pick))).toEqual(pick);

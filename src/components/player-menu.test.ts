@@ -995,6 +995,25 @@ describe('PlayerMenu', () => {
       expect(items().find(row => row.classList.contains('focused'))?.dataset.key).toBe('quality:1500000');
     });
 
+    it('selects equal-rate pictures independently', () => {
+      quality = { ...quality!, tiers: [1920, 2560].map(width => ({
+        ...tier(1080, 4000000), width, pinBandwidth: 4000000,
+      })), pinned: 0, override: { height: 1080, width: 1920, bandwidth: 4000000 } };
+      open();
+      expect(items()[3].dataset.key).not.toBe(items()[4].dataset.key);
+      expect(labels().slice(-2)).toEqual(['1440p · 4 Mbps', '✓ 1080p · 4 Mbps']);
+      items()[3].click();
+      expect(selectQuality).toHaveBeenCalledWith({ width: 2560, height: 1080, bandwidth: 4000000 });
+    });
+
+    it('shows the active audio bitrate but saves the stable video pick', () => {
+      quality = { ...quality!, tiers: [tier(720, 1500000), { ...tier(1080, 4384000), pinBandwidth: 4128000 }] };
+      open();
+      expect(labels()).toContain('1080p · 4.4 Mbps');
+      items()[3].click();
+      expect(selectQuality).toHaveBeenCalledWith({ width: 1920, height: 1080, bandwidth: 4128000 });
+    });
+
     it('sends a variant, Auto, or Default as the pick', () => {
       open();
       items()[3].click();

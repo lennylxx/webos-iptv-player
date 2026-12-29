@@ -1590,6 +1590,42 @@ test('the player menu sets the aspect ratio and each channel remembers its own',
   await expect.poll(fit).toBe('cover');
 });
 
+test('the 1440p setting caps native playback at the cropped 1440p variant', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Web0S Chrome/53.0' });
+  });
+  await routePlaylist(page);
+  await routeLiveManifest(page);
+  await page.route('**/one.m3u8', route => route.fulfill({
+    contentType: 'application/vnd.apple.mpegurl',
+    body: [
+      '#EXTM3U',
+      '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720',
+      'http://host/a.m3u8',
+      '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=2560x1068',
+      'http://host/b.m3u8',
+      '#EXT-X-STREAM-INF:BANDWIDTH=16000000,RESOLUTION=3840x1600',
+      'http://host/c.m3u8',
+    ].join('\n'),
+  }));
+  await neuterVideo(page);
+  await seedPlaylist(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'settings');
+  await page.locator('[data-settings-target="playback"]').click();
+  const quality = page.locator('#video-quality');
+  await quality.locator('.dropdown-trigger').click();
+  const option = quality.locator('[data-dropdown-value="max1440"]');
+  await expect(option).toHaveText('Up to 1440p');
+  await option.click();
+  await page.locator('#save-settings').click();
+  await liveLoaded(page);
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.locator('#video-player source').evaluate(
+    element => decodeURIComponent(element.getAttribute('type') ?? ''))).toContain('"maximum":8000000');
+});
+
 test('the player menu pins a video quality and reloads the channel with its bitrate range', async ({ page }) => {
   // The webOS native path is the one that hands the range to the TV.
   await page.addInitScript(() => {
@@ -1914,6 +1950,21 @@ test('the live OSD aligns current, remaining and next times at large text size',
     }));
   expect(Math.max(...baselines) - Math.min(...baselines)).toBeLessThan(0.1);
 });
+
+for (const [label, tier, width, height] of [['4K', 'uhd', 3840, 1608], ['8K', '8k', 7680, 3216]] as const) {
+  test(`the OSD recognizes a cropped ${label} picture`, async ({ page }) => {
+    await page.addInitScript(size => {
+      Object.defineProperties(HTMLVideoElement.prototype, {
+        videoWidth: { configurable: true, get: () => size.width },
+        videoHeight: { configurable: true, get: () => size.height },
+      });
+    }, { width, height });
+    await openPlayerWithGuide(page, 'Program 1');
+    const badge = page.locator(`#player-osd .si-badge--${tier}`);
+    await expect(badge).toHaveText(label);
+    await expect(badge).toHaveCSS('background-image', /linear-gradient/);
+  });
+}
 
 test('the OSD bounds long guide and stream text without moving the transport', async ({ page }) => {
   const long = 'Programme'.repeat(100);

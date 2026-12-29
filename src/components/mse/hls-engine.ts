@@ -1,7 +1,8 @@
 import type { AudioOption, SubtitleOption } from '../../types';
 import { hlsAudioOptions } from '../../utils/audio-tracks';
 import { hlsSubtitleOptions } from '../../utils/subtitle-tracks';
-import { qualityTiers, type BpsOption, type QualityTier } from '../../utils/video-quality';
+import { nominalHeight } from '../../utils/resolution';
+import { mseQualityTiers, tierIndex, tierRate, videoVariants, type QualityRule, type QualityTier } from '../../utils/video-quality';
 import type { MseEngine, PipelineStreamInfo } from './engine';
 
 type HlsInstance = InstanceType<typeof import('hls.js').default>;
@@ -15,47 +16,59 @@ function averageOf(level: HlsLevel): number {
 }
 
 function rateOf(level: HlsLevel): number {
-  return averageOf(level) || level.maxBitrate;
+  return averageOf(level) || level.bitrate || level.maxBitrate;
 }
 
 export function hlsQualityTiers(hls: HlsInstance): QualityTier[] {
-  return qualityTiers((hls.levels || []).map(level => ({
+  const tiers = videoVariants((hls.levels || []).map(level => ({
     width: level.width,
     height: level.height,
-    bandwidth: level.maxBitrate,
+    bandwidth: level.bitrate || level.maxBitrate,
     averageBandwidth: averageOf(level),
     videoCodec: level.videoCodec,
   })));
+  for (const tier of tiers) tier.pinBandwidth = tierRate(tier);
+  return mseQualityTiers(tiers);
 }
 
 // Before startLoad: hls.js keeps its levels sorted, height before bitrate.
-export function applyHlsQuality(hls: HlsInstance, bps: BpsOption | null): void {
+export function applyHlsQuality(hls: HlsInstance, rule: QualityRule, tiers: QualityTier[]): void {
   const levels = hls.levels || [];
-  if (!bps || !levels.length) return;
-  if (bps.start !== undefined) {
+  if (!levels.length) return;
+  if (rule.kind === 'max') {
+    let last = -1;
+    for (let i = levels.length - 1; i >= 0; i--) {
+      const level = levels[i];
+      if (nominalHeight(level.width, level.height) <= rule.height) {
+        if (last < 0) last = i;
+      } else if (last >= 0) {
+        // A cropped higher tier below the cap index would still be picked by ABR.
+        hls.removeLevel(i);
+        last--;
+      }
+    }
+    if (last >= 0) {
+      if (last < hls.levels.length - 1) hls.autoLevelCapping = last;
+      return;
+    }
+  }
+  if (rule.kind === 'highest') {
     let top = 0;
     levels.forEach((level, index) => { if (rateOf(level) > rateOf(levels[top])) top = index; });
     hls.startLevel = top;
-  }
-  if (bps.minimum === undefined && bps.maximum === undefined) return;
-  const allowed: number[] = [];
-  levels.forEach((level, index) => {
-    const rate = rateOf(level);
-    if ((bps.minimum === undefined || rate >= bps.minimum)
-      && (bps.maximum === undefined || rate <= bps.maximum)) allowed.push(index);
-  });
-  if (!allowed.length) return;
-  // A pin is a manual level: hls.js sorts levels by height before bitrate, so
-  // capping and a minimum bitrate could still let a level outside it in.
-  if (bps.minimum !== undefined) {
-    hls.startLevel = allowed[0];
-    hls.loadLevel = allowed[0];
     return;
   }
-  hls.autoLevelCapping = allowed[allowed.length - 1];
+  const tier = tiers[rule.kind === 'max' ? 0 : tierIndex(rule, tiers)];
+  if (!tier) return;
+  // A bitrate-sorted tier need not have the same index in hls.js.
+  const index = levels.findIndex(level => rateOf(level) === tierRate(tier)
+    && level.width === tier.width && level.height === tier.height && (level.bitrate || level.maxBitrate) === tier.bandwidth);
+  if (index < 0) return;
+  hls.startLevel = index;
+  hls.loadLevel = index;
 }
 
-export function createHlsEngine(hls: HlsInstance): MseEngine {
+export function createHlsEngine(hls: HlsInstance, menuTiers?: () => QualityTier[] | null): MseEngine {
   return {
     audioOptions(): AudioOption[] {
       return hlsAudioOptions(hls.audioTracks || [], hls.audioTrack);
@@ -84,7 +97,7 @@ export function createHlsEngine(hls: HlsInstance): MseEngine {
       };
     },
     qualityTiers(): QualityTier[] {
-      return hlsQualityTiers(hls);
+      return menuTiers?.() ?? hlsQualityTiers(hls);
     },
     destroy(): void {
       hls.destroy();

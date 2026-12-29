@@ -1,5 +1,6 @@
 import type { AudioOption, SubtitleOption } from '../../types';
-import { qualityTiers, tierIndex, tierRate, type QualityRule, type QualityTier } from '../../utils/video-quality';
+import { nominalHeight } from '../../utils/resolution';
+import { mseQualityTiers, tierIndex, tierRate, type QualityRule, type QualityTier } from '../../utils/video-quality';
 import type { MseEngine, PipelineStreamInfo } from './engine';
 
 interface ShakaAudioTrack {
@@ -38,12 +39,14 @@ export interface ShakaPlayerLike {
   getAudioTracks(): ShakaAudioTrack[];
   getTextTracks(): ShakaTextTrack[];
   getVariantTracks(): ShakaVariantTrack[];
+  selectVariantTrack(track: ShakaVariantTrack, clearBuffer: boolean): void;
   selectAudioTrack(track: ShakaAudioTrack): void;
   selectTextTrack(track?: ShakaTextTrack | null): void;
   destroy(): void | Promise<void>;
 }
 
 interface ShakaVideo {
+  videoId?: number | null;
   tier: QualityTier;
   /** Every audio pairing's combined bandwidth, which Shaka's restrictions compare. */
   bandwidths: number[];
@@ -51,17 +54,16 @@ interface ShakaVideo {
 
 // Shaka lists one variant per video and audio pairing; a tier is a video, shown
 // at its bandwidth with the playing audio.
-function shakaVideos(player: ShakaPlayerLike): ShakaVideo[] {
-  const tracks = player.getVariantTracks();
-  const audioId = tracks.find(track => track.active)?.audioId;
+function shakaVideos(tracks: ShakaVariantTrack[], audioId = tracks.find(track => track.active)?.audioId): ShakaVideo[] {
   const videos = new Map<string, ShakaVideo>();
   for (const track of tracks) {
     const bandwidth = track.bandwidth || 0;
     const key = track.videoId !== null && track.videoId !== undefined
-      ? `id:${track.videoId}` : `${track.height || 0}:${track.videoCodec || ''}:${bandwidth}`;
+      ? `id:${track.videoId}` : `${track.width || 0}:${track.height || 0}:${track.videoCodec || ''}:${bandwidth}`;
     let video = videos.get(key);
     if (!video) {
       video = {
+        videoId: track.videoId,
         tier: { width: track.width || 0, height: track.height || 0, bandwidth, averageBandwidth: 0 },
         bandwidths: [],
       };
@@ -70,37 +72,97 @@ function shakaVideos(player: ShakaPlayerLike): ShakaVideo[] {
     video.bandwidths.push(bandwidth);
     if (track.audioId === audioId) video.tier.bandwidth = bandwidth;
   }
-  return Array.from(videos.values());
+  // Use the same audio pairing for saved picks regardless of the active language.
+  videos.forEach(({ tier, bandwidths }) => {
+    tier.pinBandwidth = Math.min(...bandwidths);
+    tier.audioRates = bandwidths;
+  });
+  return Array.from(videos.values()).sort((a, b) => tierRate(a.tier) - tierRate(b.tier));
 }
 
-export function shakaQualityTiers(player: ShakaPlayerLike): QualityTier[] {
-  return qualityTiers(shakaVideos(player).map(video => ({ ...video.tier, videoCodec: 'video' })));
+export function shakaQualityTiers(player: ShakaPlayerLike, fullMenu?: ShakaVariantTrack[]): QualityTier[] {
+  const current = player.getVariantTracks();
+  const videos = shakaVideos(fullMenu ?? current, current.find(track => track.active)?.audioId);
+  return mseQualityTiers(videos.map(video => video.tier).filter(tier => tier.bandwidth > 0));
 }
 
-/** Shaka restrictions for a rule; null leaves its ABR alone. */
-export function shakaRestrictions(player: ShakaPlayerLike, rule: QualityRule): Record<string, number> | null {
-  const videos = shakaVideos(player);
-  const tiers = qualityTiers(videos.map(video => ({ ...video.tier, videoCodec: 'video' })));
-  if (tiers.length < 2) return null;
-  // Shaka fails the stream when a restriction leaves no variant, so a cap
-  // below every variant plays the lowest one, as the TV does.
-  const lowest = rule.kind === 'lowest'
-    || (rule.kind === 'max' && !tiers.some(tier => !tier.height || tier.height <= rule.height));
-  if (rule.kind === 'max' && !lowest) {
-    return tiers.some(tier => tier.height > rule.height) ? { maxHeight: rule.height } : null;
+// Shaka normalizes portrait tracks to landscape before comparing restrictions.
+function dimensions({ width, height }: QualityTier) {
+  return width && height > width ? { width: height, height: width } : { width, height };
+}
+
+interface ShakaQualityPlan {
+  restrictions: Record<string, number>;
+  videoId?: number | null;
+}
+
+export function shakaQualityPlan(player: ShakaPlayerLike, rule: QualityRule): ShakaQualityPlan | null {
+  const videos = shakaVideos(player.getVariantTracks());
+  if (videos.length < 2) return null;
+  if (rule.kind === 'max') {
+    const allowed = videos.filter(({ tier }) => nominalHeight(tier.width, tier.height) <= rule.height);
+    if (allowed.length === videos.length) return null;
+    if (allowed.length) {
+      // Shaka compares coded dimensions, not the label on the quality menu.
+      const sizes = allowed.map(({ tier }) => dimensions(tier));
+      const maxHeight = Math.max(...sizes.map(size => size.height));
+      const maxWidth = Math.max(...sizes.map(size => size.width));
+      const limits: Record<string, number> = { maxHeight };
+      const excluded = videos.filter(({ tier }) => nominalHeight(tier.width, tier.height) > rule.height
+        && dimensions(tier).height <= maxHeight);
+      if (excluded.some(({ tier }) => dimensions(tier).width > maxWidth)) limits.maxWidth = maxWidth;
+      const inside = excluded.filter(({ tier }) => dimensions(tier).width <= maxWidth);
+      if (!inside.length) return { restrictions: limits };
+
+      // Ultrawide and padded pictures can enclose a disallowed size. Keep all
+      // audio pairings if bandwidth separates them; otherwise pin an allowed size.
+      const low = Math.min(...allowed.map(video => Math.min(...video.bandwidths)));
+      const high = Math.max(...allowed.map(video => Math.max(...video.bandwidths)));
+      if (inside.some(video => video.bandwidths.some(rate => rate < low))) limits.minBandwidth = low;
+      if (inside.some(video => video.bandwidths.some(rate => rate > high))) limits.maxBandwidth = high;
+      const minHeight = Math.min(...sizes.map(size => size.height));
+      const minWidth = Math.min(...sizes.map(size => size.width));
+      for (const video of inside) {
+        if (!video.bandwidths.some(rate => rate >= low && rate <= high)) continue;
+        const size = dimensions(video.tier);
+        if (size.height < minHeight) limits.minHeight = minHeight;
+        else if (size.width < minWidth) limits.minWidth = minWidth;
+        else return pinVideo(allowed[0]);
+      }
+      return { restrictions: limits };
+    }
   }
-  if (!lowest && rule.kind !== 'tier') return null;
-  const tier = tiers[lowest ? 0 : tierIndex(rule, tiers)];
-  const video = videos.find(candidate => tierRate(candidate.tier) === tierRate(tier));
-  if (!video) return null;
+  // Shaka fails playback if a cap excludes every variant.
+  if (rule.kind !== 'max' && rule.kind !== 'lowest' && rule.kind !== 'tier') return null;
+  // Match the actual video, not a menu rate shared by multiple pictures.
+  const index = rule.kind === 'tier' ? tierIndex(rule, videos.map(video => video.tier)) : 0;
+  return pinVideo(videos[index]);
+}
+
+function pinVideo(video: ShakaVideo): ShakaQualityPlan {
+  const { width, height } = dimensions(video.tier);
   return {
-    minBandwidth: Math.min(...video.bandwidths),
-    maxBandwidth: Math.max(...video.bandwidths),
-    ...(tier.height ? { minHeight: tier.height, maxHeight: tier.height } : {}),
+    videoId: video.videoId,
+    restrictions: {
+      minBandwidth: Math.min(...video.bandwidths),
+      maxBandwidth: Math.max(...video.bandwidths),
+      ...(width ? { minWidth: width, maxWidth: width } : {}),
+      ...(height ? { minHeight: height, maxHeight: height } : {}),
+    },
   };
 }
 
-export function createShakaEngine(player: ShakaPlayerLike): MseEngine {
+// Shaka may choose another video on an audio change even with ABR disabled.
+export function restoreShakaVideo(player: ShakaPlayerLike, videoId: number): void {
+  const tracks = player.getVariantTracks();
+  const active = tracks.find(track => track.active);
+  if (active?.videoId === videoId) return;
+  const target = tracks.find(track => track.videoId === videoId && track.audioId === active?.audioId)
+    ?? tracks.find(track => track.videoId === videoId);
+  if (target) player.selectVariantTrack(target, true);
+}
+
+export function createShakaEngine(player: ShakaPlayerLike, menuTracks?: () => ShakaVariantTrack[] | undefined): MseEngine {
   return {
     audioOptions(): AudioOption[] {
       return player.getAudioTracks().map((track, index) => ({
@@ -150,7 +212,7 @@ export function createShakaEngine(player: ShakaPlayerLike): MseEngine {
       };
     },
     qualityTiers(): QualityTier[] {
-      return shakaQualityTiers(player);
+      return shakaQualityTiers(player, menuTracks?.());
     },
     destroy(): void | Promise<void> {
       return player.destroy();

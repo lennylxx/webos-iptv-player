@@ -2102,17 +2102,17 @@ describe('Settings.save', () => {
     expect(onSave).toHaveBeenCalledWith('apply');
   });
 
-  it('saves the Video quality under Playback', () => {
+  it.each(['max1080', 'max1440'])('saves the Video quality %s under Playback', quality => {
     state.playlists = [];
     settings.render();
     const dropdown = container.querySelector('#settings-playback #video-quality');
     expect(dropdown).not.toBeNull();
 
     click('#video-quality [data-dropdown-trigger]');
-    click('#video-quality [data-dropdown-value="max1080"]');
+    click(`#video-quality [data-dropdown-value="${quality}"]`);
     click('#save-settings');
 
-    expect(storageMock.setVideoQuality).toHaveBeenCalledWith('max1080');
+    expect(storageMock.setVideoQuality).toHaveBeenCalledWith(quality);
     expect(onSave).toHaveBeenCalledWith('apply');
   });
 

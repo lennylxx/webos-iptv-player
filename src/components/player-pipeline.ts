@@ -43,10 +43,10 @@ import { NativeAudioInfo } from './native-audio-info';
 import { parseClosedCaptions, parseSubtitleRenditions } from '../utils/subtitle-tracks';
 import { parseVariants, type StreamVariant } from '../utils/stream-info';
 import { mediaOptionSourceType } from '../utils/webos-media-option';
-import { bpsOption, needsTiers, qualityTiers, type BpsOption, type QualityRule, type QualityTier } from '../utils/video-quality';
+import { bpsOption, needsTiers, qualityTiers, videoVariants, type BpsOption, type QualityRule, type QualityTier } from '../utils/video-quality';
 import { applyHlsQuality, createHlsEngine, hlsQualityTiers } from './mse/hls-engine';
 import type { MseEngine, PipelineStreamInfo } from './mse/engine';
-import { createShakaEngine, shakaQualityTiers, shakaRestrictions, type ShakaPlayerLike } from './mse/shaka-engine';
+import { createShakaEngine, restoreShakaVideo, shakaQualityPlan, shakaQualityTiers, type ShakaPlayerLike } from './mse/shaka-engine';
 import {
   containerMime,
   nativeSourceMime,
@@ -1493,7 +1493,7 @@ export class PlayerPipeline {
       }, headers, true);
       return;
     }
-    const hlsTiers = hlsRead === undefined ? undefined : hlsRead ? qualityTiers(parseVariants(hlsRead.text)) : null;
+    const hlsTiers = hlsRead === undefined ? undefined : hlsRead ? videoVariants(parseVariants(hlsRead.text)) : null;
     if (this.luna) {
       const previous = this.luna;
       this.luna = null;
@@ -1564,7 +1564,7 @@ export class PlayerPipeline {
       transport: dash ? 'MPEG-DASH' : 'HLS',
       playReadyClientId: dash?.clientId || undefined,
       bps: this.qualityBps(rule,
-        dash ? (dash.parsed ? qualityTiers(dash.parsed.variants) : null) : hlsTiers ?? null,
+        dash ? (dash.parsed ? videoVariants(dash.parsed.variants) : null) : hlsTiers ?? null,
         token, dash ? 'dash' : 'hls', 'luna') ?? undefined,
       label,
       onFallback: (fallback, code, stage, unsupported) => {
@@ -1822,7 +1822,7 @@ export class PlayerPipeline {
 
   // The master's tiers, or null when it could not be read.
   private noteVariants(url: string, read: ManifestRead | null): QualityTier[] | null {
-    const tiers = read ? qualityTiers(parseVariants(read.text)) : null;
+    const tiers = read ? videoVariants(parseVariants(read.text)) : null;
     if (!tiers || tiers.length < 2) {
       if (this.noChoice.size >= CONFIG.PLAYER.NO_CHOICE_MEMORY) this.noChoice.clear();
       this.noChoice.add(url);
@@ -1935,7 +1935,7 @@ export class PlayerPipeline {
       this.loadWithShaka(url, loadToken, config);
       return;
     }
-    const tiers = parsed ? qualityTiers(parsed.variants) : null;
+    const tiers = parsed ? videoVariants(parsed.variants) : null;
     if (configured?.type !== 'playready' && detected?.type !== 'playready') {
       this.playNativeDash(url, '', tiers);
       return;
@@ -2067,7 +2067,9 @@ export class PlayerPipeline {
       if (rule.kind !== 'auto') hlsConfig.autoStartLoad = false;
       const hls = new Hls(hlsConfig);
       this.hls = hls;
-      this.engine = createHlsEngine(hls);
+      // Keep the complete menu even if the cap removes an intermediate level.
+      let menuTiers: QualityTier[] | null = null;
+      this.engine = createHlsEngine(hls, () => menuTiers);
       hls.loadSource(url);
       hls.attachMedia(this.videoEl);
       // The audio/subtitle track lists aren't ready at MANIFEST_PARSED — hls.js
@@ -2080,7 +2082,10 @@ export class PlayerPipeline {
       hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, this.callbacks.onSubtitleTracksUpdated);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (rule.kind !== 'auto') {
-          applyHlsQuality(hls, this.qualityBps(rule, hlsQualityTiers(hls), loadToken, 'hls', 'mse'));
+          const tiers = hlsQualityTiers(hls);
+          if (rule.kind === 'max') menuTiers = tiers;
+          this.qualityBps(rule, tiers, loadToken, 'hls', 'mse');
+          applyHlsQuality(hls, rule, tiers);
           hls.startLoad();
         }
         this.callbacks.onEngineQualityTiers?.();
@@ -2194,7 +2199,9 @@ export class PlayerPipeline {
       const shaka = loaded as ShakaNamespace;
       const videoEl = this.videoEl;
       const player = new shaka.Player();
-      const engine = createShakaEngine(player);
+      let menuTracks: ReturnType<ShakaPlayerLike['getVariantTracks']> | undefined;
+      let pinnedVideo: number | null | undefined;
+      const engine = createShakaEngine(player, () => menuTracks);
       this.engine = engine;
       this.msePending = false;
       const rule = this.callbacks.qualityRule();
@@ -2246,6 +2253,7 @@ export class PlayerPipeline {
       }
       const notifyAudioTracks = (event: Event) => {
         if (loadToken === this.loadToken && this.engine === engine) {
+          if (pinnedVideo != null) restoreShakaVideo(player, pinnedVideo);
           const info = engine.streamInfo();
           log.info('Shaka variant changed', 'event=playback.dash.variant.changed',
             label, `reason=${event.type}`,
@@ -2311,9 +2319,17 @@ export class PlayerPipeline {
             `drm=${this.activeDrm}`,
             this.callbacks.playbackLabel(loadToken));
         }
-        this.qualityBps(rule, shakaQualityTiers(player), loadToken, 'dash', 'mse');
-        const restrictions = shakaRestrictions(player, rule);
-        if (restrictions) player.configure({ restrictions });
+        const tiers = shakaQualityTiers(player);
+        this.qualityBps(rule, tiers, loadToken, 'dash', 'mse');
+        const plan = shakaQualityPlan(player, rule);
+        if (plan) {
+          // Shaka hides disallowed variants from getVariantTracks() after configure.
+          menuTracks = player.getVariantTracks();
+          pinnedVideo = plan.videoId;
+          if (pinnedVideo != null) player.configure({ abr: { enabled: false } });
+          player.configure({ restrictions: plan.restrictions });
+          if (pinnedVideo != null) restoreShakaVideo(player, pinnedVideo);
+        }
         this.callbacks.onEngineQualityTiers?.();
         this.callbacks.onAudioTracksUpdated();
         this.callbacks.onSubtitleTracksUpdated();
