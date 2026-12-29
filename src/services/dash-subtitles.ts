@@ -22,6 +22,8 @@ export class DashSubtitles {
   private windowPoll = 0; // the newest poll whose manifest has been read
   private _active = false;
   private clock: (() => number) | null = null;
+  // Where a line went that may be a copy whose original has yet to load, by what it says.
+  private guesses = new Map<string, number>();
   private manifestText: string | undefined;
   private onUnavailable: ((reason: string) => void) | null = null;
   private loadedSegment = false;
@@ -79,6 +81,7 @@ export class DashSubtitles {
     }
     this.cueTrack.disable();
     this.seen.clear();
+    this.guesses.clear();
   }
 
   private now(): number {
@@ -211,13 +214,24 @@ export class DashSubtitles {
   // A line that runs on into another segment comes with both.
   private isRepeated(segment: DashSubtitleSegment, start: number, cue: VttCue): boolean {
     if (!segment.duration) return false;
-    const end = start + cue.end - cue.start;
-    if ((start <= segment.start || end >= segment.start + segment.duration)
-      && this.cueTrack.has(start, end, cue.text)) return true;
+    const length = cue.end - cue.start;
+    const atEdge = start <= segment.start || start + length >= segment.start + segment.duration;
+    if (atEdge && this.cueTrack.has(start, start + length, cue.text)) return true;
     // In the first seconds, a copy can pass for a segment-relative line. An end that only
     // rounds past the segment's start is no overlap.
-    return cue.start < segment.start && cue.end > segment.start + 0.001
-      && this.cueTrack.has(cue.start, cue.end, cue.text);
+    const mayBeCopy = cue.start < segment.start && cue.end > segment.start + 0.001;
+    if (mayBeCopy && this.cueTrack.has(cue.start, cue.end, cue.text)) return true;
+    // Only a segment that the line's own times reach can bring the same line.
+    if (!mayBeCopy && (!atEdge || start !== cue.start)) return false;
+    // A copy that loads before its original goes to the wrong time until another such segment
+    // brings the line again.
+    const key = `${String(cue.start)}|${String(cue.end)}|${cue.text}`;
+    const guess = this.guesses.get(key);
+    this.guesses.delete(key);
+    if (guess !== undefined && guess !== start
+      && this.cueTrack.move(guess, guess + length, cue.text, cue.start)) return true;
+    if (mayBeCopy && start !== cue.start) this.guesses.set(key, start);
+    return false;
   }
 }
 

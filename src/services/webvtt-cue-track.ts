@@ -100,14 +100,28 @@ export class WebVttCueTrack {
 
   /** Whether this cue, timed as for `add`, is on the track. */
   has(start: number, end: number, text: string): boolean {
+    return this.find(start, end, text) !== null;
+  }
+
+  /** Moves this cue, timed as for `add`, to another start; false when it is not on the track. */
+  move(start: number, end: number, text: string, to: number): boolean {
+    const cue = this.find(start, end, text);
+    if (!cue) return false;
+    cue.startTime += to - start;
+    cue.endTime += to - start;
+    this.sync();
+    return true;
+  }
+
+  private find(start: number, end: number, text: string): VTTCue | null {
     const cues = this.track?.cues;
     for (let i = 0; cues && i < cues.length; i++) {
       const cue = cues[i] as VTTCue;
       if (cue.text === text
         && Math.abs(cue.startTime - this.offset - start) < SAME_TIME_S
-        && Math.abs(cue.endTime - this.offset - end) < SAME_TIME_S) return true;
+        && Math.abs(cue.endTime - this.offset - end) < SAME_TIME_S) return cue;
     }
-    return false;
+    return null;
   }
 
   // Blink keeps drawing a removed or rewritten cue while the media is paused,

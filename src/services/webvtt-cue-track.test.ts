@@ -90,7 +90,7 @@ describe('WebVttCueTrack', () => {
       .toEqual([[11.5, 13.5]]);
   });
 
-  it('finds a cue by its text and timing, whatever the offset', () => {
+  it('finds and moves a cue by its text and timing, whatever the offset', () => {
     vi.stubGlobal('VTTCue', FakeVTTCue);
     const native = fakeTrack();
     const video = { addTextTrack: () => native } as unknown as HTMLVideoElement;
@@ -105,6 +105,11 @@ describe('WebVttCueTrack', () => {
     expect(renderer.has(1, 2, 'Bravo')).toBe(false);
     expect(renderer.has(1, 2.5, 'Alpha')).toBe(false);
     expect(renderer.has(1.5, 2, 'Alpha')).toBe(false);
+
+    expect(renderer.move(1, 2, 'Bravo', 5)).toBe(false);
+    expect(renderer.move(1, 2, 'Alpha', 5)).toBe(true);
+    expect(renderer.has(1, 2, 'Alpha')).toBe(false);
+    expect(renderer.has(5, 6, 'Alpha')).toBe(true);
   });
 
   it('prunes old cues, clears on disable and reports ownership', () => {

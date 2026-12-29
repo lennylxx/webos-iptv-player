@@ -607,6 +607,63 @@ describe('DashSubtitles over a failing server', () => {
       service.stop();
     });
 
+    // Such as the pieces of one long line. The first segment has none.
+    it.each([
+      ['after a shorter first segment', '<S t="0" d="2"/><S d="4" r="2"/>', '00:00:00.000 --> 00:00:04.000', [2, 6, 10]],
+      ['in equal segments', '<S t="0" d="4" r="2"/>', '00:00:02.000 --> 00:00:05.000', [6, 10]],
+    ])('keeps the same segment-relative line of several segments %s', async (_name, timeline, times, starts) => {
+      const { cues, video, service } = harness();
+      video.currentTime = 0;
+      const manifest = MPD.replace('<S t="20" d="4"/>', timeline);
+      vi.stubGlobal('fetch', faultFetch(url => ({
+        body: url.endsWith('.mpd') ? manifest : url.endsWith('sub-0.vtt') ? 'WEBVTT\n' : `WEBVTT\n\n${times}\nAlpha\n`,
+      })));
+
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+
+      expect(cues.map(cue => (cue as unknown as VTTCue).startTime)).toEqual(starts);
+      service.stop();
+    });
+
+    it('keeps a line that one segment-relative segment holds twice', async () => {
+      const { cues, video, service } = harness();
+      video.currentTime = 0;
+      const line = '00:00:01.000 --> 00:00:05.000\nAlpha\n';
+      vi.stubGlobal('fetch', faultFetch({
+        'http://host/stream.mpd': { body: MPD.replace('<S t="20" d="4"/>', '<S t="0" d="4"/><S d="16"/>') },
+        'http://host/sub-0.vtt': { body: 'WEBVTT\n' },
+        'http://host/sub-4.vtt': { body: `WEBVTT\n\n${line}\n${line}` },
+      }));
+
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+
+      expect(cues.map(cue => (cue as unknown as VTTCue).startTime)).toEqual([5, 5]);
+      service.stop();
+    });
+
+    // The first segment is refused once and then slow, so the later ones load before it.
+    it.each([
+      ['the next segment loads', 2, '00:00:02.000 --> 00:00:05.000', [2, 5]],
+      ['the next two segments load', 3, '00:00:02.000 --> 00:00:09.000', [2, 9]],
+    ])('shows it once in the first seconds when %s first', async (_name, count, times, expected) => {
+      const { cues, video, service } = harness();
+      video.currentTime = 0;
+      const body = `WEBVTT\n\n${times}\nAlpha\n`;
+      const segment = (index: number) => `http://host/sub-${String(index * 4)}.vtt`;
+      vi.stubGlobal('fetch', faultFetch({
+        'http://host/stream.mpd': { body: window(count).replace('t="20"', 't="0"') },
+        [segment(0)]: [{ status: 500 }, { body, delayMs: 5000 }],
+        [segment(1)]: { body },
+        [segment(2)]: { body },
+      }));
+
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(cues.map(cue => [(cue as unknown as VTTCue).startTime, (cue as unknown as VTTCue).endTime])).toEqual([expected]);
+      service.stop();
+    });
+
     it('shows it once when the next segment loads first', async () => {
       const { cues, video, service } = harness();
       const body = 'WEBVTT\n\n00:00:26.000 --> 00:00:29.000\nAlpha\n';
