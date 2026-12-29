@@ -1617,7 +1617,8 @@ class App {
     ParentalControlService.authorize({ ...liveParentalRequest(channel, 'reminder'), label: '' }, () => {
       // The unlock reveals the channel, but lists rebuild only after this runs.
       PlaylistService.applyCustomization();
-      const index = ReminderService.resolveChannelIndex(key);
+      const revealed = PlaylistService.channels.indexOf(channel);
+      const index = revealed >= 0 ? revealed : ReminderService.resolveChannelIndex(key, channel.playlistIds);
       if (index >= 0) this.playChannel(index);
       else {
         log.warn('Unlocked reminder channel is missing', 'event=parental.reminder.missing',
@@ -1641,17 +1642,22 @@ class App {
     const due = ReminderService.dueNow();
     const r = due[0];
     if (!r) return;
-    const concealed = ReminderService.concealedChannel(r.channelKey);
+    const target = ReminderService.resolveReminder(r);
+    if (!target) return;
+    const concealed = !PlaylistService.channels.includes(target);
     this.reminderPromptEnds = r.stopMs;
     this.reminderPrompt.show(
       truncate(r.title, CONFIG.REMINDER.TITLE_MAX),
       truncate(r.channelName, CONFIG.REMINDER.CHANNEL_MAX),
       {
       onConfirm: () => {
-        ReminderService.remove(r.channelKey, r.startMs);
-        const idx = ReminderService.resolveChannelIndex(r.channelKey);
-        if (idx >= 0) this.playChannel(idx);
-        else if (concealed) this.playConcealedReminder(r.channelKey, concealed);
+        const current = ReminderService.resolveReminder(r);
+        if (current) {
+          ReminderService.remove(r.channelKey, r.startMs);
+          const idx = PlaylistService.channels.indexOf(current);
+          if (idx >= 0) this.playChannel(idx);
+          else this.playConcealedReminder(r.channelKey, current);
+        }
         this.showNextReminder();
       },
       onCancel: () => {
@@ -1661,7 +1667,7 @@ class App {
         }
         this.showNextReminder();
       },
-    }, concealed !== null);
+    }, concealed);
   }
 
   // The one answer to "who gets the next key": handleKey routes by the owner,

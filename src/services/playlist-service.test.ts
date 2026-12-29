@@ -40,12 +40,14 @@ const { storageMock, cacheMock, fetchTextMock, heldReleaseMock } = vi.hoisted(()
         epgSources?: unknown[];
         timestamp?: number;
         sourceIds?: string[];
+        refreshState?: import('./idb-cache').CachedPlaylist['refreshState'];
       } | null;
       if (!cached) return null;
       return {
         epgSources: cached.epgSources ?? [],
         timestamp: cached.timestamp,
         sourceIds: cached.sourceIds,
+        ...(cached.refreshState ? { refreshState: cached.refreshState } : {}),
         channelCount: cached.channels.length,
         readChannels: (onChunk?: (chunk: unknown[]) => boolean | void) =>
           Promise.resolve(onChunk?.(cached.channels) === false ? null : cached.channels),
@@ -520,6 +522,7 @@ describe('PlaylistService.refresh', () => {
       6 * 60 * 60 * 1000,
       { signature: 's1', generation: 0 },
       ['a', 'b'],
+      undefined,
     );
   });
 
@@ -589,12 +592,11 @@ describe('PlaylistService.refresh', () => {
     expect(PlaylistService.hasFailedSource(['a'])).toBe(false);
   });
 
-  it('keeps the current list when an automatic refresh is incomplete', async () => {
+  it('retains only the failed source and drops obsolete shared memberships', async () => {
     await PlaylistService.refresh();
-    const previousChannels = PlaylistService.channels;
     const previousEpgSources = PlaylistService.epgSources;
     fetchTextMock.mockImplementation((url: string) =>
-      url.includes('p1') ? Promise.reject(new Error('boom')) : Promise.resolve(P2),
+      url.includes('p1') ? Promise.reject(new Error('boom')) : Promise.resolve('#EXTM3U\n#EXTINF:-1,Delta\nhttp://stream/u4'),
     );
 
     const channels = await PlaylistService.refresh(
@@ -602,24 +604,29 @@ describe('PlaylistService.refresh', () => {
       { preserveOnFailure: true },
     );
 
-    expect(channels).toBe(previousChannels);
-    expect(PlaylistService.channels).toBe(previousChannels);
-    expect(PlaylistService.epgSources).toBe(previousEpgSources);
-    expect(PlaylistService.channels.map(channel => channel.name))
-      .toEqual(['Alpha', 'Bravo', 'Charlie']);
+    expect(PlaylistService.epgSources).toEqual(previousEpgSources);
+    expect(channels.map(ch => [ch.name, ch.playlistIds]))
+      .toEqual([['Alpha', ['a']], ['Bravo', ['a']], ['Delta', ['b']]]);
     expect(PlaylistService.hasFailedSource(['a'])).toBe(true);
-    expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledOnce();
+    expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledTimes(2);
   });
 
-  it.each(invalidResponses)('keeps the current list when an automatic refresh gets %j', async body => {
+  it.each(invalidResponses)('retains shared channels without duplicates on %j', async body => {
     await PlaylistService.refresh();
-    const previousChannels = PlaylistService.channels;
     fetchTextMock.mockResolvedValueOnce(body);
 
     await PlaylistService.refresh(undefined, { preserveOnFailure: true });
 
-    expect(PlaylistService.channels).toBe(previousChannels);
+    expect(PlaylistService.channels.map(ch => ch.playlistIds)).toEqual([['a'], ['a', 'b'], ['b']]);
     expect(PlaylistService.hasFailedSource(['a'])).toBe(true);
+    expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not replace or renew the list when every source fails', async () => {
+    const previous = await PlaylistService.refresh();
+    fetchTextMock.mockRejectedValue(new Error('offline'));
+    expect(await PlaylistService.refresh(undefined, { preserveOnFailure: true })).toBe(previous);
+    expect(PlaylistService.hasFailedSource(['b'])).toBe(true);
     expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledOnce();
   });
 
@@ -634,6 +641,7 @@ describe('PlaylistService.refresh', () => {
     await PlaylistService.refresh(undefined, { preserveOnFailure: true });
 
     expect(PlaylistService.channels.map(ch => ch.name)).toEqual(['Delta']);
+    expect(PlaylistService.hasFailedSource(['a'])).toBe(true);
   });
 
   it('clears unresolved source state when the catalog is reset', async () => {
@@ -800,6 +808,45 @@ http://host:8080/live/u1/p1/102.ts`;
     const [live] = await PlaylistService.refresh();
     expect(channelKey(live)).toBe('xc:x:101');
     expect(live.catchupSource).toContain('/999.');
+  });
+
+  it('drops account archive data when only the failed manual source still lists a stream', async () => {
+    storageMock.getPlaylists.mockReturnValue([...storageMock.getPlaylists(), { id: 'm', name: 'M', url: 'http://host/list' }]);
+    let online = true;
+    fetchTextMock.mockImplementation(async (url: string) => {
+      if (url.includes('get_live_streams')) return '[{"stream_id":101,"tv_archive":1,"tv_archive_duration":3},{"stream_id":102}]';
+      if (url.includes('player_api.php')) return '{}';
+      if (online) return XT;
+      if (url.endsWith('/list')) throw new Error('offline');
+      return '#EXTM3U\n#EXTINF:-1,Bravo\nhttp://host:8080/live/u1/p1/102.ts';
+    });
+    await PlaylistService.refresh();
+    expect(PlaylistService.channels[0].catchupAccountId).toBe('x');
+    online = false;
+    await PlaylistService.refresh(undefined, { preserveOnFailure: true });
+    const retained = PlaylistService.channels.find(ch => ch.name === 'Alpha')!;
+    expect(retained.playlistIds).toEqual(['m']);
+    expect(retained.catchupAccountId).toBeUndefined();
+    expect(retained.catchupStreamId).toBeUndefined();
+    expect(retained.catchupSource).toBe('');
+    expect(retained.catchupDays).toBe(0);
+  });
+
+  it('refreshes a sibling through repeated Live catalog outages', async () => {
+    storageMock.getPlaylists.mockReturnValue([...storageMock.getPlaylists(), { id: 'm', name: 'M', url: 'http://host/list' }]);
+    const online = fetchTextMock.getMockImplementation()!;
+    let name = 'First';
+    fetchTextMock.mockImplementation((url: string) => url === 'http://host/list'
+      ? Promise.resolve(`#EXTM3U\n#EXTINF:-1,${name}\nhttp://stream/m`)
+      : name === 'First' ? online(url) : Promise.resolve('{}'));
+    await PlaylistService.refresh();
+    for (name of ['Second', 'Third']) {
+      await PlaylistService.refresh(undefined, { preserveOnFailure: true });
+      expect(PlaylistService.channels.map(ch => ch.name)).toEqual(['Alpha', 'Bravo', name]);
+      expect(channelKey(PlaylistService.channels[0])).toBe('xc:x:101');
+      expect(PlaylistService.hasFailedSource(['x'])).toBe(true);
+    }
+    expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledTimes(3);
   });
 
   it.each([false, true])('keeps confirmed rows through a catalog outage (progressive=%s)', async progressive => {
@@ -2169,7 +2216,7 @@ describe('PlaylistService.load', () => {
       expect(PlaylistService.epgSources.map(source => source.playlistIds))
         .toEqual([['m'], ['x2']]);
       expect(cacheMock.scheduleCachedPlaylist).toHaveBeenCalledWith(
-        expect.any(Array), expect.any(Array), 1000, expect.any(Number), expect.anything(), ['m', 'x2']);
+        expect.any(Array), expect.any(Array), 1000, expect.any(Number), expect.anything(), ['m', 'x2'], undefined);
     });
 
     // Regression: an empty cached part read every chunk and stamped the
@@ -2825,6 +2872,7 @@ describe('PlaylistService customization', () => {
       6 * 60 * 60 * 1000,
       { signature: 's1', generation: 0 },
       ['a'],
+      undefined,
     );
   });
 

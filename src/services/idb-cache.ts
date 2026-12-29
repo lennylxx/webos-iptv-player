@@ -182,6 +182,11 @@ interface StreamMimeEntry {
   updatedAt: number;
 }
 
+interface PlaylistRefreshState {
+  failedSourceIds: string[];
+  incompleteLiveSource: string | null;
+}
+
 interface CachedPlaylistPayload {
   sourceSignature: string;
   // Older v6 writers only recorded archive IDs, even on catalog direct routes.
@@ -194,6 +199,7 @@ interface CachedPlaylistPayload {
   timestamp: number;
   // Every playlist id the channels may carry, so a load can skip scanning them.
   sourceIds?: string[];
+  refreshState?: PlaylistRefreshState;
 }
 
 type StoredRecord = Record<string, unknown> & CacheFields;
@@ -226,6 +232,7 @@ let scheduledPlaylist: {
   refreshIntervalMs: number | null;
   sourceSignature: string;
   sourceIds: string[] | undefined;
+  refreshState?: PlaylistRefreshState;
   scheduledAt: number;
 } | null = null;
 let playlistFrame: number | null = null;
@@ -286,6 +293,7 @@ function persistScheduledPlaylist(): void {
     pending.sourceSignature,
     pending.refreshIntervalMs,
     pending.sourceIds,
+    pending.refreshState,
   ).then((outcome) => {
     if (outcome) {
       for (const listener of playlistWriteListeners) listener();
@@ -363,8 +371,10 @@ export function scheduleCachedPlaylist(
   refreshIntervalMs: number | null = CONFIG.DEFAULT_PLAYLIST_REFRESH_INTERVAL_MS,
   token: PlaylistCacheToken = playlistCacheToken(),
   sourceIds?: string[],
+  refreshState?: PlaylistRefreshState,
 ): void {
-  if (!channels.length) return;
+  // An automatic refresh can explicitly replace the last channel with an empty list.
+  if (!channels.length && !refreshState) return;
   if (
     token.generation !== playlistGeneration
     || token.signature !== playlistSourceSignature()
@@ -391,6 +401,7 @@ export function scheduleCachedPlaylist(
     refreshIntervalMs,
     sourceSignature: token.signature,
     sourceIds,
+    refreshState,
     scheduledAt,
   };
   cancelPlaylistSchedule();
@@ -2119,6 +2130,7 @@ export interface CachedPlaylist {
   epgSources: EpgSource[];
   timestamp: number;
   sourceIds?: string[];
+  refreshState?: PlaylistRefreshState;
   channelCount: number;
   /**
    * Reads the channels a chunk at a time, each in its own task, handing each
@@ -2146,17 +2158,19 @@ export async function openCachedPlaylist(
   if (refreshIntervalMs !== null && Date.now() - timestamp >= refreshIntervalMs) return null;
   const ref: CacheRecordRef = { store: PLAYLIST_STORE, key: PLAYLIST_CACHE_KEY, timestamp: version };
   const info = playlistChunkInfo(payload);
-  if (!info?.channelCount) return null;
+  if (!info || (!info.channelCount && !payload.refreshState)) return null;
   const head = {
     epgSources: payload.epgSources ?? [],
     timestamp,
     sourceIds: payload.sourceIds,
+    refreshState: payload.refreshState,
   };
   return {
     ...head,
     channelCount: info.channelCount,
     readChannels: async (onChunk) => {
       const channels: Channel[] = [];
+      if (!info.chunkCount && !info.channelCount) return channels;
       const singleSources = new Map<string, readonly string[]>();
       const shareCatchup = catchupStringSharer();
       let next = readPlaylistChunk(0, raw.timestamp);
@@ -2231,6 +2245,7 @@ export async function getCachedPlaylist(
   epgSources: EpgSource[];
   timestamp: number;
   sourceIds?: string[];
+  refreshState?: PlaylistRefreshState;
 } | null> {
   const cached = await openCachedPlaylist(refreshIntervalMs);
   const channels = cached && await cached.readChannels();
@@ -2240,6 +2255,7 @@ export async function getCachedPlaylist(
     epgSources: cached.epgSources,
     timestamp: cached.timestamp,
     sourceIds: cached.sourceIds,
+    refreshState: cached.refreshState,
   };
 }
 
@@ -2264,6 +2280,7 @@ function playlistHeadMatches(stored: CachedPlaylistPayload, next: CachedPlaylist
   return stored.sourceSignature === next.sourceSignature
     && stored.liveIds === next.liveIds
     && sameCachedValue(stored.sourceIds, next.sourceIds)
+    && sameCachedValue(stored.refreshState, next.refreshState)
     && sameCachedValue(stored.epgSources, next.epgSources);
 }
 
@@ -2329,9 +2346,10 @@ function setCachedPlaylistWithSignature(
   sourceSignature: string,
   refreshIntervalMs: number | null,
   sourceIds?: string[],
+  refreshState?: PlaylistRefreshState,
 ): Promise<PlaylistWriteOutcome | null> {
   const held = heldRecord(channels);
-  if (!channels.length) {
+  if (!channels.length && !refreshState) {
     held?.release();
     return Promise.resolve(null);
   }
@@ -2343,6 +2361,7 @@ function setCachedPlaylistWithSignature(
     epgSources,
     timestamp,
     ...(sourceIds ? { sourceIds } : {}),
+    ...(refreshState ? { refreshState } : {}),
   } satisfies CachedPlaylistPayload;
   return enqueueMutation(async (): Promise<PlaylistWriteOutcome | null> => {
     const version = await unchangedPlaylistVersion(payload);

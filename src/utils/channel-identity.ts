@@ -112,6 +112,7 @@ export function matchesChannelKey(ch: Channel, key: string): boolean {
 // Row order chooses what to play, never whether two keys identify the same channel.
 interface ChannelIdentityIndex {
   first: Map<string, number>;
+  duplicates: Map<string, number[]>;
   primary: Map<string, string>;
   indexed: number;
 }
@@ -121,16 +122,25 @@ const identityIndexes = new WeakMap<Channel[], ChannelIdentityIndex>();
 export function channelIdentityIndex(channels: Channel[]): ChannelIdentityIndex {
   let index = identityIndexes.get(channels);
   if (!index) {
-    index = { first: new Map(), primary: new Map(), indexed: 0 };
+    index = { first: new Map(), duplicates: new Map(), primary: new Map(), indexed: 0 };
     identityIndexes.set(channels, index);
   }
   // Progressive loads append to the same array before publishing the final list.
-  const { first, primary } = index;
+  const { first, duplicates, primary } = index;
+  const add = (key: string, i: number): void => {
+    const previous = first.get(key);
+    if (previous === undefined) first.set(key, i);
+    else if (previous !== i) {
+      const rows = duplicates.get(key);
+      if (rows) rows.push(i);
+      else duplicates.set(key, [previous, i]);
+    }
+  };
   for (let i = index.indexed; i < channels.length; i++) {
     const key = channelKey(channels[i]);
-    if (!first.has(key)) first.set(key, i);
+    add(key, i);
     for (const alternate of alternateChannelKeys(channels[i], key)) {
-      if (!first.has(alternate)) first.set(alternate, i);
+      add(alternate, i);
       primary.set(alternate, key);
     }
   }
@@ -139,14 +149,31 @@ export function channelIdentityIndex(channels: Channel[]): ChannelIdentityIndex 
 }
 
 // A URL hash alone cannot identify the account that created a legacy reminder.
-export function reminderBelongsTo(item: Pick<Reminder, 'playlistIds'>, channel: Channel): boolean {
+export function reminderBelongsTo(item: { playlistIds?: readonly string[] }, channel: Channel): boolean {
   return !item.playlistIds?.length || item.playlistIds.some(id => channel.playlistIds.includes(id));
 }
 
+export function reminderChannelIndex(
+  channels: Channel[], item: { channelKey: string; playlistIds?: readonly string[] }, unique = false,
+): number {
+  const { first, duplicates } = channelIdentityIndex(channels);
+  const index = first.get(item.channelKey);
+  if (index === undefined) return -1;
+  const rows = duplicates.get(item.channelKey);
+  if (!rows) return reminderBelongsTo(item, channels[index]) ? index : -1;
+  let match = -1;
+  for (const i of rows) {
+    if (!reminderBelongsTo(item, channels[i])) continue;
+    if (!unique) return i;
+    if (match >= 0) return -1;
+    match = i;
+  }
+  return match;
+}
+
 export function reminderChannelKey(channels: Channel[], item: Pick<Reminder, 'channelKey' | 'playlistIds'>): string | null {
-  const index = channelIdentityIndex(channels).first.get(item.channelKey);
-  if (index === undefined || !reminderBelongsTo(item, channels[index])) return null;
-  return channelKey(channels[index]);
+  const index = reminderChannelIndex(channels, item);
+  return index < 0 ? null : channelKey(channels[index]);
 }
 
 export function primaryChannelKey(channels: Channel[], key: string): string {

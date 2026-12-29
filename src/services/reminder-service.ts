@@ -2,8 +2,9 @@ import type { Channel, Reminder } from '../types';
 import { CONFIG } from '../config';
 import { StorageService } from './storage-service';
 import { PlaylistService } from './playlist-service';
+import { EpgService } from './epg-service';
 import {
-  channelIdentityIndex, channelKey, matchesChannelKey, primaryChannelKey, reminderBelongsTo, reminderChannelKey,
+  channelIdentityIndex, channelKey, primaryChannelKey, reminderBelongsTo, reminderChannelIndex, reminderChannelKey,
 } from '../utils/channel';
 import { truncate } from '../utils/text';
 import { t } from '../i18n';
@@ -27,36 +28,49 @@ function activityName(chKey: string, startMs: number): string {
 // The last count logged, so a repeated prune stays quiet.
 let loggedDormant = 0;
 
-function indexOfChannelKey(channels: Channel[], chKey: string): number {
-  return channelIdentityIndex(channels).first.get(chKey) ?? -1;
+function reminderTarget(item: Pick<Reminder, 'channelKey' | 'playlistIds' | 'epgSourceUrl'>): Channel | null {
+  const channels = PlaylistService.getUnconcealedChannels();
+  const index = reminderChannelIndex(channels, item, true);
+  if (index >= 0) return channels[index];
+  if (!item.epgSourceUrl) return null;
+  // A formerly shared stream can split into two addresses with the same key.
+  const candidates = channelIdentityIndex(channels).duplicates.get(item.channelKey);
+  if (!candidates) return null;
+  let match: Channel | null = null;
+  for (const i of candidates) {
+    const ch = channels[i];
+    if (!reminderBelongsTo(item, ch) || EpgService.getSourceUrl(ch) !== item.epgSourceUrl) continue;
+    if (match) return null;
+    match = ch;
+  }
+  return match;
 }
 
 // A system alarm can outlive its local reminder. Never guess between token variants.
-function launchKey(raw: unknown): string | null {
+function launchChannel(raw: unknown): Channel | null {
   const key = parseReminderChannelKey(raw);
-  if (!key || !/^[0-9a-f]{8}$/.test(key)) return key;
-  const migrated = StorageService.migratedAlarmKey(key);
-  if (migrated) return migrated;
-  const channels = PlaylistService.getUnconcealedChannels();
+  if (!key) return null;
+  const stable = /^[0-9a-f]{8}$/.test(key) ? StorageService.migratedAlarmKey(key) : key;
+  if (stable) return reminderTarget({ channelKey: stable });
   const alarms = StorageService.getReminders().filter(item => item.channelKey === key);
-  let match: string | null = null;
-  let address: string | undefined;
-  for (const channel of channels) {
-    if (!matchesChannelKey(channel, key)) continue;
-    if (alarms.some(item => !reminderBelongsTo(item, channel))) return null;
-    const current = channelKey(channel);
-    if (match && (match !== current || (current === key && address !== channel.url))) return null;
-    match = current;
-    address = channel.url;
-  }
-  return match;
+  if (!alarms.length) return reminderTarget({ channelKey: key });
+  const match = reminderTarget(alarms[0]);
+  return alarms.every((item, i) => i === 0 || reminderTarget(item) === match) ? match : null;
 }
 
 function matchesReminder(item: Reminder, key: string, start: number): boolean {
   if (item.startMs !== start) return false;
   const channels = PlaylistService.getUnconcealedChannels();
   if (!item.playlistIds?.length && item.channelKey === key) return true;
-  return primaryChannelKey(channels, key) === reminderChannelKey(channels, item);
+  const resolved = reminderChannelKey(channels, item);
+  return resolved !== null && (key === item.channelKey || primaryChannelKey(channels, key) === resolved);
+}
+
+// Prefer the stored alarm over a different channel that now shares its URL key.
+function findReminder(list: Reminder[], key: string, start: number): Reminder | undefined {
+  const exact = list.find(item => item.channelKey === key && item.startMs === start);
+  if (exact) return matchesReminder(exact, key, start) ? exact : undefined;
+  return list.find(item => matchesReminder(item, key, start));
 }
 
 class ReminderServiceImpl {
@@ -127,17 +141,12 @@ class ReminderServiceImpl {
 
   remove(chKey: string, startMs: number): void {
     const list = this.list();
-    const removed = list.filter(r => matchesReminder(r, chKey, startMs));
-    this.save(list.filter(r => !removed.includes(r)));
-    for (const reminder of removed) this.cancelSchedule(reminder.channelKey, startMs);
+    const removed = findReminder(list, chKey, startMs);
+    if (!removed) return;
+    this.save(list.filter(r => r !== removed));
+    this.cancelSchedule(removed.channelKey, startMs);
     this.notifyChange();
-    if (removed.length) {
-      log.info(
-        'Reminder removed',
-        'event=reminder.removed',
-        `count=${String(removed.length)}`,
-      );
-    }
+    log.info('Reminder removed', 'event=reminder.removed', 'count=1');
   }
 
   clearAll(): void {
@@ -158,23 +167,27 @@ class ReminderServiceImpl {
 
   markAnswered(chKey: string, startMs: number): void {
     const list = this.list();
-    const r = list.find(x => matchesReminder(x, chKey, startMs));
+    const r = findReminder(list, chKey, startMs);
     if (!r) return;
     r.answered = true;
     this.save(list);
     this.notifyChange();
   }
 
-  resolveChannelIndex(chKey: string): number {
-    return indexOfChannelKey(PlaylistService.channels, chKey);
+  resolveChannelIndex(channelKey: string, playlistIds?: readonly string[]): number {
+    return reminderChannelIndex(PlaylistService.channels, { channelKey, playlistIds }, true);
+  }
+
+  resolveReminder(item: Reminder): Channel | null {
+    return reminderTarget(item);
   }
 
   // Parental concealment hides a channel without removing it, so its
   // reminders and alarms must survive.
-  private concealedByParental(chKey: string): boolean {
-    const channels = PlaylistService.getUnconcealedChannels();
-    const channel = channels[indexOfChannelKey(channels, chKey)];
-    return !!channel && ParentalControlService.concealedWhenLocked(liveParentalRequest(channel));
+  private concealedByParental(reminder: Reminder): boolean {
+    const channel = reminderTarget(reminder);
+    if (channel) return ParentalControlService.concealedWhenLocked(liveParentalRequest(channel));
+    return this.channelExists(reminder);
   }
 
   // Reschedules reminders whose system notification must switch between the
@@ -184,7 +197,7 @@ class ReminderServiceImpl {
       if (reminder.answered || reminder.startMs <= now || reminder.stopMs <= now) continue;
       const name = activityName(reminder.channelKey, reminder.startMs);
       if (!this.channelExists(reminder)) continue;
-      if (this.scheduledConcealed.get(name) !== this.concealedByParental(reminder.channelKey)) {
+      if (this.scheduledConcealed.get(name) !== this.concealedByParental(reminder)) {
         this.schedule(reminder);
       }
     }
@@ -275,28 +288,27 @@ class ReminderServiceImpl {
   // launch, object on webOSRelaunch) and resolve it to a channel index (-1 if
   // absent, malformed, or the channel is gone).
   resolveLaunchChannel(rawLaunchParams: unknown): number {
-    const key = launchKey(rawLaunchParams);
-    return key ? this.resolveChannelIndex(key) : -1;
+    const channel = launchChannel(rawLaunchParams);
+    return channel ? PlaylistService.channels.indexOf(channel) : -1;
   }
 
   // A hidden locked channel isn't in the visible list; a reminder for it
   // still needs it to ask for the PIN.
-  concealedChannel(chKey: string): Channel | null {
-    if (this.resolveChannelIndex(chKey) >= 0) return null;
+  concealedChannel(channelKey: string, playlistIds?: readonly string[]): Channel | null {
+    if (this.resolveChannelIndex(channelKey, playlistIds) >= 0) return null;
     const channels = PlaylistService.getUnconcealedChannels();
-    return channels[indexOfChannelKey(channels, chKey)] ?? null;
+    return channels[reminderChannelIndex(channels, { channelKey, playlistIds }, true)] ?? null;
   }
 
   resolveConcealedLaunchChannel(rawLaunchParams: unknown): { key: string; channel: Channel } | null {
-    const key = launchKey(rawLaunchParams);
-    const channel = key ? this.concealedChannel(key) : null;
-    return key && channel ? { key, channel } : null;
+    const channel = launchChannel(rawLaunchParams);
+    return channel && !PlaylistService.channels.includes(channel) ? { key: channelKey(channel), channel } : null;
   }
 
   // Includes reminders for channels hide mode conceals; they prompt without names.
   dueNow(now = Date.now()): Reminder[] {
     return this.list().filter(r =>
-      !r.answered && r.startMs <= now && now < r.stopMs && this.channelExists(r));
+      !r.answered && r.startMs <= now && now < r.stopMs && reminderTarget(r) !== null);
   }
 
   prune(now = Date.now()): void {
@@ -359,7 +371,7 @@ class ReminderServiceImpl {
       return;
     }
     const name = activityName(reminder.channelKey, reminder.startMs);
-    const concealed = this.concealedByParental(reminder.channelKey);
+    const concealed = this.concealedByParental(reminder);
     this.scheduledConcealed.set(name, concealed);
     // Cap title/channel so a long name can't overflow the toast/alert.
     const title = concealed ? '' : truncate(reminder.title, CONFIG.REMINDER.TITLE_MAX);

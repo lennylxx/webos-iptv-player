@@ -23,6 +23,7 @@ vi.mock('../utils/channel', async importOriginal => {
 });
 
 import { ReminderService } from './reminder-service';
+import { EpgService } from './epg-service';
 import { StorageService } from './storage-service';
 import { bindChannelKey, channelKey } from '../utils/channel';
 import { CONFIG } from '../config';
@@ -88,6 +89,52 @@ describe('ReminderService store', () => {
 
     state.channels = many.slice(1) as never[];
     expect(ReminderService.resolveChannelIndex(target)).toBe(48);
+  });
+
+  it.each(['remove', 'markAnswered'] as const)('does not repeat an alert after %s when another source claims its alias', action => {
+    const shared = chan('http://host/a?token=1', 'A', ['a', 'x']);
+    bindChannelKey(shared, 'xc:x:101');
+    state.channels = [shared, chan('http://host/a?token=2', 'B', ['b'])];
+    StorageService.setReminders([rem({ playlistIds: ['b'] })]);
+    const [due] = ReminderService.dueNow(1500);
+    expect(due).toBeDefined();
+    ReminderService[action](due.channelKey, due.startMs);
+    expect(ReminderService.dueNow(1500)).toEqual([]);
+  });
+
+  it('waits for a unique guide match before prompting for a split stream', () => {
+    const first = chan('http://host/a?token=1', 'A', ['a']);
+    const second = chan('http://host/a?token=2', 'B', ['b']);
+    state.channels = [first, second];
+    StorageService.setReminders([rem({ playlistIds: ['a', 'b'], epgSourceUrl: 'http://guide/b' })]);
+    const guide = vi.spyOn(EpgService, 'getSourceUrl').mockReturnValue(null);
+    try {
+      ReminderService.prune(1500);
+      expect(ReminderService.dueNow(1500)).toEqual([]);
+      expect(ReminderService.list()).toHaveLength(1);
+      guide.mockImplementation(ch => 'http://guide/' + ch.playlistIds[0]);
+      const [due] = ReminderService.dueNow(1500);
+      expect(due).toBeDefined();
+      expect(ReminderService.resolveReminder(due)).toBe(second);
+      expect(ReminderService.resolveLaunchChannel({ reminderChannelKey: keyA })).toBe(1);
+      guide.mockReturnValue('http://guide/b');
+      expect(ReminderService.resolveReminder(due)).toBeNull();
+      expect(ReminderService.dueNow(1500)).toEqual([]);
+      expect(ReminderService.resolveLaunchChannel({ reminderChannelKey: keyA })).toBe(-1);
+    } finally {
+      guide.mockRestore();
+    }
+  });
+
+  it('dismisses only the displayed reminder when a shared alias also has an alarm', () => {
+    const shared = chan('http://host/a?token=1', 'A', ['a', 'x']);
+    bindChannelKey(shared, 'xc:x:101');
+    state.channels = [shared, chan('http://host/a?token=2', 'B', ['b'])];
+    const other = rem({ channelKey: 'xc:x:101', playlistIds: ['x'] });
+    StorageService.setReminders([other, rem({ playlistIds: ['b'] })]);
+    const due = ReminderService.dueNow(1500)[1];
+    ReminderService.remove(due.channelKey, due.startMs);
+    expect(ReminderService.list()).toEqual([other]);
   });
 
   it('dueNow returns only on-air, unanswered, resolvable reminders', () => {
@@ -663,6 +710,28 @@ describe('ReminderService scheduling', () => {
     ReminderService.setDevMode(false);
   });
 
+  it('keeps the alarm and tunes its own source when another token appears first', () => {
+    const request = mockLuna();
+    const target = chan('http://host/a?token=2', 'B', ['b']);
+    state.channels = [chan('http://host/a?token=1', 'A', ['a']), target];
+    state.failed = ['b'];
+    StorageService.setPlaylists(['a', 'b'].map(id => ({ id, name: id, url: 'http://host/' + id })));
+    StorageService.setReminders([rem({ playlistIds: ['b'] })]);
+    ReminderService.prune(500);
+    expect(request).not.toHaveBeenCalled();
+    ReminderService.reschedulePending(500);
+    expect(request).toHaveBeenCalledOnce();
+    expect(ReminderService.dueNow(1500)).toHaveLength(1);
+    const params = { reminderChannelKey: keyA };
+    expect(ReminderService.resolveLaunchChannel(params)).toBe(1);
+    expect(ReminderService.resolveChannelIndex(keyA, ['b'])).toBe(1);
+    state.channels = state.channels.slice(0, 1);
+    state.concealed = [target];
+    expect(ReminderService.resolveLaunchChannel(params)).toBe(-1);
+    expect(ReminderService.resolveConcealedLaunchChannel(params)?.channel).toBe(target);
+    expect(ReminderService.concealedChannel(keyA, ['b'])).toBe(target);
+  });
+
   it('reschedules only future unanswered reminders', () => {
     const future = rem({ startMs: 5000, stopMs: 6000 });
     ReminderService.add(future);
@@ -710,6 +779,7 @@ describe('ReminderService launch params', () => {
     const second = chan('http://host/a?token=2', 'B', ['x']);
     state.channels = [first, second];
     expect(ReminderService.resolveLaunchChannel({ reminderChannelKey: keyA })).toBe(-1);
+    expect(ReminderService.resolveChannelIndex(keyA, ['x'])).toBe(-1);
   });
 
   it('resolves reminderChannelKey from a JSON string (cold launch)', () => {

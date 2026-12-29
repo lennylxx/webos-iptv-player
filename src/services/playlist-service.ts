@@ -1,6 +1,7 @@
 import {
   UNCATEGORIZED_GROUP,
   type Channel,
+  type ChannelSourceFields,
   type ChannelGroupId,
   type EpgSource,
   type LastChannel,
@@ -118,6 +119,8 @@ interface CachedSources {
   channels: Channel[];
   epgSources: EpgSource[];
   sourceIds: string[];
+  failedSourceIds: string[];
+  incompleteLiveSource: string | null;
   timestamp: number;
 }
 
@@ -205,16 +208,75 @@ function channelsOfSources(channels: Channel[], ids: EnabledSources): Channel[] 
     const filtered = sources.length === 1 ? sources : sources.filter(id => ids.has(id));
     const playlistIds = filtered.length === 1 ? ids.get(filtered[0]) : filtered;
     if (!playlistIds?.length) continue;
-    const row = { ...plainChannel(channel), playlistIds };
-    if (row.liveAccountId && !ids.has(row.liveAccountId)) {
-      delete row.liveAccountId;
-      delete row.liveStreamId;
-      delete row.xtreamDirect;
-      delete row.directExactOnly;
-    }
-    kept.push(row);
+    kept.push(copyForSources(channel, playlistIds));
   }
   return kept;
+}
+
+const sourceFields = [
+  'id', 'name', 'logo', 'group', 'sourceGroups', 'tvgShift', 'channelNumber', 'radio', 'sourceAttributes', 'seekPreview',
+  'catchup', 'catchupSource', 'catchupDays', 'catchupAccountId', 'catchupStreamId',
+  'catchupDerived', 'catchupInherited', 'catchupCorrection', 'catchupTimeZone', 'catchupTimeOffsetMinutes',
+] as const;
+
+function originalFields(ch: Channel): ChannelSourceFields {
+  if (ch.sourceName === undefined && ch.sourceGroup === undefined) return ch;
+  return { ...plainChannel(ch), name: ch.sourceName ?? ch.name, group: ch.sourceGroup ?? ch.group };
+}
+
+function rememberVariant(row: Channel, playlistId: string, source: ChannelSourceFields): void {
+  const first = originalFields(row);
+  let fields: Partial<ChannelSourceFields> | undefined;
+  function compare<K extends keyof ChannelSourceFields>(key: K): void {
+    if (first[key] !== source[key]) (fields ??= {})[key] = source[key];
+  }
+  sourceFields.forEach(compare);
+  if (fields) (row.sourceVariants ??= []).push({ playlistId, fields });
+}
+
+function copyForSources(channel: Channel, playlistIds: readonly string[]): Channel {
+  const row = { ...plainChannel(channel), playlistIds };
+  if (channel.sourceVariants) {
+    const fieldsFor = (id: string) => channel.sourceVariants?.find(item => item.playlistId === id)?.fields;
+    const original = originalFields(channel);
+    row.name = original.name;
+    row.group = original.group;
+    delete row.sourceName;
+    delete row.sourceGroup;
+    delete row.groupKey;
+    delete row.sourceVariants;
+    Object.assign(row, fieldsFor(playlistIds[0]));
+    for (let i = 1; i < playlistIds.length; i++) {
+      rememberVariant(row, playlistIds[i], { ...plainChannel(channel), name: original.name, group: original.group, ...fieldsFor(playlistIds[i]) });
+    }
+  }
+  if (row.liveAccountId && !playlistIds.includes(row.liveAccountId)) {
+    delete row.liveAccountId;
+    delete row.liveStreamId;
+    delete row.xtreamDirect;
+    delete row.directExactOnly;
+  }
+  if (row.catchupAccountId && !playlistIds.includes(row.catchupAccountId)) {
+    delete row.catchupAccountId;
+    delete row.catchupStreamId;
+    delete row.catchupTimeZone;
+    delete row.catchupTimeOffsetMinutes;
+    if (row.catchup === 'xtream') {
+      row.catchup = '';
+      row.catchupSource = '';
+      row.catchupDays = 0;
+    }
+  }
+  return row;
+}
+
+function cachedRefreshState(cached: CachedPlaylist, ids: EnabledSources) {
+  const state = cached.refreshState;
+  const account = state?.incompleteLiveSource;
+  return {
+    failedSourceIds: state?.failedSourceIds.filter(id => ids.has(id)) ?? [],
+    incompleteLiveSource: account && ids.has(account) ? account : null,
+  };
 }
 
 function epgSourcesOf(sources: EpgSource[], ids: EnabledSources): EpgSource[] {
@@ -568,6 +630,7 @@ class PlaylistServiceImpl {
       channels: channelsOfSources(channels, enabledIds).slice(),
       epgSources: epgSourcesOf(cached.epgSources, enabledIds),
       sourceIds: cached.sourceIds!.filter(id => enabledIds.has(id)),
+      ...cachedRefreshState(cached, enabledIds),
       timestamp: cached.timestamp,
     };
   }
@@ -631,11 +694,13 @@ class PlaylistServiceImpl {
       return null;
     }
     this.listPartial = false;
-    this.failedSourceIds.clear();
+    const state = cachedRefreshState(cached, enabledIds);
+    this.failedSourceIds = new Set(state.failedSourceIds);
     this.refreshTimestamp = cached.timestamp;
-    this.incompleteLiveSource = null;
+    this.incompleteLiveSource = state.incompleteLiveSource;
+    const deferMigration = !!this.incompleteLiveSource || this.failedSourceIds.size > 0;
     const final = filtered ? ([] as Channel[]).concat(...parts) : all;
-    if (bindKeys?.collecting) bindKeys.bind(final);
+    if (bindKeys?.collecting) bindKeys.bind(final, deferMigration);
     const adopted = progressive ? this.endProgressive(progressive, final, true) : false;
     const migration = bindKeys?.finish();
     if (migration) {
@@ -643,7 +708,7 @@ class PlaylistServiceImpl {
       if (signal.aborted) return this.channels;
     }
     this.allChannels = final;
-    this.confirmedSources = JSON.stringify(StorageService.getLoadedPlaylists());
+    this.confirmedSources = this.incompleteLiveSource ? '' : JSON.stringify(StorageService.getLoadedPlaylists());
     this.epgSources = sourcesStillEnabled
       ? cached.epgSources
       : epgSourcesOf(cached.epgSources, enabledIds);
@@ -750,7 +815,10 @@ class PlaylistServiceImpl {
           });
         }
         // One row in All, but still visible in each source's own tab.
-        if (!existing.playlistIds.includes(source[0])) existing.playlistIds = existing.playlistIds.concat(source);
+        if (!existing.playlistIds.includes(source[0])) {
+          rememberVariant(existing, source[0], originalFields(ch));
+          existing.playlistIds = existing.playlistIds.concat(source);
+        }
         return false;
       }
       ch.playlistIds = source;
@@ -761,10 +829,10 @@ class PlaylistServiceImpl {
     const epgSources: EpgSource[] = base
       ? base.epgSources.map(source => ({ ...source, playlistIds: source.playlistIds.slice() }))
       : [];
-    let failedPlaylists = 0;
     let loadedSources = 0;
-    const failedSourceIds = new Set<string>();
-    let incompleteLiveSource: string | null = null;
+    const failedSourceIds = new Set(base?.failedSourceIds);
+    const retainFailures = options.retainFailedSources || options.preserveOnFailure;
+    let incompleteLiveSource = base?.incompleteLiveSource ?? null;
     let completedProcessed = 0;
     let completedKept = 0;
     const addEpgSource = (url: string, playlistId: string, kind: EpgSource['kind']): void => {
@@ -774,6 +842,28 @@ class PlaylistServiceImpl {
         return;
       }
       epgSources.push({ url, playlistIds: [playlistId], kind });
+    };
+    const retainSource = (ids: readonly [string]): void => {
+      const id = ids[0];
+      releaseHeldRecord(allChannels);
+      for (const ch of this.allChannels) {
+        if (ch.playlistIds.includes(id)) mergeChannel(copyForSources(ch, ids), ids);
+      }
+      for (const epg of this.epgSources) {
+        if (epg.playlistIds.includes(id)) addEpgSource(epg.url, id, epg.kind);
+      }
+    };
+    // A sibling may have failed on first load even though this account was confirmed.
+    const hasConfirmedLive = (id: string): boolean => this.incompleteLiveSource !== id
+      && (canKeep || this.allChannels.some(ch => ch.playlistIds.includes(id)));
+    const failSource = (ids: readonly [string]): void => {
+      failedSourceIds.add(ids[0]);
+      if (!retainFailures) return;
+      if (options.preserveOnFailure && ids[0] === bindKeys?.accountId) {
+        incompleteLiveSource = hasConfirmedLive(ids[0]) ? null : ids[0];
+      }
+      // Wait for the first success before copying a possibly large offline list.
+      if (!options.preserveOnFailure || loadedSources) retainSource(ids);
     };
 
     for (let playlistIndex = 0; playlistIndex < sources.length; playlistIndex++) {
@@ -848,6 +938,10 @@ class PlaylistServiceImpl {
           `items=${String(liveCatalog.streams.length)}`,
           `elapsedMs=${String(Date.now() - catalogStarted)}`,
         );
+        if (!liveCatalog.available && options.preserveOnFailure && hasConfirmedLive(plKey)) {
+          failSource(playlistIds);
+          continue;
+        }
         if (!liveCatalog.available && canKeep) {
           releaseHeldRecord(allChannels);
           this.refreshTimestamp = Date.now();
@@ -1024,14 +1118,14 @@ class PlaylistServiceImpl {
           log.warn('Playlist diagnostics:',
             parsed.issues.slice(0, 5).map(issue => `${issue.code}@${issue.line}`).join(', '));
         }
-        // An error page must not take the channels a source lists. One that lists
-        // none has nothing to lose, and would hold up every automatic refresh.
-        if (isErrorDocument(parsed) && (pl.source === 'upload' || options.retainFailedSources
-          || (options.preserveOnFailure && this.allChannels.some(ch => ch.playlistIds.includes(plKey))))) {
+        if (isErrorDocument(parsed) && (pl.source === 'upload' || retainFailures)) {
           failureReason = 'parse_error';
           throw new Error('Invalid playlist response');
         }
         noteConnectionLimit(plKey, parsed.maxConnections);
+        if (options.preserveOnFailure && !loadedSources) {
+          failedSourceIds.forEach(id => retainSource([id]));
+        }
         log.info('Parsed', parsed.channels.length, 'channels,', parsed.groups.length, 'groups',
           parsed.epgUrl ? `| epg: ${parsed.epgUrl}` : '');
         // The worker already dropped this playlist's own copies.
@@ -1092,18 +1186,7 @@ class PlaylistServiceImpl {
           this.clearProgressive();
           options.onChannels?.();
         }
-        failedPlaylists++;
-        failedSourceIds.add(plKey);
-        if (options.retainFailedSources) {
-          // Copy only this source's share: a sibling may have been removed.
-          releaseHeldRecord(allChannels);
-          for (const ch of this.allChannels) {
-            if (ch.playlistIds.includes(plKey)) mergeChannel({ ...plainChannel(ch) }, playlistIds);
-          }
-          for (const epg of this.epgSources) {
-            if (epg.playlistIds.includes(plKey)) addEpgSource(epg.url, plKey, epg.kind);
-          }
-        }
+        failSource(playlistIds);
         log.error(
           'Playlist source load failed',
           'event=playlist.source.load.failed',
@@ -1140,9 +1223,10 @@ class PlaylistServiceImpl {
       return this.channels;
     }
     this.failedSourceIds = failedSourceIds;
-    if (failedPlaylists && options.preserveOnFailure) {
+    const failedPlaylists = failedSourceIds.size;
+    if (!loadedSources && options.preserveOnFailure) {
       log.warn(
-        'Keeping the current channel list because an automatic refresh was incomplete',
+        'Keeping the current channel list because every source failed',
         'event=playlist.refresh.preserved',
         `failed=${String(failedPlaylists)}`,
       );
@@ -1178,15 +1262,19 @@ class PlaylistServiceImpl {
       }
     }
     this.allChannels = allChannels;
-    this.confirmedSources = !failedPlaylists && !incompleteLiveSource ? signature : '';
+    // A failed sibling postpones key migration, not confirmation of the Live catalog.
+    this.confirmedSources = !incompleteLiveSource && (!failedPlaylists || options.preserveOnFailure) ? signature : '';
     this.incompleteLiveSource = incompleteLiveSource;
     // A newer load still streaming keeps the list partial.
     if (!this.progressive) this.listPartial = false;
     this.epgSources = epgSources;
     // Customization preserves source names/groups on each channel, so cached
     // channels can be re-customized after an edit without another network load.
-    if (!failedPlaylists && !incompleteLiveSource) {
+    const fetchedAll = loadedSources === sources.length;
+    if (options.preserveOnFailure || (fetchedAll && !incompleteLiveSource)) {
       this.refreshTimestamp = refreshTimestamp;
+      const refreshState = deferMigration || (options.preserveOnFailure && !allChannels.length)
+        ? { failedSourceIds: Array.from(failedSourceIds), incompleteLiveSource } : undefined;
       scheduleCachedPlaylist(
         allChannels,
         epgSources,
@@ -1194,6 +1282,7 @@ class PlaylistServiceImpl {
         StorageService.getPlaylistRefreshIntervalMs(),
         cacheToken,
         playlists.map(pl => pl.id),
+        refreshState,
       );
     } else if (failedPlaylists) {
       // An upload already retained the failed sources. A zero-delay regular

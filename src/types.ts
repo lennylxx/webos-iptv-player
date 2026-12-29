@@ -11,7 +11,7 @@ export interface XtreamCatchupSource {
   url: string;
 }
 
-export interface Channel {
+export interface Channel extends ChannelCatchup {
   id: string;
   name: string;
   logo: string;
@@ -48,14 +48,25 @@ export interface Channel {
   /** Live catalog identity. The archive may use a different stream. */
   liveStreamId?: string;
   liveAccountId?: string;
+  /** The catalog explicitly associated this address with the stream. */
+  xtreamDirect?: boolean;
+  directExactOnly?: boolean;
+  /** OTT Navigator `seek_preview` template for seek-bar preview frames. */
+  seekPreview?: string;
+  /** Differences from the first source, restored if a shared stream splits. */
+  sourceVariants?: { playlistId: string; fields: Partial<ChannelSourceFields> }[];
+}
+
+export type ChannelSourceFields = ChannelCatchup & Pick<Channel,
+  'id' | 'name' | 'logo' | 'group' | 'sourceGroups' | 'tvgShift' | 'channelNumber' | 'radio'
+  | 'sourceAttributes' | 'seekPreview'>;
+
+interface ChannelCatchup {
   catchup: string;
   catchupSource: string;
   /** Xtream account and stream identity used for program-level archive checks. */
   catchupAccountId?: string;
   catchupStreamId?: string;
-  /** The catalog explicitly associated this address with the stream. */
-  xtreamDirect?: boolean;
-  directExactOnly?: boolean;
   catchupDays: number;
   /** Catch-up came only from archive days, with no type or source, so an
    *  Xtream archive for the stream takes precedence. */
@@ -69,8 +80,6 @@ export interface Channel {
   catchupTimeZone?: string;
   /** Fixed fallback when the provider timezone is absent or unsupported. */
   catchupTimeOffsetMinutes?: number;
-  /** OTT Navigator `seek_preview` template for seek-bar preview frames. */
-  seekPreview?: string;
 }
 
 /** The last played live channel, for autoplay: the identities resolve it

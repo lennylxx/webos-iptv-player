@@ -89,6 +89,7 @@ export function packChannels(rows: Channel[], source: string): LiveChannelBlock 
 // Row identity stays stable across groups and edits. Only changed names and
 // groups need an own property; reads otherwise go straight to the block.
 export class LiveChannel implements Channel {
+  declare sourceVariants?: Channel['sourceVariants'];
   declare xtreamDirect?: boolean;
   declare directExactOnly?: boolean;
   declare liveAccountId?: string;
@@ -152,6 +153,7 @@ export function plainChannel(ch: Channel): Channel {
   if (ch.liveAccountId) row.liveAccountId = ch.liveAccountId;
   if (ch.xtreamDirect) row.xtreamDirect = true;
   if (ch.directExactOnly) row.directExactOnly = true;
+  if (ch.sourceVariants) row.sourceVariants = ch.sourceVariants;
   if (ch.sourceName !== undefined) row.sourceName = ch.sourceName;
   if (ch.sourceGroup !== undefined) row.sourceGroup = ch.sourceGroup;
   if (ch.groupKey !== undefined) row.groupKey = ch.groupKey;
