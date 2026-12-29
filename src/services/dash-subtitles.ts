@@ -12,7 +12,7 @@ const POLL_MS = 2000;
 const CUE_RETENTION_S = 30;
 
 interface SeenSegment {
-  end: number;
+  end: number; // without timing, the position when a manifest last listed it
   cues: VTTCue[] | null; // null until it has loaded
 }
 
@@ -146,6 +146,10 @@ export class DashSubtitles {
       const currentTime = this.now();
       // No cue can be placed before the clock reports a position.
       if (!Number.isFinite(currentTime)) return;
+      for (const segment of segments) {
+        const seen = segment.duration ? null : this.seen.get(segmentKey(segment));
+        if (seen) seen.end = currentTime;
+      }
       this.dropPlayed(currentTime - CUE_RETENTION_S);
       const seekable = this.clock ? null : this.video.seekable;
       const ahead = seekable?.length
@@ -156,11 +160,11 @@ export class DashSubtitles {
         || (segment.start <= ahead && segment.start + segment.duration >= currentTime - 4),
       );
       for (const segment of relevant) {
-        const key = segment.range ? `${segment.url}|${segment.range}` : segment.url;
+        const key = segmentKey(segment);
         if (this.seen.has(key)) continue;
         // Marked before it loads: a slow one is still loading when the next poll starts.
         const seen: SeenSegment = {
-          end: segment.duration ? segment.start + segment.duration : Infinity,
+          end: segment.duration ? segment.start + segment.duration : currentTime,
           cues: null,
         };
         this.seen.set(key, seen);
@@ -215,6 +219,10 @@ export class DashSubtitles {
     report?.(reason);
   }
 
+}
+
+function segmentKey(segment: DashSubtitleSegment): string {
+  return segment.range ? `${segment.url}|${segment.range}` : segment.url;
 }
 
 export function cueMediaTime(

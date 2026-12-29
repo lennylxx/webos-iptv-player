@@ -580,11 +580,11 @@ describe('DashSubtitles over a failing server', () => {
     const LIST = MPD.replace(TEMPLATE, `<SegmentList timescale="1" duration="4">${
       TIMES.map(time => `<SegmentURL media="sub-${String(time)}.vtt"/>`).join('')
     }</SegmentList>`);
+    const UNTIMED = LIST.replace(' timescale="1" duration="4"', '');
     const FILE = MPD.replace(TEMPLATE, '')
       .replace('<Representation id="s1"/>', '<Representation id="s1"><BaseURL>all.vtt</BaseURL></Representation>');
     const stamp = (time: number) => `00:0${String(Math.floor(time / 60))}:${String(time % 60).padStart(2, '0')}.000`;
-    const ALL_LINES = `WEBVTT\n\n${
-      TIMES.map(time => `${stamp(time + 1)} --> ${stamp(time + 2)}\n${String(time)}\n`).join('\n')}`;
+    const line = (time: number) => `${stamp(time + 1)} --> ${stamp(time + 2)}\n${String(time)}\n`;
 
     async function play(manifest: string, { refused = '', offset = 0 } = {}) {
       const { cues, video, service } = harness();
@@ -593,7 +593,8 @@ describe('DashSubtitles over a failing server', () => {
       vi.stubGlobal('fetch', faultFetch(url => {
         if (url === refused) return { status: 404 };
         if (url.endsWith('.mpd')) return { body: manifest };
-        return { body: url.endsWith('all.vtt') ? ALL_LINES : VTT.replace('Alpha', url.replace(/\D/g, '')) };
+        const times = url.endsWith('all.vtt') ? TIMES : [Number(url.replace(/\D/g, ''))];
+        return { body: `WEBVTT\n\n${times.map(line).join('\n')}` };
       }));
       onTestFinished(() => { service.stop(); });
       await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
@@ -611,6 +612,7 @@ describe('DashSubtitles over a failing server', () => {
       ['50 s in a SegmentTimeline', TIMELINE, 90],
       ['20 s in a SegmentList', LIST, 60],
       ['50 s in a SegmentList', LIST, 90],
+      ['50 s in a SegmentList without timing', UNTIMED, 90],
       ['50 s in a single file', FILE, 90],
     ])('shows each line once after a seek back of %s', async (_name, manifest, from) => {
       const { lines, seek } = await play(manifest);
@@ -621,12 +623,57 @@ describe('DashSubtitles over a failing server', () => {
       expect(lines().filter(time => time >= 40)).toEqual(TIMES.filter(time => time >= 40));
     });
 
-    it('drops played lines even when every poll ends at a refused segment', async () => {
-      const { lines, seek } = await play(TIMELINE, { refused: 'http://host/sub-64.vtt' });
+    it.each([['SegmentTimeline', TIMELINE], ['SegmentList', LIST]])('drops played lines of a %s even when every poll ends at a refused segment', async (_name, manifest) => {
+      const { lines, seek } = await play(manifest, { refused: 'http://host/sub-64.vtt' });
 
       await seek(60);
 
       expect(lines()[0]).toBeGreaterThanOrEqual(28);
+    });
+
+    // Every other manifest comes from a cache that is two segments behind.
+    it('forgets the segments that a rolling SegmentList without timing drops, and loads each once', async () => {
+      const { cues, video, service } = harness();
+      onTestFinished(() => { service.stop(); });
+      let first = 0;
+      let polls = 0;
+      const fetch = faultFetch((url) => {
+        const time = Number(url.replace(/\D/g, ''));
+        // Every other segment has no lines.
+        if (!url.endsWith('.mpd')) return { body: `WEBVTT\n\n${time % 8 ? '' : line(time)}` };
+        const from = Math.max(0, first - (polls++ % 2 ? 8 : 0));
+        return { body: UNTIMED.replace('static', 'dynamic').replace(/<SegmentURL.*\/>/,
+          [0, 4, 8, 12, 16].map(time => `<SegmentURL media="sub-${String(from + time)}.vtt"/>`).join('')) };
+      });
+      vi.stubGlobal('fetch', fetch);
+      video.currentTime = 0;
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+
+      for (; first < 400; first += 4) {
+        video.currentTime = first;
+        await vi.advanceTimersByTimeAsync(4000);
+      }
+
+      const seen = (service as unknown as { seen: Map<string, unknown> }).seen;
+      const times = Array.from(seen.keys()).map(key => Number(key.replace(/\D/g, '')));
+      // Those a manifest listed in the last 30 s of 396.
+      expect(times).toEqual([360, 364, 368, 372, 376, 380, 384, 388, 392, 396, 400, 404, 408, 412]);
+      expect(cues.map(cue => Number(cue.text))).toEqual(times.filter(time => time % 8 === 0));
+      const loads = fetch.calls.map(call => call.url).filter(url => url.endsWith('.vtt'));
+      expect(loads).toHaveLength(new Set(loads).size);
+    });
+
+    it('forgets a segment without timing that only one manifest listed', async () => {
+      const { video, service } = harness();
+      onTestFinished(() => { service.stop(); });
+      const list = (name: string) => UNTIMED.replace(/<SegmentURL.*\/>/, `<SegmentURL media="${name}.vtt"/>`);
+      vi.stubGlobal('fetch', faultFetch(url => ({ body: url.endsWith('.mpd') ? list(video.currentTime < 60 ? 'a' : 'b') : 'WEBVTT\n' })));
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+
+      video.currentTime = 60;
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(Array.from((service as unknown as { seen: Map<string, unknown> }).seen.keys())).toEqual(['http://host/b.vtt']);
     });
 
     it('keeps a played line that a subtitle offset has yet to show', async () => {
