@@ -42,10 +42,14 @@ const { fetchTextMock, assInstances, FakeASS } = vi.hoisted(() => {
   return { fetchTextMock: vi.fn(), assInstances, FakeASS };
 });
 vi.mock('assjs', () => ({ default: FakeASS }));
-vi.mock('../utils/fetch-helper', () => ({ fetchText: fetchTextMock }));
+vi.mock('../utils/fetch-helper', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../utils/fetch-helper')>(),
+  fetchText: fetchTextMock,
+}));
 
 import { AssSubtitles, isAssSidecar } from './ass-subtitles';
 import type { SidecarSubtitle } from '../types';
+import { MAX_ASS_BYTES } from '../utils/fetch-helper';
 
 const sidecar = (over: Partial<SidecarSubtitle> = {}): SidecarSubtitle =>
   ({ id: '1', name: 'Track 1', lang: 'l1', url: 'http://host/a.ass', ...over });
@@ -94,6 +98,8 @@ describe('AssSubtitles', () => {
     expect(assInstances[0].content).toBe('[Script Info]\n');
     expect(assInstances[0].container).toBe(overlay);
     expect(assInstances[0].video).toBe(video);
+    // Room for the fonts an ASS file can embed.
+    expect(fetchTextMock).toHaveBeenCalledWith('http://host/a.ass', undefined, MAX_ASS_BYTES);
   });
 
   it('destroys a prior instance before showing another (one track at a time)', async () => {

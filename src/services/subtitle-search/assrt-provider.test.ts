@@ -1,6 +1,8 @@
 // src/services/subtitle-search/assrt-provider.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { strToU8, zipSync } from 'fflate';
 import { createAssrtProvider, DEFAULT_ASSRT_TOKEN } from './assrt-provider';
+import { MAX_ASS_BYTES, MAX_BODY_BYTES } from '../../utils/fetch-helper';
 
 const provider = createAssrtProvider(() => '');
 
@@ -95,6 +97,26 @@ describe('assrt provider', () => {
       providerId: 'assrt', id: '1', language: 'zh', releaseName: 'r', fileName: 'f', format: 'srt', hearingImpaired: false, downloads: 0,
     });
     expect(out).toEqual({ text: '你好', format: 'srt' });
+  });
+
+  it.each([
+    ['a listed ASS file', { url: 'http://file0/x.rar', filelist: [{ url: 'http://file0/a?api=1', f: 'x.ass' }] }, MAX_ASS_BYTES],
+    ['a listed SRT file', { url: 'http://file0/x.rar', filelist: [{ url: 'http://file0/a?api=1', f: 'x.srt' }] }, MAX_BODY_BYTES],
+    ['a lone ASS file', { url: 'http://file0/x.ass?api=1' }, MAX_ASS_BYTES],
+    ['a lone SRT file', { url: 'http://file0/x.srt?api=1' }, MAX_BODY_BYTES],
+    ['a zip, which may hold an ASS file,', { url: 'http://file0/x.zip?api=1' }, MAX_ASS_BYTES],
+  ])('gives %s its room, and no more', async (_name, sub, limit) => {
+    const body = sub.url.includes('.zip') ? zipSync({ 'x.ass': strToU8('hi') }) as Uint8Array<ArrayBuffer> : 'hi';
+    const download = (length: number) => {
+      vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(jsonResponse({ status: 0, sub: { subs: [sub] } }))
+        .mockResolvedValueOnce(new Response(body, { headers: { 'content-length': String(length) } }));
+      return provider.download({
+        providerId: 'assrt', id: '1', language: 'zh', releaseName: 'r', fileName: 'f', format: 'srt', hearingImpaired: false, downloads: 0,
+      });
+    };
+    await expect(download(limit)).resolves.toMatchObject({ text: 'hi' });
+    await expect(download(limit + 1)).rejects.toMatchObject({ code: 'too_large' });
   });
 
   it('throws when detail has no downloadable subtitle', async () => {

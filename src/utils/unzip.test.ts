@@ -45,6 +45,11 @@ describe.each([
     expect((await firstSubtitle(zip))?.name).toBe('b.vtt');
   });
 
+  it('unpacks an ASS file of that size, which can hold fonts', async () => {
+    const zip = zipSync({ 'a.ass': new Uint8Array(MAX_BODY_BYTES + 1), 'b.vtt': strToU8('WEBVTT') });
+    expect((await firstSubtitle(zip))?.name).toBe('a.ass');
+  });
+
   it('leaves what follows the first subtitle packed', async () => {
     const zip = zipSync({ 'a.srt': strToU8('hello'), 'b.srt': strToU8('x'.repeat(1000)) });
     // Damage to a file fails only once that file is unpacked.

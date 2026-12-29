@@ -1,6 +1,6 @@
 import type { SubtitleProvider, SubtitleQuery, OnlineSubtitleResult, SubtitleText } from './types';
 import { formatFromName } from './types';
-import { FetchTextError, fetchWithTimeout } from '../../utils/fetch-helper';
+import { FetchTextError, fetchWithTimeout, maxSubtitleBytes } from '../../utils/fetch-helper';
 import { createLogger } from '../../utils/logger';
 import { openSubtitlesLanguages } from './languages';
 
@@ -98,7 +98,7 @@ export function createOpenSubtitlesProvider(cfg: OsProviderConfig): SubtitleProv
       }
       const body = await res.json() as { link?: string };
       if (!body.link) throw new Error('OpenSubtitles: no download link');
-      const linkRes = await fetchWithTimeout(body.link);
+      const linkRes = await fetchWithTimeout(body.link, {}, undefined, maxSubtitleBytes(`.${r.format}`));
       return { text: await linkRes.text(), format: r.format };
     },
   };

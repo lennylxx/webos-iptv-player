@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { zipSync, strToU8 } from 'fflate';
 import { createSubdlProvider } from './subdl-provider';
+import { MAX_ASS_BYTES } from '../../utils/fetch-helper';
 
 const provider = createSubdlProvider(() => 'k1');
 
@@ -65,5 +66,18 @@ describe('subdl provider', () => {
     });
     expect(text.text).toContain('hi');
     expect(text.format).toBe('srt');
+  });
+
+  it('gives the zip room for an ASS file with fonts, and no more', async () => {
+    const zip = zipSync({ 'x.ass': strToU8('[Script Info]') }) as Uint8Array<ArrayBuffer>;
+    const download = (length: number) => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(zip, { headers: { 'content-length': String(length) } }));
+      return provider.download({
+        providerId: 'subdl', id: '/subtitle/1-2.zip', language: 'EN', releaseName: 'r',
+        fileName: 'x.srt', format: 'srt', hearingImpaired: false, downloads: 0,
+      });
+    };
+    await expect(download(MAX_ASS_BYTES)).resolves.toEqual({ text: '[Script Info]', format: 'ass' });
+    await expect(download(MAX_ASS_BYTES + 1)).rejects.toMatchObject({ code: 'too_large' });
   });
 });

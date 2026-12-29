@@ -1,5 +1,5 @@
 import type { UnzipFileFilter } from 'fflate';
-import { MAX_BODY_BYTES } from './fetch-helper';
+import { maxSubtitleBytes } from './fetch-helper';
 import { createLogger } from './logger';
 
 const log = createLogger('Unzip');
@@ -10,7 +10,7 @@ const SUB_EXT = /\.(srt|vtt|ass|ssa)$/i;
 function firstSubtitle(): UnzipFileFilter {
   let found = false;
   return file => !found
-    && (found = SUB_EXT.test(file.name) && file.originalSize <= MAX_BODY_BYTES);
+    && (found = SUB_EXT.test(file.name) && file.originalSize <= maxSubtitleBytes(file.name));
 }
 
 /** Extract the first subtitle file's UTF-8 text from a zip byte array. fflate is
