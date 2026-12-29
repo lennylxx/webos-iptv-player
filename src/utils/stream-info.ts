@@ -31,10 +31,24 @@ export interface MediaInfo {
   hdr: string;
 }
 
-// Height-based resolution tier. 0/falsy → null (resolution not known yet).
+const STANDARD_HEIGHTS = [4320, 2160, 1440, 1080, 720, 480];
+
+/** The height a picture this wide has in 16:9. A widescreen film leaves out its
+ *  black bars, so 3832x1600 is a 4K picture and 1920x802 a 1080p one. */
+export function nominalHeight(width: number, height: number): number {
+  const wide = width * 9 / 16;
+  const full = height && wide > height ? wide : height;
+  // Encoders also trim or add a few lines and columns.
+  const near = (value: number) => STANDARD_HEIGHTS.find(standard => Math.abs(value - standard) <= standard * 0.02);
+  // A cinema or ultrawide size, such as 2048x1080, goes by its height.
+  return near(full) ?? near(height) ?? Math.round(full);
+}
+
+// Resolution tier by nominal height. 0/falsy → null (resolution not known yet).
 export function resolutionBadge(height: number): ResolutionBadge | null {
   if (!height) return null;
   if (height >= 2160) return { label: '4K', tier: 'uhd' };
+  if (height >= 1440) return { label: '1440p', tier: 'fhd' };
   if (height >= 1080) return { label: '1080p', tier: 'fhd' };
   if (height >= 720) return { label: '720p', tier: 'hd' };
   return { label: 'SD', tier: 'sd' };
