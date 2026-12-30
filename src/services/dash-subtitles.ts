@@ -17,6 +17,7 @@ const CUE_RETENTION_S = 30;
 interface SeenSegment {
   end: number; // without timing, the position when a manifest last listed it
   cues: VTTCue[] | null; // null until it has loaded
+  blockedPoll?: boolean;
 }
 
 export class DashSubtitles {
@@ -35,7 +36,6 @@ export class DashSubtitles {
   private manifestText: string | undefined;
   private onUnavailable: ((reason: string) => void) | null = null;
   private loadedSegment = false;
-  private live = false;
 
   get active(): boolean {
     return this._active;
@@ -126,7 +126,7 @@ export class DashSubtitles {
     manifestUrl: string,
     want: { name?: string; lang?: string } | undefined,
     gen: number,
-  ): Promise<ManifestSubtitle | null> {
+  ): Promise<(ManifestSubtitle & { isLive: boolean; liveEdge?: number }) | null> {
     let text = this.manifestText;
     let base = manifestUrl;
     if (text === undefined) {
@@ -138,12 +138,12 @@ export class DashSubtitles {
     const now = this.now();
     const parsed = parseMpd(text, base, Number.isFinite(now) ? now : undefined);
     if (gen !== this.gen) return null;
-    this.live = parsed.isLive;
     // A rendition only a manifest re-read can extend is not in the menu.
     const subtitles = this.manifestText === undefined
       ? parsed.subtitles
       : parsed.subtitles.filter(s => !s.dash?.needsManifestRefresh);
-    return pickWebVttSubtitle(subtitles, want);
+    const subtitle = pickWebVttSubtitle(subtitles, want);
+    return subtitle && { ...subtitle, isLive: parsed.isLive, liveEdge: parsed.liveEdge };
   }
 
   private async refresh(
@@ -169,23 +169,32 @@ export class DashSubtitles {
       }
       this.dropPlayed(currentTime - CUE_RETENTION_S);
       const seekable = this.clock ? null : this.video.seekable;
-      const ahead = seekable?.length
-        ? seekable.end(seekable.length - 1) + 5
-        : currentTime + 15;
-      // A live list made up from numbers runs ahead of the server, and a CDN may keep the
-      // 404 of a segment asked for too early, so there a 404 says nothing until later.
-      const settled = this.live && !source.needsManifestRefresh ? ahead - 5 - EARLY_404_S : Infinity;
+      const seekableEnd = seekable?.length ? seekable.end(seekable.length - 1) : undefined;
+      const ahead = seekableEnd === undefined ? currentTime + 15 : seekableEnd + 5;
+      // Without a seekable range, the MPD clock limits which inferred segments are complete.
+      const inferred = subtitle.isLive && !source.needsManifestRefresh;
+      const completeThrough = inferred && seekableEnd === undefined ? subtitle.liveEdge : undefined;
+      // A CDN may cache an early 404 even after the segment becomes available.
+      const edge = seekableEnd ?? subtitle.liveEdge ?? (ahead - 5);
+      const settled = inferred ? edge - EARLY_404_S : Infinity;
       let absent = 0;
-      const relevant = segments.filter(segment =>
-        !segment.duration
-        || (segment.start <= ahead && segment.start + segment.duration >= currentTime - 4),
-      );
-      for (const segment of relevant) {
+      for (const segment of segments) {
+        const end = segment.start + segment.duration;
+        if (segment.duration && (segment.start > ahead || end < currentTime - 4
+          || (completeThrough !== undefined && end > completeThrough))) continue;
         const key = segmentKey(segment);
-        if (this.seen.has(key)) continue;
+        const previous = this.seen.get(key);
+        if (previous) {
+          // An overlapping poll must not skip a pending request that could stop this poll.
+          if (previous.cues === null && end > settled) {
+            previous.blockedPoll = true;
+            break;
+          }
+          continue;
+        }
         // Marked before it loads: a slow one is still loading when the next poll starts.
         const seen: SeenSegment = {
-          end: segment.duration ? segment.start + segment.duration : currentTime,
+          end: segment.duration ? end : currentTime,
           cues: null,
         };
         this.seen.set(key, seen);
@@ -210,7 +219,6 @@ export class DashSubtitles {
           }
           // Some servers have no file for a segment without lines; the next ones still load.
           // Without timing, nothing tells that one has played.
-          const end = segment.start + segment.duration;
           const played = !!segment.duration && end <= currentTime;
           if (ABSENT.indexOf(response.status) >= 0 && end <= settled
             && (played || ++absent < MAX_ABSENT)) continue;
@@ -224,6 +232,11 @@ export class DashSubtitles {
           const start = cueMediaTime(segment, cue.start, parsed.mapLocal, cue.end);
           const added = this.addSegmentCue(segment, start, cue, parsed.cues);
           if (added) seen.cues.push(added);
+        }
+        if (seen.blockedPoll) {
+          // Resume all blocked polls once, with a fresh live edge rather than this poll's snapshot.
+          void this.refresh(manifestUrl, want, gen);
+          return;
         }
       }
     } catch (e) {

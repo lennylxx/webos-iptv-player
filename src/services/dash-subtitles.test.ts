@@ -541,6 +541,84 @@ describe('DashSubtitles over a failing server', () => {
         .toEqual(requested.map(segment));
       service.stop();
     });
+
+    it('waits for a numbered segment to finish before fetching it past a gap', async () => {
+      const { video, service } = harness();
+      onTestFinished(() => { service.stop(); });
+      vi.setSystemTime(Date.parse('2020-01-01T00:01:00Z'));
+      const fetch = faultFetch(url => url.endsWith('sub-12.vtt') ? { status: 404 } : { body: VTT });
+      vi.stubGlobal('fetch', fetch);
+
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' }, () => 46, numbered);
+      const requests = () => fetch.calls.map(call => call.url);
+      expect(requests()).toEqual([11, 12, 13, 14, 15].map(n => `http://host/sub-${String(n)}.vtt`));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(requests()).not.toContain('http://host/sub-16.vtt');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(requests()).toContain('http://host/sub-16.vtt');
+    });
+
+    it.each(['cached', 'fetched'])('catches a short line after two blocked polls with a %s MPD', async mode => {
+      const { video, display, service } = harness();
+      onTestFinished(() => { service.stop(); });
+      const epoch = Date.parse('2020-01-01T00:00:00Z');
+      vi.setSystemTime(epoch + 58_000);
+      const clock = () => (Date.now() - epoch) / 1000 - 5;
+      const fetch = faultFetch(url => {
+        if (url.endsWith('.mpd')) return { body: numbered };
+        if (url.endsWith('sub-16.vtt')) return { body: 'WEBVTT\n\n00:01:00.100 --> 00:01:00.800\nBravo\n' };
+        return { body: 'WEBVTT\n', delayMs: url.endsWith('sub-15.vtt') ? 4500 : 0 };
+      });
+      vi.stubGlobal('fetch', fetch);
+      const manifests = () => fetch.calls.filter(call => call.url.endsWith('.mpd')).length;
+
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' }, clock, mode === 'cached' ? numbered : undefined);
+      // Polls at 62 and 64 s both wait for segment 15, which arrives at 64.5 s.
+      await vi.advanceTimersByTimeAsync(6000);
+      const before = manifests();
+      expect(fetch.calls.some(call => call.url.endsWith('sub-16.vtt'))).toBe(false);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(display.map(cue => cue.text)).toEqual(['Bravo']);
+      expect(manifests() - before).toBe(mode === 'cached' ? 0 : 1);
+    });
+
+    it('does not poll past an unsettled numbered segment while its response is pending', async () => {
+      const { video, service } = harness();
+      onTestFinished(() => { service.stop(); });
+      vi.setSystemTime(Date.parse('2020-01-01T00:01:00Z'));
+      let attempts = 0;
+      const fetch = faultFetch(url => {
+        if (!url.endsWith('sub-14.vtt')) return { body: VTT };
+        return ++attempts === 1 ? { status: 503 } : { status: 404, delayMs: 5500 };
+      });
+      vi.stubGlobal('fetch', fetch);
+
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' }, () => 46, numbered);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(attempts).toBe(2);
+      expect(fetch.calls.map(call => call.url)).not.toContain('http://host/sub-15.vtt');
+      // At 68 s segment 14 has been complete for 12 s, so it no longer blocks the next poll.
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(fetch.calls.map(call => call.url)).toContain('http://host/sub-15.vtt');
+    });
+
+    it.each(['external clock', 'empty seekable range'])('uses the MPD edge with an %s', async mode => {
+      const { video, service } = harness();
+      onTestFinished(() => { service.stop(); });
+      vi.setSystemTime(Date.parse('2020-01-01T00:01:00Z'));
+      const external = mode === 'external clock';
+      if (!external) Object.assign(video, { currentTime: 46, seekable: { length: 0 } });
+      const fetch = faultFetch(url => url.endsWith('.mpd') ? { body: numbered }
+        : url.endsWith('sub-12.vtt') || url.endsWith('sub-13.vtt') ? { status: 404 } : { body: VTT });
+      vi.stubGlobal('fetch', fetch);
+
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' },
+        external ? () => 46 : undefined, external ? numbered : undefined);
+
+      // Segment 12 ended 12 s ago, but 13 may still be missing from the CDN.
+      expect(fetch.calls.map(call => call.url).filter(url => url.endsWith('.vtt')))
+        .toEqual([11, 12, 13].map(n => `http://host/sub-${String(n)}.vtt`));
+    });
   });
 
   it('shows the lines of a segment slower than the poll once', async () => {

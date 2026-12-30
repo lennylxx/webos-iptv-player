@@ -9,6 +9,7 @@ export interface MpdManifest {
   closedCaptions: ManifestClosedCaption[];
   variants: StreamVariant[];
   isLive: boolean;
+  liveEdge?: number;
   hasContentProtection: boolean;
   drm: MpdDrmInfo | null;
   /** Every ContentProtection `default_KID`, as lowercase hex. */
@@ -289,6 +290,11 @@ function timelineSegments(
   return out;
 }
 
+function liveEdgeSeconds(root: Element): number | undefined {
+  const availability = Date.parse(root.getAttribute('availabilityStartTime') || '');
+  return Number.isFinite(availability) ? (Date.now() - availability) / 1000 : undefined;
+}
+
 function durationSegments(
   root: Element,
   duration: number,
@@ -309,9 +315,9 @@ function durationSegments(
   let first = 0;
   let count = 0;
   if (dynamic) {
-    const availability = Date.parse(root.getAttribute('availabilityStartTime') || '');
-    if (!Number.isFinite(availability)) return [];
-    const now = Math.max(0, (Date.now() - availability) / 1000);
+    const edge = liveEdgeSeconds(root);
+    if (edge === undefined) return [];
+    const now = Math.max(0, edge);
     const depth = isoDurationSeconds(root.getAttribute('timeShiftBufferDepth') || '') || 30;
     first = Math.max(0, Math.floor((now - depth - periodStart) / seconds));
     count = Math.min(200, Math.ceil(depth / seconds) + 2);
@@ -452,15 +458,9 @@ function addressedSegments(
       isoDurationSeconds(root.getAttribute('mediaPresentationDuration') || '')
         - periodStart,
     );
+    const edge = dynamic ? liveEdgeSeconds(root) : undefined;
     const presentationEnd = dynamic
-      ? (() => {
-          const availability = Date.parse(root.getAttribute('availabilityStartTime') || '');
-          return Number.isFinite(availability)
-            ? presentationTimeOffset
-              + Math.max(0, (Date.now() - availability) / 1000 - periodStart + 10)
-              * timescale
-            : null;
-        })()
+      ? edge === undefined ? null : presentationTimeOffset + Math.max(0, edge - periodStart + 10) * timescale
       : presentationDuration
         ? presentationTimeOffset + presentationDuration * timescale
         : null;
@@ -660,12 +660,14 @@ export function parseMpd(
   }
 
   const drm = drmProtection(root);
+  const isLive = root.getAttribute('type') === 'dynamic';
   return {
     audio,
     subtitles,
     closedCaptions,
     variants,
-    isLive: root.getAttribute('type') === 'dynamic',
+    isLive,
+    liveEdge: isLive ? liveEdgeSeconds(root) : undefined,
     hasContentProtection: !!drm,
     drm,
     ...keyProtection(root),

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, onTestFinished } from 'vitest';
 import { parseMpd, parseMpdImageTrack } from './mpd-manifest';
 
 const ROLE = 'urn:mpeg:dash:role:2011';
@@ -308,6 +308,15 @@ describe('parseMpd', () => {
       </AdaptationSet></Period>`, attrs), 'http://host/stream.mpd', 10);
     expect(r.subtitles[0].dash?.segments?.length).toBeGreaterThan(0);
     expect(r.subtitles[0].dash?.needsManifestRefresh === true).toBe(flagged);
+  });
+
+  it('reports the live edge on the media timeline, not relative to the Period', () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    vi.setSystemTime(Date.parse('2020-01-01T00:01:00Z'));
+    const period = '<Period start="PT10S"/>';
+    expect(parseMpd(mpd(period, LIVE), 'http://host/a').liveEdge).toBe(60);
+    expect(parseMpd(mpd(period, 'type="dynamic"'), 'http://host/a').liveEdge).toBeUndefined();
   });
 
   it('resolves SegmentList URLs and timeline timing', () => {
