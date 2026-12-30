@@ -71,7 +71,10 @@ import {
 } from './dropdown';
 import { qrDataUrl } from '../utils/qr';
 import { createLogger } from '../utils/logger';
-import { findSubtitleLanguage, searchSubtitleLanguages, SUBTITLE_PRESETS } from '../../shared/subtitle-languages';
+import {
+  AUDIO_PRESETS, findAudioLanguage, findSubtitleLanguage, searchAudioLanguages, searchSubtitleLanguages, SUBTITLE_PRESETS,
+} from '../../shared/subtitle-languages';
+import { ORIGINAL_AUDIO } from '../utils/track-language';
 import { ParentalControlService, isResumeConcealed, isWatchlistConcealed } from '../services/parental-control';
 import { parentalPinSupported } from '../services/parental-pin';
 import { VIDEO_QUALITIES, isVideoQuality } from '../utils/video-quality';
@@ -170,15 +173,51 @@ function themeSwatch(theme: { id: string; name: string }, activeId: string): Saf
     </button>`;
 }
 
-/** An empty preference includes every language in online searches. */
-function subtitleLanguagePicker(value: string): Safe {
-  const selected = findSubtitleLanguage(value);
-  return dropdown('os-pref-lang', [
-    { value: '', label: t('settings.any') },
-    ...SUBTITLE_PRESETS.map(({ code, label }) => ({ value: code, label })),
+// Subtitles pick a script; audio picks a spoken language.
+const LANGUAGE_LISTS = {
+  'os-pref-lang': { presets: SUBTITLE_PRESETS, find: findSubtitleLanguage, search: searchSubtitleLanguages },
+  'audio-pref-lang': { presets: AUDIO_PRESETS, find: findAudioLanguage, search: searchAudioLanguages },
+};
+type LanguagePickerId = keyof typeof LANGUAGE_LISTS;
+
+function languagePicker(id: LanguagePickerId, leading: { value: string; label: string }[], value: string): Safe {
+  const list = LANGUAGE_LISTS[id];
+  const selected = list.find(value);
+  return dropdown(id, [
+    ...leading,
+    ...list.presets.map(({ code, label }) => ({ value: code, label })),
     ...(selected && !selected.preset ? [{ value, label: selected.label }] : []),
     { value: 'more', label: t('settings.moreLanguages') },
   ], value);
+}
+
+/** Off keeps subtitles off and includes every language in online searches. */
+function subtitleLanguagePicker(value: string): Safe {
+  return languagePicker('os-pref-lang', [{ value: '', label: t('common.off') }], value);
+}
+
+function audioLanguagePicker(value: string): Safe {
+  return languagePicker('audio-pref-lang', [
+    { value: '', label: t('settings.defaultTrack') },
+    { value: ORIGINAL_AUDIO, label: t('settings.originalLanguage') },
+  ], value);
+}
+
+// The language dropdowns that search the full list, and where each one renders.
+const LANGUAGE_PICKERS: Record<LanguagePickerId, { host: string; render: (value: string) => Safe }> = {
+  'os-pref-lang': { host: '#os-language-picker', render: subtitleLanguagePicker },
+  'audio-pref-lang': { host: '#audio-language-picker', render: audioLanguagePicker },
+};
+
+function languagePickerOf(el: Element): HTMLElement | null {
+  const dd = el.closest<HTMLElement>('.dropdown');
+  return dd && dd.id in LANGUAGE_PICKERS ? dd : null;
+}
+
+function languageLabel(id: LanguagePickerId, value: string): string {
+  if (!value) return id === 'audio-pref-lang' ? t('settings.defaultTrack') : t('common.off');
+  if (value === ORIGINAL_AUDIO) return t('settings.originalLanguage');
+  return LANGUAGE_LISTS[id].find(value)?.label ?? value;
 }
 
 function languageOptions(): { value: LocalePreference; label: string }[] {
@@ -280,7 +319,7 @@ const SETTINGS_CATEGORIES: readonly {
   },
   {
     id: 'subtitles',
-    label: 'settings.onlineSubtitles',
+    label: 'settings.audioSubtitles',
     icon: raw(CAPTIONS_ICON),
   },
   {
@@ -611,6 +650,8 @@ export class Settings {
   private aiRender = 0;
   // The subtitle language render() showed, to tell a phone change from an edit here.
   private renderedSubtitleLanguage = '';
+  // The track settings as last rendered, so a phone save moves only untouched controls.
+  private renderedTrackLanguages = { audioLanguage: '', hideSameLanguageSubtitles: true };
   // Capabilities the last Test connection detected, saved with matching values.
   private aiTested: LlmCapabilities | null = null;
   // The Context size the last unsaved Test connection set; null when none.
@@ -780,7 +821,8 @@ export class Settings {
         if (key) this.revealControl(key);
       }
       if (input.id === 'os-language-search') {
-        this.renderLanguageResults(input.value);
+        const dd = languagePickerOf(input);
+        if (dd) this.renderLanguageResults(dd, input.value);
       } else if (input.id === 'ai-base-url') {
         this.guardAiSecrets(input.value);
         this.forgetStaleDetection();
@@ -913,6 +955,11 @@ export class Settings {
     const guideLayout = StorageService.getGuideLayout();
     const tzOffset = StorageService.getEpgTzOffset();
     const os = StorageService.getOnlineSubtitleConfig();
+    const trackLanguages = StorageService.getTrackLanguageConfig();
+    this.renderedTrackLanguages = {
+      audioLanguage: trackLanguages.audioLanguage,
+      hideSameLanguageSubtitles: trackLanguages.hideSameLanguageSubtitles,
+    };
     const ai = StorageService.getLlmConfig();
     this.renderedSubtitleLanguage = os.preferredLanguage;
     const theme = StorageService.getTheme();
@@ -1176,11 +1223,37 @@ export class Settings {
 
             <div class="settings-category" id="settings-subtitles" data-settings-category="subtitles">
               <div class="settings-section">
-                <h3 class="settings-section-title">${t('settings.onlineSubtitles')}</h3>
+                <h3 class="settings-section-title">${t('settings.audioSubtitles')}</h3>
+                <div class="settings-item">
+                  <div class="settings-item-title">${t('settings.preferredAudio')}</div>
+                  <div id="audio-language-picker">${audioLanguagePicker(trackLanguages.audioLanguage)}</div>
+                  <div class="settings-item-hint">${t('settings.originalLanguageHint')}</div>
+                </div>
                 <div class="settings-item">
                   <div class="settings-item-title">${t('settings.preferredSubtitle')}</div>
                   <div id="os-language-picker">${subtitleLanguagePicker(os.preferredLanguage)}</div>
+                  <div class="settings-item-hint">${t('settings.preferredSubtitleHint')}</div>
                 </div>
+                <div class="settings-item">
+                  <div class="settings-item-title">${t('settings.showSubtitles')}</div>
+                  ${toggleGroup('show-subtitles', [
+                    { value: 'foreign', label: t('settings.foreignAudioOnly') },
+                    { value: 'always', label: t('settings.alwaysShowSubtitles') },
+                  ], trackLanguages.hideSameLanguageSubtitles ? 'foreign' : 'always')}
+                  <div class="settings-item-hint">${t('settings.showSubtitlesHint')}</div>
+                </div>
+                <div class="settings-row">
+                  <div class="settings-field wide">
+                    <label><span class="settings-domain">TMDB</span> ${t('settings.apiKey')}</label>
+                    <input type="text" class="settings-input" data-focusable data-key="tmdb-key" id="tmdb-key"
+                           value="${trackLanguages.tmdbApiKey}" placeholder="api_key">
+                    <div class="settings-item-hint">${t('settings.tmdbHint')}</div>
+                    <div class="settings-item-hint">${t('settings.tmdbNotice')}</div>
+                  </div>
+                </div>
+              </div>
+              <div class="settings-section">
+                <h3 class="settings-section-title">${t('settings.onlineSubtitles')}</h3>
                 <div class="settings-row">
                   <div class="settings-field wide">
                     <label><span class="settings-domain">SubDL.com</span> ${t('settings.apiKey')}</label>
@@ -2698,8 +2771,9 @@ export class Settings {
 
   private closeDropdown(dd: HTMLElement): void {
     closeDropdown(this.nav, dd);
-    if (dd.classList.contains('language-search')) {
-      morph($('#os-language-picker', this.container)!, subtitleLanguagePicker(dd.dataset.value || ''));
+    const picker = languagePickerOf(dd) && LANGUAGE_PICKERS[dd.id as LanguagePickerId];
+    if (picker && dd.classList.contains('language-search')) {
+      morph($(picker.host, this.container)!, picker.render(dd.dataset.value || ''));
     }
   }
 
@@ -2719,14 +2793,14 @@ export class Settings {
              aria-label="${t('settings.searchLanguages')}">
       <div id="os-language-results" data-nav-container data-nav-straight data-nav-enter="first"
            data-nav-leave-up="#os-language-search" data-nav-leave-left="" data-nav-leave-right=""></div>`);
-    this.renderLanguageResults('');
+    this.renderLanguageResults(dd, '');
     menu.scrollTop = 0;
     this.nav.focus($('#os-language-search', menu)!);
   }
 
-  private renderLanguageResults(query: string): void {
-    const results = $('#os-language-results', this.container)!;
-    const choices = searchSubtitleLanguages(query);
+  private renderLanguageResults(dd: HTMLElement, query: string): void {
+    const results = $('#os-language-results', dd)!;
+    const choices = LANGUAGE_LISTS[dd.id as LanguagePickerId].search(query);
     morph(results, choices.length ? html`${choices.map(({ code, label }) => html`
       <button type="button" class="dropdown-option" data-focusable data-key="os-language:${code}"
               data-language-choice="${code}">${label}</button>`)}`
@@ -2737,14 +2811,14 @@ export class Settings {
   // Commit a dropdown option: record it on the root's data-value, update the
   // trigger label, close the menu, and return focus to the trigger.
   private selectDropdownOption(el: HTMLElement): void {
-    if (el.dataset.dropdownValue === 'more' && el.closest('#os-pref-lang')) {
-      this.openLanguageSearch(el.closest<HTMLElement>('#os-pref-lang')!);
+    const languages = languagePickerOf(el);
+    if (el.dataset.dropdownValue === 'more' && languages) {
+      this.openLanguageSearch(languages);
       return;
     }
-    if (el.dataset.languageChoice) {
-      const picker = el.closest<HTMLElement>('#os-pref-lang')!;
-      picker.dataset.value = el.dataset.languageChoice;
-      this.closeDropdown(picker);
+    if (el.dataset.languageChoice && languages) {
+      languages.dataset.value = el.dataset.languageChoice;
+      this.closeDropdown(languages);
       return;
     }
     const dd = commitDropdownOption(el);
@@ -3057,6 +3131,40 @@ export class Settings {
    * the edit. A field still holding what render() put in (its defaultValue)
    * takes the new value.
    */
+  // A picker the viewer hasn't changed here follows the phone, open or searching.
+  private applyExternalLanguage(id: keyof typeof LANGUAGE_PICKERS, rendered: string, next: string): void {
+    const language = $(`#${id}`, this.container) as HTMLElement | null;
+    if (!language || language.dataset.value !== rendered || next === rendered) return;
+    if (language.classList.contains('language-search')) {
+      // Closing the search rebuilds the picker; don't discard the query or caret.
+      language.dataset.value = next;
+      $('.dropdown-current', language)!.textContent = languageLabel(id, next);
+      return;
+    }
+    const open = language.classList.contains('open');
+    const picker = LANGUAGE_PICKERS[id];
+    morph($(picker.host, this.container)!, picker.render(next));
+    if (open) this.toggleDropdown(language);
+  }
+
+  private applyExternalTrackLanguages(update: (id: string, next: string) => void): void {
+    const next = StorageService.getTrackLanguageConfig();
+    const rendered = this.renderedTrackLanguages;
+    update('tmdb-key', next.tmdbApiKey);
+    this.applyExternalLanguage('audio-pref-lang', rendered.audioLanguage, next.audioLanguage);
+    const show = (hide: boolean) => (hide ? 'foreign' : 'always');
+    const active = $('#show-subtitles .toggle-option.active', this.container)?.getAttribute('data-value');
+    if (active === show(rendered.hideSameLanguageSubtitles)) {
+      this.container.querySelectorAll<HTMLElement>('#show-subtitles .toggle-option').forEach(option => {
+        option.classList.toggle('active', option.dataset.value === show(next.hideSameLanguageSubtitles));
+      });
+    }
+    this.renderedTrackLanguages = {
+      audioLanguage: next.audioLanguage,
+      hideSameLanguageSubtitles: next.hideSameLanguageSubtitles,
+    };
+  }
+
   applyExternalChanges(changed: SettingsChanges): void {
     const update = (id: string, next: string, force = false) => {
       const input = $(`#${id}`, this.container) as HTMLInputElement | null;
@@ -3074,20 +3182,9 @@ export class Settings {
       update('os-key', os.opensubtitles.apiKey);
       update('os-user', os.opensubtitles.username);
       update('os-pass', os.opensubtitles.password);
-      const language = $('#os-pref-lang', this.container) as HTMLElement | null;
-      if (language && language.dataset.value === this.renderedSubtitleLanguage
-          && os.preferredLanguage !== this.renderedSubtitleLanguage) {
-        if (language.classList.contains('language-search')) {
-          // Closing the search rebuilds the picker; don't discard the query or caret.
-          language.dataset.value = os.preferredLanguage;
-          $('.dropdown-current', language)!.textContent = findSubtitleLanguage(os.preferredLanguage)?.label ?? t('settings.any');
-        } else {
-          const open = language.classList.contains('open');
-          morph($('#os-language-picker', this.container)!, subtitleLanguagePicker(os.preferredLanguage));
-          if (open) this.toggleDropdown(language);
-        }
-      }
+      this.applyExternalLanguage('os-pref-lang', this.renderedSubtitleLanguage, os.preferredLanguage);
       this.renderedSubtitleLanguage = os.preferredLanguage;
+      this.applyExternalTrackLanguages(update);
     }
     if (changed.ai) {
       const ai = StorageService.getLlmConfig();
@@ -3758,6 +3855,16 @@ export class Settings {
         tokenTs: sameCreds ? prevOs.opensubtitles.tokenTs : 0,
       },
     });
+
+    const audioLanguage = $('#audio-pref-lang', this.container) as HTMLElement | null;
+    if (audioLanguage) {
+      StorageService.setTrackLanguageConfig({
+        audioLanguage: audioLanguage.dataset.value ?? '',
+        hideSameLanguageSubtitles:
+          $('#show-subtitles .toggle-option.active', this.container)?.getAttribute('data-value') !== 'always',
+        tmdbApiKey: osVal('tmdb-key'),
+      });
+    }
 
     StorageService.setLlmConfig(this.aiFormConfig());
     // Turned on here: the first run starts now, as the prompt said.

@@ -730,6 +730,47 @@ describe('phone page setup', () => {
     }
   });
 
+  it('puts back an unanswered More languages when the search moves to the other select', async () => {
+    const posts: string[] = [];
+    const dom = new JSDOM(PAGE_HTML, {
+      runScripts: 'dangerously',
+      url: 'http://host/?token=abc123',
+      beforeParse(window) {
+        window.fetch = (async (url: string, options?: { body?: string }) => {
+          if (options?.body) {
+            posts.push(options.body);
+            return response({ id: 12, type: 'online-subtitles' }, 201);
+          }
+          if (url.startsWith('/uploads')) return response([]);
+          if (url.startsWith('/setup-actions/')) return response({ id: 12, pending: false });
+          return response({ playlists: [], xtreamAccounts: [], manualEpgSources: [],
+            onlineSubtitles: { preferredLanguage: 'fr', audioLanguage: 'original' } });
+        }) as typeof window.fetch;
+      },
+    });
+    try {
+      await refreshSetupTab(dom);
+      const form = dom.window.document.querySelector<HTMLFormElement>('[data-action="online-subtitles"]')!;
+      const subtitle = form.querySelector<HTMLSelectElement>('[name="preferredLanguage"]')!;
+      const audio = form.querySelector<HTMLSelectElement>('[name="audioLanguage"]')!;
+      const pick = (select: HTMLSelectElement, value: string) => {
+        select.value = value;
+        select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      };
+      pick(subtitle, 'de');
+      pick(subtitle, 'more');
+      pick(audio, 'more');
+      expect(subtitle.value).toBe('de');
+      pick(audio, 'en');
+      expect(form.querySelector<HTMLElement>('#subtitle-language-editor')!.hidden).toBe(true);
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect(JSON.parse(posts[0])).toMatchObject({ preferredLanguage: 'de', audioLanguage: 'en' });
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it('masks saved subtitle credentials and clears one on a single delete', async () => {
     const fetchMock = vi.fn((url: string, options?: { method?: string; body?: string }) => {
       if (url.indexOf('/uploads?token=') === 0) return Promise.resolve(response([]));
@@ -794,6 +835,8 @@ describe('phone page setup', () => {
     expect(JSON.parse(String(post![1]?.body))).toEqual({
       type: 'online-subtitles',
       preferredLanguage: '',
+      audioLanguage: '',
+      hideSameLanguageSubtitles: true,
       subdlApiKey: '',
       opensubtitles: { password: 'p1' },
     });

@@ -117,8 +117,9 @@ The chosen track is remembered as `{ name, language }` and re-applied on the nex
 by name, then language, else the stream default. A saved language matches across ISO 639 forms
 (a three-letter code, bibliographic or terminology, matches its two-letter form) on both the `<video>` and Luna paths; a regional code still needs an exact
 match. Live/catch-up channels key on `channelKey`; VOD
-(Xtream movies/episodes) keys on `vod:<account>:<kind>:<itemId>`, so a movie and an episode each keep
-their own pick. The manifest names are what make this reliable for HLS; the empty-metadata native
+(Xtream movies/episodes) keys on `vod:<account>:<kind>:<itemId>`, except that an episode's pick covers
+its whole series (`vod:<account>:series:<seriesId>`). With no saved pick, the **Preferred audio
+language** setting chooses ([audio and subtitle languages](track-languages.md)). The manifest names are what make this reliable for HLS; the empty-metadata native
 tracks alone can't be keyed, but a VOD container's tracks usually carry real labels.
 
 ## Header channels on Luna playback

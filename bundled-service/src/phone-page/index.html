@@ -209,20 +209,45 @@
       </details>
 
       <details class="config-group">
-        <summary><span class="config-type">SUB</span><span data-message="onlineSubtitles">Online subtitles</span></summary>
+        <summary><span class="config-type">SUB</span><span data-message="audioSubtitles">Audio &amp; Subtitles</span></summary>
         <form class="config-fields" data-action="online-subtitles">
+          <label class="config-field">
+            <span data-message="preferredAudio">Preferred audio language</span>
+            <select class="config-input" name="audioLanguage">
+              <option value="" data-message="defaultTrack">Default track</option>
+              <option value="original" data-message="originalLanguage">Original language</option>
+              <option value="more" data-message="moreLanguages">More languages…</option>
+            </select>
+            <small class="config-hint" data-message="originalLanguageHint">Without a TMDB key, the default track counts as original.</small>
+          </label>
           <label class="config-field">
             <span data-message="preferredSubtitle">Preferred subtitle language</span>
             <select class="config-input" name="preferredLanguage">
-              <option value="" data-message="anyLanguage">Any language</option>
+              <option value="" data-message="subtitlesOff">Off</option>
               <option value="more" data-message="moreLanguages">More languages…</option>
             </select>
+            <small class="config-hint" data-message="preferredSubtitleHint">Also used for online subtitle search. With Off, it searches all languages.</small>
           </label>
           <div class="config-field" id="subtitle-language-editor" hidden>
             <input class="config-input" id="subtitle-language-search" type="search" autocomplete="off"
               data-placeholder-message="searchLanguages" data-label-message="searchLanguages">
             <div id="subtitle-language-results"></div>
           </div>
+          <label class="config-field">
+            <span data-message="showSubtitles">Show subtitles</span>
+            <select class="config-input" name="showSubtitles">
+              <option value="foreign" data-message="foreignAudioOnly">Foreign audio only</option>
+              <option value="always" data-message="alwaysShowSubtitles">Always</option>
+            </select>
+            <small class="config-hint" data-message="showSubtitlesHint">Foreign audio only keeps subtitles off when the audio is already in your subtitle language.</small>
+          </label>
+          <label class="config-field">
+            <span>TMDB <span data-message="apiKey">API key</span></span>
+            <input class="config-input" name="tmdbApiKey" type="password"
+              autocomplete="off">
+            <small class="config-hint" data-message="tmdbHint">Finds the original language when a copy’s default track is dubbed. Get a free key at themoviedb.org.</small>
+            <small class="config-hint" data-message="tmdbNotice">This product uses the TMDB API but is not endorsed or certified by TMDB.</small>
+          </label>
           <div class="config-provider-status" id="subtitle-state"></div>
           <label class="config-field">
             <span>SubDL.com <span data-message="apiKey">API key</span></span>
@@ -252,7 +277,7 @@
               autocomplete="off">
           </label>
           <button class="config-save" type="submit"
-            data-message="saveSubtitleSettings">Save subtitle settings</button>
+            data-message="saveSubtitleSettings">Save audio and subtitle settings</button>
           <p class="config-status" aria-live="polite"></p>
         </form>
       </details>

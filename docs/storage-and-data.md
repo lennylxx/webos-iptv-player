@@ -103,7 +103,9 @@ This is the complete active key inventory:
 | `iptv_aspect_dirty` | `true` (absent when clear) | The app left a non-`original` TV aspect ratio for itself that it has not restored; set before the write goes out, removed once an `original` write succeeds; Reset App keeps it | Playback state |
 | `iptv_epg_tz_offset` | `number \| null` | Last known feed offset in minutes east of UTC | Small derived state |
 | `iptv_epg_offsets` | `Record<string, number>` | User time correction in minutes, keyed by EPG source URL | Preference |
-| `iptv_online_subtitles` | `OnlineSubtitleConfig` | Preferred language; SubDL and Assrt API keys; OpenSubtitles API key, username, password, access token, and token timestamp | Configuration and credentials |
+| `iptv_track_languages` | `TrackLanguageConfig` | Preferred audio language (`''` default track, `original`, or a language), whether audio in the subtitle language keeps subtitles off, and the TMDB API key ([audio and subtitle languages](track-languages.md)) | Preference and credential |
+| `iptv_tmdb_languages` | `Record<string, { lang, countries, at }>` | The newest 300 TMDB original-language answers, keyed `movie:<id>`, `tv:<id>`, or `search:<movie-or-tv>:<title>:<year>`; an empty `lang` records that TMDB had none | Derived cache |
+| `iptv_online_subtitles` | `OnlineSubtitleConfig` | Preferred subtitle language (`''` is Off); SubDL and Assrt API keys; OpenSubtitles API key, username, password, access token, and token timestamp | Configuration and credentials |
 | `iptv_log_level` | `string` | Optional runtime logger threshold used by diagnostics | Developer preference |
 
 This lets the app discover its sources and render basic preferences before
@@ -131,9 +133,9 @@ origin, so object-store names do not repeat the `iptv_` prefix.
 | `channel-state` | `xtream-live-keys` | None | Pending upgrade keys and original account prefix hashes. An empty record means no upgrade keys remain. |
 | `channel-state` | `custom:channel:<channel-key>` | None | Optional renamed display name, destination group, and hidden flag |
 | `channel-state` | `custom:group:<group-key>` | None | Optional renamed group name and hidden flag |
-| `channel-state` | `audio:<channel-key>` | None | Preferred audio rendition name and language |
-| `channel-state` | `subtitle:<channel-key>` | None | Explicit off state or preferred subtitle name/language/CC mode |
-| `channel-state` | `offset:<channel-key>` | None | Subtitle timing adjustment in seconds |
+| `channel-state` | `audio:<channel-key>` | None | Preferred audio rendition name and language. Keyed like `aspect:`, so a series' episodes share one; an episode's own `vod:<account-id>:episode:<item-id>` pick from before still counts while its series has none |
+| `channel-state` | `subtitle:<channel-key>` | None | Explicit off state or preferred subtitle name/language/CC mode. Keyed like `audio:` |
+| `channel-state` | `offset:<channel-key>` | None | Subtitle timing adjustment in seconds; an episode keeps its own |
 | `channel-state` | `aspect:<channel-key>` | None | Aspect ratio other than Auto: `16x9`, `4x3`, or `zoom`; a movie uses `vod:<account-id>:vod:<item-id>` and a series' episodes share `vod:<account-id>:series:<series-id>`, but an episode without a series owner (such as some Continue Watching entries) uses its own `vod:<account-id>:episode:<item-id>` |
 | `channel-state` | `quality:<channel-key>` | None | A stream's own Video quality pick: `auto`, `tier:<height>:<bandwidth>` (native or older picks), or `tier:<width>x<height>:<bandwidth>` (MSE). Shaka uses the lowest combined rate across audio tracks for the saved pick. Absent follows the setting. Keyed like `aspect:` |
 | `watchlist` | `watch:<account-id>\|<vod-or-series>\|<item-id>` | `scope` | Name, poster, rating, category, extension, and added time; scope is account and content kind |

@@ -31,6 +31,9 @@ const { subtitleSearchServiceMock } = vi.hoisted(() => {
 vi.mock('../services/storage-service', () => ({
   StorageService: {
     getAudioPref: vi.fn(() => null),
+    getTrackLanguageConfig: vi.fn(() => ({ audioLanguage: '', hideSameLanguageSubtitles: true, tmdbApiKey: '' })),
+    getTmdbLanguage: vi.fn(() => undefined),
+    setTmdbLanguage: vi.fn(),
     setAudioPref: vi.fn(),
     getSubtitlePref: vi.fn(() => null),
     setSubtitlePref: vi.fn(),
@@ -3378,6 +3381,332 @@ describe('PlayerTracks subtitle translation', () => {
       await vi.waitFor(() => expect(tracks.subtitleTranslationLabel()).toBeNull());
       tracks.translateSubtitles();
       expect(LlmService.runText).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('PlayerTracks language settings', () => {
+  let video: HTMLVideoElement;
+  let vod: VodPlayback | null;
+  let tracks: PlayerTracks;
+  let pipelineOverrides: Partial<PlayerPipeline>;
+  const config = { audioLanguage: '', hideSameLanguageSubtitles: true, tmdbApiKey: '' };
+
+  const audio = (enabled: boolean, language: string) => ({ label: '', language, enabled });
+  const text = (mode: TextTrackMode, language: string, label = '') => ({ kind: 'subtitles', label, language, mode });
+  const episode = (overrides: Partial<VodPlayback> = {}): VodPlayback => vodRequest({
+    kind: 'episode',
+    itemId: 'e2',
+    title: 'Series 1 — S1E2',
+    watchlistOwner: { kind: 'series', itemId: 's1', name: 'Series 1' },
+    ...overrides,
+  });
+  const setSubtitleLanguage = (lang: string) => {
+    vi.mocked(StorageService.getOnlineSubtitleConfig).mockReturnValue({
+      preferredLanguage: lang,
+      subdl: { apiKey: '' },
+      assrt: { apiKey: '' },
+      opensubtitles: { apiKey: '', username: '', password: '', token: '', tokenTs: 0 },
+    });
+  };
+  const build = () => {
+    tracks = new PlayerTracks(pipeline(pipelineOverrides), {
+      getVideoElement: () => video,
+      getChannel: () => (vod ? null : CHANNEL),
+      getVod: () => vod,
+      playbackLabel: () => 'session=1 load=7',
+    });
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.assign(config, { audioLanguage: '', hideSameLanguageSubtitles: true, tmdbApiKey: '' });
+    vi.mocked(StorageService.getTrackLanguageConfig).mockImplementation(() => ({ ...config }));
+    vi.mocked(StorageService.getTmdbLanguage).mockReturnValue(undefined);
+    vi.mocked(StorageService.getAudioPref).mockReturnValue(null);
+    vi.mocked(StorageService.getSubtitlePref).mockReturnValue(null);
+    vi.mocked(StorageService.getPickedOnlineSub).mockReturnValue(null);
+    setSubtitleLanguage('');
+    vod = vodRequest();
+    pipelineOverrides = {};
+    video = { audioTracks: [], textTracks: [] } as unknown as HTMLVideoElement;
+    build();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setSubtitleLanguage('');
+  });
+
+  describe('audio', () => {
+    it('plays the chosen language over the default dub', () => {
+      config.audioLanguage = 'fr';
+      const list = [audio(true, 'tur'), audio(false, 'fre')];
+      video = { audioTracks: list, textTracks: [] } as unknown as HTMLVideoElement;
+
+      tracks.applyNativeAudioSelection();
+
+      expect(list.map(item => item.enabled)).toEqual([false, true]);
+    });
+
+    it('keeps the default track for Original with no TMDB key, and asks nothing', () => {
+      config.audioLanguage = 'original';
+      const fetch = vi.spyOn(globalThis, 'fetch');
+      vod = vodRequest({ searchMeta: { tmdbId: '55' } });
+      const list = [audio(true, 'tur'), audio(false, 'fre')];
+      video = { audioTracks: list, textTracks: [] } as unknown as HTMLVideoElement;
+      trackInternals(tracks).vodSubs = { attach: vi.fn() };
+      trackInternals(tracks).assSubs = { attach: vi.fn() };
+
+      tracks.attachVod(vod);
+      tracks.applyNativeAudioSelection();
+
+      expect(list.map(item => item.enabled)).toEqual([true, false]);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('plays the original language TMDB gave a movie before', () => {
+      Object.assign(config, { audioLanguage: 'original', tmdbApiKey: 'k1' });
+      vi.mocked(StorageService.getTmdbLanguage).mockImplementation(key =>
+        key === 'movie:55' ? { lang: 'pt', countries: ['BR'] } : undefined);
+      vod = vodRequest({ searchMeta: { tmdbId: '55' } });
+      const list = [audio(true, 'tur'), audio(false, 'pt-PT'), audio(false, 'pt-BR')];
+      video = { audioTracks: list, textTracks: [] } as unknown as HTMLVideoElement;
+
+      tracks.applyNativeAudioSelection();
+
+      expect(list.map(item => item.enabled)).toEqual([false, false, true]);
+    });
+
+    it('finds a series by name when the panel gives no TMDB id, and switches once TMDB answers', async () => {
+      Object.assign(config, { audioLanguage: 'original', tmdbApiKey: 'k1' });
+      const saved = new Map<string, { lang: string; countries: string[] }>();
+      vi.mocked(StorageService.getTmdbLanguage).mockImplementation(key => saved.get(key));
+      vi.mocked(StorageService.setTmdbLanguage).mockImplementation((key, value) => { saved.set(key, value); });
+      const fetch = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 7, name: 'Series 1', original_name: 'Series 1' }] })))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ original_language: 'fr', origin_country: ['FR'] })));
+      vod = episode();
+      const list = [audio(true, 'tur'), audio(false, 'fre')];
+      video = { audioTracks: list, textTracks: [] } as unknown as HTMLVideoElement;
+      trackInternals(tracks).vodSubs = { attach: vi.fn() };
+      trackInternals(tracks).assSubs = { attach: vi.fn() };
+
+      tracks.attachVod(vod);
+      tracks.applyNativeAudioSelection();
+      expect(list.map(item => item.enabled)).toEqual([true, false]);
+
+      await vi.waitFor(() => expect(list.map(item => item.enabled)).toEqual([false, true]));
+      expect(String(fetch.mock.calls[0][0])).toContain('/search/tv?query=Series%201');
+      expect(String(fetch.mock.calls[1][0])).toContain('/tv/7?');
+    });
+
+    it('leaves a late TMDB answer alone once the viewer picked a track', async () => {
+      Object.assign(config, { audioLanguage: 'original', tmdbApiKey: 'k1' });
+      let answer: (value: Response) => void = () => {};
+      vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+      vod = vodRequest({ searchMeta: { tmdbId: '56' } });
+      const list = [audio(true, 'tur'), audio(false, 'fre')];
+      video = { audioTracks: list, textTracks: [] } as unknown as HTMLVideoElement;
+      trackInternals(tracks).vodSubs = { attach: vi.fn() };
+      trackInternals(tracks).assSubs = { attach: vi.fn() };
+
+      tracks.attachVod(vod);
+      vi.mocked(StorageService.getAudioPref).mockReturnValue({ name: '', lang: 'tur' });
+      answer(new Response(JSON.stringify({ original_language: 'fr' })));
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(list.map(item => item.enabled)).toEqual([true, false]);
+    });
+
+    it('chooses by the languages UMS reports when the manifest pairs tracks by position', () => {
+      config.audioLanguage = 'fr';
+      vod = null;
+      const selectLunaAudio = vi.fn(() => Promise.resolve(true));
+      pipelineOverrides = {
+        isLunaActive: () => true,
+        lunaAudioTracks: () => [
+          { index: 0, language: 'tur', selected: true },
+          { index: 1, language: 'fre', selected: false },
+        ],
+        selectLunaAudio,
+      };
+      build();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      tracks.applyManifest({
+        audio: [{ name: 'Track 1', lang: '', isDefault: false }, { name: 'Track 2', lang: '', isDefault: false }],
+        subtitles: [], closedCaptions: [], variants: [], qualityTiers: [], masterUrl: '',
+      });
+
+      expect(selectLunaAudio).toHaveBeenCalledWith(1);
+    });
+
+    it('does not switch Luna audio by a language only a position guess gave', () => {
+      config.audioLanguage = 'l2';
+      vod = null;
+      vi.mocked(StorageService.getAudioPref).mockReturnValue({ name: 'Track 1', lang: 'l1' });
+      const selectLunaAudio = vi.fn(() => Promise.resolve(true));
+      pipelineOverrides = {
+        isLunaActive: () => true,
+        lunaAudioTracks: () => [
+          { index: 0, language: '', selected: true },
+          { index: 1, language: '', selected: false },
+        ],
+        selectLunaAudio,
+      };
+      build();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      tracks.applyManifest({
+        audio: [{ name: 'Track 1', lang: 'l1', isDefault: false }, { name: 'Track 2', lang: 'l2', isDefault: false }],
+        subtitles: [], closedCaptions: [], variants: [], qualityTiers: [], masterUrl: '',
+      });
+
+      expect(selectLunaAudio).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('remembered picks', () => {
+    it('saves an episode pick for the whole series', () => {
+      vod = episode();
+      const list = [audio(true, 'tur'), audio(false, 'fre')];
+      video = { audioTracks: list, textTracks: [text('disabled', 'tur', 'Track 1')] } as unknown as HTMLVideoElement;
+
+      tracks.selectAudioTrack(1);
+      tracks.selectSubtitleTrack(0);
+
+      expect(StorageService.setAudioPref).toHaveBeenCalledWith('vod:x1:series:s1', { name: '', lang: 'fre' });
+      expect(StorageService.setSubtitlePref).toHaveBeenCalledWith('vod:x1:series:s1',
+        expect.objectContaining({ off: false, lang: 'tur' }));
+    });
+
+    it("plays the series' pick in the next episode, and an episode's older pick still counts", () => {
+      vod = episode({ itemId: 'e3' });
+      const list = [audio(true, 'tur'), audio(false, 'fre')];
+      video = { audioTracks: list, textTracks: [] } as unknown as HTMLVideoElement;
+      vi.mocked(StorageService.getAudioPref).mockImplementation(key =>
+        key === 'vod:x1:series:s1' ? { name: '', lang: 'fre' } : null);
+
+      tracks.applyNativeAudioSelection();
+      expect(list.map(item => item.enabled)).toEqual([false, true]);
+
+      vi.mocked(StorageService.getAudioPref).mockImplementation(key =>
+        key === 'vod:x1:episode:e3' ? { name: '', lang: 'tur' } : null);
+      tracks.applyNativeAudioSelection();
+      expect(list.map(item => item.enabled)).toEqual([true, false]);
+    });
+
+    it('keeps the subtitle offset per episode', () => {
+      vod = episode();
+      tracks.setSubtitleOffset(2);
+      expect(StorageService.setSubtitleOffset).toHaveBeenCalledWith('vod:x1:episode:e2', 2);
+    });
+  });
+
+  describe('subtitles', () => {
+    const setup = (audioLang: string) => {
+      const audioList = [audio(audioLang === 'tur', 'tur'), audio(audioLang === 'fre', 'fre')];
+      const textList = [text('disabled', 'eng', 'Track 1'), text('disabled', 'tur', 'Track 2')];
+      video = { audioTracks: audioList, textTracks: textList } as unknown as HTMLVideoElement;
+      return { audioList, textList };
+    };
+
+    it('shows the subtitle language under audio in another language', () => {
+      setSubtitleLanguage('tr');
+      const { textList } = setup('fre');
+
+      tracks.applyNativeSubtitleSelection();
+
+      expect(textList.map(item => item.mode)).toEqual(['disabled', 'showing']);
+      expect(StorageService.setSubtitlePref).not.toHaveBeenCalled();
+    });
+
+    it('turns them off when the audio switches to the subtitle language, and back on', () => {
+      setSubtitleLanguage('tr');
+      const { textList } = setup('fre');
+      tracks.applyNativeSubtitleSelection();
+
+      tracks.selectAudioTrack(0);
+      expect(textList.map(item => item.mode)).toEqual(['disabled', 'disabled']);
+
+      vi.mocked(StorageService.getAudioPref).mockReturnValue(null);
+      tracks.selectAudioTrack(1);
+      expect(textList.map(item => item.mode)).toEqual(['disabled', 'showing']);
+    });
+
+    it('shows them in the audio language too with the toggle off', () => {
+      setSubtitleLanguage('tr');
+      config.hideSameLanguageSubtitles = false;
+      const { textList } = setup('tur');
+
+      tracks.applyNativeSubtitleSelection();
+
+      expect(textList.map(item => item.mode)).toEqual(['disabled', 'showing']);
+    });
+
+    it('keeps a subtitle the viewer turned on in the audio language', () => {
+      setSubtitleLanguage('tr');
+      vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 2', lang: 'tur' });
+      const { textList } = setup('tur');
+
+      tracks.applyNativeSubtitleSelection();
+
+      expect(textList.map(item => item.mode)).toEqual(['disabled', 'showing']);
+    });
+
+    it('leaves subtitles off with the language set to Off', () => {
+      const { textList } = setup('fre');
+      tracks.applyNativeSubtitleSelection();
+      expect(textList.map(item => item.mode)).toEqual(['disabled', 'disabled']);
+    });
+
+    it("self-renders a live channel's rendition in the subtitle language", () => {
+      setSubtitleLanguage('tr');
+      vod = null;
+      const subs = { start: vi.fn(), stop: vi.fn(), setOffset: vi.fn(), owns: vi.fn(() => false) };
+      trackInternals(tracks).subs = subs;
+
+      tracks.applyManifest({
+        audio: [],
+        subtitles: [
+          { name: 'Track 1', lang: 'en', isDefault: true, isForced: false },
+          { name: 'Track 2', lang: 'tr', isDefault: false, isForced: false },
+        ],
+        closedCaptions: [], variants: [], qualityTiers: [],
+        masterUrl: 'http://host/master.m3u8',
+      });
+
+      expect(subs.start).toHaveBeenCalledWith(video, 'http://host/master.m3u8',
+        { name: 'Track 2', lang: 'tr' }, { masterText: undefined });
+    });
+
+    it('turns a live subtitle off once a Luna audio switch reaches its language', () => {
+      setSubtitleLanguage('l2');
+      vod = null;
+      const luna = [
+        { index: 0, language: 'l1', selected: true },
+        { index: 1, language: 'l2', selected: false },
+      ];
+      pipelineOverrides = { isLunaActive: () => true, lunaAudioTracks: () => luna, selectLunaAudio: vi.fn(() => Promise.resolve(true)) };
+      build();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const subs = { start: vi.fn(), stop: vi.fn(), setOffset: vi.fn(), owns: vi.fn(() => false) };
+      trackInternals(tracks).subs = subs;
+      tracks.applyManifest({
+        audio: [{ name: 'Track 1', lang: 'l1', isDefault: true }, { name: 'Track 2', lang: 'l2', isDefault: false }],
+        subtitles: [{ name: 'Track 3', lang: 'l2', isDefault: false, isForced: false }],
+        closedCaptions: [], variants: [], qualityTiers: [],
+        masterUrl: 'http://host/master.m3u8',
+      });
+      expect(subs.start).toHaveBeenCalledTimes(1);
+
+      luna[0].selected = false;
+      luna[1].selected = true;
+      tracks.lunaAudioChanged();
+
+      expect(subs.stop).toHaveBeenCalled();
+      expect(tracks.getSubtitleTracks().find(track => track.active)?.index ?? -1).toBe(-1);
     });
   });
 });

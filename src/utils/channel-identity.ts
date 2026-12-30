@@ -260,10 +260,12 @@ export function playbackPreferenceKey(channel: Channel | null, vod: PreferenceVo
   return channel ? channelKey(channel) : '';
 }
 
-// One aspect-ratio choice covers every episode of a series.
-export function aspectPreferenceKey(channel: Channel | null, vod: PreferenceVod | null): string {
+// One aspect-ratio, audio and subtitle choice covers every episode of a series.
+export function seriesPreferenceKey(channel: Channel | null, vod: PreferenceVod | null): string {
   if (vod?.kind === 'episode' && vod.watchlistOwner) {
     return `vod:${vod.accountId}:series:${vod.watchlistOwner.itemId}`;
   }
   return playbackPreferenceKey(channel, vod);
 }
+
+export const aspectPreferenceKey = seriesPreferenceKey;

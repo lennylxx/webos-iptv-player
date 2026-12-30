@@ -220,6 +220,9 @@ describe('setup state', () => {
     ],
     onlineSubtitles: {
       preferredLanguage: '',
+      audioLanguage: 'original',
+      hideSameLanguageSubtitles: false,
+      tmdbConfigured: true,
       subdlConfigured: true,
       assrtConfigured: false,
       opensubtitlesConfigured: true,
@@ -301,6 +304,29 @@ describe('setup state', () => {
     const saved = await (await fetch(`${baseUrl}/setup-state?token=${setupToken}`)).json();
     expect(saved.ai).toEqual({ baseUrl: '', model: '', apiKeyConfigured: false, extraHeadersConfigured: false,
     });
+  });
+
+  it('defaults the audio and subtitle display settings for an app that publishes none', async () => {
+    const { audioLanguage: _a, hideSameLanguageSubtitles: _h, tmdbConfigured: _t, ...subtitles } = state.onlineSubtitles;
+    const put = await fetch(`${baseUrl}/setup-state`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...state, onlineSubtitles: subtitles }),
+    });
+    expect(put.status).toBe(200);
+    const saved = await (await fetch(`${baseUrl}/setup-state?token=${setupToken}`)).json();
+    expect(saved.onlineSubtitles).toEqual({
+      ...subtitles, audioLanguage: '', hideSameLanguageSubtitles: true, tmdbConfigured: false,
+    });
+  });
+
+  it('rejects an unknown audio language in setup snapshots', async () => {
+    const put = await fetch(`${baseUrl}/setup-state`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...state, onlineSubtitles: { ...state.onlineSubtitles, audioLanguage: 'zz-unknown' } }),
+    });
+    expect(put.status).toBe(400);
   });
 
   it('rejects duplicate program guide URLs in setup snapshots', async () => {
@@ -429,6 +455,21 @@ describe('setup actions', () => {
       type: 'online-subtitles',
       preferredLanguage: '',
       opensubtitles: {},
+    })).status).toBe(400);
+    expect((await postAction({
+      type: 'online-subtitles',
+      preferredLanguage: '',
+      audioLanguage: 'invalid',
+    })).status).toBe(400);
+    expect((await postAction({
+      type: 'online-subtitles',
+      preferredLanguage: '',
+      audioLanguage: 'zh-CN',
+    })).status).toBe(400);
+    expect((await postAction({
+      type: 'online-subtitles',
+      preferredLanguage: '',
+      hideSameLanguageSubtitles: 'false',
     })).status).toBe(400);
     expect((await postAction({
       type: 'set-source-enabled',

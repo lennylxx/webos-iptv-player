@@ -36,6 +36,10 @@ vi.mock('../services/storage-service', () => ({
     getLlmConfig: vi.fn(() => ({ enabled: false })),
     getSubtitlePref: vi.fn(), setSubtitlePref: vi.fn(),
     getAudioPref: vi.fn(), setAudioPref: vi.fn(),
+    getOnlineSubtitleConfig: vi.fn(() => ({ preferredLanguage: '', subdl: { apiKey: '' }, assrt: { apiKey: '' },
+      opensubtitles: { apiKey: '', username: '', password: '', token: '', tokenTs: 0 } })),
+    getTrackLanguageConfig: vi.fn(() => ({ audioLanguage: '', hideSameLanguageSubtitles: true, tmdbApiKey: '' })),
+    getTmdbLanguage: vi.fn(() => undefined), setTmdbLanguage: vi.fn(),
     setResume: vi.fn(), clearResume: vi.fn(), setCatalogMark: vi.fn(), getResumeList: vi.fn(() => []), getResume: vi.fn(() => null),
     setResumePoint: vi.fn(() => false),
     removeWatchlist: vi.fn(),
@@ -388,6 +392,14 @@ describe('Player surround sound', () => {
     tracks.length = 1;
     tracks.dispatchEvent(new Event('removetrack'));
     expect(codec()).toBe('Dolby Digital+');
+  });
+
+  it('re-evaluates subtitles each time UMS reports the Luna audio', () => {
+    player.play(0);
+    const pipeline = player['pipeline'];
+    const changed = vi.spyOn(player['tracks'], 'lunaAudioChanged');
+    pipeline['callbacks'].onAudioTracksUpdated();
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 
   it.each(['HLS', 'DASH'])('follows the selected Luna %s rendition without video variants', format => {

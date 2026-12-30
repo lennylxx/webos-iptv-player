@@ -34,8 +34,6 @@ import { isLunaAvailable, lunaRequest } from '../services/luna';
 import {
   audioLabel,
   audioLanguageKey,
-  chooseAudioIndex,
-  isPrefMatch,
   mapLunaAudio,
   mergeManifestNames,
   nativeAudioOptions,
@@ -55,7 +53,25 @@ import {
   subtitleTrackLanguage,
   subtitleLabel,
 } from '../utils/subtitle-tracks';
-import { playbackPreferenceKey } from '../utils/channel';
+import { playbackPreferenceKey, seriesPreferenceKey } from '../utils/channel';
+import {
+  languageTarget,
+  ORIGINAL_AUDIO,
+  resolveAudioIndex,
+  resolveSubtitleIndex,
+  tmdbLanguageTarget,
+  type LanguageTarget,
+  type SubtitleLanguageSetting,
+  type TrackPickSource,
+} from '../utils/track-language';
+import {
+  cachedOriginalLanguage,
+  cachedTitleLanguage,
+  lookupOriginalLanguage,
+  lookupOriginalLanguageByTitle,
+  searchTitle,
+  type TmdbKind,
+} from '../services/tmdb';
 import { createLogger } from '../utils/logger';
 import { isWebOS } from '../utils/platform';
 import { $ } from '../utils/dom';
@@ -105,6 +121,19 @@ const ASS_NEAR_AFTER_S = 60;
 
 type SidecarKind = 'text' | 'ass';
 
+interface TmdbTitle {
+  kind: TmdbKind;
+  id: string;
+  title: string;
+  year: number;
+}
+
+const PICK_SOURCE_LABEL: Record<TrackPickSource, string> = {
+  saved: '(saved pref)',
+  setting: '(language setting)',
+  default: '(stream default)',
+};
+
 function sidecarName(sidecar: SidecarSubtitle): string {
   return sidecar.name || sidecar.lang || t('player.subtitles');
 }
@@ -138,7 +167,7 @@ export class PlayerTracks {
   private lunaAudioPicked = false; // the user switched Luna audio this load
   private lunaAudioSeq = 0;
   private unavailableSubs = new Set<number>(); // renditions Luna can never self-render this load
-  private subtitlePick: 'saved' | 'forced' | 'user' = 'user';
+  private subtitlePick: 'saved' | 'setting' | 'forced' | 'user' = 'user';
   private subs = new HlsSubtitles(); // self-rendered subtitles on the webOS native path
   private dashSubs = new DashSubtitles(); // self-rendered DASH WebVTT on the native path
   private attachedVod: VodPlayback | null = null;
@@ -229,6 +258,7 @@ export class PlayerTracks {
     this.vodSubs.attach(video, this.vodTextSidecars);
     this.assSubs.attach(video, video.parentElement ?? document.body, this.vodAssSidecars);
     void this.restoreOnlineSubtitle(vod);
+    this.lookupOriginalAudio(vod);
     if (this.embedded && this.embedded.url !== vod.url) this.releaseEmbedded();
     if (extFromUrl(vod.url) === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
   }
@@ -295,17 +325,41 @@ export class PlayerTracks {
     if (index >= 0 && this.vodSubs.progressiveOf(index) === cues) showToast(t('subtitle.loadFailed'));
   }
 
-  /** The audio track changed. With no subtitle pick saved, the forced
-   *  track follows the audio's language. */
+  /** The audio track changed. With no subtitle pick saved, the subtitle
+   *  language setting and the forced track follow the audio's language. */
   refreshAutoSubtitle(): void {
-    if (!this.embeddedSubtitles || !this.options.getVod()) return;
+    const setting = this.subtitleSetting();
+    if (!this.options.getVod()) {
+      this.refreshLiveSubtitle(setting);
+      return;
+    }
+    if (!this.embeddedSubtitles && !setting) return;
     if (this.manualVodTrack !== undefined) return;
-    if (StorageService.getSubtitlePref(this.preferenceKey())) return;
+    if (this.savedSubtitlePref()) return;
     const options = this.subtitleOptions();
-    const index = chooseSubtitleIndex(options, null, this.audioLanguage());
+    const { index, source } = resolveSubtitleIndex(options, null, this.audioLanguage(), setting);
     const active = options.find(option => option.active)?.index ?? -1;
     if (index === active) return;
-    this.logSubtitleChoice('vod-native', options, null, index);
+    this.logSubtitleChoice('vod-native', options, null, index, source);
+    this.applySubtitleChoice(index);
+    this.options.onChanged?.();
+  }
+
+  /** UMS reported its audio list again, as after a switch. */
+  lunaAudioChanged(): void {
+    if (this.pipeline.isLunaActive()) this.refreshAutoSubtitle();
+  }
+
+  // A channel's audio switched: the language setting may now want subtitles
+  // on or off. A pick the viewer made this tune-in stays.
+  private refreshLiveSubtitle(setting: SubtitleLanguageSetting | null): void {
+    if (!setting || this.pipeline.isMseActive() || this.subtitlePick === 'user') return;
+    if (!this.manifestSubtitles.length || this.savedSubtitlePref()) return;
+    const options = this.subtitleOptions();
+    const { index, source } = resolveSubtitleIndex(options, null, this.audioLanguage(), setting, '');
+    if (index === this.selfRenderIndex) return;
+    this.logSubtitleChoice('self-render', options, null, index, source);
+    this.subtitlePick = source === 'setting' ? 'setting' : 'forced';
     this.applySubtitleChoice(index);
     this.options.onChanged?.();
   }
@@ -325,7 +379,7 @@ export class PlayerTracks {
     const options = this.subtitleOptions();
     const active = options.find(option => option.active);
     if (!active) return;
-    const index = this.restoreTranslation(options, active.index, StorageService.getSubtitlePref(this.preferenceKey()));
+    const index = this.restoreTranslation(options, active.index, this.savedSubtitlePref());
     if (index !== active.index) this.applySubtitleChoice(index);
     else void this.runTranslation(index);
   }
@@ -1142,16 +1196,20 @@ export class PlayerTracks {
     const { options, naming } = this.lunaAudioOptions();
     if (options.length < 2) return;
     this.lunaAudioReported = true;
-    const pref = StorageService.getAudioPref(this.preferenceKey());
-    // UMS may list ISO 639-2 codes where the pick saved a 2-letter one.
-    const keyed = options.map(option => ({ ...option, lang: audioLanguageKey(option.lang) }));
-    // Names paired by position are display-only: a wrong guess must not switch.
+    const pref = this.savedAudioPref();
+    // Names paired by position are display-only: a wrong guess must not switch,
+    // so the language setting then reads the languages UMS itself reports.
     const paired = naming !== 'order';
+    const reported = paired ? options : this.pipeline.lunaAudioTracks().map(track => ({
+      index: track.index, name: '', lang: track.language, isDefault: track.selected, active: track.selected,
+    }));
+    // UMS may list ISO 639-2 codes where the pick saved a 2-letter one.
+    const keyed = reported.map(option => ({ ...option, lang: audioLanguageKey(option.lang) }));
     const keyedPref = pref && paired ? { name: pref.name, lang: audioLanguageKey(pref.lang) } : null;
-    const index = chooseAudioIndex(keyed, keyedPref);
-    const matched = isPrefMatch(keyed.find(option => option.index === index), keyedPref);
-    const pick = !pref ? 'none' : !paired ? 'unpaired' : matched ? 'saved' : 'missed';
-    this.logAudioChoice('luna', options, pref, index);
+    const { index, source } = resolveAudioIndex(keyed, keyedPref, this.audioTarget());
+    const matched = source !== 'default';
+    const pick = source === 'setting' ? 'setting' : !pref ? 'none' : !paired ? 'unpaired' : matched ? 'saved' : 'missed';
+    this.logAudioChoice('luna', options, pref, index, source);
     log.info('Luna audio tracks', 'event=audio.luna.tracks', this.options.playbackLabel(),
       `count=${String(options.length)}`, `manifest=${String(this.manifestAudio.length)}`,
       `naming=${naming}`, `pick=${pick}`, `index=${String(index)}`);
@@ -1175,7 +1233,7 @@ export class PlayerTracks {
   }
 
   private rememberAudio(option: AudioOption): void {
-    const key = this.preferenceKey();
+    const key = this.trackKey();
     if (key) StorageService.setAudioPref(key, { name: option.name, lang: option.lang });
     log.info('audio: user picked', option.index, audioLabel(option),
       key ? '— saved to storage' : '(no channel key, not saved)');
@@ -1189,6 +1247,7 @@ export class PlayerTracks {
     options: AudioOption[],
     pref: AudioPref | null,
     index: number,
+    source: TrackPickSource,
   ): void {
     const option = options.find(item => item.index === index);
     const label = option
@@ -1196,8 +1255,7 @@ export class PlayerTracks {
       : t('player.audioFallback', { number: index + 1 });
     log.info(`audio: ${path} | tracks:`, options.length,
       '| storage pref:', pref ? (pref.name || pref.lang || '(unnamed)') : 'none',
-      '| using:', index, label,
-      isPrefMatch(option, pref) ? '(saved pref)' : '(stream default)');
+      '| using:', index, label, PICK_SOURCE_LABEL[source]);
   }
 
   // Re-apply the remembered choice on tune-in; with no saved pick the stream
@@ -1206,9 +1264,9 @@ export class PlayerTracks {
     if (!this.pipeline.isMseActive()) return;
     const options = this.audioOptions();
     if (options.length < 2) return;
-    const pref = StorageService.getAudioPref(this.preferenceKey());
-    const index = chooseAudioIndex(options, pref);
-    this.logAudioChoice('hls', options, pref, index);
+    const pref = this.savedAudioPref();
+    const { index, source } = resolveAudioIndex(options, pref, this.audioTarget());
+    this.logAudioChoice('hls', options, pref, index, source);
     if (index >= 0) this.pipeline.setMseAudioTrack(index);
   }
 
@@ -1224,9 +1282,9 @@ export class PlayerTracks {
     const list = this.options.getVideoElement()?.audioTracks;
     if (!list || list.length < 2) return;
     const options = this.audioOptions();
-    const pref = StorageService.getAudioPref(this.preferenceKey());
-    const index = chooseAudioIndex(options, pref);
-    this.logAudioChoice('native', options, pref, index);
+    const pref = this.savedAudioPref();
+    const { index, source } = resolveAudioIndex(options, pref, this.audioTarget());
+    this.logAudioChoice('native', options, pref, index, source);
     if (index < 0 || list[index].enabled) return; // already active — don't disturb playback
     for (let i = 0; i < list.length; i++) list[i].enabled = (i === index);
   }
@@ -1627,16 +1685,17 @@ export class PlayerTracks {
   // rendition once subtitles are on. A saved CC pick is applied separately.
   private applySelfRenderSelection(): void {
     if (this.pipeline.isMseActive()) return;
-    const pref = StorageService.getSubtitlePref(this.preferenceKey());
+    const pref = this.savedSubtitlePref();
     this.loadSubtitleOffset();
     if (pref?.cc) {
       this.applySubtitleChoice(-1);
       return;
     } // CC path owns it
     const options = this.subtitleOptions();
-    const index = chooseSubtitleIndex(options, pref);
-    this.logSubtitleChoice('self-render', options, pref, index);
-    this.subtitlePick = pref && !pref.off ? 'saved' : 'forced';
+    // A live forced track shows whatever the audio, as before the setting.
+    const { index, source } = resolveSubtitleIndex(options, pref, this.audioLanguage(), this.subtitleSetting(), '');
+    this.logSubtitleChoice('self-render', options, pref, index, source);
+    this.subtitlePick = source === 'saved' && !pref?.off ? 'saved' : source === 'setting' ? 'setting' : 'forced';
     this.applySubtitleChoice(index);
   }
 
@@ -1645,7 +1704,7 @@ export class PlayerTracks {
       this.manualVodTrack = index >= 0 && index < ASS_SUBTITLE_BASE
         ? this.options.getVideoElement()?.textTracks?.[index] ?? null : null;
     }
-    const key = this.preferenceKey();
+    const key = this.trackKey();
     if (key) StorageService.setSubtitlePref(key, pref);
     log.info('subtitle: user picked',
       pref.off ? 'Off' : (pref.name || pref.lang || '(unnamed)'),
@@ -1657,6 +1716,7 @@ export class PlayerTracks {
     options: SubtitleOption[],
     pref: SubtitlePref | null,
     index: number,
+    pick: TrackPickSource,
   ): void {
     const option = options.find(item => item.index === index);
     const label = index < 0
@@ -1664,11 +1724,7 @@ export class PlayerTracks {
       : option
         ? subtitleLabel(option)
         : t('player.subtitleFallback', { number: index + 1 });
-    const source = pref?.off
-      ? '(off pref)'
-      : isSubtitlePrefMatch(option, pref)
-        ? '(saved pref)'
-        : '(stream default)';
+    const source = pick === 'saved' && pref?.off ? '(off pref)' : PICK_SOURCE_LABEL[pick];
     log.info(`subtitle: ${path} | tracks:`, options.length,
       '| storage pref:',
       pref ? (pref.off ? 'off' : (pref.name || pref.lang || '(unnamed)')) : 'none',
@@ -1682,9 +1738,9 @@ export class PlayerTracks {
     if (!this.pipeline.isMseActive()) return;
     const options = this.subtitleOptions();
     if (!options.length) return;
-    const pref = StorageService.getSubtitlePref(this.preferenceKey());
-    const index = chooseSubtitleIndex(options, pref);
-    this.logSubtitleChoice('hls', options, pref, index);
+    const pref = this.savedSubtitlePref();
+    const { index, source } = resolveSubtitleIndex(options, pref, this.audioLanguage(), this.subtitleSetting(), '');
+    this.logSubtitleChoice('hls', options, pref, index, source);
     this.pipeline.setMseSubtitleTrack(index);
     this.loadSubtitleOffset();
   }
@@ -1695,7 +1751,7 @@ export class PlayerTracks {
   // live/catch-up WebVTT is handled by applySelfRenderSelection, CC below.
   applyNativeSubtitleSelection(): void {
     if (this.pipeline.isMseActive()) return; // hls.js owns the rendition and its native text tracks
-    const pref = StorageService.getSubtitlePref(this.preferenceKey());
+    const pref = this.savedSubtitlePref();
     if (this.options.getVod()) {
       if (this.manualVodTrack !== undefined) {
         this.disableNativeSubtitles(this.options.getVideoElement()?.textTracks, this.manualVodTrack);
@@ -1710,7 +1766,7 @@ export class PlayerTracks {
       }
       const options = this.subtitleOptions();
       if (!options.length) return;
-      const pick = chooseSubtitleIndex(options, pref, this.audioLanguage());
+      const { index: pick, source } = resolveSubtitleIndex(options, pref, this.audioLanguage(), this.subtitleSetting());
       if (active >= 0) {
         // A late arrival must beat the provisional match, not just tie it.
         if (pick === active) return;
@@ -1720,7 +1776,7 @@ export class PlayerTracks {
           || chooseSubtitleIndex([current, candidate], pref) !== pick) return;
       }
       const index = this.restoreTranslation(options, pick, pref);
-      this.logSubtitleChoice('vod-native', options, pref, index);
+      this.logSubtitleChoice('vod-native', options, pref, index, source);
       this.applySubtitleChoice(index);
       this.loadSubtitleOffset();
       return;
@@ -1738,7 +1794,7 @@ export class PlayerTracks {
 
   reapplyNativeSubtitleCompositor(): void {
     if (this.pipeline.isMseActive() || this.options.getVod()) return;
-    const pref = StorageService.getSubtitlePref(this.preferenceKey());
+    const pref = this.savedSubtitlePref();
     const selected = this.manifestSubtitles[this.selfRenderIndex];
     if ((this.ccAvailable() && pref?.cc) || selected?.dash?.kind === 'native') {
       this.setNativeCC(true);
@@ -1747,5 +1803,78 @@ export class PlayerTracks {
 
   private preferenceKey(): string {
     return playbackPreferenceKey(this.options.getChannel(), this.options.getVod());
+  }
+
+  // Audio and subtitle picks span a series; the offset stays per episode.
+  private trackKey(): string {
+    return seriesPreferenceKey(this.options.getChannel(), this.options.getVod());
+  }
+
+  // An episode's own pick from before picks spanned the series still counts.
+  private savedAudioPref(): AudioPref | null {
+    const key = this.trackKey();
+    const own = this.preferenceKey();
+    return (key ? StorageService.getAudioPref(key) : null)
+      ?? (own && own !== key ? StorageService.getAudioPref(own) : null);
+  }
+
+  private savedSubtitlePref(): SubtitlePref | null {
+    const key = this.trackKey();
+    const own = this.preferenceKey();
+    return (key ? StorageService.getSubtitlePref(key) : null)
+      ?? (own && own !== key ? StorageService.getSubtitlePref(own) : null);
+  }
+
+  // What TMDB knows the playing title by: its id, else the name a search
+  // matches (an episode goes by its series).
+  private tmdbTitle(): TmdbTitle | null {
+    const vod = this.options.getVod();
+    if (!vod) return null;
+    const episode = vod.kind === 'episode';
+    const name = episode ? vod.watchlistOwner?.name || workTitle(vod.title) : vod.title;
+    const { title, year } = searchTitle(name, episode ? 0 : vod.searchMeta?.year ?? 0);
+    return { kind: episode ? 'tv' : 'movie', id: vod.searchMeta?.tmdbId?.trim() ?? '', title, year };
+  }
+
+  private cachedOriginal(title: TmdbTitle): { lang: string; countries: string[] } | undefined {
+    return title.id ? cachedOriginalLanguage(title.kind, title.id) : cachedTitleLanguage(title.kind, title.title, title.year);
+  }
+
+  // The audio language the settings ask for: a language, or the title's
+  // original one once TMDB named it. Null leaves the stream's default.
+  private audioTarget(): LanguageTarget | null {
+    const { audioLanguage } = StorageService.getTrackLanguageConfig();
+    if (!audioLanguage) return null;
+    if (audioLanguage !== ORIGINAL_AUDIO) return languageTarget(audioLanguage);
+    const title = this.tmdbTitle();
+    const found = title ? this.cachedOriginal(title) : undefined;
+    return found?.lang ? tmdbLanguageTarget(found.lang, found.countries) : null;
+  }
+
+  private subtitleSetting(): SubtitleLanguageSetting | null {
+    const lang = StorageService.getOnlineSubtitleConfig().preferredLanguage;
+    const target = lang ? languageTarget(lang) : null;
+    if (!target) return null;
+    return { target, hideWithSameAudio: StorageService.getTrackLanguageConfig().hideSameLanguageSubtitles };
+  }
+
+  // TMDB is asked once per title; a late answer moves audio nobody picked.
+  private lookupOriginalAudio(vod: VodPlayback): void {
+    const config = StorageService.getTrackLanguageConfig();
+    const title = this.tmdbTitle();
+    if (config.audioLanguage !== ORIGINAL_AUDIO || !config.tmdbApiKey || !title) return;
+    if (this.cachedOriginal(title)) return;
+    const lookup = title.id
+      ? lookupOriginalLanguage(title.kind, title.id, config.tmdbApiKey)
+      : lookupOriginalLanguageByTitle(title.kind, title.title, title.year, config.tmdbApiKey, getLocale());
+    void lookup.then(found => {
+      if (!found || this.options.getVod() !== vod || this.savedAudioPref()) return;
+      if (this.pipeline.isMseActive()) this.applyHlsAudioSelection();
+      else if (this.pipeline.isLunaActive()) {
+        if (this.lunaAudioPicked) return;
+        this.lunaAudioReported = false;
+        this.applyLunaAudioSelection();
+      } else this.applyNativeAudioSelection();
+    });
   }
 }

@@ -23,6 +23,8 @@ const { storageMock, fetchWithTimeoutMock } = vi.hoisted(() => ({
     setManualEpgSources: vi.fn(),
     getOnlineSubtitleConfig: vi.fn(),
     setOnlineSubtitleConfig: vi.fn(),
+    getTrackLanguageConfig: vi.fn(() => ({ audioLanguage: '', hideSameLanguageSubtitles: true, tmdbApiKey: '' })),
+    setTrackLanguageConfig: vi.fn(() => true),
     llm: null as unknown,
     getLlmConfig: vi.fn(),
     setLlmConfig: vi.fn(),
@@ -363,6 +365,9 @@ describe('SetupClient.applyPendingActions', () => {
       ],
       onlineSubtitles: {
         preferredLanguage: '',
+        audioLanguage: '',
+        hideSameLanguageSubtitles: true,
+        tmdbConfigured: false,
         subdlConfigured: true,
         assrtConfigured: false,
         opensubtitlesConfigured: true,
@@ -761,6 +766,9 @@ describe('SetupClient.applyPendingActions', () => {
     const published = JSON.parse(String(stateRequest![1].body));
     expect(published.onlineSubtitles).toEqual({
       preferredLanguage: '',
+      audioLanguage: '',
+      hideSameLanguageSubtitles: true,
+      tmdbConfigured: false,
       subdlConfigured: false,
       assrtConfigured: false,
       opensubtitlesConfigured: false,

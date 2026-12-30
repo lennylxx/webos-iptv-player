@@ -294,7 +294,7 @@ Open with the **Blue** key or the **Settings** tab in the top bar. Sections:
   Up/Down cycles the global list or stays within the active group, Favorites,
   or playlist.
   - **Autoplay countdown** — for series and Watchlist movies, the Up Next card counts down for 10 seconds after playback ends by default. You can instead show the countdown 30 seconds or 1, 2, 3, or 5 minutes before the end, or turn autoplay off.
-- **Online Subtitles** — choose a preferred subtitle language and configure SubDL, OpenSubtitles, and Assrt credentials for online search.
+- **Audio & Subtitles** — choose the audio language a stream starts with (the default track, the title's original language through an optional TMDB key, or any language), a subtitle language that turns on by itself, and whether subtitles stay off while the audio already speaks it; configure SubDL, OpenSubtitles, and Assrt credentials for online search ([audio and subtitle languages](docs/track-languages.md)).
 - **AI Features** — turn on AI features, enter the server URL, model, and API key if needed, test the connection, choose AI-enhanced multilingual search and AI program genres, and set daily request and token limits.
 - **Advanced** — customize advanced interface, playback, and background refresh behavior.
 - **Data Management** — refresh data, clear caches or viewing lists, or reset the app.

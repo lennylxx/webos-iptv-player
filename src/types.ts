@@ -468,6 +468,21 @@ export interface AudioPref {
   lang: string;
 }
 
+/** App-wide track languages, used where a stream has no remembered pick. */
+export interface TrackLanguageConfig {
+  // '' is the stream's default track, 'original' the title's original language, else a language tag.
+  audioLanguage: string;
+  // With the subtitle language set, keep subtitles off while the audio is in it.
+  hideSameLanguageSubtitles: boolean;
+  tmdbApiKey: string;
+}
+
+/** A title's original language as TMDB gives it ('' when it gave none). */
+export interface TmdbLanguage {
+  lang: string;
+  countries: string[];
+}
+
 /** An audio rendition declared in an HLS master playlist (EXT-X-MEDIA:TYPE=AUDIO). */
 export interface ManifestAudio {
   name: string;

@@ -69,6 +69,9 @@ describe('phone setup synchronization', () => {
     await submit({
       type: 'online-subtitles',
       preferredLanguage,
+      audioLanguage: 'original',
+      hideSameLanguageSubtitles: false,
+      tmdbApiKey: ' tmdb-secret ',
       subdlApiKey: 'k1',
       opensubtitles: { apiKey: 'k2', username: 'u2', password: 'password-secret' },
     });
@@ -113,6 +116,11 @@ describe('phone setup synchronization', () => {
         tokenTs: 0,
       },
     });
+    expect(StorageService.getTrackLanguageConfig()).toEqual({
+      audioLanguage: 'original',
+      hideSameLanguageSubtitles: false,
+      tmdbApiKey: 'tmdb-secret',
+    });
     expect(StorageService.getLlmConfig()).toMatchObject({
       enabled: false,
       baseUrl: 'http://host:8080/v1',
@@ -141,6 +149,9 @@ describe('phone setup synchronization', () => {
       ],
       onlineSubtitles: {
         preferredLanguage,
+        audioLanguage: 'original',
+        hideSameLanguageSubtitles: false,
+        tmdbConfigured: true,
         subdlConfigured: true,
         assrtConfigured: false,
         opensubtitlesConfigured: true,
@@ -159,6 +170,7 @@ describe('phone setup synchronization', () => {
       .xtreamAccounts[0]).not.toHaveProperty('password');
     expect(JSON.stringify(state)).not.toContain('password-secret');
     expect(JSON.stringify(state)).not.toContain('ai-key-secret');
+    expect(JSON.stringify(state)).not.toContain('tmdb-secret');
 
     const xtreamId = StorageService.getPlaylists()
       .find(item => item.source === 'xtream')!.id;

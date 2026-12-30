@@ -389,6 +389,13 @@ body {
   border-color: #4c7eff;
   box-shadow: 0 0 0 3px rgba(76, 126, 255, 0.12);
 }
+.config-hint {
+  display: block;
+  margin-top: 6px;
+  color: #8a93a8;
+  font-size: 12px;
+  line-height: 1.45;
+}
 .config-provider-status {
   margin-top: 10px;
   color: #8a93a8;

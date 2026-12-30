@@ -2,7 +2,7 @@ import { CONFIG } from '../config';
 import { DEFAULT_THEME, DEFAULT_OVERLAY, DEFAULT_TEXT_SIZE, isValidTextSize, isValidTheme, type OverlayStyle, type TextSize } from '../config/themes';
 import { MAX_CUSTOM_THEMES, sanitizeCustomThemes, type CustomTheme } from '../config/custom-theme';
 import { isSameCatchupProgramme, type CatchupProgramme } from '../utils/catchup-progress';
-import type { AudioPref, CatalogMark, CatalogMarkKind, CatchupProgressEntry, ChannelResumeEntry, ChannelCustomization, ChannelCycleMode, GuideLayout, HeaderPlayback, LastChannel, ManualEpgSource, ParentalControlConfig, ParentalPinThrottle, PlaylistEntry, RecentlyWatchedLiveEntry, Reminder, ResumeEntry, ResumeKind, SubtitlePref, TzMode, VodQueueItem, WatchlistEntry, WatchlistKind, XtreamLiveCategorySnapshot } from '../types';
+import type { AudioPref, CatalogMark, CatalogMarkKind, CatchupProgressEntry, ChannelResumeEntry, ChannelCustomization, ChannelCycleMode, GuideLayout, HeaderPlayback, LastChannel, ManualEpgSource, ParentalControlConfig, ParentalPinThrottle, PlaylistEntry, RecentlyWatchedLiveEntry, Reminder, ResumeEntry, ResumeKind, SubtitlePref, TmdbLanguage, TrackLanguageConfig, TzMode, VodQueueItem, WatchlistEntry, WatchlistKind, XtreamLiveCategorySnapshot } from '../types';
 import type { OnlineSubtitleConfig, PickedOnlineSub } from './subtitle-search/types';
 import type { LlmConfig } from './llm/types';
 import { normalizeLlmConfig } from './llm/config';
@@ -785,6 +785,12 @@ async function initUserData(): Promise<void> {
     persistUserChanges('playback-progress', [], trimmedChannels.map(channelResumeKey));
   }
   userData = loadedUserData;
+}
+
+// A title's original language never changes; the newest lookups are kept.
+const TMDB_LANGUAGE_LIMIT = 300;
+interface TmdbLanguageEntry extends TmdbLanguage {
+  at: number;
 }
 
 function get<T>(key: string, defaultValue: T): T {
@@ -1799,6 +1805,35 @@ export const StorageService = {
   },
   setOnlineSubtitleConfig(cfg: OnlineSubtitleConfig): boolean {
     return set('online_subtitles', cfg);
+  },
+
+  getTrackLanguageConfig(): TrackLanguageConfig {
+    const s = get<Partial<TrackLanguageConfig> | null>('track_languages', null) ?? {};
+    return {
+      audioLanguage: typeof s.audioLanguage === 'string' ? s.audioLanguage : '',
+      hideSameLanguageSubtitles: s.hideSameLanguageSubtitles !== false,
+      tmdbApiKey: typeof s.tmdbApiKey === 'string' ? s.tmdbApiKey.trim() : '',
+    };
+  },
+  setTrackLanguageConfig(cfg: TrackLanguageConfig): boolean {
+    return set('track_languages', cfg);
+  },
+
+  /** A TMDB title's cached original language: undefined when never looked up. */
+  getTmdbLanguage(key: string): TmdbLanguage | undefined {
+    const entry = get<Record<string, TmdbLanguageEntry> | null>('tmdb_languages', null)?.[key];
+    if (!entry || typeof entry.lang !== 'string') return undefined;
+    return { lang: entry.lang, countries: Array.isArray(entry.countries) ? entry.countries.filter(c => typeof c === 'string') : [] };
+  },
+  setTmdbLanguage(key: string, value: TmdbLanguage): void {
+    const all = { ...(get<Record<string, TmdbLanguageEntry> | null>('tmdb_languages', null) ?? {}) };
+    all[key] = { ...value, at: Date.now() };
+    const keys = Object.keys(all);
+    if (keys.length > TMDB_LANGUAGE_LIMIT) {
+      keys.sort((a, b) => (all[a].at || 0) - (all[b].at || 0));
+      for (const old of keys.slice(0, keys.length - TMDB_LANGUAGE_LIMIT)) delete all[old];
+    }
+    set('tmdb_languages', all);
   },
 
   getLlmConfig(): LlmConfig {

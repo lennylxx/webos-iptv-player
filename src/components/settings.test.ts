@@ -67,6 +67,7 @@ const {
       opensubtitles: { apiKey: '', username: '', password: '', token: '', tokenTs: 0 },
       assrt: { apiKey: '' },
     },
+    trackLanguages: { audioLanguage: '', hideSameLanguageSubtitles: true, tmdbApiKey: '' },
     llm: null as unknown as LlmConfig,
   };
   return {
@@ -138,6 +139,8 @@ const {
       getEpgOffsets: vi.fn(() => ({ ...state.epgOffsets })),
       getLocalePreference: vi.fn(() => state.locale),
       getOnlineSubtitleConfig: vi.fn(() => state.onlineSubtitles),
+      getTrackLanguageConfig: vi.fn(() => state.trackLanguages),
+      setTrackLanguageConfig: vi.fn((cfg: typeof state.trackLanguages) => { state.trackLanguages = cfg; return true; }),
       getLlmConfig: vi.fn(() => state.llm),
       setLlmConfig: vi.fn((config: LlmConfig) => { state.llm = config; return true; }),
       getSelectedXtreamAccountId: vi.fn((): string | null => null),
@@ -338,6 +341,7 @@ beforeEach(() => {
     opensubtitles: { apiKey: '', username: '', password: '', token: '', tokenTs: 0 },
     assrt: { apiKey: '' },
   };
+  state.trackLanguages = { audioLanguage: '', hideSameLanguageSubtitles: true, tmdbApiKey: '' };
   state.llm = { ...defaultLlmConfig(), baseUrl: 'http://ai.test/v1', model: 'm1' };
   vi.clearAllMocks();
   document.body.innerHTML = '';
@@ -390,7 +394,7 @@ describe('Settings.render', () => {
       'Program Guide',
       'Appearance',
       'Playback',
-      'Online Subtitles',
+      'Audio & Subtitles',
       'AI Features',
       'Advanced',
       'Data Management',
@@ -2253,6 +2257,70 @@ describe('Settings.save', () => {
     expect(cfg.subdl.apiKey).toBe('SK');
     expect(cfg.opensubtitles).toMatchObject({ apiKey: 'OK', username: 'u', password: 'p' });
     expect(cfg.preferredLanguage).toBe('zh-CN');
+  });
+
+  it('saves the audio language, the subtitle display, and the TMDB key', () => {
+    settings.render();
+    expect(container.querySelector('#os-pref-lang .dropdown-current')?.textContent).toBe('Off');
+    expect(container.querySelector('#audio-pref-lang .dropdown-current')?.textContent).toBe('Default track');
+    click('#audio-pref-lang [data-dropdown-value="original"]');
+    click('#show-subtitles [data-value="always"]');
+    (container.querySelector('#tmdb-key') as HTMLInputElement).value = ' k1 ';
+    click('#save-settings');
+    expect(state.trackLanguages).toEqual({ audioLanguage: 'original', hideSameLanguageSubtitles: false, tmdbApiKey: 'k1' });
+  });
+
+  it('offers spoken Chinese for audio and written Chinese for subtitles', () => {
+    settings.render();
+    const values = (id: string) => Array.from(container.querySelectorAll<HTMLElement>(`#${id} [data-dropdown-value]`),
+      item => item.dataset.dropdownValue);
+    expect(values('audio-pref-lang')).toEqual(expect.arrayContaining(['zh', 'yue']));
+    expect(values('audio-pref-lang')).not.toContain('zh-CN');
+    expect(values('os-pref-lang')).toEqual(expect.arrayContaining(['zh-CN', 'zh-TW']));
+    expect(values('os-pref-lang')).not.toContain('yue');
+  });
+
+  it('finds an audio language in More languages', () => {
+    settings.render();
+    click('#audio-pref-lang [data-dropdown-value="more"]');
+    const input = container.querySelector<HTMLInputElement>('#os-language-search')!;
+    const code = ISO6391.getCode('Dutch');
+    input.value = 'Dutch';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    click(`[data-language-choice="${code}"]`);
+    expect(container.querySelector('#audio-pref-lang .dropdown-current')?.textContent).toBe(ISO6391.getNativeName(code));
+    expect(container.querySelector('#os-pref-lang .dropdown-current')?.textContent).toBe('Off');
+    click('#save-settings');
+    expect(state.trackLanguages.audioLanguage).toBe(code);
+  });
+
+  it('shows track settings saved on the phone, keeping a choice made here', () => {
+    settings.render();
+    click('#show-subtitles [data-value="always"]');
+    state.trackLanguages = { audioLanguage: 'original', hideSameLanguageSubtitles: true, tmdbApiKey: 'k2' };
+    settings.applyExternalChanges({ subtitles: true, ai: false });
+    expect(container.querySelector('#audio-pref-lang .dropdown-current')?.textContent).toBe('Original language');
+    expect((container.querySelector('#tmdb-key') as HTMLInputElement).value).toBe('k2');
+    expect(container.querySelector('#show-subtitles .toggle-option.active')?.getAttribute('data-value')).toBe('always');
+
+    settings.render();
+    state.trackLanguages = { ...state.trackLanguages, hideSameLanguageSubtitles: false };
+    settings.applyExternalChanges({ subtitles: true, ai: false });
+    expect(container.querySelector('#show-subtitles .toggle-option.active')?.getAttribute('data-value')).toBe('always');
+  });
+
+  it('keeps a phone-saved audio language that arrives while the audio menu is open or searching', () => {
+    settings.render();
+    click('#audio-pref-lang [data-dropdown-trigger]');
+    state.trackLanguages = { ...state.trackLanguages, audioLanguage: 'original' };
+    settings.applyExternalChanges({ subtitles: true, ai: false });
+    expect(container.querySelector('#audio-pref-lang.open .active')?.textContent).toBe('Original language');
+
+    click('#audio-pref-lang [data-dropdown-value="more"]');
+    state.trackLanguages = { ...state.trackLanguages, audioLanguage: 'fr' };
+    settings.applyExternalChanges({ subtitles: true, ai: false });
+    click('#save-settings');
+    expect(state.trackLanguages.audioLanguage).toBe('fr');
   });
 
   it('saves the Assrt token', () => {
