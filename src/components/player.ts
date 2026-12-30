@@ -316,6 +316,7 @@ export class Player {
       onAudioTracksUpdated: () => {
         this.tracks.applyHlsAudioSelection();
         this.tracks.applyLunaAudioSelection();
+        this.tracks.lunaAudioChanged();
         this.refreshOsd();
         // A Luna switch confirms later, so the open menu's Audio row needs it too.
         this.onPlaybackStateChanged();

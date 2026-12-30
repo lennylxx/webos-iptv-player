@@ -1,4 +1,4 @@
-import type { PlaylistEntry } from '../types';
+import type { PlaylistEntry, TrackLanguageConfig } from '../types';
 import type { ServiceInfo, SetupAction, SetupState } from '../../shared/setup';
 import { fetchWithTimeout } from '../utils/fetch-helper';
 import { createLogger } from '../utils/logger';
@@ -81,6 +81,7 @@ class SetupClientImpl {
     if (!base) return false;
     const playlists = StorageService.getPlaylists();
     const onlineSubtitles = StorageService.getOnlineSubtitleConfig();
+    const trackLanguages = StorageService.getTrackLanguageConfig();
     const llm = StorageService.getLlmConfig();
     const state: SetupState = {
       playlists: playlists
@@ -110,6 +111,9 @@ class SetupClientImpl {
       manualEpgSources: StorageService.getManualEpgSources(),
       onlineSubtitles: {
           preferredLanguage: onlineSubtitles.preferredLanguage,
+          audioLanguage: trackLanguages.audioLanguage,
+          hideSameLanguageSubtitles: trackLanguages.hideSameLanguageSubtitles,
+          tmdbConfigured: trackLanguages.tmdbApiKey !== '',
           subdlConfigured: onlineSubtitles.subdl.apiKey.trim() !== '',
           assrtConfigured: onlineSubtitles.assrt.apiKey.trim() !== '',
           opensubtitlesConfigured:
@@ -192,6 +196,8 @@ class SetupClientImpl {
       assrt: { ...previousOnlineSubtitles.assrt },
       opensubtitles: { ...previousOnlineSubtitles.opensubtitles },
     };
+    const previousTrackLanguages = StorageService.getTrackLanguageConfig();
+    const trackLanguages: TrackLanguageConfig = { ...previousTrackLanguages };
     const previousLlm = StorageService.getLlmConfig();
     let llm: LlmConfig = { ...previousLlm };
     const playlistActionIds: number[] = [];
@@ -286,6 +292,11 @@ class SetupClientImpl {
       } else if (action.type === 'online-subtitles' &&
           typeof action.preferredLanguage === 'string') {
         onlineSubtitles.preferredLanguage = action.preferredLanguage;
+        if (typeof action.audioLanguage === 'string') trackLanguages.audioLanguage = action.audioLanguage;
+        if (typeof action.hideSameLanguageSubtitles === 'boolean') {
+          trackLanguages.hideSameLanguageSubtitles = action.hideSameLanguageSubtitles;
+        }
+        if (typeof action.tmdbApiKey === 'string') trackLanguages.tmdbApiKey = action.tmdbApiKey.trim();
         if (typeof action.subdlApiKey === 'string') {
           onlineSubtitles.subdl.apiKey = action.subdlApiKey;
         }
@@ -344,13 +355,16 @@ class SetupClientImpl {
     const playlistsChanged = JSON.stringify(playlists) !== JSON.stringify(previousPlaylists);
     const epgChanged =
       JSON.stringify(manualEpgSources) !== JSON.stringify(previousManualEpgSources);
-    const subtitlesChanged =
+    const trackLanguagesChanged =
+      JSON.stringify(trackLanguages) !== JSON.stringify(previousTrackLanguages);
+    const subtitlesChanged = trackLanguagesChanged ||
       JSON.stringify(onlineSubtitles) !== JSON.stringify(previousOnlineSubtitles);
     const playlistsStored = !playlistsChanged || StorageService.setPlaylists(playlists);
     const epgStored =
       !epgChanged || StorageService.setManualEpgSources(manualEpgSources);
-    const subtitlesStored =
-      !subtitlesChanged || StorageService.setOnlineSubtitleConfig(onlineSubtitles);
+    const subtitlesStored = !subtitlesChanged || (
+      StorageService.setOnlineSubtitleConfig(onlineSubtitles) &&
+      (!trackLanguagesChanged || StorageService.setTrackLanguageConfig(trackLanguages)));
     const llmChanged = JSON.stringify(llm) !== JSON.stringify(previousLlm);
     const llmStored = !llmChanged || StorageService.setLlmConfig(llm);
 

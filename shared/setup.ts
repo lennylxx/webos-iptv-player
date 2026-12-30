@@ -14,6 +14,10 @@ export interface ServiceInfo {
 
 export interface OnlineSubtitleState {
   preferredLanguage: string;
+  // '' plays the default track, 'original' the title's original language.
+  audioLanguage: string;
+  hideSameLanguageSubtitles: boolean;
+  tmdbConfigured: boolean;
   subdlConfigured: boolean;
   assrtConfigured: boolean;
   opensubtitlesConfigured: boolean;
@@ -69,6 +73,10 @@ export type SetupActionPayload =
   | {
       type: 'online-subtitles';
       preferredLanguage: string;
+      // Omitted keeps the TV's value; an empty key clears it.
+      audioLanguage?: string;
+      hideSameLanguageSubtitles?: boolean;
+      tmdbApiKey?: string;
       subdlApiKey?: string;
       assrtApiKey?: string;
       opensubtitles?: OpenSubtitlesCredentials | null;

@@ -529,8 +529,12 @@ playlists; missing `enabled` fields remain backward-compatible and mean enabled.
 The TV also publishes state after service startup and local Settings changes.
 The phone page's Setup tab refreshes the snapshot periodically. Xtream snapshots contain
 the account id, display name, server URL, and username, but never the password.
-Online-subtitle snapshots contain only the preferred language and configured
-flags for each provider, plus the OpenSubtitles username. AI snapshots contain
+Online-subtitle snapshots contain only the preferred subtitle and audio
+languages, the Show subtitles choice, and configured flags for TMDB and each
+provider, plus the OpenSubtitles username
+([audio and subtitle languages](track-languages.md)). The action's audio
+language, Show subtitles choice, and TMDB key are optional; one left out keeps
+the TV's value. AI snapshots contain
 the server URL and model plus configured flags for the API key and extra HTTP
 headers. API keys, passwords, header values, and login tokens never leave the
 TV. The phone shows configured secrets as a

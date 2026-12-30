@@ -1,6 +1,7 @@
 import { createLogger } from '../logger';
 import type { AiState, ManualEpgSource, SetupState } from '../shared/setup';
 import {
+  audioLanguage,
   booleanValue,
   httpUrl,
   objectValue,
@@ -112,6 +113,12 @@ export function parseSetupState(value: unknown): SetupState {
     manualEpgSources: parsedManualEpgSources,
     onlineSubtitles: {
       preferredLanguage: subtitleLanguage(onlineSubtitles.preferredLanguage),
+      // A snapshot from before these settings leaves their defaults.
+      audioLanguage: audioLanguage(onlineSubtitles.audioLanguage ?? ''),
+      hideSameLanguageSubtitles: onlineSubtitles.hideSameLanguageSubtitles === undefined
+        || booleanValue(onlineSubtitles.hideSameLanguageSubtitles, 'subtitle display'),
+      tmdbConfigured: onlineSubtitles.tmdbConfigured !== undefined
+        && booleanValue(onlineSubtitles.tmdbConfigured, 'TMDB status'),
       subdlConfigured: booleanValue(onlineSubtitles.subdlConfigured, 'SubDL status'),
       assrtConfigured: booleanValue(onlineSubtitles.assrtConfigured, 'Assrt status'),
       opensubtitlesConfigured: booleanValue(
@@ -145,6 +152,9 @@ export class SetupStateStore {
     manualEpgSources: [],
     onlineSubtitles: {
       preferredLanguage: '',
+      audioLanguage: '',
+      hideSameLanguageSubtitles: true,
+      tmdbConfigured: false,
       subdlConfigured: false,
       assrtConfigured: false,
       opensubtitlesConfigured: false,

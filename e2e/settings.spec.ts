@@ -78,7 +78,8 @@ test.describe('Settings navigation', () => {
 
     await page.locator('[data-settings-target="subtitles"]').click();
     await page.keyboard.press('ArrowRight');
-    await page.keyboard.press('ArrowDown');
+    // Audio language, subtitle language, Show subtitles, and the TMDB key come first.
+    for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowDown');
     await expect(page.locator('#subdl-key')).toHaveClass(/focused/);
 
     const clearance = await page.evaluate(() => {
@@ -221,23 +222,32 @@ test.describe('Settings navigation', () => {
           .querySelector<HTMLElement>('.settings-item-title')!;
         return control.getBoundingClientRect().top - title.getBoundingClientRect().bottom;
       };
-      const rows = Array.from(document.querySelectorAll<HTMLElement>(
-        '#settings-subtitles .settings-row',
-      ));
+      const hintGap = (selector: string): number => {
+        const control = document.querySelector<HTMLElement>(selector)!;
+        const hint = control.closest('.settings-item')!.querySelector<HTMLElement>('.settings-item-hint')!;
+        return hint.getBoundingClientRect().top - control.getBoundingClientRect().bottom;
+      };
+      const nextTitle = (selector: string): number => {
+        const control = document.querySelector<HTMLElement>(selector)!;
+        const next = control.closest('.settings-item, .settings-row')!.nextElementSibling!;
+        return next.querySelector<HTMLElement>('.settings-item-title, label')!.getBoundingClientRect().top
+          - control.getBoundingClientRect().bottom;
+      };
       return {
         dropdownTitle: titleGap('#os-pref-lang'),
         toggleTitle: titleGap('#overlay-style'),
-        dropdownToNextTitle: rows[0].querySelector('label')!.getBoundingClientRect().top
-          - document.querySelector('#os-pref-lang')!.getBoundingClientRect().bottom,
-        inputToNextTitle: rows[1].querySelector('label')!.getBoundingClientRect().top
-          - document.querySelector('#subdl-key')!.getBoundingClientRect().bottom,
+        // Measured from each control to the hint under it.
+        dropdownToHint: hintGap('#os-pref-lang'),
+        toggleToHint: hintGap('#overlay-style'),
+        inputToNextTitle: nextTitle('#subdl-key'),
       };
     });
 
     expect(gaps.dropdownTitle).toBe(gaps.toggleTitle);
     expect(gaps.dropdownTitle).toBe(10);
-    expect(gaps.dropdownToNextTitle).toBe(gaps.inputToNextTitle);
-    expect(gaps.dropdownToNextTitle).toBe(12);
+    // A dropdown sits over its hint like a toggle; a field ends its row the same in every section.
+    expect(gaps.dropdownToHint).toBe(gaps.toggleToHint);
+    expect(gaps.inputToNextTitle).toBe(12);
   });
 
   test('lays out Advanced settings as a continuous three-column matrix', async ({ page }) => {
@@ -1226,7 +1236,7 @@ test.describe('Settings text fields', () => {
 
     await field.hover();
     await expect(field).toHaveClass(/focused/);
-    await page.locator('#settings-subtitles .settings-section-title').hover();
+    await page.locator('#settings-subtitles .settings-section-title').last().hover();
     await expect(field).not.toHaveClass(/focused/);
 
     // Nobody can see the field, so OK must not put a caret in it.

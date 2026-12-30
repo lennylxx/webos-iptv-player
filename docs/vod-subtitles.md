@@ -74,8 +74,9 @@ never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedde
 else is guessed. Forced tracks are listed like any other, labeled *(Forced)* unless their name says
 so, and go through the same selection and rendering, as with HLS `FORCED=YES`:
 
-- with no subtitle pick saved, the forced track in the audio's language shows, or none when no
-  forced track is in it. The audio's language is the playing audio track's as the element reports
+- with no subtitle pick saved and no preferred subtitle language to show
+  ([audio and subtitle languages](track-languages.md)), the forced track in the audio's language
+  shows, or none when no forced track is in it. The audio's language is the playing audio track's as the element reports
   it; else, when the element lists as many audio tracks as the file, the file's track at the same
   place; else the file's default (`FlagDefault`) audio track. While no pick is saved, an audio
   change (the picker, a restored pick, or the element's `change` event) moves to the forced track
@@ -292,19 +293,22 @@ re-downloads on a cache miss.
 
 ### Settings
 
-The **"Online Subtitles"** block offers **Any**, 14 presets, and **More languages…** on both the
-TV and the phone. Both search the same offline catalog, the union of the three providers'
+The **Audio & Subtitles** block offers **Off**, 14 presets, and **More languages…** for the
+preferred subtitle language on both the TV and the phone; the preferred audio language uses the
+same list with Mandarin and Cantonese in place of the Chinese scripts
+([audio and subtitle languages](track-languages.md)). Both search the same offline catalog, the union of the three providers'
 known languages after normalization (`shared/subtitle-languages.ts`). Unspecified Chinese is a
 fallback for either script, not a separate preference. Presets show native names.
 **More languages…** excludes the presets, sorts by English name, and matches both native and
 English names. It displays native names except for Santali and Syriac, whose scripts the TV
-fonts cannot render. **Any** shows all results.
+fonts cannot render. **Off** shows all results.
 Provider codes and aliases are used internally for matching, not for text search.
 Only a selected row is saved.
 The TV uses a D-pad-friendly
 dropdown rather than a native `<select>`. Provider credentials include a SubDL API key, OpenSubtitles
 API key + username/password, and an optional Assrt token (blank = shared token). The preferred
-language filters search results and sets the default translation target; the
+language filters search results, sets the default translation target, and picks the subtitle a
+stream starts with; the
 OpenSubtitles password lives only in the TV's `localStorage`.
 
 ### Caveats

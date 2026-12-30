@@ -1,5 +1,5 @@
 import { parseUrl } from '../compat';
-import { findSubtitleLanguage } from '../shared/subtitle-languages';
+import { findAudioLanguage, findSubtitleLanguage, ORIGINAL_AUDIO } from '../shared/subtitle-languages';
 
 export function objectValue(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -39,6 +39,12 @@ export function httpUrl(value: unknown, field: string): string {
 export function booleanValue(value: unknown, field: string): boolean {
   if (typeof value !== 'boolean') throw new Error(`Invalid ${field}`);
   return value;
+}
+
+export function audioLanguage(value: unknown): string {
+  if (value === ORIGINAL_AUDIO) return value;
+  if (value === '' || (typeof value === 'string' && findAudioLanguage(value)?.code === value)) return value;
+  throw new Error('Invalid preferred audio language');
 }
 
 export function subtitleLanguage(value: unknown): string {

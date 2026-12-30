@@ -129,6 +129,9 @@ const languages = groups.map(row => {
 const byCode: Record<string, typeof languages[number]> = Object.create(null);
 languages.forEach(language => { byCode[language.code.toLowerCase()] = language; });
 
+/** The audio language setting that asks for each title's original language. */
+export const ORIGINAL_AUDIO = 'original';
+
 export function findSubtitleLanguage(code: string): typeof languages[number] | undefined {
   return byCode[code.toLowerCase()];
 }
@@ -136,8 +139,34 @@ export function findSubtitleLanguage(code: string): typeof languages[number] | u
 export const SUBTITLE_PRESETS = presetCodes.map(code => byCode[code.toLowerCase()]);
 const moreLanguages = languages.filter(language => !language.preset);
 
-export function searchSubtitleLanguages(query: string) {
+function matching(list: Array<typeof languages[number]>, query: string) {
   const needle = query.trim().toLowerCase();
-  return moreLanguages.filter(choice => choice.native.toLowerCase().indexOf(needle) >= 0
+  return list.filter(choice => choice.native.toLowerCase().indexOf(needle) >= 0
     || choice.english.toLowerCase().indexOf(needle) >= 0);
+}
+
+export function searchSubtitleLanguages(query: string) {
+  return matching(moreLanguages, query);
+}
+
+// Audio is spoken: Chinese splits into Mandarin and Cantonese, not scripts.
+const audioPresetCodes = [
+  'en', 'zh', 'yue', 'es', 'fr', 'de', 'pt-BR', 'ru', 'ja', 'ko', 'it', 'pl', 'tr', 'uk',
+];
+const audioLanguages = languages
+  .filter(language => language.code !== 'zh-CN' && language.code !== 'zh-TW')
+  .concat([{ code: 'zh', label: '普通话', english: 'Mandarin', native: '普通话', preset: false }])
+  .map(language => ({ ...language, preset: audioPresetCodes.indexOf(language.code) >= 0 }));
+const audioByCode: Record<string, typeof languages[number]> = Object.create(null);
+audioLanguages.forEach(language => { audioByCode[language.code.toLowerCase()] = language; });
+
+export function findAudioLanguage(code: string): typeof languages[number] | undefined {
+  return audioByCode[code.toLowerCase()];
+}
+
+export const AUDIO_PRESETS = audioPresetCodes.map(code => audioByCode[code.toLowerCase()]);
+const moreAudioLanguages = audioLanguages.filter(language => !language.preset);
+
+export function searchAudioLanguages(query: string) {
+  return matching(moreAudioLanguages, query);
 }

@@ -1,5 +1,6 @@
 import type { ManualEpgSource, OpenSubtitlesCredentials, SetupAction, SetupActionPayload } from '../shared/setup';
 import {
+  audioLanguage,
   booleanValue,
   completeHttpUrl,
   httpUrl,
@@ -86,6 +87,11 @@ export function parseSetupAction(value: unknown): SetupActionPayload {
   }
   if (input.type === 'online-subtitles') {
     const subdlApiKey = optionalApiKey(input.subdlApiKey, 'SubDL API key');
+    const tmdbApiKey = optionalSecret(input.tmdbApiKey, 'TMDB API key', 1024);
+    const audio = input.audioLanguage === undefined ? undefined : audioLanguage(input.audioLanguage);
+    const hideSame = input.hideSameLanguageSubtitles === undefined
+      ? undefined
+      : booleanValue(input.hideSameLanguageSubtitles, 'subtitle display');
     const assrtApiKey = optionalApiKey(input.assrtApiKey, 'Assrt token');
     let opensubtitles: OpenSubtitlesCredentials | null | undefined;
     if (input.opensubtitles === null) {
@@ -111,6 +117,9 @@ export function parseSetupAction(value: unknown): SetupActionPayload {
     return {
       type: 'online-subtitles',
       preferredLanguage: subtitleLanguage(input.preferredLanguage),
+      ...(audio === undefined ? {} : { audioLanguage: audio }),
+      ...(hideSame === undefined ? {} : { hideSameLanguageSubtitles: hideSame }),
+      ...(tmdbApiKey === undefined ? {} : { tmdbApiKey }),
       ...(subdlApiKey === undefined ? {} : { subdlApiKey }),
       ...(assrtApiKey === undefined ? {} : { assrtApiKey }),
       ...(opensubtitles === undefined ? {} : { opensubtitles }),

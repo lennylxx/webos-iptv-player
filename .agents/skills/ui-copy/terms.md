@@ -22,6 +22,11 @@ a new term after review, add a row here.
 | Resume playback | Resume | 继续播放 |
 | EPG time offset | EPG time correction | EPG 时间校正 |
 | Audio track | Audio track | 音轨 |
+| Settings section for track languages and subtitle providers (was Online Subtitles) | Audio & Subtitles | 音频和字幕 |
+| App-wide audio language setting. Rejected: "Default audio language" (clashes with the Default track option) | Preferred audio language | 首选音频语言 |
+| Audio options: the stream's own default / the title's original language. Rejected: "File default" (a live stream has no file) | Default track / Original language | 默认音轨 / 原声 |
+| When subtitles show. Rejected: an ON/OFF toggle named "Turn off when audio is in the same language" (reads as a double negative) | Show subtitles: Foreign audio only / Always | 显示字幕：仅限外语音频 / 始终 |
+| Subtitle language option with no subtitles (was Any) | Off | 关闭 |
 | OSD seek controls (no fixed duration; holding accelerates) | Rewind / Fast forward | 快退 / 快进 |
 | The phone page used to drive the TV | Phone remote; Settings section: Remote and setup from your phone or computer | 手机遥控器；设置分区：用手机或电脑遥控和设置 |
 | Revoke every paired phone and computer | Reset pairing (rejected: Forget paired devices, which implies a device list) | 重置配对（不用：取消所有设备的配对） |
