@@ -6,6 +6,7 @@ vi.mock('../utils/fetch-helper', () => ({ fetchText: fetchTextMock }));
 import type { SidecarSubtitle } from '../types';
 import { VodSubtitles, type ProgressiveCueSource } from './vod-subtitles';
 import type { VttCue } from '../utils/webvtt';
+import { ObservedSubtitles } from './observed-subtitles';
 
 class FakeVTTCue {
   line?: number;
@@ -345,6 +346,79 @@ describe('VodSubtitles', () => {
 
     let seeking: (() => void) | null;
     let timeupdate: (() => void) | null;
+
+    it('clips fallback times even when the next observed cue arrives later or out of order', async () => {
+      const observed = new ObservedSubtitles([{ number: 2, language: 'l1', name: '', isDefault: false, isForced: false }]);
+      subs.attach(video, []);
+      subs.addProgressive(video, sidecar(), observed.tracks[0]);
+      await subs.show(0);
+      const first = { track: 2, offset: 10, start: 1, end: 6, text: 'first', fallback: true };
+      observed.append([first]);
+      const original = track.cues[0];
+      expect(track.cues[0].endTime).toBe(6);
+      observed.append([{ ...first, offset: 30, start: 3, end: 8, text: 'third' }]);
+      observed.append([{ ...first, offset: 20, start: 2, end: 7, text: 'second' }]);
+      expect(track.cues.map(c => c.endTime)).toEqual([2, 8, 3]);
+      expect(track.cues[0]).toBe(original);
+    });
+
+    it('creates one native cue per line across repeated evictions, time corrections and seeks', async () => {
+      const observed = new ObservedSubtitles([{ number: 1, name: '', language: 'l1', isDefault: false, isForced: false }]);
+      let created = 0;
+      vi.stubGlobal('VTTCue', class extends FakeVTTCue {
+        constructor(start: number, end: number, text: string) {
+          super(start, end, text);
+          created++;
+        }
+      });
+      subs.attach(video, []);
+      subs.addProgressive(video, sidecar(), observed.tracks[0]);
+      await subs.show(0);
+      subs.setOffset(1);
+      for (let i = 0; i < 2048; i++) {
+        const cue = { track: 1, offset: i, start: i, end: i + 5, fallback: true, text: 'Line ' + i };
+        observed.append([cue, cue]);
+        if (i % 128 === 0) seeking?.();
+      }
+      expect(created).toBe(2048);
+      expect(track.cues).toHaveLength(512);
+      expect(observed.tracks[0].loaded).toHaveLength(512);
+      expect(track.cues[0]).toMatchObject({ startTime: 1537, endTime: 1538, text: 'Line 1536' });
+      expect(track.cues[511].text).toBe('Line 2047');
+    });
+
+    it('shares the text budget across tracks even when the picker is closed', () => {
+      const observed = new ObservedSubtitles([1, 2].map(number => ({
+        number, language: 'l1', name: '', isDefault: false, isForced: false,
+      })));
+      const text = 'a'.repeat(1024);
+      for (let i = 0; i < 512; i++) {
+        observed.append([{ track: 1 + i % 2, offset: i, start: i, end: i + 1, text }]);
+      }
+      expect(observed.tracks.map(t => t.loaded.length)).toEqual([64, 64]);
+      expect(observed.tracks.map(t => t.loaded[0].offset)).toEqual([384, 385]);
+    });
+
+    it('replays bounded inspected text on late selection, switching and synced seeks', async () => {
+      const observed = new ObservedSubtitles([1, 2].map(number => ({
+        number, language: 'l1', name: '', isDefault: false, isForced: false,
+      })));
+      const cue = { track: 1, offset: 10, start: 40, end: 44, text: '<x>&' };
+      observed.append([cue, cue, { ...cue, track: 2, text: 'Line 2' }]);
+      subs.attach(video, []);
+      observed.tracks.forEach(source => subs.addProgressive(video, sidecar(), source));
+      await subs.show(0);
+      subs.setOffset(1);
+      seeking?.();
+      expect(track.cues).toMatchObject([{ startTime: 41, endTime: 45, text: '&lt;x&gt;&amp;' }]);
+      await subs.show(1);
+      expect(track.cues).toMatchObject([{ text: 'Line 2' }]);
+      subs.hide();
+      observed.append(Array.from({ length: 600 }, (_, i) => ({ ...cue, offset: i + 20 })));
+      await subs.show(1);
+      expect(track.cues).toHaveLength(0);
+      await expect(subs.cuesOf(1)).rejects.toThrow('No complete subtitle index');
+    });
 
     beforeEach(() => {
       seeking = null;

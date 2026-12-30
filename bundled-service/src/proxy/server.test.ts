@@ -255,7 +255,8 @@ describe('stream proxy', () => {
   });
 
   it('observes only player reads across redirects, overlaps, seeks and ignored ranges', async () => {
-    const { bytes } = buildMkv([{ number: 1, type: 1, codec: 'V_AV1' }], []);
+    const { bytes } = buildMkv([{ number: 1, type: 1, codec: 'V_AV1' }, { number: 2, type: 17, codec: 'S_TEXT/UTF8' }],
+      [{ track: 2, time: 2000, text: 'Line 1' }]);
     const calls: string[] = [];
     const origin = await listen((req, res) => {
       const range = req.headers.range ?? '';
@@ -287,6 +288,8 @@ describe('stream proxy', () => {
         const updates: InspectionUpdate[] = [];
         const off = p.subscribe(result.token, update => { if (update) updates.push(update); });
         await vi.waitFor(() => expect(updates[0]?.info?.videoCodec).toBe('av01'));
+        await vi.waitFor(() => expect(updates[0]?.cues).toMatchObject([{ start: 2, text: 'Line 1' }]));
+        expect(updates[0].tracks).toMatchObject([{ number: 2 }]);
         off?.();
       }
       p.close(result.token);

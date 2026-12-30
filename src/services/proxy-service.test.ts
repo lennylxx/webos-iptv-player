@@ -49,7 +49,7 @@ describe('openStreamProxy over Luna', () => {
     const off = observeStreamProxy(TOKEN, receive);
     const call = bridge.calls[1];
     expect(call.payload).toEqual({ token: TOKEN, subscribe: true });
-    const event = { returnValue: true, token: TOKEN, update: { info: { videoCodec: 'av01' } } };
+    const event = { returnValue: true, token: TOKEN, update: { tracks: [] } };
     call.reply({ ...event, token: 'old' });
     call.reply(event);
     off();

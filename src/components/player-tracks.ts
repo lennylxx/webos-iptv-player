@@ -24,7 +24,9 @@ import {
 import { DashSubtitles } from '../services/dash-subtitles';
 import { VodSubtitles } from '../services/vod-subtitles';
 import { probeMkvSubtitles, type MkvTrackCues } from '../services/mkv-embedded-subtitles';
-import type { MkvAudioTrack } from '../parsers/mkv-subtitles';
+import type { MkvAudioTrack } from '../../shared/mkv-tracks';
+import type { InspectionUpdate } from '../../shared/inspection';
+import { ObservedSubtitles, type ObservedTrack } from '../services/observed-subtitles';
 import { extFromUrl } from '../utils/url';
 import { AssSubtitles, isAssSidecar } from '../services/ass-subtitles';
 import { AssTranslationDoc, RedrawThrottle } from '../services/ass-translation';
@@ -165,6 +167,7 @@ export class PlayerTracks {
   // The file's tracks and the cues they loaded, kept across a reload of the same file.
   private embedded: { url: string; tracks: MkvTrackCues[]; audioTracks: MkvAudioTrack[] } | null = null;
   private embeddedAudio: MkvAudioTrack[] = [];
+  private observed: ObservedSubtitles | null = null;
   private translationRestoreLoggedFor = ''; // one subtitle.translate.restore per opening, across reloads
   private subsOverlay: SubtitleSearchOverlay | null = null; // online subtitle search overlay
   private searchSeq = 0; // the online search under way; a newer one or a close supersedes it
@@ -233,6 +236,17 @@ export class PlayerTracks {
     if (!skipEmbeddedProbe && extFromUrl(vod.url) === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
   }
 
+  inspectVod(update: InspectionUpdate): void {
+    const video = this.options.getVideoElement();
+    if (!video || !this.attachedVod) return;
+    if (!this.observed && update.tracks?.length) {
+      this.observed = new ObservedSubtitles(update.tracks);
+      this.embeddedAudio = update.audioTracks ?? [];
+      this.attachEmbedded(video, this.observed.tracks);
+    }
+    if (update.cues) this.observed?.append(update.cues);
+  }
+
   private releaseEmbedded(): void {
     this.embedded?.tracks.forEach(track => track.stop());
     this.embedded = null;
@@ -258,6 +272,10 @@ export class PlayerTracks {
     }
     this.embeddedAudio = audioTracks;
     for (const cues of found) cues.onPaused = () => this.embeddedLoadFailed(cues);
+    this.attachEmbedded(video, found);
+  }
+
+  private attachEmbedded(video: HTMLVideoElement, found: (MkvTrackCues | ObservedTrack)[]): void {
     for (const cues of found) {
       const lang = subtitleTrackLanguage(cues.track.language);
       const subtitle: SidecarSubtitle = {
@@ -358,6 +376,7 @@ export class PlayerTracks {
     this.embeddedSubtitles = false;
     this.manualVodTrack = undefined;
     this.embeddedAudio = [];
+    this.observed = null;
     this.vodSubs.clear();
     this.assSubs.destroy();
     this.vodTextSidecars = [];
@@ -1270,7 +1289,8 @@ export class PlayerTracks {
       const distinct = sidecars.filter(option => {
         if (option.isForced || !option.lang || !unmatched.length) return true;
         const source = this.vodSubs.progressiveOf(option.index - VOD_SUBTITLE_BASE);
-        const embedded = source && this.embedded?.tracks.find(cues => cues === source);
+        const embedded = source && (this.embedded?.tracks.find(cues => cues === source)
+          ?? this.observed?.tracks.find(cues => cues === source));
         if (!embedded) return true;
         const name = embedded.track.name.trim().toLowerCase();
         const match = unmatched.findIndex(track => track.name.trim().toLowerCase() === name

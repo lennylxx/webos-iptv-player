@@ -574,7 +574,7 @@ export const TR_MESSAGES = {
   'settings.httpHeadersMediaService': 'Medya hizmeti',
   'settings.httpHeadersLocalProxy': 'Yerel proxy',
   'settings.vodProxy': 'Filmler ve diziler için proxy',
-  'settings.vodProxyHint': 'Hesabınız yalnızca bir bağlantıya izin veriyorsa bu seçeneği açmayı deneyin. Bazı televizyonlarda takılmalara yol açabilir. Bir sonraki oynatmada geçerli olur.',
+  'settings.vodProxyHint': 'Hesabınız yalnızca bir bağlantıya izin veriyorsa bu seçeneği açmayı deneyin. MKV dosyalarında görünmeyen gömülü altyazıların gösterilmesine yardımcı olabilir ancak bazı televizyonlarda takılmalara yol açabilir. Bir sonraki oynatmada geçerli olur.',
   'settings.numberEntryOsdTimeout': 'Kanal numarası giriş süresi',
   'settings.numberEntryOsdTimeoutHint': 'Her rakamda süre yeniden başlar. Süre dolunca girilen kanal açılır.',
   'settings.playerOsdTimeout': 'Oynatıcı göstergesi gizlenme süresi',

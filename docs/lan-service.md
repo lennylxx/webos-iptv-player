@@ -232,13 +232,21 @@ requests retain the usual concurrency. This does not limit other sessions.
 For inspected titles the player subscribes to `inspectProxy` with
 `{token, subscribe: true}`. After acknowledgment, each message carries
 `{returnValue: true, token, update}`. The update contains container info,
-never video. Only the entry URL feeds
+track descriptions or timed text, never video. Only the entry URL feeds
 inspection. A 200 starts at zero; a 206 must have a valid Content-Range.
 HEAD, errors and encoded responses do not feed it. No inspection request
 goes upstream. A missing header or tail can leave stream info incomplete.
 
-One subscriber receives the latest metadata even if it subscribes late.
-Closing the session releases the parser, subscription and outstanding reads.
+Each session retains at most 512 cues and 128 Ki UTF-16 code units across
+tracks. One subscriber receives the current snapshot and retained cues,
+then updates. Closing the session releases the parser, subscription and
+outstanding reads. Sessions without inspection keep their existing behavior.
+
+After an unindexed seek, the reader holds at most 64 candidate blocks
+(64 KiB per reader) until a following Cluster confirms the boundary and
+timestamp order. Up to eight zlib decoders run at once. The session queues
+at most 56 more compressed blocks totaling at most 128 KiB; overflow drops
+subtitles rather than delaying playback.
 
 ### Running it on a desktop
 

@@ -1,6 +1,7 @@
 import { dismissPlayerOsd, test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, settled, CONFIG } from './helpers';
 import { seedXtream } from './fixtures/xtream';
 import { buildMkv } from '../src/test/mkv-builder';
+import { INSPECTION_PATH } from '../shared/inspection';
 
 const FOCUS_REPEAT_WINDOW_MS = CONFIG.NAVIGATION.FOCUS_REPEAT_WINDOW_MS;
 
@@ -1017,6 +1018,38 @@ test('VOD Back hides a paused OSD, so Right reaches the menu, then leaves', asyn
   expect(closed).toMatchObject({ menu: false, player: true });
   expect(left.player).toBe(false);
   await expect(page.locator('#view-movies')).toBeVisible();
+});
+
+test('plays observed MKV subtitles without a separate media fetch', async ({ page }) => {
+  const token = 'a'.repeat(32);
+  const control = `http://127.0.0.1:${CONFIG.PLAYER.DEV_PROXY_PORT}`;
+  const url = `${control}/p/${token}/http/host/a.mkv`;
+  const reads: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('.mkv') && request.resourceType() !== 'media') reads.push(request.url());
+  });
+  await page.addInitScript(() => localStorage.setItem('iptv_vod_proxy', 'true'));
+  await page.route(control + '/open', route => {
+    expect(route.request().postDataJSON().vod.inspection).toBe('mkv');
+    return route.fulfill({ json: { returnValue: true, token, url } });
+  });
+  await page.route(control + INSPECTION_PATH, route => {
+    expect(route.request().postDataJSON()).toEqual({ token });
+    const tracks = [{ number: 2, language: 'l1', name: 'Track 1', isDefault: false, isForced: false }];
+    const cues = [{ track: 2, offset: 88, start: 1, end: 3, text: 'Line 1' }];
+    return route.fulfill({ contentType: 'application/x-ndjson',
+      body: [{ tracks }, { cues }].map(update => JSON.stringify({ returnValue: true, token, update }) + '\n').join('') });
+  });
+  await page.route(url, route => route.fulfill({ body: '' }));
+  await page.route(control + '/close', route => route.fulfill({ json: { returnValue: true } }));
+  await startFakeVod(page, new Uint8Array());
+  await page.mouse.move(1900, 540);
+  const menu = page.locator('#player-menu');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.getByText('Track 1', { exact: true }).click();
+  await expect.poll(() => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
+    (video.textTracks[0]?.cues?.[0] as VTTCue | undefined)?.text)).toBe('Line 1');
+  expect(reads).toEqual([]);
 });
 
 test('a late native duplicate keeps MKV subtitle focus and OK selects its new playback index', async ({ page }) => {

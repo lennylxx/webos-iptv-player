@@ -595,7 +595,7 @@ export const PL_MESSAGES = {
   'settings.httpHeadersMediaService': 'Usługa multimedialna',
   'settings.httpHeadersLocalProxy': 'Lokalny proxy',
   'settings.vodProxy': 'Proxy dla filmów i seriali',
-  'settings.vodProxyHint': 'Jeśli konto pozwala tylko na jedno połączenie, spróbuj włączyć tę opcję. Na niektórych telewizorach obraz może się zacinać. Zmiana zacznie obowiązywać przy następnym odtwarzaniu.',
+  'settings.vodProxyHint': 'Jeśli konto pozwala tylko na jedno połączenie, spróbuj włączyć tę opcję. Może pomóc wyświetlić brakujące napisy osadzone w plikach MKV, ale na niektórych telewizorach obraz może się zacinać. Zmiana zacznie obowiązywać przy następnym odtwarzaniu.',
   'settings.numberEntryOsdTimeout': 'Czas wpisywania numeru kanału',
   'settings.numberEntryOsdTimeoutHint': 'Odliczanie zaczyna się od nowa po każdej cyfrze. Po jego zakończeniu zostanie włączony wpisany kanał.',
   'settings.playerOsdTimeout': 'Czas do ukrycia panelu odtwarzacza',

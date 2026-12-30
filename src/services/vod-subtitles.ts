@@ -8,13 +8,15 @@ import type { VttCue } from '../utils/webvtt';
 
 const log = createLogger('VodSubs');
 
+export type CueListener = (added: VttCue[], removed?: VttCue) => void;
+
 /** Cues that arrive over time, such as a subtitle track read out of the video file. */
 export interface ProgressiveCueSource {
   /** Cues loaded so far, in no particular order. */
   readonly loaded: VttCue[];
   /** Every cue in time order, once all have loaded. */
-  readonly done: Promise<VttCue[]>;
-  subscribe(listener: (added: VttCue[]) => void): () => void;
+  readonly done: Promise<VttCue[]> | null;
+  subscribe(listener: CueListener): () => void;
   /** Load from this cue time on first (a show or a seek). */
   focus(time: number): void;
   /** Playback reached this cue time. */
@@ -117,14 +119,30 @@ export class VodSubtitles {
     gen: number,
   ): void {
     this.cueTrack.attach(video, entry.name, entry.lang);
-    const add = (cues: VttCue[]): void => {
-      for (const cue of cues) this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings);
+    const rendered = source.done ? null : new Map<VttCue, VTTCue>();
+    const add: CueListener = (cues, removed) => {
+      if (removed && rendered) {
+        const old = rendered.get(removed);
+        if (old) this.cueTrack.remove([old]);
+        rendered.delete(removed);
+      }
+      for (const cue of cues) {
+        const shown = rendered?.get(cue);
+        if (shown) {
+          shown.endTime = cue.end + this.offset;
+        } else {
+          const added = this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings);
+          if (added) rendered?.set(cue, added);
+        }
+      }
+      if (rendered && video.paused) this.cueTrack.redraw();
     };
     add(source.loaded);
     this.streaming = { source, unsubscribe: source.subscribe(add) };
     video.addEventListener('seeking', this.onSeeking);
     video.addEventListener('timeupdate', this.onTimeUpdate);
     source.focus(this.cueTime(video));
+    if (!source.done) return;
     this.load(entry).then((cues) => {
       if (gen !== this.gen) return;
       this.stopStreaming();
@@ -161,6 +179,7 @@ export class VodSubtitles {
   private load(entry: typeof this.entries[number]): Promise<VttCue[]> {
     if (entry.cues) return Promise.resolve(entry.cues);
     if (entry.progressive && !entry.loading) {
+      if (!entry.progressive.done) return Promise.reject(new Error('No complete subtitle index'));
       entry.loading = entry.progressive.done.then((cues) => {
         entry.cues = cues;
         entry.loading = undefined;

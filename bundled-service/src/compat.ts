@@ -67,6 +67,14 @@ export function bufferFrom(value: string, encoding: BufferEncoding): Buffer {
   return bufferFromRuntime(value, encoding, Buffer as unknown as RuntimeBuffer);
 }
 
+export function bufferFromBytes(bytes: Uint8Array): Buffer {
+  const NativeBuffer = Buffer as unknown as {
+    new (value: Uint8Array): Buffer;
+    from?: (value: Uint8Array) => Buffer;
+  };
+  return NativeBuffer.from ? NativeBuffer.from(bytes) : new NativeBuffer(bytes);
+}
+
 function randomIntFallback(maxExclusive: number): number {
   const range = 0x100000000;
   const limit = range - (range % maxExclusive);

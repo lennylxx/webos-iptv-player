@@ -7,11 +7,10 @@ import {
   parseMkvSubtitleBlock,
   parseMkvSubtitleCues,
   parseMkvSubtitleHeader,
-  type MkvAudioTrack,
   type MkvSubtitleCuePoint,
   type MkvSubtitleHeader,
-  type MkvSubtitleTrack,
 } from '../parsers/mkv-subtitles';
+import type { MkvAudioTrack, MkvSubtitleTrack } from '../../shared/mkv-tracks';
 import { FetchSession } from '../utils/fetch-session';
 import { createLogger } from '../utils/logger';
 import { srtTextCue } from '../utils/srt';

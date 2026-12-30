@@ -40,6 +40,23 @@ re-applied from `applyNativeSubtitleSelection` once the tracks arrive (`loadedme
 
 ### Text subtitles inside an MKV
 
+**Settings → Advanced → Playback → Proxy for movies and series** is off by
+default. When enabled, all HTTP(S) movies and episodes use the
+[loopback proxy](lan-service.md#optional-vod-inspection). For MKV it reads Tracks
+and subtitle blocks from the bytes requested by the player, without a
+separate media probe, Cues lookup or subtitle download. The same proxy
+reads metadata for MP4, M4V, MOV and WebM. It does not transcode media.
+
+The proxy observes supported text tracks even with subtitles off. A seek
+can miss a cue outside the retained window or in a skipped part of the
+file. No missing bytes are fetched and a partial track is never cached as
+a complete index. If the proxy cannot open, the title plays directly
+without independent probes. Native and external subtitles remain available.
+
+**Direct playback (default).** On webOS the app skips the following MKV
+subtitle reads if the connection limit is one or unknown at title start.
+The media information probe is independent of this limit.
+
 The webOS native pipeline plays an MKV's video and audio but doesn't surface its `S_TEXT/UTF8`
 (SRT) subtitle tracks, so the app reads them out of the file itself, with HTTP range requests and
 never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedded-subtitles.ts`):

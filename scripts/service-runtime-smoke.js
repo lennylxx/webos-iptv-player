@@ -223,10 +223,58 @@ startServer(0, dataDir).then(function (bound) {
 }).then(function () {
   return proxySmoke();
 }).then(function () {
+  return inspectionSmoke();
+}).then(function () {
   aspectSmoke();
   serviceLogSmoke();
   finish();
 }, finish);
+
+function inspectionSmoke() {
+  var VodInspector = require(path.join(buildDir, 'proxy', 'inspection')).VodInspector;
+  var from = require(path.join(buildDir, 'compat')).bufferFrom;
+  function hex(value) { return from(value, 'hex'); }
+  function entry(number, extra) {
+    return element('ae', [hex('d7810' + number + '838111868b'), from('S_TEXT/UTF8', 'utf8'), extra]);
+  }
+  function element(id, fields) {
+    var data = Buffer.concat(fields);
+    if (data.length > 126) throw new Error('inspection fixture too long');
+    return Buffer.concat([hex(id + (128 + data.length).toString(16)), data]);
+  }
+  function block(number, payload) {
+    return element('a3', [hex('8' + number + 'ffff00'), payload]);
+  }
+  var header = Buffer.concat([
+    hex('18538067ff'),
+    element('1654ae6b', [entry(2, hex('')), entry(3, hex('6d8086624083503480'))]),
+    hex('1f43b675ffe78203e8'),
+  ]);
+  return new Promise(function (resolve, reject) {
+    var count = 0;
+    var compressed = 0;
+    var inspector = new VodInspector('mkv', function (update) {
+      if (!update.cues) return;
+      var cue = update.cues[0];
+      if (cue.start !== 0.999 || cue.text !== 'Line') return reject(new Error('inspection cue'));
+      if (cue.track === 3) compressed++;
+      else count++;
+    });
+    var push = inspector.response(0);
+    for (var i = 0; i < header.length; i++) push(header.slice(i, i + 1));
+    var compressedLine = block(3, zlib.deflateSync(from('Line', 'utf8')));
+    for (var k = 0; k < 16; k++) push(compressedLine);
+    push(block(3, zlib.deflateSync(from(new Array(32769).join('x'), 'utf8'))));
+    push(block(3, hex('ffffffff')));
+    var plain = block(2, from('Line', 'utf8'));
+    for (var j = 0; j < 100; j++) push(plain);
+    setTimeout(function () {
+      inspector.stop();
+      if (count < 1 || count > 64 || compressed !== 16) reject(new Error('inspection budget or zlib'));
+      else resolve();
+    }, 150);
+  });
+}
 
 // The phone remote relay: a held phone command, taken and answered by the
 // TV over loopback, and the state long-poll, on a server of its own.

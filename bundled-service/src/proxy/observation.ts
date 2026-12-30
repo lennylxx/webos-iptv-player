@@ -1,12 +1,20 @@
-import type { InspectionMode, InspectionUpdate } from '../shared/inspection';
+import {
+  MAX_INSPECTION_CUES, MAX_INSPECTION_TEXT,
+  type InspectionCue, type InspectionMode, type InspectionUpdate,
+} from '../shared/inspection';
 import { VodInspector } from './inspection';
+import { MAX_TEXT_BYTES } from './inspection-text';
 
 export type Subscriber = (update: InspectionUpdate | null) => void;
 
 export class Observation {
   private inspector: VodInspector;
   private snapshot: InspectionUpdate = {};
+  private history: InspectionCue[] = [];
+  private size = 0;
   private listener: Subscriber | null = null;
+  private pending: InspectionCue[] = [];
+  private changed = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
 
@@ -38,22 +46,42 @@ export class Observation {
   private receive(update: InspectionUpdate): void {
     if (this.stopped) return;
     if (update.info) this.snapshot.info = update.info;
+    if (update.tracks) this.snapshot.tracks = update.tracks;
+    if (update.audioTracks) this.snapshot.audioTracks = update.audioTracks;
+    if (update.info || update.tracks || update.audioTracks) this.changed = true;
+    for (const cue of update.cues || []) {
+      if (cue.text.length > MAX_TEXT_BYTES || this.history.some(c => c.track === cue.track && c.offset === cue.offset)) continue;
+      this.history.push(cue);
+      this.size += cue.text.length;
+      if (this.listener) this.pending.push(cue);
+      while (this.history.length > MAX_INSPECTION_CUES || this.size > MAX_INSPECTION_TEXT) {
+        const removed = this.history.shift()!;
+        this.size -= removed.text.length;
+        if (this.pending[0] === removed) this.pending.shift();
+      }
+    }
     this.schedule();
   }
 
   subscribe(listener: Subscriber): () => void {
     this.disconnect();
     this.listener = listener;
+    this.pending = this.history.slice();
+    this.changed = true;
     this.schedule();
     return () => { if (this.listener === listener) this.disconnect(); };
   }
 
   private schedule(): void {
-    if (!this.listener || this.timer || !this.snapshot.info) return;
+    if (!this.listener || this.timer || (!this.changed && !this.pending.length)) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       if (!this.listener) return;
-      try { this.listener(this.snapshot); } catch { this.disconnect(); }
+      const update = this.changed ? { ...this.snapshot } : {} as InspectionUpdate;
+      this.changed = false;
+      if (this.pending.length) update.cues = this.pending.splice(0, 4);
+      try { this.listener(update); } catch { this.disconnect(); }
+      this.schedule();
     }, 10);
   }
 
@@ -62,6 +90,7 @@ export class Observation {
     this.listener = null;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.pending = [];
     if (listener) {
       try { listener(null); } catch { /* already disconnected */ }
     }
@@ -71,6 +100,7 @@ export class Observation {
     this.stopped = true;
     this.disconnect();
     this.inspector.stop();
+    this.history = [];
     this.snapshot = {};
   }
 }

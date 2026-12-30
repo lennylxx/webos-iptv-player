@@ -356,6 +356,7 @@ export class Player {
       onProxyExpired: () => this.vod ? this.recoverVodProxy() : this.onError(),
       onInspection: update => {
         if (!this.vod || !this.vodProxy) return;
+        this.tracks.inspectVod(update);
         if (update.info) {
           this.vodInfo = update.info;
           this.refreshOsd();

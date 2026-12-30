@@ -581,7 +581,7 @@ export const FR_MESSAGES = {
   'settings.httpHeadersMediaService': 'Service multimédia',
   'settings.httpHeadersLocalProxy': 'Proxy local',
   'settings.vodProxy': 'Proxy pour les films et les séries',
-  'settings.vodProxyHint': 'Si votre compte est limité à une seule connexion, essayez d’activer cette option. La lecture peut être saccadée sur certains téléviseurs. Prend effet à la prochaine lecture.',
+  'settings.vodProxyHint': 'Si votre compte est limité à une seule connexion, essayez d’activer cette option. Peut aider à afficher les sous-titres intégrés manquants des fichiers MKV, mais la lecture peut être saccadée sur certains téléviseurs. Prend effet à la prochaine lecture.',
   'settings.numberEntryOsdTimeout': 'Délai de saisie du numéro de chaîne',
   'settings.numberEntryOsdTimeoutHint': 'Redémarre après chaque chiffre. À expiration, le numéro de chaîne saisi est sélectionné.',
   'settings.playerOsdTimeout': 'Délai de masquage des commandes du lecteur',

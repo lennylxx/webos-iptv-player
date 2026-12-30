@@ -14,12 +14,34 @@ export interface ProxyOpenPayload {
   vod?: unknown;
 }
 
+export interface InspectionTrack {
+  number: number;
+  name: string;
+  language: string;
+  isDefault: boolean;
+  isForced: boolean;
+}
+
+export interface InspectionCue {
+  fallback?: boolean;
+  track: number;
+  offset: number;
+  start: number;
+  end: number;
+  text: string;
+}
+
 export interface InspectionUpdate {
   info?: MediaInfo;
+  tracks?: InspectionTrack[];
+  audioTracks?: { language: string; isDefault: boolean }[];
+  cues?: InspectionCue[];
 }
 
 export const INSPECTION_METHOD = 'inspectProxy';
 export const INSPECTION_PATH = '/inspect';
+export const MAX_INSPECTION_CUES = 512;
+export const MAX_INSPECTION_TEXT = 128 * 1024;
 
 export interface InspectionEvent {
   returnValue: true;

@@ -2150,6 +2150,30 @@ describe('PlayerTracks', () => {
       } as unknown as HTMLVideoElement;
     }
 
+    it('uses observed tracks without an index and respects saved choices and manual Off', () => {
+      mkvVideo();
+      const request = vodRequest({ url: 'http://host/movie/1.mkv' });
+      vod = request;
+      channel = null;
+      probeMkvSubtitles.mockClear();
+      vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 2', lang: 'l2' });
+      const snapshot = { tracks: [
+        embeddedTrack(2, 'Track 1', 'l1', true).track, embeddedTrack(3, 'Track 2', 'l2').track,
+      ] };
+      tracks.attachVod(request, true);
+      tracks.inspectVod(snapshot);
+      expect(tracks.getSubtitleTracks().map(item => item.active)).toEqual([false, true]);
+      tracks.selectSubtitleTrack(-1);
+      tracks.inspectVod(snapshot);
+      expect(tracks.getSubtitleTracks().map(item => item.active)).toEqual([false, false]);
+      tracks.resetForLoad(true);
+      vi.mocked(StorageService.getSubtitlePref).mockReturnValue(null);
+      tracks.attachVod(request, true);
+      tracks.inspectVod(snapshot);
+      expect(tracks.getSubtitleTracks().map(item => item.active)).toEqual([true, false]);
+      expect(probeMkvSubtitles).not.toHaveBeenCalled();
+    });
+
     it('lists the embedded tracks', async () => {
       mkvVideo();
       const request = vodRequest({ url: 'http://host/movie/1.mkv' });
