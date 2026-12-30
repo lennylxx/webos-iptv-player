@@ -2,7 +2,7 @@ import { applyCueSettings, type VttCueSettings } from '../utils/webvtt';
 
 const CUE_SYNC_MS = 250;
 const SHOWN_CUE_END_S = 1e6;
-const SAME_TIME_S = 0.001;
+export const SAME_TIME_S = 0.001;
 const CUE_LAYOUT = [
   'vertical', 'snapToLines', 'line', 'lineAlign', 'position', 'positionAlign', 'size', 'align',
 ] as const;
@@ -98,22 +98,14 @@ export class WebVttCueTrack {
     }
   }
 
-  /** Whether this cue, timed as for `add`, is on the track. */
-  has(start: number, end: number, text: string): boolean {
-    return this.find(start, end, text) !== null;
-  }
-
-  /** Moves this cue, timed as for `add`, to another start; false when it is not on the track. */
-  move(start: number, end: number, text: string, to: number): boolean {
-    const cue = this.find(start, end, text);
-    if (!cue) return false;
-    cue.startTime += to - start;
-    cue.endTime += to - start;
+  move(cue: VTTCue, delta: number): void {
+    cue.startTime += delta;
+    cue.endTime += delta;
     this.sync();
-    return true;
   }
 
-  private find(start: number, end: number, text: string): VTTCue | null {
+  // Callers supply media times, before the subtitle offset applied by addCue.
+  find(start: number, end: number, text: string): VTTCue | null {
     const cues = this.track?.cues;
     for (let i = 0; cues && i < cues.length; i++) {
       const cue = cues[i] as VTTCue;

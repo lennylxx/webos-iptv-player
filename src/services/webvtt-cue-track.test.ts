@@ -95,21 +95,20 @@ describe('WebVttCueTrack', () => {
     const native = fakeTrack();
     const video = { addTextTrack: () => native } as unknown as HTMLVideoElement;
     const renderer = new WebVttCueTrack();
-    expect(renderer.has(1, 2, 'Alpha')).toBe(false);
+    expect(renderer.find(1, 2, 'Alpha')).toBeNull();
     renderer.attach(video, 'Subtitles', 'l1');
     renderer.setOffset(0.25);
-    renderer.add(1, 2, 'Alpha');
+    const cue = renderer.addCue(1, 2, 'Alpha')!;
     renderer.setOffset(-1.5);
 
-    expect(renderer.has(1, 2, 'Alpha')).toBe(true);
-    expect(renderer.has(1, 2, 'Bravo')).toBe(false);
-    expect(renderer.has(1, 2.5, 'Alpha')).toBe(false);
-    expect(renderer.has(1.5, 2, 'Alpha')).toBe(false);
+    expect(renderer.find(1, 2, 'Alpha')).toBe(cue);
+    expect(renderer.find(1, 2, 'Bravo')).toBeNull();
+    expect(renderer.find(1, 2.5, 'Alpha')).toBeNull();
+    expect(renderer.find(1.5, 2, 'Alpha')).toBeNull();
 
-    expect(renderer.move(1, 2, 'Bravo', 5)).toBe(false);
-    expect(renderer.move(1, 2, 'Alpha', 5)).toBe(true);
-    expect(renderer.has(1, 2, 'Alpha')).toBe(false);
-    expect(renderer.has(5, 6, 'Alpha')).toBe(true);
+    renderer.move(cue, 4);
+    expect(renderer.find(1, 2, 'Alpha')).toBeNull();
+    expect(renderer.find(5, 6, 'Alpha')).toBe(cue);
   });
 
   it('prunes old cues, clears on disable and reports ownership', () => {

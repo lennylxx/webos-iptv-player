@@ -5,7 +5,7 @@ import { createLogger } from '../utils/logger';
 import { fetchTextResult, type TextResult } from '../utils/fetch-helper';
 import { CONFIG } from '../config';
 import { t } from '../i18n';
-import { WebVttCueTrack } from './webvtt-cue-track';
+import { SAME_TIME_S, WebVttCueTrack } from './webvtt-cue-track';
 
 const log = createLogger('DashSubs');
 const POLL_MS = 2000;
@@ -30,8 +30,8 @@ export class DashSubtitles {
   private gen = 0;
   private _active = false;
   private clock: (() => number) | null = null;
-  // Where a line went that may be a copy whose original has yet to load, by what it says.
-  private guesses = new Map<string, number>();
+  // Track guesses by cue, not text: the same words may really recur at the guessed time.
+  private guesses = new Map<VTTCue, { original: VttCue; start: number }>();
   private manifestText: string | undefined;
   private onUnavailable: ((reason: string) => void) | null = null;
   private loadedSegment = false;
@@ -222,9 +222,7 @@ export class DashSubtitles {
         seen.cues = [];
         for (const cue of parsed.cues) {
           const start = cueMediaTime(segment, cue.start, parsed.mapLocal, cue.end);
-          if (this.isRepeated(segment, start, cue)) continue;
-          const end = start + cue.end - cue.start;
-          const added = this.cueTrack.addCue(start, end, cue.text, cue.settings);
+          const added = this.addSegmentCue(segment, start, cue, parsed.cues);
           if (added) seen.cues.push(added);
         }
       }
@@ -237,6 +235,7 @@ export class DashSubtitles {
     this.seen.forEach(({ end, cues }, key) => {
       if (!cues || end >= cutoff || cues.some(cue => cue.endTime >= cutoff)) return;
       this.seen.delete(key);
+      for (const cue of cues) this.guesses.delete(cue);
       this.cueTrack.remove(cues);
     });
   }
@@ -248,26 +247,50 @@ export class DashSubtitles {
   }
 
   // A line that runs on into another segment comes with both.
-  private isRepeated(segment: DashSubtitleSegment, start: number, cue: VttCue): boolean {
-    if (!segment.duration) return false;
-    const length = cue.end - cue.start;
-    const atEdge = start <= segment.start || start + length >= segment.start + segment.duration;
-    if (atEdge && this.cueTrack.has(start, start + length, cue.text)) return true;
+  private addSegmentCue(
+    segment: DashSubtitleSegment, start: number, cue: VttCue, lines: readonly VttCue[],
+  ): VTTCue | null {
+    const end = cue.end + (start - cue.start);
+    const atEdge = segment.duration > 0 && (start <= segment.start || end >= segment.start + segment.duration);
     // In the first seconds, a copy can pass for a segment-relative line. An end that only
     // rounds past the segment's start is no overlap.
-    const mayBeCopy = cue.start < segment.start && cue.end > segment.start + 0.001;
-    if (mayBeCopy && this.cueTrack.has(cue.start, cue.end, cue.text)) return true;
+    const mayBeCopy = segment.duration > 0 && cue.start < segment.start && cue.end > segment.start + SAME_TIME_S;
+    const occupied = atEdge && start !== cue.start && this.cueTrack.find(start, end, cue.text);
+    if (occupied && !mayBeCopy) return null;
     // Only a segment that the line's own times reach can bring the same line.
-    if (!mayBeCopy && (!atEdge || start !== cue.start)) return false;
-    // A copy that loads before its original goes to the wrong time until another such segment
-    // brings the line again.
-    const key = `${String(cue.start)}|${String(cue.end)}|${cue.text}`;
-    const guess = this.guesses.get(key);
-    this.guesses.delete(key);
-    if (guess !== undefined && guess !== start
-      && this.cueTrack.move(guess, guess + length, cue.text, cue.start)) return true;
-    if (mayBeCopy && start !== cue.start) this.guesses.set(key, start);
-    return false;
+    if (!mayBeCopy && (!atEdge || start !== cue.start)) {
+      return this.cueTrack.addCue(start, end, cue.text, cue.settings);
+    }
+    const confirmed = this.cueTrack.find(cue.start, cue.end, cue.text);
+    if (confirmed) {
+      const guess = this.guesses.get(confirmed);
+      if (!guess) return null;
+      // A real repeat occupies the guessed time. Restore the first line while it can
+      // still be shown, and give the repeat its own positioning.
+      this.guesses.delete(confirmed);
+      this.cueTrack.move(confirmed, guess.original.start - guess.start);
+      return this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings);
+    }
+    // A copy that loaded first may have been timed relative to its segment.
+    // The same raw times in another segment let us move it back to media time.
+    for (const [candidate, guess] of this.guesses) {
+      const original = guess.original;
+      if (guess.start === start || original.start !== cue.start
+        || original.end !== cue.end || original.text !== cue.text) continue;
+      this.guesses.delete(candidate);
+      this.cueTrack.move(candidate, cue.start - guess.start);
+      return null;
+    }
+    // A repeat can lie entirely inside a longer segment. Its raw times confirm
+    // the slot, unlike another copy of the same segment-relative line.
+    if (start !== cue.start && ((occupied && !this.guesses.has(occupied))
+      || lines.some(line => line !== cue && line.text === cue.text
+        && Math.abs(line.start - start) < SAME_TIME_S && Math.abs(line.end - end) < SAME_TIME_S))) {
+      return this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings);
+    }
+    const added = this.cueTrack.addCue(start, end, cue.text, cue.settings);
+    if (added && start !== cue.start) this.guesses.set(added, { original: cue, start });
+    return added;
   }
 }
 

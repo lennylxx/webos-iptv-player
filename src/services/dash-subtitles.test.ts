@@ -418,19 +418,23 @@ describe('DashSubtitles over a failing server', () => {
     vi.stubGlobal('VTTCue', class {
       constructor(public startTime: number, public endTime: number, public text: string) {}
     });
-    const cues: Array<{ text: string }> = [];
-    const track = {
+    const cues: VTTCue[] = [];
+    const display: VTTCue[] = [];
+    const track = (items: VTTCue[]) => ({
       mode: 'disabled',
-      cues,
-      addCue: (cue: { text: string }) => cues.push(cue),
-      removeCue: (cue: { text: string }) => { cues.splice(cues.indexOf(cue), 1); },
-    };
+      cues: items,
+      addCue: (cue: VTTCue) => items.push(cue),
+      removeCue: (cue: VTTCue) => { items.splice(items.indexOf(cue), 1); },
+    });
+    const tracks = [track(cues), track(display)];
     const video = {
       currentTime: 20,
       seekable: { length: 1, start: () => 20, end: () => 24 },
-      addTextTrack: () => track,
+      addTextTrack: () => tracks.shift(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
     } as unknown as HTMLVideoElement;
-    return { cues, video, service: new DashSubtitles() };
+    return { cues, display, video, service: new DashSubtitles() };
   }
 
   it.each<[string, Fault]>([
@@ -900,6 +904,22 @@ describe('DashSubtitles over a failing server', () => {
       service.stop();
     });
 
+    it('keeps both positions of a repeated relative cue crossing the segment end', async () => {
+      const { cues, video, service } = harness();
+      onTestFinished(() => { service.stop(); });
+      video.currentTime = 0;
+      const times = '00:00:02.000 --> 00:00:05.000';
+      vi.stubGlobal('fetch', faultFetch({
+        'http://host/stream.mpd': { body: window(2).replace('t="20"', 't="0"') },
+        'http://host/sub-0.vtt': { body: 'WEBVTT\n' },
+        'http://host/sub-4.vtt': { body: `WEBVTT\n\n${times} line:10%\nAlpha\n\n${times} line:80%\nAlpha\n` },
+      }));
+
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+
+      expect(cues.map(c => [c.startTime, c.endTime, c.line])).toEqual([[6, 9, 10], [6, 9, 80]]);
+    });
+
     // The first segment is refused once and then slow, so the later ones load before it.
     it.each([
       ['the next segment loads', 2, '00:00:02.000 --> 00:00:05.000', [2, 5]],
@@ -921,6 +941,40 @@ describe('DashSubtitles over a failing server', () => {
 
       expect(cues.map(cue => [(cue as unknown as VTTCue).startTime, (cue as unknown as VTTCue).endTime])).toEqual([expected]);
       service.stop();
+    });
+
+    it.each([
+      ['video', 4], ['external', 4], ['video', 6], ['external', 6],
+    ] as const)('shows both repeats on the %s clock with a %ds second segment arriving first', async (clock, duration) => {
+      const { cues, display, video, service } = harness();
+      onTestFinished(() => { service.stop(); });
+      const epoch = Date.now();
+      const now = () => (Date.now() - epoch) / 1000;
+      if (clock === 'video') Object.defineProperty(video, 'currentTime', { get: now });
+      const active = () => clock === 'external' ? display : cues.filter(c => c.startTime <= now() && now() < c.endTime);
+      // Adding four seconds to 2.001 does not yield exactly 6.001.
+      const first = '00:00:02.001 --> 00:00:05.001 line:10%\nAlpha\n';
+      const second = '00:00:06.001 --> 00:00:09.001 line:80%\nAlpha\n';
+      vi.stubGlobal('fetch', faultFetch({
+        'http://host/stream.mpd': { body: MPD.replace('<S t="20" d="4"/>',
+          `<S t="0" d="4"/><S d="${String(duration)}"/><S d="4"/>`) },
+        'http://host/sub-0.vtt': [{ status: 500 }, { body: `WEBVTT\n\n${first}`, delayMs: 5000 }],
+        'http://host/sub-4.vtt': { body: `WEBVTT\n\n${first}\n${second}` },
+        [`http://host/sub-${String(4 + duration)}.vtt`]: { body: duration === 4 ? `WEBVTT\n\n${second}` : 'WEBVTT\n' },
+      }));
+
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' }, clock === 'external' ? now : undefined);
+      await vi.advanceTimersByTimeAsync(4500);
+      expect.soft(active()).toEqual([expect.objectContaining({ text: 'Alpha', line: 10 })]);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect.soft(active()).toEqual([expect.objectContaining({ text: 'Alpha', line: 80 })]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(active()).toEqual([expect.objectContaining({ text: 'Alpha', line: 80 })]);
+      expect(cues).toHaveLength(2);
+      expect(cues).toEqual(expect.arrayContaining([
+        expect.objectContaining({ startTime: 2.001, endTime: 5.001, text: 'Alpha' }),
+        expect.objectContaining({ startTime: 6.001, endTime: 9.001, text: 'Alpha' }),
+      ]));
     });
 
     it('shows it once when the next segment loads first', async () => {
