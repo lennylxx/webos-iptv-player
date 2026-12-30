@@ -1,6 +1,6 @@
 import type { SubtitleProvider, SubtitleQuery, OnlineSubtitleResult, SubtitleText } from './types';
 import { formatFromName } from './types';
-import { fetchWithTimeout } from '../../utils/fetch-helper';
+import { fetchWithTimeout, maxSubtitleBytes } from '../../utils/fetch-helper';
 import { firstSubtitleFromZip } from '../../utils/unzip';
 import { createLogger } from '../../utils/logger';
 import { subdlLanguages } from './languages';
@@ -56,7 +56,7 @@ export function createSubdlProvider(getApiKey: () => string): SubtitleProvider {
 
     async download(r: OnlineSubtitleResult): Promise<SubtitleText> {
       const url = r.id.startsWith('http') ? r.id : `${DL}${r.id}`;
-      const res = await fetchWithTimeout(url);
+      const res = await fetchWithTimeout(url, {}, undefined, maxSubtitleBytes('.zip'));
       const bytes = new Uint8Array(await res.arrayBuffer());
       const file = await firstSubtitleFromZip(bytes);
       if (!file) throw new Error('SubDL: no subtitle in archive');

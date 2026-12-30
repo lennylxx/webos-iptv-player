@@ -5,6 +5,9 @@ import {
   fetchLimitedText,
   fetchText,
   fetchWithTimeout,
+  MAX_ASS_BYTES,
+  MAX_BODY_BYTES,
+  maxSubtitleBytes,
 } from './fetch-helper';
 import { mpdOpeningVerdict } from './url';
 
@@ -91,6 +94,60 @@ describe('fetchText / fetchWithTimeout', () => {
     await vi.advanceTimersByTimeAsync(10);
     caller.abort();
     await assertion;
+  });
+
+  it.each([
+    ['fetchText', (url: string) => fetchText(url)],
+    ['fetchWithTimeout', (url: string) => fetchWithTimeout(url)],
+  ])('stops a %s body past the size limit, whatever length it declares', async (_name, load) => {
+    const fetch = faultFetch(() => ({
+      body: new Uint8Array(MAX_BODY_BYTES + 2), chunkSize: 1024 * 1024, headers: { 'content-length': '1' },
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const error = await load('http://x').then(() => null, (e: unknown) => e);
+    expect(error).toMatchObject({ name: 'FetchTextError', code: 'too_large' });
+    expect(fetch.calls[0].init?.signal?.aborted).toBe(true);
+  });
+
+  it.each([
+    ['fetchText', (url: string) => fetchText(url)],
+    ['fetchWithTimeout', (url: string) => fetchWithTimeout(url)],
+  ])('refuses a %s body without a stream by its declared length, before reading it', async (_name, load) => {
+    const arrayBuffer = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, status: 200, headers: new Headers({ 'content-length': String(MAX_BODY_BYTES + 1) }), body: null, arrayBuffer,
+    } as unknown as Response)));
+    await expect(load('http://x')).rejects.toMatchObject({ name: 'FetchTextError', code: 'too_large' });
+    expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['fetchText', (url: string, limit: number) => fetchText(url, 5000, limit)],
+    ['fetchWithTimeout', (url: string, limit: number) => fetchWithTimeout(url, {}, 5000, limit).then(res => res.text())],
+  ])('keeps %s to a limit of its own', async (_name, load) => {
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse('hello')));
+    await expect(load('http://x', 5)).resolves.toBe('hello');
+    await expect(load('http://x', 4)).rejects.toMatchObject({ code: 'too_large' });
+  });
+
+  it.each([
+    ['fetchText', async (url: string) => (await fetchText(url, 5000, MAX_ASS_BYTES)).length],
+    ['fetchWithTimeout', async (url: string) =>
+      (await (await fetchWithTimeout(url, {}, 5000, MAX_ASS_BYTES)).arrayBuffer()).byteLength],
+  ])('reads all of a %s body between the two limits', async (_name, load) => {
+    vi.stubGlobal('fetch', faultFetch(() => ({ body: new Uint8Array(MAX_BODY_BYTES + 2), chunkSize: 1024 * 1024 })));
+    expect(await load('http://x')).toBe(MAX_BODY_BYTES + 2);
+  });
+
+  it('gives an ASS file, and a zip that may hold one, more room than other subtitles', () => {
+    expect(['a.ass', 'a.SSA', 'a.zip'].map(maxSubtitleBytes)).toEqual([MAX_ASS_BYTES, MAX_ASS_BYTES, MAX_ASS_BYTES]);
+    expect(['a.srt', 'a.vtt', 'ass', 'a.ass.srt'].map(maxSubtitleBytes)).toEqual(Array(4).fill(MAX_BODY_BYTES));
+    expect(MAX_ASS_BYTES).toBeGreaterThan(MAX_BODY_BYTES);
+  });
+
+  it('reads a body of exactly the size limit', async () => {
+    vi.stubGlobal('fetch', faultFetch(() => ({ body: new Uint8Array(MAX_BODY_BYTES), chunkSize: 1024 * 1024 })));
+    expect((await (await fetchWithTimeout('http://x')).arrayBuffer()).byteLength).toBe(MAX_BODY_BYTES);
   });
 
   it('returns a readable response for a status that carries no body', async () => {

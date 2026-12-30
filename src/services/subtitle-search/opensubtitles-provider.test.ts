@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createOpenSubtitlesProvider } from './opensubtitles-provider';
+import { MAX_ASS_BYTES, MAX_BODY_BYTES } from '../../utils/fetch-helper';
 
 function res(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status });
@@ -70,6 +71,22 @@ describe('opensubtitles provider', () => {
     expect(token).toBe('T1');
     expect(String(spy.mock.calls[0][0])).toContain('/login');
   });
+
+  it.each([['ass', MAX_ASS_BYTES], ['ssa', MAX_ASS_BYTES], ['srt', MAX_BODY_BYTES]] as const)(
+    'gives a file of format %s its room, and no more', async (format, limit) => {
+      token = 'T1';
+      const download = (length: number) => {
+        vi.spyOn(globalThis, 'fetch')
+          .mockResolvedValueOnce(res(200, { link: 'http://host/s' }))
+          .mockResolvedValueOnce(new Response('CUE', { headers: { 'content-length': String(length) } }));
+        return provider.download({
+          providerId: 'opensubtitles', id: '991', language: 'zh-CN', releaseName: 'r',
+          fileName: '', format, hearingImpaired: false, downloads: 0,
+        });
+      };
+      await expect(download(limit)).resolves.toEqual({ text: 'CUE', format });
+      await expect(download(limit + 1)).rejects.toMatchObject({ code: 'too_large' });
+    });
 
   it('re-logins once on a 401 download', async () => {
     token = 'STALE';

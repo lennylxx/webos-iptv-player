@@ -1,5 +1,5 @@
 import type { SidecarSubtitle } from '../types';
-import { fetchText } from '../utils/fetch-helper';
+import { fetchText, MAX_ASS_BYTES } from '../utils/fetch-helper';
 import { createLogger } from '../utils/logger';
 
 const log = createLogger('AssSubs');
@@ -86,7 +86,7 @@ export class AssSubtitles {
     if (sidecar.text != null) return Promise.resolve(sidecar.text);
     let load = this.loads.get(index);
     if (!load) {
-      load = fetchText(sidecar.url);
+      load = fetchText(sidecar.url, undefined, MAX_ASS_BYTES);
       load.catch(() => this.loads.delete(index));
       this.loads.set(index, load);
     }

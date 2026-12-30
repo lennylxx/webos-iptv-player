@@ -35,11 +35,38 @@ export type FetchPrefixValidator = (
 
 const NULL_BODY_STATUSES = [204, 205];
 
+// Far more than any subtitle or API reply needs. A server can answer with a
+// whole movie instead, which would fill a TV's memory.
+export const MAX_BODY_BYTES = 16 * 1024 * 1024;
+// An ASS file can embed its fonts, and one Chinese font can take over 10 MiB.
+export const MAX_ASS_BYTES = 32 * 1024 * 1024;
+
+/** What a subtitle file of this name may take. A zip may hold an ASS file. */
+export function maxSubtitleBytes(name: string): number {
+  return /\.(ass|ssa|zip)$/i.test(name) ? MAX_ASS_BYTES : MAX_BODY_BYTES;
+}
+
+async function readBody(
+  session: FetchSession,
+  response: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  // Without a stream to stop, only the declared length keeps a body out of memory.
+  const declared = Number(response.headers?.get('content-length') || 0);
+  // One more byte tells a longer body from one of exactly the limit.
+  const bytes = declared > maxBytes ? null : await session.readPrefix(maxBytes + 1);
+  if (!bytes || bytes.length > maxBytes) {
+    throw new FetchTextError('too_large', `Response exceeds ${maxBytes} bytes`);
+  }
+  return bytes;
+}
+
 /** Resolves with the body already read, so the timeout covers it too. */
 export async function fetchWithTimeout(
   url: string,
   options: RequestInit = {},
-  timeout = 30000
+  timeout = 30000,
+  maxBytes = MAX_BODY_BYTES,
 ): Promise<Response> {
   const session = new FetchSession(url, { timeout, signal: options.signal ?? undefined });
   try {
@@ -47,7 +74,7 @@ export async function fetchWithTimeout(
     if (!response.ok) {
       throw new FetchTextError('http', `HTTP ${response.status}: ${response.statusText}`, response.status);
     }
-    const bytes = await session.readBody();
+    const bytes = await readBody(session, response, maxBytes);
     const nullBody = NULL_BODY_STATUSES.indexOf(response.status) >= 0;
     return new Response(nullBody ? null : bytes as Uint8Array<ArrayBuffer>, {
       status: response.status,
@@ -87,14 +114,18 @@ export async function fetchTextResult(
   }
 }
 
-export async function fetchText(url: string, timeout = 30000): Promise<string> {
+export async function fetchText(
+  url: string,
+  timeout = 30000,
+  maxBytes = MAX_BODY_BYTES,
+): Promise<string> {
   const session = new FetchSession(url, { timeout });
   try {
     const response = await session.open();
     if (!response.ok) {
       throw new FetchTextError('http', `HTTP ${response.status}: ${response.statusText}`, response.status);
     }
-    return new TextDecoder().decode(await session.readBody());
+    return new TextDecoder().decode(await readBody(session, response, maxBytes));
   } finally {
     session.close();
   }

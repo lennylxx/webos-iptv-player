@@ -1,6 +1,6 @@
 import type { SubtitleProvider, SubtitleQuery, OnlineSubtitleResult, SubtitleText } from './types';
 import { formatFromName } from './types';
-import { fetchWithTimeout } from '../../utils/fetch-helper';
+import { fetchWithTimeout, maxSubtitleBytes } from '../../utils/fetch-helper';
 import { firstSubtitleBytesFromZip } from '../../utils/unzip';
 import { decodeSubtitleBytes } from '../../utils/subtitle-decode';
 import { createLogger } from '../../utils/logger';
@@ -82,22 +82,24 @@ export function createAssrtProvider(getApiKey: () => string): SubtitleProvider {
       const sub = body.sub?.subs?.[0];
       if (!sub) throw new Error('Assrt: no detail');
 
-      const fetchBytes = async (u: string): Promise<Uint8Array> =>
-        new Uint8Array(await (await fetchWithTimeout(u)).arrayBuffer());
+      const fetchBytes = async (u: string, name: string): Promise<Uint8Array> => {
+        const res = await fetchWithTimeout(u, {}, undefined, maxSubtitleBytes(name));
+        return new Uint8Array(await res.arrayBuffer());
+      };
 
       // 1) direct subtitle file from the server-side-extracted filelist
       const direct = (sub.filelist ?? []).find((f) => SUB_EXT.test(strip(String(f.f ?? ''))));
       if (direct?.url) {
-        return { text: decodeSubtitleBytes(await fetchBytes(String(direct.url))), format: formatFromName(String(direct.f)) };
+        return { text: decodeSubtitleBytes(await fetchBytes(String(direct.url), strip(String(direct.f)))), format: formatFromName(String(direct.f)) };
       }
       // 2) a single non-archive file
       const archive = strip(String(sub.url ?? ''));
       if (sub.url && SUB_EXT.test(archive)) {
-        return { text: decodeSubtitleBytes(await fetchBytes(String(sub.url))), format: formatFromName(archive) };
+        return { text: decodeSubtitleBytes(await fetchBytes(String(sub.url), archive)), format: formatFromName(archive) };
       }
       // 3) a zip fallback (rare — filelist usually covers it)
       if (sub.url && /\.zip$/i.test(archive)) {
-        const file = await firstSubtitleBytesFromZip(await fetchBytes(String(sub.url)));
+        const file = await firstSubtitleBytesFromZip(await fetchBytes(String(sub.url), archive));
         if (file) return { text: decodeSubtitleBytes(file.bytes), format: formatFromName(file.name) };
       }
       throw new Error('Assrt: no downloadable subtitle');
