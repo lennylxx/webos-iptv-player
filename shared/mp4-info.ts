@@ -1,4 +1,4 @@
-import { hdrFromTransfer, type MediaInfo } from '../utils/stream-info';
+import { hdrFromTransfer, type MediaInfo } from './media-info';
 
 // Pure ISO-BMFF (MP4/MOV/M4V) header parser for VOD stream info. Walks the box
 // tree down to each track's sample description, reading only what the video

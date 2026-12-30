@@ -580,6 +580,8 @@ export const FR_MESSAGES = {
   'settings.httpHeadersHint': 'Pour les chaînes dont la liste de lecture définit des en-têtes HTTP. Service multimédia convient à la plupart des chaînes ; Proxy local lit celles que le service multimédia ne peut pas lire, comme les chaînes protégées par Widevine, mais consomme davantage de processeur et de mémoire. Le réglage s’applique à la prochaine sélection de chaîne.',
   'settings.httpHeadersMediaService': 'Service multimédia',
   'settings.httpHeadersLocalProxy': 'Proxy local',
+  'settings.vodProxy': 'Proxy pour les films et les séries',
+  'settings.vodProxyHint': 'Si votre compte est limité à une seule connexion, essayez d’activer cette option. La lecture peut être saccadée sur certains téléviseurs. Prend effet à la prochaine lecture.',
   'settings.numberEntryOsdTimeout': 'Délai de saisie du numéro de chaîne',
   'settings.numberEntryOsdTimeoutHint': 'Redémarre après chaque chiffre. À expiration, le numéro de chaîne saisi est sélectionné.',
   'settings.playerOsdTimeout': 'Délai de masquage des commandes du lecteur',

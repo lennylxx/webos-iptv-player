@@ -578,6 +578,8 @@ export const IT_MESSAGES = {
   'settings.httpHeadersHint': 'Per i canali la cui playlist imposta intestazioni HTTP. Servizio multimediale va bene per la maggior parte dei canali; Proxy locale riproduce quelli che il servizio multimediale non riesce a riprodurre, ad esempio quelli protetti da Widevine, ma usa più CPU e memoria. La modifica si applica dalla prossima sintonizzazione.',
   'settings.httpHeadersMediaService': 'Servizio multimediale',
   'settings.httpHeadersLocalProxy': 'Proxy locale',
+  'settings.vodProxy': 'Proxy per film e serie',
+  'settings.vodProxyHint': 'Se il tuo account consente una sola connessione, prova ad attivare questa opzione. Su alcuni TV la riproduzione può andare a scatti. Si applica dalla prossima riproduzione.',
   'settings.numberEntryOsdTimeout': 'Timeout inserimento numero canale',
   'settings.numberEntryOsdTimeoutHint': 'Riparte dopo ogni cifra. Alla scadenza viene sintonizzato il numero di canale inserito.',
   'settings.playerOsdTimeout': 'Ritardo scomparsa controlli del lettore',

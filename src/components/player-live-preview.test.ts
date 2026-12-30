@@ -54,6 +54,7 @@ vi.mock('../services/epg-service', () => ({
 }));
 vi.mock('../services/storage-service', () => ({
   StorageService: {
+    getVodProxy: vi.fn(() => false),
     getLastChannel: vi.fn(() => null), setLastChannel: vi.fn(),
     setCatchupProgress: vi.fn(), setResume: vi.fn(),
     touchRecentlyWatchedLive: vi.fn(),

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG } from '../config';
-import { closeStreamProxy, openStreamProxy, touchStreamProxy } from './proxy-service';
+import { closeStreamProxy, openStreamProxy, touchStreamProxy, observeStreamProxy } from './proxy-service';
 
 const TOKEN = 'a'.repeat(32);
 const PROXIED = `http://127.0.0.1:1/p/${TOKEN}/http/host/a.m3u8`;
@@ -38,6 +38,25 @@ afterEach(() => {
 });
 
 describe('openStreamProxy over Luna', () => {
+  it('accepts inspection events only for the active subscription', async () => {
+    const bridge = installBridge();
+    const vod = { inspection: 'mkv', connectionLimit: 1, adaptive: false } as const;
+    const result = openStreamProxy('http://host/a.mkv', {}, undefined, vod);
+    expect(bridge.calls[0].payload.vod).toEqual(vod);
+    bridge.calls[0].reply({ returnValue: true, url: PROXIED, token: TOKEN });
+    await result;
+    const receive = vi.fn();
+    const off = observeStreamProxy(TOKEN, receive);
+    const call = bridge.calls[1];
+    expect(call.payload).toEqual({ token: TOKEN, subscribe: true });
+    const event = { returnValue: true, token: TOKEN, update: { info: { videoCodec: 'av01' } } };
+    call.reply({ ...event, token: 'old' });
+    call.reply(event);
+    off();
+    call.reply(event);
+    expect(receive.mock.calls).toEqual([[event.update]]);
+  });
+
   it('opens a session with the URL and headers', async () => {
     const bridge = installBridge();
     const result = openStreamProxy('http://host/a.m3u8', { Referer: 'http://host/' });

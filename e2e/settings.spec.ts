@@ -269,7 +269,7 @@ test.describe('Settings navigation', () => {
         };
       }));
 
-    expect(layouts).toHaveLength(7);
+    expect(layouts).toHaveLength(8);
     for (const layout of layouts) {
       expect(Math.abs(layout.controlCenter - layout.rowCenter)).toBeLessThanOrEqual(1);
       expect(layout.controlRightGap).toBe(20);
@@ -971,6 +971,41 @@ test.describe('Settings navigation', () => {
     await page.locator('#te-overlayOpacity [data-value="100"]').click();
     await expect(glass).toHaveClass(/theme-editor-flash/);
     expect(await glass.boundingBox()).toEqual(before);
+  });
+
+  test('reaches the movie and series proxy below HTTP headers and saves it independently', async ({ page }) => {
+    await routePlaylist(page);
+    await seedPlaylist(page);
+    await page.goto('/');
+    const openAdvanced = async () => {
+      await enterTab(page, 'settings');
+      await page.locator('[data-settings-target="advanced"]').click();
+    };
+    await openAdvanced();
+    const off = page.locator('#vod-proxy [data-value="off"]');
+    const on = page.locator('#vod-proxy [data-value="on"]');
+    const headersOff = page.locator('#header-playback [data-value="off"]');
+    await expect(off).toHaveClass(/active/);
+    await headersOff.click();
+    await page.keyboard.press('ArrowDown');
+    await expect(off).toHaveClass(/focused/);
+    await page.keyboard.press('ArrowRight');
+    await expect(on).toHaveClass(/focused/);
+    await page.keyboard.press('Enter');
+    await expect(on).toHaveClass(/active/);
+    await page.locator('#save-settings').click();
+    await liveLoaded(page);
+    await page.reload();
+    await openAdvanced();
+    await expect(on).toHaveClass(/active/);
+    await expect(headersOff).toHaveClass(/active/);
+    await off.click();
+    await page.locator('#save-settings').click();
+    await liveLoaded(page);
+    await page.reload();
+    await openAdvanced();
+    await expect(off).toHaveClass(/active/);
+    await expect(headersOff).toHaveClass(/active/);
   });
 
   test('selects and saves Local proxy for HTTP headers', async ({ page }) => {

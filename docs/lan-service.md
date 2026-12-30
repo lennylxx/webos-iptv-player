@@ -213,13 +213,41 @@ checked as for `fetchManifest`.
   it ends, with why it ended and its request, byte, status-class, abort,
   and rewrite counts; a bind failure is a warning.
 
+### Optional VOD inspection
+
+For HTTP(S) movies and episodes, the optional `vod` field of `openProxy`
+carries the account's `connectionLimit` (0 for unknown), an `adaptive`
+hint for HLS/DASH, and `inspection`: `mkv`, `webm`, `mp4` (including M4V
+and MOV), or null. The proxy relays other formats and extensionless URLs
+without allocating a parser. A known adaptive entry is fetched without
+Range or If-Range. A 206 that covers a complete manifest is rewritten
+as a 200 with a new length. Partial responses and media segments keep
+their original byte ranges.
+
+Only a confirmed one-connection account serializes reads of the entry
+file within a session. A new Range cancels a different in-flight GET
+before starting; HEAD and duplicate reads queue. HLS/DASH and segment
+requests retain the usual concurrency. This does not limit other sessions.
+
+For inspected titles the player subscribes to `inspectProxy` with
+`{token, subscribe: true}`. After acknowledgment, each message carries
+`{returnValue: true, token, update}`. The update contains container info,
+never video. Only the entry URL feeds
+inspection. A 200 starts at zero; a 206 must have a valid Content-Range.
+HEAD, errors and encoded responses do not feed it. No inspection request
+goes upstream. A missing header or tail can leave stream info incomplete.
+
+One subscriber receives the latest metadata even if it subscribes late.
+Closing the session releases the parser, subscription and outstanding reads.
+
 ### Running it on a desktop
 
 Off the TV (no `webos-service`) the service starts the proxy at once on
-`IPTV_PROXY_PORT` (default 47390) and adds three loopback control routes:
+`IPTV_PROXY_PORT` (default 47390) and adds loopback control routes:
 `POST /open` with the `openProxy` JSON body, answering
 `{returnValue, url, token}` (400 on failure), and `POST /touch` and
-`POST /close` with `{token}`. They take the same `Host` check, accept an
+`POST /close` with `{token}`. `POST /inspect` with `{token}` streams the same
+inspection events as newline-delimited JSON. They take the same `Host` check, accept an
 `Origin` only from `localhost` or `127.0.0.1`, and are never served on
 webOS. `IPTV_PROXY_ALLOW_LOOPBACK=1` lets the proxy reach an upstream on
 this machine (other than itself), as the E2E server is. How to run the

@@ -32,6 +32,7 @@ vi.mock('../services/epg-service', () => ({
 }));
 vi.mock('../services/storage-service', () => ({
   StorageService: {
+    getVodProxy: vi.fn(() => false),
     getLastChannel: vi.fn(() => null), setLastChannel: vi.fn(),
     getLlmConfig: vi.fn(() => ({ enabled: false })),
     getSubtitlePref: vi.fn(), setSubtitlePref: vi.fn(),
@@ -89,6 +90,7 @@ import { StorageService } from '../services/storage-service';
 import { t } from '../i18n';
 import { showToast } from './toast';
 import { probeMedia } from '../services/media-probe';
+import * as proxy from '../services/proxy-service';
 import * as mkv from '../services/mkv-embedded-subtitles';
 import { CONFIG } from '../config';
 import { KeyHandler } from '../navigation/key-handler';
@@ -3478,7 +3480,7 @@ describe('Player live playback', () => {
 
   describe('VOD reconnect', () => {
     const vodBack = vi.fn();
-    const startVod = async () => {
+    const startVod = async (url = 'http://host/movie.mp4') => {
       HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
       HTMLMediaElement.prototype.pause = vi.fn();
       HTMLMediaElement.prototype.load = vi.fn();
@@ -3489,7 +3491,7 @@ describe('Player live playback', () => {
       player.init(v);
       player.playVod({
         kind: 'vod', accountId: 'acc1', itemId: 'm1', title: 'Movie 1', poster: '',
-        url: 'http://host/movie.mp4', subtitles: [], resumeSecs: 0, onBack: vodBack,
+        url, subtitles: [], resumeSecs: 0, onBack: vodBack,
       });
       await flush();
       return v;
@@ -3516,6 +3518,108 @@ describe('Player live playback', () => {
       if (paused) Object.defineProperty(el, 'paused', paused);
       else delete (el as unknown as { paused?: boolean }).paused;
     };
+
+    it('reopens a lost VOD session once, then stays direct without probing', async () => {
+      vi.mocked(StorageService.getVodProxy).mockReturnValueOnce(true);
+      vi.mocked(probeMedia).mockClear();
+      const open = vi.spyOn(proxy, 'openStreamProxy').mockResolvedValueOnce({
+        ok: true, token: 'one', url: 'http://127.0.0.1:1/a.mp4',
+      }).mockResolvedValueOnce({ ok: true, token: 'two', url: 'http://127.0.0.1:1/b.mp4' });
+      const close = vi.spyOn(proxy, 'closeStreamProxy').mockResolvedValue({});
+      const off = vi.fn();
+      vi.spyOn(proxy, 'observeStreamProxy').mockReturnValue(off);
+      vi.spyOn(proxy, 'touchStreamProxy').mockResolvedValue(null);
+      onTestFinished(() => { vi.restoreAllMocks(); });
+      const v = await startVod();
+      expect(v.src).toBe('http://127.0.0.1:1/a.mp4');
+      played(v);
+      v.dispatchEvent(new Event('error'));
+      await flush();
+      expect(current().src).toBe('http://127.0.0.1:1/b.mp4');
+      expect(close).toHaveBeenCalledWith('one');
+      current().dispatchEvent(new Event('error'));
+      await flush();
+      expect(current().src).toBe('http://host/movie.mp4');
+      at(current(), 0);
+      current().dispatchEvent(new Event('loadedmetadata'));
+      expect(current().currentTime).toBe(600);
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(off).toHaveBeenCalledTimes(2);
+      expect(probeMedia).not.toHaveBeenCalled();
+      player.stop();
+    });
+
+    it.each(['mp4?q=.m3u8', 'mp4?q=.mpd', 'm3u8', 'mpd'])('keeps %s seek previews on the VOD route', async ext => {
+      vi.mocked(StorageService.getVodProxy).mockReturnValueOnce(true);
+      const local = 'http://127.0.0.1:1/file';
+      vi.spyOn(proxy, 'openStreamProxy').mockResolvedValue({ ok: true, token: 'one', url: local });
+      vi.spyOn(proxy, 'closeStreamProxy').mockResolvedValue({});
+      vi.spyOn(proxy, 'observeStreamProxy').mockReturnValue(vi.fn());
+      onTestFinished(() => { vi.restoreAllMocks(); });
+      const v = await startVod('http://host/movie.' + ext);
+      played(v);
+      vi.mocked(fetch).mockClear();
+      player.handleAction('right');
+      await vi.advanceTimersByTimeAsync(CONFIG.PLAYER.SEEK_PREVIEW_DEBOUNCE);
+      expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(ext.startsWith('mp4') ? [] : [local]);
+      player.stop();
+    });
+
+    it('cancels a proxy queued behind MSE teardown until the app resumes', async () => {
+      const v = await startVod();
+      let finish!: () => void;
+      const promise = new Promise<void>(resolve => { finish = resolve; });
+      const pipeline = player['pipeline'];
+      Object.assign(pipeline, { engine: { destroy: () => promise } });
+      vi.mocked(StorageService.getVodProxy).mockReturnValueOnce(true);
+      const open = vi.spyOn(proxy, 'openStreamProxy').mockResolvedValue({
+        ok: true, token: 'one', url: 'http://127.0.0.1:1/b.mp4',
+      });
+      vi.spyOn(proxy, 'closeStreamProxy').mockResolvedValue({});
+      vi.spyOn(proxy, 'observeStreamProxy').mockReturnValue(vi.fn());
+      onTestFinished(() => { vi.restoreAllMocks(); });
+      player.playVod({
+        kind: 'vod', accountId: 'acc1', itemId: 'm2', title: 'Movie 2', poster: '',
+        url: 'http://host/b.mp4', subtitles: [], resumeSecs: 0, onBack: vodBack,
+      });
+      expect(pipeline.isMseActive()).toBe(true);
+      player.suspend();
+      finish();
+      await flush();
+      expect(open).not.toHaveBeenCalled();
+      player.resume();
+      await flush();
+      expect(open).toHaveBeenCalledOnce();
+      expect(current()).not.toBe(v);
+      expect(current().src).toBe('http://127.0.0.1:1/b.mp4');
+      player.stop();
+    });
+
+    it.each([false, true])('resumes the proxy at the checkpoint with pending scrub: %s', async scrub => {
+      vi.mocked(StorageService.getVodProxy).mockReturnValueOnce(true);
+      const open = vi.spyOn(proxy, 'openStreamProxy').mockResolvedValue({
+        ok: true, token: 'one', url: 'http://127.0.0.1:1/a.mp4',
+      });
+      const close = vi.spyOn(proxy, 'closeStreamProxy').mockResolvedValue({});
+      vi.spyOn(proxy, 'observeStreamProxy').mockReturnValue(vi.fn());
+      onTestFinished(() => { vi.restoreAllMocks(); });
+      const v = await startVod();
+      played(v);
+      await expect(player.setPlaybackRate(1.5)).resolves.toBe(true);
+      if (scrub) player.handleAction('right');
+      player.suspend();
+      expect(close).toHaveBeenCalledWith('one');
+      if (scrub) expect(StorageService.setResumePoint).toHaveBeenCalledWith('acc1', 'vod', 'm1', 610, 3600);
+      player.resume();
+      await flush();
+      expect(open).toHaveBeenCalledTimes(2);
+      at(current(), 0);
+      current().dispatchEvent(new Event('loadedmetadata'));
+      expect(current().currentTime).toBe(scrub ? 610 : 600);
+      expect(player.getPlaybackRateState().rate).toBe(1.5);
+      expect(current().playbackRate).toBe(1.5);
+      player.stop();
+    });
 
     it('leaves the point a reconnect holds when the app is hidden during it', async () => {
       const v = await startVod();
@@ -6399,6 +6503,30 @@ describe('Player VOD mode', () => {
   });
   afterEach(() => { container.remove(); vi.restoreAllMocks(); });
 
+  it.each([
+    ['mkv', 'mkv'], ['mp4', 'mp4'], ['m4v', 'mp4'], ['mov', 'mp4'], ['webm', 'webm'],
+    ['ts', null], ['avi', null], ['flv', null], ['other', null], ['', null], ['m3u8', null], ['mpd', null],
+  ] as const)('routes HTTP VOD with extension "%s" independently of inspection', async (ext, mode) => {
+    const video = fakeVideo(3600);
+    player.init(video);
+    vi.mocked(StorageService.getVodProxy).mockReturnValueOnce(true);
+    vi.mocked(probeMedia).mockClear();
+    noteConnectionLimit('x1', 1);
+    const url = `https://host/title${ext ? '.' + ext.toUpperCase() : ''}?q=.m3u8#part`;
+    const local = `http://127.0.0.1:1/title.${ext}`;
+    const open = vi.spyOn(proxy, 'openStreamProxy').mockResolvedValue({ ok: true, token: 'one', url: local });
+    const observe = vi.spyOn(proxy, 'observeStreamProxy').mockReturnValue(vi.fn());
+    vi.spyOn(proxy, 'closeStreamProxy').mockResolvedValue({});
+    player.playVod(req({ url }));
+    await flush();
+    expect(open).toHaveBeenCalledWith(url, expect.anything(), undefined, {
+      inspection: mode, connectionLimit: 1, adaptive: ext === 'm3u8' || ext === 'mpd',
+    });
+    expect(observe).toHaveBeenCalledTimes(mode ? 1 : 0);
+    expect(video.src).toBe(local);
+    expect(probeMedia).not.toHaveBeenCalled();
+    player.stop();
+  });
 
   it.each([0, 1, 2])('keeps the direct VOD probe policy for limit %i across reloads', async limit => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Web0S Chrome/87.0');
@@ -6421,6 +6549,31 @@ describe('Player VOD mode', () => {
     await flush();
     expect(subtitles).toHaveBeenCalledTimes(limit > 1 ? 2 : 0);
     expect(probeMedia).toHaveBeenCalledTimes(1);
+    player.stop();
+  });
+
+  it('suppresses both probes while opening and after fallback, and closes stale opens', async () => {
+    const v = fakeVideo(3600);
+    player.init(v);
+    vi.mocked(StorageService.getVodProxy).mockReturnValueOnce(true).mockReturnValueOnce(true);
+    vi.mocked(probeMedia).mockClear();
+    const subtitles = vi.spyOn(mkv, 'probeMkvSubtitles');
+    let late!: (result: proxy.StreamProxyResult) => void;
+    const open = vi.spyOn(proxy, 'openStreamProxy')
+      .mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
+      .mockResolvedValueOnce({ ok: false, reason: 'timeout' });
+    const close = vi.spyOn(proxy, 'closeStreamProxy').mockResolvedValue({});
+    player.playVod(req({ url: 'https://host/a.MKV?q=.mp4#f' }));
+    expect(open).toHaveBeenCalledWith('https://host/a.MKV?q=.mp4#f', expect.anything(), undefined,
+      { inspection: 'mkv', connectionLimit: 0, adaptive: false });
+    player.playVod(req({ url: 'http://host/b.mkv' }));
+    await flush();
+    late({ ok: true, token: 'old', url: 'http://127.0.0.1:1/a.mkv' });
+    await flush();
+    expect(close).toHaveBeenCalledWith('old');
+    expect(v.src).toBe('http://host/b.mkv');
+    expect(probeMedia).not.toHaveBeenCalled();
+    expect(subtitles).not.toHaveBeenCalled();
     player.stop();
   });
 

@@ -6,6 +6,8 @@ import type { AddressInfo } from 'net';
 import * as zlib from 'zlib';
 import { createStreamProxy, isLoopbackAddress, type ProxyOpenResult, type StreamProxy } from './server';
 import { registerProxyService, type ProxyLunaMsg } from './service';
+import { buildMkv } from '../../../src/test/mkv-builder';
+import { INSPECTION_METHOD, type InspectionUpdate } from '../shared/inspection';
 
 type Seen = { url: string; headers: http.IncomingHttpHeaders };
 type Reply = { status: number; headers: http.IncomingHttpHeaders; body: Buffer };
@@ -168,6 +170,148 @@ afterAll(() => {
 });
 
 describe('stream proxy', () => {
+  it.each(['#EXTM3U\n/part.ts\n', '<MPD><BaseURL>/part/</BaseURL></MPD>'])(
+    'rewrites a complete ranged VOD manifest: %s', async body => {
+      const ranges: Array<string | undefined> = [];
+      const origin = await listen((req, res) => {
+        ranges.push(req.headers.range);
+        res.writeHead(206, { 'Content-Range': `bytes 0-${body.length - 1}/${body.length}` });
+        res.end(body);
+      });
+      onTestFinished(() => { origin.close(); });
+      const p = proxy();
+      for (const adaptive of [true, false]) {
+        const opened = await new Promise<ProxyOpenResult>(resolve => p.open({
+          url: `http://127.0.0.1:${(origin.address() as AddressInfo).port}/file`,
+          vod: { connectionLimit: 1, adaptive, inspection: null },
+        }, resolve));
+        if (!opened.returnValue) throw new Error(opened.errorCode);
+        const reply = await request(opened.url, { headers: { Range: 'bytes=0-' } });
+        expect(reply.status).toBe(200);
+        expect(reply.body.toString()).toContain('/p/' + opened.token + '/http/');
+        expect(Number(reply.headers['content-length'])).toBe(reply.body.length);
+        expect(reply.headers['content-range']).toBeUndefined();
+      }
+      expect(ranges).toEqual([undefined, 'bytes=0-']);
+    });
+
+  it.each([
+    { connectionLimit: 1, adaptive: false, overlap: false },
+    { connectionLimit: 2, adaptive: false, overlap: true },
+    { connectionLimit: 0, adaptive: false, overlap: true },
+    { connectionLimit: 1, adaptive: true, overlap: true },
+  ])('schedules VOD reads by session policy: %j', async ({ connectionLimit, adaptive, overlap }) => {
+    let active = 0;
+    let concurrent = false;
+    const origin = await listen((req, res) => {
+      if (req.headers.range === 'bytes=50-') {
+        concurrent = active > 0;
+        res.writeHead(206, { 'Content-Range': 'bytes 50-52/53' });
+        res.end('end');
+        return;
+      }
+      active++;
+      res.on('close', () => { active--; });
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.write(SEGMENT);
+    });
+    onTestFinished(() => { origin.close(); });
+    const p = proxy();
+    const opened = await new Promise<ProxyOpenResult>(resolve => p.open({
+      url: `http://127.0.0.1:${(origin.address() as AddressInfo).port}/file`,
+      vod: { connectionLimit, adaptive, inspection: null },
+    }, resolve));
+    if (!opened.returnValue) throw new Error(opened.errorCode);
+    const first = await new Promise<http.ClientRequest>((resolve, reject) => {
+      const client = http.get(opened.url, res => {
+        res.on('error', () => {});
+        res.once('data', () => resolve(client));
+      }).on('error', reject);
+    });
+    try {
+      const target = adaptive ? opened.url.replace(/\/file$/, '/segment.ts') : opened.url;
+      const seek = await request(target, { headers: { Range: 'bytes=50-' } });
+      expect(seek.status).toBe(206);
+      expect(seek.headers['content-range']).toBe('bytes 50-52/53');
+      expect(seek.body.toString()).toBe('end');
+      expect(concurrent).toBe(overlap);
+    } finally {
+      first.destroy();
+      p.close(opened.token);
+    }
+    await vi.waitFor(() => expect(active).toBe(0));
+  });
+
+  it.each(['m3u8', 'mpd'])('rewrites a redirected %s even with an incorrect inspection hint', async ext => {
+    const p = proxy();
+    const result = await new Promise<ProxyOpenResult>(resolve => p.open({
+      url: base + '/redirect.' + ext, vod: { connectionLimit: 1, adaptive: false, inspection: 'mkv' },
+    }, resolve));
+    if (!result.returnValue) throw new Error(result.errorCode);
+    const reply = await request(result.url);
+    expect(reply.status).toBe(200);
+    expect(reply.body.toString()).toContain('/p/' + result.token + '/http/');
+    expect(seen).toHaveLength(2);
+  });
+
+  it('observes only player reads across redirects, overlaps, seeks and ignored ranges', async () => {
+    const { bytes } = buildMkv([{ number: 1, type: 1, codec: 'V_AV1' }], []);
+    const calls: string[] = [];
+    const origin = await listen((req, res) => {
+      const range = req.headers.range ?? '';
+      calls.push([req.method, req.url, range].join(' '));
+      if (req.url === '/a.mkv') {
+        res.writeHead(302, { Location: '/b.mkv' });
+        res.end();
+        return;
+      }
+      const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+      if (!match) { res.end(bytes); return; }
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${bytes.length}` });
+      res.end(bytes.subarray(start, end + 1));
+    });
+    onTestFinished(() => { origin.close(); });
+    const url = `http://127.0.0.1:${(origin.address() as AddressInfo).port}/a.mkv`;
+    const p = proxy();
+    const run = async (inspection?: string) => {
+      const vod = inspection ? { inspection, connectionLimit: 1, adaptive: false } : undefined;
+      const result = await new Promise<ProxyOpenResult>(resolve => p.open({ url, vod }, resolve));
+      if (!result.returnValue) throw new Error(result.errorCode);
+      const replies = [await request(result.url, { method: 'HEAD' })];
+      for (const range of ['bytes=0-29', 'bytes=12-35', 'bytes=48-70', 'bytes=1-', 'bytes=0-']) {
+        replies.push(await request(result.url, { headers: { Range: range } }));
+      }
+      if (inspection) {
+        const updates: InspectionUpdate[] = [];
+        const off = p.subscribe(result.token, update => { if (update) updates.push(update); });
+        await vi.waitFor(() => expect(updates[0]?.info?.videoCodec).toBe('av01'));
+        off?.();
+      }
+      p.close(result.token);
+      return { calls: calls.splice(0), reads: replies.map(r => [r.status, r.headers['content-range'], r.body]) };
+    };
+    const baseline = await run();
+    expect(baseline.calls).toHaveLength(12);
+    expect(await run('mkv')).toEqual(baseline);
+  });
+
+  it('aborts an active inspected read when its session closes', async () => {
+    const p = proxy();
+    const opened = await new Promise<ProxyOpenResult>(resolve =>
+      p.open({ url: base + '/slow.ts', vod: { inspection: 'mkv', connectionLimit: 2, adaptive: false } }, resolve));
+    if (!opened.returnValue) throw new Error(opened.errorCode);
+    const index = sockets.length;
+    await new Promise<void>((resolve, reject) => {
+      http.get(opened.url, response => {
+        response.on('error', () => {});
+        response.once('data', () => { p.close(opened.token); resolve(); });
+      }).on('error', reject);
+    });
+    await vi.waitFor(() => expect(sockets[index].aborted).toBe(true));
+  });
+
   it('rewrites a header-gated HLS master and variant and serves segments with the Referer', async () => {
     const p = proxy();
     const master = await openOk(p, base + '/gated/master.m3u8', { Referer: 'http://ref/' });
@@ -566,6 +710,8 @@ describe('proxy Luna methods', () => {
     expect(p.sessionCount()).toBe(0);
     const closed = await call(handlers.closeProxy, { token: 'x' }, 'com.example.other');
     expect(closed).toMatchObject({ returnValue: false, errorCode: 'denied' });
+    expect(await call(handlers[INSPECTION_METHOD], { token: 'x' }, 'com.example.other'))
+      .toMatchObject({ returnValue: false, errorCode: 'denied' });
     expect(warn.mock.calls.map(c => c.join(' ')).join('\n')).toMatch(/openProxy outcome=denied/);
   });
 

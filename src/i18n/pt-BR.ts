@@ -580,6 +580,8 @@ export const PT_BR_MESSAGES = {
   'settings.httpHeadersHint': 'Para canais cuja lista de reprodução define cabeçalhos HTTP. Serviço de mídia atende à maioria dos canais; Proxy local reproduz os que o Serviço de mídia não consegue, como os protegidos por Widevine, mas usa mais CPU e memória. A alteração vale a partir da próxima sintonia.',
   'settings.httpHeadersMediaService': 'Serviço de mídia',
   'settings.httpHeadersLocalProxy': 'Proxy local',
+  'settings.vodProxy': 'Proxy para filmes e séries',
+  'settings.vodProxyHint': 'Se sua conta permite apenas uma conexão, experimente ativar esta opção. A reprodução pode travar em algumas TVs. A mudança vale a partir da próxima reprodução.',
   'settings.numberEntryOsdTimeout': 'Tempo limite para inserir o canal',
   'settings.numberEntryOsdTimeoutHint': 'Reinicia após cada dígito. Ao terminar, sintoniza o número de canal inserido.',
   'settings.playerOsdTimeout': 'Atraso para ocultar os controles',

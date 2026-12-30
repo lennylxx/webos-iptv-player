@@ -582,6 +582,8 @@ export const EN_MESSAGES = {
   'settings.httpHeadersHint': 'For channels whose playlist sets HTTP headers. Media service suits most channels; Local proxy plays those it can\'t, such as Widevine-protected ones, but uses more CPU and memory. Applies from the next tune.',
   'settings.httpHeadersMediaService': 'Media service',
   'settings.httpHeadersLocalProxy': 'Local proxy',
+  'settings.vodProxy': 'Proxy for movies and series',
+  'settings.vodProxyHint': 'Try enabling this if your account allows only one connection. Playback may stutter on some TVs. Takes effect the next time you start a movie or episode.',
   'settings.numberEntryOsdTimeout': 'Number Entry OSD timeout',
   'settings.numberEntryOsdTimeoutHint': 'Restarts after each digit. When it expires, the entered channel number is tuned.',
   'settings.playerOsdTimeout': 'Player OSD auto-hide delay',

@@ -573,6 +573,8 @@ export const TR_MESSAGES = {
   'settings.httpHeadersHint': 'Oynatma listesinde HTTP başlıkları tanımlanan kanallar için. Medya hizmeti çoğu kanala uygundur; Yerel proxy, Medya hizmetinin oynatamadığı Widevine korumalı kanallar gibi kanalları oynatır ancak daha fazla CPU ve bellek kullanır. Sonraki kanal açılışında uygulanır.',
   'settings.httpHeadersMediaService': 'Medya hizmeti',
   'settings.httpHeadersLocalProxy': 'Yerel proxy',
+  'settings.vodProxy': 'Filmler ve diziler için proxy',
+  'settings.vodProxyHint': 'Hesabınız yalnızca bir bağlantıya izin veriyorsa bu seçeneği açmayı deneyin. Bazı televizyonlarda takılmalara yol açabilir. Bir sonraki oynatmada geçerli olur.',
   'settings.numberEntryOsdTimeout': 'Kanal numarası giriş süresi',
   'settings.numberEntryOsdTimeoutHint': 'Her rakamda süre yeniden başlar. Süre dolunca girilen kanal açılır.',
   'settings.playerOsdTimeout': 'Oynatıcı göstergesi gizlenme süresi',

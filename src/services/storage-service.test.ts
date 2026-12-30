@@ -255,6 +255,20 @@ describe('StorageService', () => {
     StorageService.setPlaylistsReplacedHandler(() => {});
   });
 
+  it('opts in to the movie and series proxy independently of header playback', () => {
+    StorageService.setHeaderPlayback('proxy');
+    expect(StorageService.getVodProxy()).toBe(false);
+    expect(localStorage.getItem('iptv_vod_proxy')).toBeNull();
+    localStorage.setItem('iptv_vod_proxy', '"true"');
+    expect(StorageService.getVodProxy()).toBe(false);
+    StorageService.setVodProxy(true);
+    expect(StorageService.getHeaderPlayback()).toBe('proxy');
+    StorageService.setHeaderPlayback('off');
+    expect(StorageService.getVodProxy()).toBe(true);
+    StorageService.setVodProxy(false);
+    expect(StorageService.getVodProxy()).toBe(false);
+  });
+
   it('plays header channels through the media service unless set otherwise', () => {
     expect(StorageService.getHeaderPlayback()).toBe('luna');
     StorageService.setHeaderPlayback('off');

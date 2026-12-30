@@ -573,6 +573,8 @@ export const ZH_CN_MESSAGES = {
   'settings.httpHeadersHint': '适用于播放列表设置了 HTTP 请求头的频道。媒体服务适合大多数频道；本地代理可播放媒体服务无法播放的频道（如 Widevine 加密的频道），但会占用更多 CPU 和内存。新设置在下次播放频道时生效。',
   'settings.httpHeadersMediaService': '媒体服务',
   'settings.httpHeadersLocalProxy': '本地代理',
+  'settings.vodProxy': '电影和剧集代理',
+  'settings.vodProxyHint': '如果账号只允许一个连接，建议尝试开启。在部分电视上可能导致播放卡顿。下次播放时生效。',
   'settings.numberEntryOsdTimeout': '频道号码输入超时',
   'settings.numberEntryOsdTimeoutHint': '每次输入数字后重新计时；超时后切换到已输入的频道号码。',
   'settings.playerOsdTimeout': '播放器控制栏自动隐藏时间',

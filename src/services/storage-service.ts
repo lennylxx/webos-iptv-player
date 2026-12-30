@@ -1359,6 +1359,13 @@ export const StorageService = {
     set('header_playback', mode);
   },
 
+  getVodProxy(): boolean {
+    return get<unknown>('vod_proxy', false) === true;
+  },
+  setVodProxy(enabled: boolean): void {
+    set('vod_proxy', enabled);
+  },
+
   getAutoPlay(): boolean {
     return get<boolean>('auto_play', false);
   },

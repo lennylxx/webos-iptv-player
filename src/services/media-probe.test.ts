@@ -1,15 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { LegacyAbortController } from '../test/legacy-fetch';
 import { faultFetch } from '../test/fault-fetch';
-import type { MediaInfo } from '../utils/stream-info';
+import type { MediaInfo } from '../../shared/media-info';
 
-vi.mock('../parsers/mp4-info', () => ({ parseMp4Info: vi.fn() }));
-vi.mock('../parsers/mkv-info', () => ({ parseMkvInfo: vi.fn() }));
+vi.mock('../../shared/mp4-info', () => ({ parseMp4Info: vi.fn() }));
+vi.mock('../../shared/mkv-info', () => ({ parseMkvInfo: vi.fn() }));
 vi.mock('./idb-cache', () => ({ getCachedCatalog: vi.fn(), setCachedCatalog: vi.fn() }));
 
 import { probeMedia, FRONT_BYTES, TAIL_BYTES, PROBE_TIMEOUT } from './media-probe';
-import { parseMp4Info } from '../parsers/mp4-info';
-import { parseMkvInfo } from '../parsers/mkv-info';
+import { parseMp4Info } from '../../shared/mp4-info';
+import { parseMkvInfo } from '../../shared/mkv-info';
 import { getCachedCatalog, setCachedCatalog } from './idb-cache';
 
 const mp4 = vi.mocked(parseMp4Info);

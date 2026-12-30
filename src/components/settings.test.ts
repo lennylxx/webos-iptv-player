@@ -124,6 +124,8 @@ const {
       getChannelCycleMode: vi.fn(() => state.channelCycleMode),
       getLiveReconnectAttempts: vi.fn(() => state.liveReconnectAttempts),
       getHeaderPlayback: vi.fn(() => state.headerPlayback),
+      getVodProxy: vi.fn(() => false),
+      setVodProxy: vi.fn<(enabled: boolean) => void>(),
       getVideoQuality: vi.fn(() => state.videoQuality),
       getNumberEntryOsdTimeoutMs: vi.fn(() => state.numberEntryOsdTimeoutMs),
       getUpNextTiming: vi.fn(() => 'after'),
@@ -622,7 +624,7 @@ describe('Settings.render', () => {
     const advanced = container.querySelector('#settings-advanced')!;
     expect(advanced.querySelector('.settings-section-title')?.textContent).toBe('Advanced');
     const items = advanced.querySelectorAll('.settings-advanced-row');
-    expect(items).toHaveLength(7);
+    expect(items).toHaveLength(8);
     expect(Array.from(advanced.querySelectorAll('.settings-advanced-group'))
       .map(group => group.textContent?.trim())
       .filter(Boolean))
@@ -655,6 +657,8 @@ describe('Settings.render', () => {
     )).map(option => option.textContent))
       .toEqual(['Off', 'Media service', 'Local proxy']);
     expect(items[3].querySelector('.settings-item-title')?.textContent)
+      .toBe('Proxy for movies and series');
+    expect(items[4].querySelector('.settings-item-title')?.textContent)
       .toBe('Number Entry OSD timeout');
     expect(container.querySelector('#number-entry-osd-timeout')?.getAttribute('data-value'))
       .toBe('1200');
@@ -662,7 +666,7 @@ describe('Settings.render', () => {
       '#number-entry-osd-timeout [data-dropdown-value]',
     )).map(option => option.textContent))
       .toEqual(['1.2 seconds', '1.8 seconds', '2.5 seconds', '3 seconds', '3.5 seconds']);
-    expect(items[4].querySelector('.settings-item-title')?.textContent)
+    expect(items[5].querySelector('.settings-item-title')?.textContent)
       .toBe('Player OSD auto-hide delay');
     expect(container.querySelector('#player-osd-timeout')?.getAttribute('data-value'))
       .toBe('5000');
@@ -697,7 +701,7 @@ describe('Settings.render', () => {
     settings.render();
 
     expect(container.querySelectorAll('#settings-advanced .settings-advanced-row'))
-      .toHaveLength(8);
+      .toHaveLength(9);
     expect(container.querySelector('#xtream-catalog-refresh-interval')
       ?.getAttribute('data-value')).toBe('6');
     expect(Array.from(container.querySelectorAll<HTMLElement>(
@@ -2113,6 +2117,19 @@ describe('Settings.save', () => {
     click('#save-settings');
 
     expect(storageMock.setVideoQuality).toHaveBeenCalledWith(quality);
+    expect(onSave).toHaveBeenCalledWith('apply');
+  });
+
+  it('keeps the movie and series proxy change pending until Save', () => {
+    state.playlists = [];
+    storageMock.getVodProxy.mockReturnValueOnce(true);
+    settings.render();
+    expect(container.querySelector('#settings-advanced #vod-proxy .active')?.getAttribute('data-value'))
+      .toBe('on');
+    click('#vod-proxy [data-value="off"]');
+    expect(storageMock.setVodProxy).not.toHaveBeenCalled();
+    click('#save-settings');
+    expect(storageMock.setVodProxy).toHaveBeenCalledExactlyOnceWith(false);
     expect(onSave).toHaveBeenCalledWith('apply');
   });
 

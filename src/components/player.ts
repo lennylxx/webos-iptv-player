@@ -35,6 +35,7 @@ import { scrubStep } from '../utils/seek-scrub';
 import { SeekPreview } from '../services/seek-preview';
 import { PlaylistService } from '../services/playlist-service';
 import { connectionLimit } from '../services/connection-limits';
+import { connectionPolicy } from '../../shared/connection-policy';
 import {
   ParentalControlService,
   liveParentalRequest,
@@ -65,8 +66,9 @@ import { CONFIG } from '../config';
 import { StallWatchdog, type StallProbe, type StallRecovery } from '../utils/stall-watchdog';
 import { StartupWatchdog, type StartupFailure, type StartupProbe } from '../utils/startup-watchdog';
 import { resolutionBadge } from '../utils/resolution';
-import { hdrLabel, frameRateLabel, pickVariant, nativeAtmos, codecName, surroundLabel, audioSummary, subtitleSummary, type StreamVariant, type MediaInfo } from '../utils/stream-info';
-import { extFromUrl, diagnosticStreamUrl, isMovieFileUrl, streamUrlMime } from '../utils/url';
+import { hdrLabel, frameRateLabel, pickVariant, nativeAtmos, codecName, surroundLabel, audioSummary, subtitleSummary, type StreamVariant } from '../utils/stream-info';
+import type { MediaInfo } from '../../shared/media-info';
+import { extFromUrl, diagnosticStreamUrl, isMovieFileUrl, streamUrlMime, vodInspectionMode } from '../utils/url';
 import { isWebOS } from '../utils/platform';
 import { VodReconnect, type VodOutage } from './vod-reconnect';
 import { reconnectDelayMs } from './reconnect-backoff';
@@ -77,7 +79,7 @@ import { ChannelHealthService } from '../services/channel-health';
 import { createLogger } from '../utils/logger';
 import { t } from '../i18n';
 import { showToast } from './toast';
-import { PlayerPipeline, type PipelineLoadOptions, type PipelineManifest } from './player-pipeline';
+import { PlayerPipeline, type PipelineLoadOptions, type PipelineManifest, type VodProxyRoute } from './player-pipeline';
 import type { Rectangle } from './player-presentation';
 import {
   PlaybackRateController,
@@ -230,6 +232,10 @@ export class Player {
   private errorRetryPending = false;
   private readonly vodRetry = new VodReconnect();
   private vodLimit: number | undefined;
+  private vodProxy?: VodProxyRoute;
+  private vodProxyCheck = -1;
+  private vodSuspended = false;
+  private vodRestartPaused = false;
   // Set while a live channel's recovery has failed: it stays until OK retries.
   private liveFailure: LiveFailureKey | null = null;
   // Manual A/V resync: true from the seek or reload until playback
@@ -347,7 +353,14 @@ export class Player {
         this.liveStartPending = true;
         this.startupWatchdog.start();
       },
-      onProxyExpired: () => this.onError(),
+      onProxyExpired: () => this.vod ? this.recoverVodProxy() : this.onError(),
+      onInspection: update => {
+        if (!this.vod || !this.vodProxy) return;
+        if (update.info) {
+          this.vodInfo = update.info;
+          this.refreshOsd();
+        }
+      },
       onLunaDisplay: () => this.aspect.reapply(),
     });
     this.tracks = new PlayerTracks(this.pipeline, {
@@ -608,6 +621,11 @@ export class Player {
       if (this.resyncing) this.endResync();
       this.confirmLiveHistory(el);
       this.finishLunaRestore(el);
+      if (this.vod && this.vodRestartPaused) {
+        this.vodRestartPaused = false;
+        this.userPaused = true;
+        el.pause();
+      }
       const session = this.catchupSession;
       if (session) session.pausedRetry = false;
       if (session?.restartPaused) {
@@ -770,9 +788,26 @@ export class Player {
     this.startupWatchdog.stop();
     // A pending skip waits for resume(); its kept origin marks it.
     this.episodeSkip.hold();
+    const suspendProxy = this.vod && this.vodProxy && !this.vodProxy.direct && !this.vodSuspended
+      && (this.pipeline.isProxied() || this.pipeline.isProxyPending() || this.pipeline.isSourcePending());
+    if (suspendProxy) this.holdVodScrub();
     // The TV may close a hidden app, as at power-off, with no stop().
     this.checkpointVod();
     if (this.vod) this.tracks.suspend();
+    if (suspendProxy) {
+      this.holdVodPosition();
+      this.preview.stop();
+      this.previewUrl = null;
+      this.vodRestartPaused = this.userPaused || this.vodRestartPaused;
+      this.vodSuspended = true;
+      if (this.vodRetry.pending) {
+        this.vodRetry.cancel();
+        this.vodRetry.waitsForResume = true;
+      }
+      this.pipeline.destroy();
+      this.tracks.stop();
+      this.emptyVideoEl();
+    }
     if (!this.videoEl || !this.currentChannel) return;
     if (this.wasPlayingBeforeHide) return; // already suspended
     // A Luna pipeline lives outside the page, so hiding always unloads it,
@@ -890,7 +925,7 @@ export class Player {
     if (this.startupPending && this.videoEl.readyState < 2) this.startupWatchdog.start();
     if (this.vod) {
       const outage = this.vodRetry.outage();
-      const reload = this.vodRetry.takeResumeReload();
+      const reload = this.vodRetry.takeResumeReload() || this.vodSuspended;
       // A fresh element, as after any VOD reconnect; it resumes at pendingResumeSecs.
       if (reload) this.recreateVideoEl();
       const skipped = this.episodeSkip.origin !== null;
@@ -931,11 +966,14 @@ export class Player {
   private reauthorizeVod(
     v: VodPlayback, el: HTMLVideoElement, reload: boolean, outage: VodOutage | null, timing?: UpNextTiming,
   ): void {
-    const resumeSecs = this.pendingSeekTarget ?? outage?.target ?? (el.currentTime || this.pendingResumeSecs || v.resumeSecs);
+    const resumeSecs = this.pendingSeekTarget ?? outage?.target ??
+      (this.vodSuspended ? this.pendingResumeSecs : el.currentTime || this.pendingResumeSecs || v.resumeSecs);
     const resumed: VodPlayback = { ...v, resumeSecs };
+    const route = this.vodProxy;
     const limit = this.vodLimit;
+    const paused = this.vodRestartPaused;
     if (this.authorizeVod(resumed, () => {
-      if (reload || this.vod !== v) this.playVodResolved(resumed, outage, timing, limit);
+      if (reload || this.vod !== v) this.playVodResolved(resumed, outage, timing, route, paused, limit);
       else this.tracks.resumeVodTranslation();
     })) return;
     log.info('Resume waits for the parental PIN', 'event=parental.playback.relocked',
@@ -1149,6 +1187,9 @@ export class Player {
 
   private startPlaybackGeneration(): void {
     this.vodLimit = undefined;
+    this.vodProxy = undefined;
+    this.vodSuspended = false;
+    this.vodRestartPaused = false;
     this.osd.setUpNextPrompt(0);
     this.upNextTiming = 'after';
     this.movieEnded = false;
@@ -1406,7 +1447,8 @@ export class Player {
   }
 
   private playVodResolved(
-    v: VodPlayback, outage: VodOutage | null = null, timing?: UpNextTiming, limit?: number,
+    v: VodPlayback, outage: VodOutage | null = null, timing?: UpNextTiming,
+    route?: VodProxyRoute, paused = false, limit?: number,
   ): void {
     this.saveChannelResume();
     this.episodeSkip.clear();
@@ -1417,7 +1459,7 @@ export class Player {
     this.liveSessionActive = false;
     this.stallWatchdog.stop();
     if (!this.videoEl) { log.warn('playVod ignored — no video element'); return; }
-    this.playbackRate.reset();
+    if (!route) this.playbackRate.reset();
     this.startPlaybackGeneration();
     log.info('playVod', v.title, '| resume', v.resumeSecs);
     this.saveCatchupProgress(); // save any active catch-up before switching to VOD
@@ -1433,6 +1475,9 @@ export class Player {
     this.liveFailure = null;
     this.vod = v;
     this.vodLimit = limit ?? (isWebOS() ? connectionLimit([v.accountId]) : undefined);
+    this.vodProxy = route ?? (/^https?:\/\/[^/?#]+/i.test(v.url) && StorageService.getVodProxy()
+      ? { mode: vodInspectionMode(v.url), direct: false, reopened: false } : undefined);
+    this.vodRestartPaused = paused;
     this.catchupCheckpointAt = Date.now();
     this.vodCheckpoint = -1;
     if (playbackQueue(v)?.length) {
@@ -1455,18 +1500,22 @@ export class Player {
     // expose them on webOS. Fires once, off the playback path; re-renders the OSD
     // when it resolves. Guarded so a stale probe can't clobber a newer VOD.
     this.vodInfo = null;
-    void probeMedia(v.url, `${v.accountId}|media_probe|${v.kind}|${v.itemId}`).then((info) => {
-      if (this.vod !== v || !info) return;
-      this.vodInfo = info;
-      if (this.osd.isVisible()) this.osd.render();
-    });
+    if (!this.vodProxy) {
+      const key = `${v.accountId}|media_probe|${v.kind}|${v.itemId}`;
+      void probeMedia(v.url, key).then(info => {
+        if (this.vod !== v || !info) return;
+        this.vodInfo = info;
+        if (this.osd.isVisible()) this.osd.render();
+      });
+    }
     this.showOSD();
     show(this.container);
   }
 
   private attachVodTracks(v: VodPlayback): void {
-    const limitedMkv = this.vodLimit !== undefined && this.vodLimit <= 1 && extFromUrl(v.url) === 'mkv';
-    this.tracks.attachVod(v, limitedMkv);
+    const limitedMkv = this.vodLimit !== undefined && !connectionPolicy(this.vodLimit).allowSubtitleProbe
+      && extFromUrl(v.url) === 'mkv';
+    this.tracks.attachVod(v, !!this.vodProxy || limitedMkv);
   }
 
   // `advance: false` (stepping back) keeps an episode left in its credits from
@@ -1893,6 +1942,8 @@ export class Player {
     // target, so a run of presses opens one stream.
     if (!this.episodeSkip.isSettling()) {
       this.vodLimit = undefined;
+      this.vodProxy = undefined;
+      this.vodRestartPaused = false;
       this.saveVodResume({ advance: step > 0 });
       this.releaseStream();
       this.pendingResumeSecs = 0;
@@ -1966,7 +2017,9 @@ export class Player {
     const playlistIds = opts?.direct
       ? this.vod ? [this.vod.accountId] : []
       : this.currentChannel?.playlistIds ?? [];
-    if (connectionLimit(playlistIds) === 1) opts = { ...opts, singleConnection: true };
+    const limit = connectionLimit(playlistIds);
+    if (opts?.direct && this.vodProxy) opts = { ...opts, vodProxy: this.vodProxy, proxyLimit: limit };
+    else if (connectionPolicy(limit).singleConnection) opts = { ...opts, singleConnection: true };
     this.pipeline.load(url, extras, opts);
     // Only the live preview reports a rect; every other entry is full screen,
     // and a rect left from an earlier preview would shrink the Luna picture.
@@ -2105,8 +2158,17 @@ export class Player {
     return true;
   }
 
-  private onError(reason?: 'unsupported'): void {
-    if (!this.playbackActive || this.wasPlayingBeforeHide || this.liveFailure) return;
+  private recoverVodProxy(): void {
+    const route = this.vodProxy;
+    if (!this.vod || !route || route.direct || this.vodSuspended || this.vodRetry.pending) return;
+    if (!this.loadPlayed || route.reopened) route.direct = true;
+    else route.reopened = true;
+    this.vodRestartPaused = this.userPaused || this.vodRestartPaused;
+    this.reloadVod(this.vod, true);
+  }
+
+  private onError(reason?: 'unsupported', checked = false): void {
+    if (!this.playbackActive || this.wasPlayingBeforeHide || this.vodSuspended || this.liveFailure) return;
     if (this.hidden && !this.vod) {
       // A paused live/catch-up stream kept alive while hidden errored; tear it
       // down now and re-tune once visible, preserving progress and pause state.
@@ -2114,6 +2176,18 @@ export class Player {
       return;
     }
     if (this.errorAdvanceTimer !== null || this.vodRetry.pending) return;
+    if (this.vod && this.vodProxy && !checked && this.pipeline.isProxied() && !this.vodSuspended) {
+      const load = this.pipeline.currentLoadToken();
+      if (this.vodProxyCheck === load) return;
+      this.vodProxyCheck = load;
+      void this.pipeline.checkVodProxy().then(status => {
+        if (load !== this.pipeline.currentLoadToken()) return;
+        this.vodProxyCheck = -1;
+        if (!status?.alive || (!this.loadPlayed && !status.lastStatus)) this.recoverVodProxy();
+        else this.onError(reason, true);
+      });
+      return;
+    }
     if (this.escalateStartup()) return;
     if (this.reopenProxy()) return;
     if (this.liveSessionActive) {
@@ -3472,15 +3546,18 @@ export class Player {
   // The preview source is built on the first scrub of each stream, once the
   // element knows whether it is a live window.
   private ensurePreview(win: DvrWindow | null): void {
-    if (this.previewUrl === this.streamUrl || !this.streamUrl) return;
+    const proxied = this.vod && this.vodProxy ? this.pipeline.vodPreviewSource() : undefined;
+    if (this.vod && this.vodProxy && !proxied) return;
+    const streamUrl = proxied?.streamUrl ?? this.streamUrl;
+    if (this.previewUrl === streamUrl || !streamUrl) return;
     // A live stream whose DVR window has not filled in yet (e.g. right after a
     // reload) must not pin a source built without one.
     if (!this.vod && !this.catchupInfo && !win && !this.isMovieFile()) return;
-    this.previewUrl = this.streamUrl;
+    this.previewUrl = streamUrl;
     const catchup = this.catchupInfo;
     this.preview.start({
-      streamUrl: this.streamUrl,
-      mime: streamUrlMime(this.streamUrl),
+      streamUrl,
+      mime: proxied?.mime ?? streamUrlMime(streamUrl),
       template: this.vod ? '' : this.currentChannel?.seekPreview ?? '',
       catchupType: this.vod ? '' : this.currentChannel?.catchup ?? '',
       utcAt: this.vod ? null : catchup ? t => catchup.start + t : win ? t => {
@@ -3771,13 +3848,16 @@ export class Player {
     else this.reloadCurrentStream(false);
   }
 
+  private holdVodScrub(): void {
+    if (typeof this.scrub?.target !== 'number') return;
+    this.pendingSeekTarget = this.scrub.target;
+    this.dropScrub();
+  }
+
   private reloadVod(v: VodPlayback, retry = false): void {
     // A quality pick mid-reconnect replaces the pending retry and stays one.
     const reload = retry || this.vodRetry.inOutage || this.vodRetry.waitsForPlay;
-    if (reload && typeof this.scrub?.target === 'number') {
-      this.pendingSeekTarget = this.scrub.target;
-      this.dropScrub();
-    }
+    if (reload) this.holdVodScrub();
     this.vodRetry.noteLoad(reload);
     if (reload) this.holdVodPosition();
     else {

@@ -321,6 +321,21 @@ describe('PlayerPipeline webOS TS transport', () => {
     expect(logs.join('\n')).toContain('reason=single_connection');
   });
 
+  it.each([
+    ['a.ts', WEBOS_26, PLEX_TYPE],
+    ['a?output=ts', WEBOS_26, PLEX_TYPE],
+    ['a?output=ts', WEBOS_26.replace('Chrome/132', 'Chrome/120'), 'video/mp2t'],
+  ])('keeps the original TS transport decision through a VOD proxy for %s on %s', async (path, ua, expected) => {
+    const { pipeline, type, video } = await tsPipeline(ua);
+    const local = 'http://127.0.0.1:1/file';
+    proxyService.openStreamProxy.mockResolvedValueOnce({ ok: true, token: 'one', url: local });
+    pipeline.load('http://host/movie/' + path, null, { direct: true, proxyLimit: 1,
+      vodProxy: { mode: null, direct: false, reopened: false } });
+    await vi.waitFor(() => expect(type()).toBe(expected));
+    expect(video.querySelector('source')?.src).toBe(local);
+    pipeline.destroy();
+  });
+
   it('plays a single-connection TS route probed by Content-Type over PLEX', async () => {
     cacheMocks.getCachedStreamMime.mockResolvedValue(null);
     cacheMocks.setCachedStreamMime.mockResolvedValue(undefined);

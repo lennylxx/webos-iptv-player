@@ -39,6 +39,7 @@ a new term after review, add a row here.
 | Rating sort direction | Highest / Lowest | 最高 / 最低 |
 | Header-channel playback setting | HTTP headers | HTTP 请求头 |
 | Header playback modes | Off / Media service / Local proxy | 关闭 / 媒体服务 / 本地代理 |
+| Movie and series playback proxy | Proxy for movies and series | 电影和剧集代理 |
 | Catalog genre filter | Genre / All genres | 类型 / 全部类型 |
 | Catalog title filter | Show: All titles / Not watched / Watched / Hidden | 显示：全部 / 未观看 / 已观看 / 已隐藏 |
 | Watched state and actions | Watched / Mark as watched / Mark as not watched | 已观看 / 标记为已观看 / 标记为未观看 |

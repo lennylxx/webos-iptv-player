@@ -9,6 +9,7 @@ import { appMethod, type AppMsg, type LunaRegistry } from '../luna-reply';
 import { createStreamProxy, type ProxyOpenResult, type StreamProxy } from './server';
 import { createKeepAlive, type ActivityManagerLike } from '../keep-alive';
 import { createLogger } from '../logger';
+import { INSPECTION_METHOD, type InspectionEvent, type ProxyOpenPayload } from '../shared/inspection';
 
 const log = createLogger('proxy');
 const ACTIVITY = 'proxyKeepAlive';
@@ -17,7 +18,8 @@ interface LunaService extends LunaRegistry<ProxyLunaMsg> {
   activityManager?: ActivityManagerLike;
 }
 
-export type ProxyLunaMsg = AppMsg<{ url?: unknown; headers?: unknown; token?: unknown }>;
+export type ProxyLunaMsg = AppMsg<ProxyOpenPayload & { token?: unknown }>
+  & { isSubscription?: boolean; unsubscribeInspection?: () => void };
 
 export function registerProxyService(service: LunaService, appId: string, proxy?: StreamProxy): StreamProxy {
   const keepAlive = createKeepAlive(() => service.activityManager, ACTIVITY, log);
@@ -28,13 +30,24 @@ export function registerProxyService(service: LunaService, appId: string, proxy?
   const streamProxy = proxy || createStreamProxy({ onBusyChange: activity });
 
   appMethod(service, appId, 'openProxy', log, (payload, respond) => {
-    streamProxy.open({ url: payload.url, headers: payload.headers }, (result: ProxyOpenResult) => {
+    streamProxy.open(payload, (result: ProxyOpenResult) => {
       // No URL or header in the log.
       if (result.returnValue) log.info('openProxy outcome=ok sessions=' + String(streamProxy.sessionCount()));
       else log.info('openProxy outcome=failed reason=' + result.errorCode);
       respond(result);
     });
   });
+
+  appMethod(service, appId, INSPECTION_METHOD, log, (payload, respond, message: ProxyLunaMsg) => {
+    const token = payload.token;
+    const off = message.isSubscription && typeof token === 'string' && streamProxy.subscribe(token, update => {
+      if (!update) { delete message.unsubscribeInspection; return; }
+      const event: InspectionEvent = { returnValue: true, token, update };
+      message.respond(event);
+    });
+    if (off) message.unsubscribeInspection = off;
+    respond({ returnValue: !!off, subscribed: !!off });
+  }, (message: ProxyLunaMsg) => message.unsubscribeInspection?.());
 
   appMethod(service, appId, 'touchProxy', log, (payload, respond) => {
     const status = streamProxy.touch(payload.token);

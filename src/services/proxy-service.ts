@@ -1,4 +1,5 @@
 import { CONFIG } from '../config';
+import { INSPECTION_METHOD, INSPECTION_PATH, type InspectionEvent, type VodProxyOptions, type InspectionUpdate } from '../../shared/inspection';
 import { isLunaAvailable, lunaRequest, type LunaResponse } from './luna';
 
 const REASON = /^[a-z0-9_]{1,32}$/;
@@ -61,11 +62,12 @@ interface CloseProxyResponse extends LunaResponse {
 // Until the service first answers, an open may be waiting for it to start.
 let serviceAnswered = false;
 
-function postControl(path: string, body: unknown): Promise<Response> {
+function postControl(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
   return fetch(`http://127.0.0.1:${String(CONFIG.PLAYER.DEV_PROXY_PORT)}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -96,7 +98,9 @@ export function openStreamProxy(
   url: string,
   headers: Record<string, string>,
   timeoutMs: number = serviceAnswered ? CONFIG.PLAYER.PROXY_OPEN_TIMEOUT : CONFIG.PLAYER.PROXY_FIRST_OPEN_TIMEOUT,
+  vod?: VodProxyOptions,
 ): Promise<StreamProxyResult> {
+  const parameters = vod ? { url, headers, vod } : { url, headers };
   return new Promise<StreamProxyResult>(resolve => {
     let settled = false;
     const timer = setTimeout(() => {
@@ -115,7 +119,7 @@ export function openStreamProxy(
     };
     if (!isLunaAvailable()) {
       // The standalone service answers a failed open with a 4xx and a JSON body.
-      postControl('/open', { url, headers }).then(async (response) => {
+      postControl('/open', parameters).then(async (response) => {
         const body = await response.json() as OpenProxyResponse;
         answer(body.returnValue === false ? { ok: false, reason: failureReason(body.errorCode) } : parsed(body), true);
       }).catch(() => answer({ ok: false, reason: 'unavailable' }, false));
@@ -124,7 +128,7 @@ export function openStreamProxy(
     try {
       lunaRequest<OpenProxyResponse>(`luna://${CONFIG.SERVICE_ID}`, {
         method: 'openProxy',
-        parameters: { url, headers },
+        parameters,
         onSuccess: response => answer(parsed(response), true),
         onFailure: response => answer({ ok: false, reason: failureReason(response.errorCode) },
           typeof response.errorCode === 'string'),
@@ -133,6 +137,37 @@ export function openStreamProxy(
       answer({ ok: false, reason: 'unavailable' }, false);
     }
   });
+}
+
+export function observeStreamProxy(token: string, receive: (update: InspectionUpdate) => void): () => void {
+  let stopped = false;
+  const accept = (event: InspectionEvent): void => {
+    if (!stopped && event.token === token && event.update) receive(event.update);
+  };
+  if (isLunaAvailable()) {
+    const request = lunaRequest<InspectionEvent>(`luna://${CONFIG.SERVICE_ID}`, {
+      method: INSPECTION_METHOD, parameters: { token }, subscribe: true, onSuccess: accept,
+    });
+    return () => { stopped = true; request.cancel(); };
+  }
+  const controller = new AbortController();
+  void postControl(INSPECTION_PATH, { token }, controller.signal).then(async response => {
+    if (!response.ok || !response.body) return;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let line = '';
+    try {
+      while (!stopped) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        const parts = (line + decoder.decode(chunk.value, { stream: true })).split('\n');
+        line = parts.pop()!;
+        if (line.length > 256 * 1024) break;
+        for (const part of parts) accept(JSON.parse(part) as InspectionEvent);
+      }
+    } finally { await reader.cancel(); }
+  }).catch(() => { /* playback does not depend on inspection */ });
+  return () => { stopped = true; controller.abort(); };
 }
 
 /**

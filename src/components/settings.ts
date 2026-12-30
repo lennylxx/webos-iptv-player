@@ -1343,6 +1343,19 @@ export class Settings {
                     </div>
                   </div>
                   <div class="settings-advanced-row">
+                    <div class="settings-advanced-group" aria-hidden="true"></div>
+                    <div class="settings-advanced-description">
+                      <div class="settings-item-title">${t('settings.vodProxy')}</div>
+                      <div class="settings-item-hint">${t('settings.vodProxyHint')}</div>
+                    </div>
+                    <div class="settings-advanced-control">
+                    ${toggleGroup('vod-proxy', [
+                      { value: 'off', label: t('settings.off') },
+                      { value: 'on', label: t('settings.on') },
+                    ], StorageService.getVodProxy() ? 'on' : 'off')}
+                    </div>
+                  </div>
+                  <div class="settings-advanced-row">
                     <div class="settings-advanced-group">
                       ${t('settings.advancedGroupOnScreenDisplay')}
                     </div>
@@ -3701,6 +3714,9 @@ export class Settings {
     if (headerPlayback === 'off' || headerPlayback === 'luna' || headerPlayback === 'proxy') {
       StorageService.setHeaderPlayback(headerPlayback);
     }
+
+    const vodProxy = $('#vod-proxy .toggle-option.active', this.container);
+    if (vodProxy) StorageService.setVodProxy(vodProxy.dataset.value === 'on');
 
     const numberEntryOsdTimeoutMs = Number(
       ($('#number-entry-osd-timeout', this.container) as HTMLElement | null)?.dataset.value,

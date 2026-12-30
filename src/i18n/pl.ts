@@ -594,6 +594,8 @@ export const PL_MESSAGES = {
   'settings.httpHeadersHint': 'Dotyczy kanałów, dla których playlista ustawia nagłówki HTTP. Usługa multimedialna sprawdza się w większości kanałów; Lokalny proxy odtwarza te, których ona nie może, np. chronione przez Widevine, ale zużywa więcej mocy procesora i pamięci. Zmiana zacznie obowiązywać przy następnym włączeniu kanału.',
   'settings.httpHeadersMediaService': 'Usługa multimedialna',
   'settings.httpHeadersLocalProxy': 'Lokalny proxy',
+  'settings.vodProxy': 'Proxy dla filmów i seriali',
+  'settings.vodProxyHint': 'Jeśli konto pozwala tylko na jedno połączenie, spróbuj włączyć tę opcję. Na niektórych telewizorach obraz może się zacinać. Zmiana zacznie obowiązywać przy następnym odtwarzaniu.',
   'settings.numberEntryOsdTimeout': 'Czas wpisywania numeru kanału',
   'settings.numberEntryOsdTimeoutHint': 'Odliczanie zaczyna się od nowa po każdej cyfrze. Po jego zakończeniu zostanie włączony wpisany kanał.',
   'settings.playerOsdTimeout': 'Czas do ukrycia panelu odtwarzacza',

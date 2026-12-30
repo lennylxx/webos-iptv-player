@@ -1,7 +1,8 @@
 import type { DashSubtitleSegment,
 DashSubtitleSource,
 ManifestAudio, ManifestClosedCaption, ManifestSubtitle } from '../types';
-import { hdrFromTransfer, type StreamVariant } from '../utils/stream-info';
+import type { StreamVariant } from '../utils/stream-info';
+import { hdrFromTransfer } from '../../shared/media-info';
 
 export interface MpdManifest {
   audio: ManifestAudio[];

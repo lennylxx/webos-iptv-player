@@ -24,7 +24,7 @@ export type AppMsg<P> = CallerMsg & {
 
 // Minimal shape of the webos-service Service object.
 export interface LunaRegistry<M> {
-  register(method: string, handler: (msg: M) => void): void;
+  register(method: string, handler: (msg: M) => void, onCancel?: (msg: M) => void): void;
 }
 
 export type Respond = (result: unknown) => void;
@@ -116,6 +116,7 @@ export function appMethod<P extends object>(
   method: string,
   log: ServiceLogger,
   handler: (payload: P, respond: Respond, msg: AppMsg<P>) => void,
+  onCancel?: (msg: AppMsg<P>) => void,
 ): void {
   service.register(method, (msg) => {
     const respond = onceResponder(msg, method, log);
@@ -125,5 +126,5 @@ export function appMethod<P extends object>(
       return;
     }
     handler((msg.payload || {}) as P, respond, msg);
-  });
+  }, onCancel);
 }
