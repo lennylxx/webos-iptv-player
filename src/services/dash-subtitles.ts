@@ -9,6 +9,9 @@ import { WebVttCueTrack } from './webvtt-cue-track';
 
 const log = createLogger('DashSubs');
 const POLL_MS = 2000;
+const ABSENT = [403, 404, 410]; // some stores answer 403 for a file they lack
+const MAX_ABSENT = 3; // segments still to play, before a poll gives up
+const EARLY_404_S = 12; // a CDN may keep a 404 for ten seconds; a poll adds two
 const CUE_RETENTION_S = 30;
 
 interface SeenSegment {
@@ -32,6 +35,7 @@ export class DashSubtitles {
   private manifestText: string | undefined;
   private onUnavailable: ((reason: string) => void) | null = null;
   private loadedSegment = false;
+  private live = false;
 
   get active(): boolean {
     return this._active;
@@ -134,6 +138,7 @@ export class DashSubtitles {
     const now = this.now();
     const parsed = parseMpd(text, base, Number.isFinite(now) ? now : undefined);
     if (gen !== this.gen) return null;
+    this.live = parsed.isLive;
     // A rendition only a manifest re-read can extend is not in the menu.
     const subtitles = this.manifestText === undefined
       ? parsed.subtitles
@@ -167,6 +172,10 @@ export class DashSubtitles {
       const ahead = seekable?.length
         ? seekable.end(seekable.length - 1) + 5
         : currentTime + 15;
+      // A live list made up from numbers runs ahead of the server, and a CDN may keep the
+      // 404 of a segment asked for too early, so there a 404 says nothing until later.
+      const settled = this.live && !source.needsManifestRefresh ? ahead - 5 - EARLY_404_S : Infinity;
+      let absent = 0;
       const relevant = segments.filter(segment =>
         !segment.duration
         || (segment.start <= ahead && segment.start + segment.duration >= currentTime - 4),
@@ -199,6 +208,12 @@ export class DashSubtitles {
             this.unavailable(`segment_http_${String(response.status)}`);
             return;
           }
+          // Some servers have no file for a segment without lines; the next ones still load.
+          // Without timing, nothing tells that one has played.
+          const end = segment.start + segment.duration;
+          const played = !!segment.duration && end <= currentTime;
+          if (ABSENT.indexOf(response.status) >= 0 && end <= settled
+            && (played || ++absent < MAX_ABSENT)) continue;
           throw new Error(`HTTP ${String(response.status)}`);
         }
         const parsed = parseWebVTT(response.text);
