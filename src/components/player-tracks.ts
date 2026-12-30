@@ -217,7 +217,7 @@ export class PlayerTracks {
     if (manifest.closedCaptions.length) this.applyNativeSubtitleSelection();
   }
 
-  attachVod(vod: VodPlayback): void {
+  attachVod(vod: VodPlayback, skipEmbeddedProbe = false): void {
     const video = this.options.getVideoElement();
     if (!video) return;
     this.attachedVod = vod;
@@ -229,8 +229,8 @@ export class PlayerTracks {
     this.vodSubs.attach(video, this.vodTextSidecars);
     this.assSubs.attach(video, video.parentElement ?? document.body, this.vodAssSidecars);
     void this.restoreOnlineSubtitle(vod);
-    if (this.embedded && this.embedded.url !== vod.url) this.releaseEmbedded();
-    if (extFromUrl(vod.url) === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
+    if (this.embedded && (skipEmbeddedProbe || this.embedded.url !== vod.url)) this.releaseEmbedded();
+    if (!skipEmbeddedProbe && extFromUrl(vod.url) === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
   }
 
   private releaseEmbedded(): void {

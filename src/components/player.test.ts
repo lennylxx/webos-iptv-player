@@ -89,6 +89,7 @@ import { StorageService } from '../services/storage-service';
 import { t } from '../i18n';
 import { showToast } from './toast';
 import { probeMedia } from '../services/media-probe';
+import * as mkv from '../services/mkv-embedded-subtitles';
 import { CONFIG } from '../config';
 import { KeyHandler } from '../navigation/key-handler';
 import { channelKey } from '../utils/channel';
@@ -6397,6 +6398,31 @@ describe('Player VOD mode', () => {
     player = new Player(container, () => {});
   });
   afterEach(() => { container.remove(); vi.restoreAllMocks(); });
+
+
+  it.each([0, 1, 2])('keeps the direct VOD probe policy for limit %i across reloads', async limit => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Web0S Chrome/87.0');
+    noteConnectionLimit('x1', limit);
+    const video = document.createElement('video');
+    container.appendChild(video);
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    player.init(video);
+    const item = req({ url: 'http://host/a.mkv' });
+    const subtitles = vi.spyOn(mkv, 'probeMkvSubtitles').mockResolvedValue({ outcome: 'none' });
+    vi.mocked(probeMedia).mockClear();
+    player.playVod(item);
+    await flush();
+    expect(subtitles).toHaveBeenCalledTimes(limit > 1 ? 1 : 0);
+    expect(probeMedia).toHaveBeenCalledWith(item.url, 'x1|media_probe|vod|10');
+    noteConnectionLimit('x1', 2);
+    (player as unknown as { reloadVod(v: typeof item, retry: boolean): void }).reloadVod(item, true);
+    await flush();
+    expect(subtitles).toHaveBeenCalledTimes(limit > 1 ? 2 : 0);
+    expect(probeMedia).toHaveBeenCalledTimes(1);
+    player.stop();
+  });
 
   it('defers VOD playback until the authorizer runs the action', () => {
     let deferred: (() => void) | null = null;

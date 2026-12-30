@@ -10,6 +10,7 @@ vi.mock('./xtream-client', () => ({
 }));
 
 import {
+  autoAccountInfo,
   connectionLimit,
   noteConnectionLimit,
   requestXtreamConnectionLimits,
@@ -58,13 +59,60 @@ describe('connection limits', () => {
     await vi.waitFor(() => expect(connectionLimit(['x1'])).toBe(1));
   });
 
+  it('keeps the header on retry but drops it on an edit even after a failed lookup', async () => {
+    xtream.getAccountInfo.mockResolvedValue(null);
+    requestXtreamConnectionLimits([ACCOUNT]);
+    noteConnectionLimit('x1', 2);
+    await Promise.resolve();
+    requestXtreamConnectionLimits([ACCOUNT]);
+    expect(connectionLimit(['x1'])).toBe(2);
+    await Promise.resolve();
+
+    const edited = { ...ACCOUNT, xtream: { username: 'u2', password: 'p1' } };
+    requestXtreamConnectionLimits([edited]);
+    expect(connectionLimit(['x1'])).toBe(0);
+    await Promise.resolve();
+    noteConnectionLimit('x1', 2, ACCOUNT);
+    expect(connectionLimit(['x1'])).toBe(0);
+    noteConnectionLimit('x1', 1, edited);
+    expect(connectionLimit(['x1'])).toBe(1);
+  });
+
+  it('does not reuse an aborted Auto refresh or apply its late answer', async () => {
+    let finish!: (value: { maxConnections: number }) => void;
+    xtream.getAccountInfo.mockResolvedValueOnce({ maxConnections: 2 })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ maxConnections: 1 });
+    requestXtreamConnectionLimits([ACCOUNT]);
+    await Promise.resolve();
+    const abort = new AbortController();
+    const old = autoAccountInfo(ACCOUNT, requestXtreamConnectionLimits([ACCOUNT]), abort.signal);
+    abort.abort();
+    const current = autoAccountInfo(ACCOUNT, requestXtreamConnectionLimits([ACCOUNT]));
+    finish({ maxConnections: 3 });
+    await Promise.all([old, current]);
+    expect(connectionLimit(['x1'])).toBe(1);
+  });
+
   it('reads an edited account again', async () => {
     xtream.getAccountInfo.mockResolvedValueOnce({ maxConnections: 1 }).mockResolvedValueOnce({ maxConnections: 2 });
     requestXtreamConnectionLimits([ACCOUNT]);
     await vi.waitFor(() => expect(connectionLimit(['x1'])).toBe(1));
 
     requestXtreamConnectionLimits([{ ...ACCOUNT, xtream: { username: 'u2', password: 'p1' } }]);
+    expect(connectionLimit(['x1'])).toBe(0);
     await vi.waitFor(() => expect(connectionLimit(['x1'])).toBe(2));
+  });
+
+  it('retries an unknown limit on the next load, not after a positive answer', async () => {
+    xtream.getAccountInfo.mockResolvedValueOnce({ maxConnections: 0 }).mockResolvedValue({ maxConnections: 2 });
+    requestXtreamConnectionLimits([ACCOUNT]);
+    await Promise.resolve();
+    requestXtreamConnectionLimits([ACCOUNT]);
+    await Promise.resolve();
+    expect(connectionLimit(['x1'])).toBe(2);
+    requestXtreamConnectionLimits([ACCOUNT]);
+    expect(xtream.getAccountInfo).toHaveBeenCalledTimes(2);
   });
 
   it('keeps an account\'s limit when its playlist declares none', async () => {

@@ -34,8 +34,8 @@ import {
 } from '../utils/channel';
 import { createXtreamLiveStreamIdResolver, markSharedDirectSources } from '../utils/xtream-live-match';
 import { createLogger } from '../utils/logger';
-import { isWebOS26OrLater } from '../utils/platform';
-import { noteConnectionLimit, requestXtreamConnectionLimits } from './connection-limits';
+import { isWebOS } from '../utils/platform';
+import { autoAccountInfo, noteConnectionLimit, requestXtreamConnectionLimits } from './connection-limits';
 import { StorageService } from './storage-service';
 import { addressStreamId, bindLiveChannel, originalKeys } from './xtream-live-keys';
 import { releaseHeldRecord } from './held-records';
@@ -107,6 +107,7 @@ export interface LiveCategoryNotice {
 }
 
 interface PlaylistRefreshOptions extends PlaylistLoadOptions {
+  accountReads?: ReturnType<typeof requestXtreamConnectionLimits>;
   preserveOnFailure?: boolean;
   /** The cached sources merged in place of fetching them. */
   base?: CachedSources;
@@ -572,8 +573,7 @@ class PlaylistServiceImpl {
     signal: AbortSignal,
   ): Promise<Channel[]> {
     const enabledSources = StorageService.getLoadedPlaylists();
-    // Only webOS 26 TS needs an account's connection limit (see PlayerPipeline).
-    if (isWebOS26OrLater()) requestXtreamConnectionLimits(enabledSources);
+    const accountReads = isWebOS() ? requestXtreamConnectionLimits(enabledSources) : undefined;
     const enabledIds = new Map(enabledSources.map(source => [source.id, [source.id]] as const));
     if (!enabledIds.size) {
       this.reset();
@@ -583,7 +583,7 @@ class PlaylistServiceImpl {
     // Boot from an expired cache too; App schedules the overdue refresh in the
     // background instead of blocking startup on a full download.
     const load = this.loadCount;
-    const refreshOptions = { ...options, signal };
+    const refreshOptions = { ...options, signal, accountReads };
     const xtream = enabledSources.find(source => source.source === 'xtream');
     const cached = await openCachedPlaylist(null, xtream?.id);
     if (signal.aborted) return this.channels;
@@ -724,9 +724,6 @@ class PlaylistServiceImpl {
     onProgress?: (progress: PlaylistLoadProgress) => void,
     options: PlaylistRefreshOptions = {},
   ): Promise<Channel[]> {
-    if (isWebOS26OrLater()) {
-      requestXtreamConnectionLimits(StorageService.getLoadedPlaylists());
-    }
     // beginProgressive() runs before the first await, so it takes this number.
     const generation = options.onChannels && !options.preserveOnFailure
       ? this.progressiveGeneration + 1
@@ -762,6 +759,7 @@ class PlaylistServiceImpl {
     const done = log.time('refresh');
     const cacheToken = playlistCacheToken();
     const playlists = StorageService.getLoadedPlaylists();
+    const accountReads = options.accountReads ?? (isWebOS() ? requestXtreamConnectionLimits(playlists) : undefined);
     if (!playlists.length) {
       log.info('No playlist sources enabled');
       this.reset();
@@ -905,8 +903,9 @@ class PlaylistServiceImpl {
         const client = createXtreamClient(credentials);
         let allowedOutputFormats: string[] = [];
         if (pl.xtream.liveOutput === 'auto') {
-          allowedOutputFormats =
-            (await client.getAccountInfo(signal))?.allowedOutputFormats ?? [];
+          const info = await (accountReads ? autoAccountInfo(pl, accountReads, signal) : client.getAccountInfo(signal));
+          if (signal?.aborted) break;
+          allowedOutputFormats = info?.allowedOutputFormats ?? [];
           // A failed check should not switch the format of a working stream.
           const listed = listedOutputs.get(pl.id);
           if (!allowedOutputFormats.length && listed) allowedOutputFormats = [listed];
@@ -1122,7 +1121,7 @@ class PlaylistServiceImpl {
           failureReason = 'parse_error';
           throw new Error('Invalid playlist response');
         }
-        noteConnectionLimit(plKey, parsed.maxConnections);
+        noteConnectionLimit(plKey, parsed.maxConnections, pl);
         if (options.preserveOnFailure && !loadedSources) {
           failedSourceIds.forEach(id => retainSource([id]));
         }

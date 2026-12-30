@@ -230,6 +230,6 @@ describe('Player Video quality', () => {
     expect(store.picks['vod:a1:vod:m1']).toEqual({ height: 720, bandwidth: 3000000 });
     expect(pipeline.load).toHaveBeenLastCalledWith(movie.url, null, { direct: true });
     expect(tracks.attachVod).toHaveBeenCalledTimes(2);
-    expect(tracks.attachVod).toHaveBeenLastCalledWith(movie);
+    expect(tracks.attachVod).toHaveBeenLastCalledWith(movie, false);
   });
 });

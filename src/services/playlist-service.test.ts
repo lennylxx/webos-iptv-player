@@ -724,6 +724,73 @@ http://host:8080/live/u1/p1/102.ts`;
     });
   });
 
+  function cacheXtreamChannels(): void {
+    cacheMock.getCachedPlaylist.mockResolvedValue({
+      channels: [channel({ name: 'Alpha', url: 'http://host/a', playlistIds: ['x'] })],
+      sourceIds: ['x'], timestamp: Date.now(),
+    });
+  }
+
+  it.each([53, 87, 132])('loads cached channels before the account limit arrives on webOS Chrome %i', async major => {
+    vi.stubGlobal('navigator', { userAgent: `Web0S Chrome/${major}.0` });
+    resetConnectionLimits();
+    try {
+      let answer!: (value: string) => void;
+      const pending = new Promise<string>(resolve => { answer = resolve; });
+      fetchTextMock.mockImplementationOnce(() => pending);
+      cacheXtreamChannels();
+      expect((await PlaylistService.load()).map(ch => ch.name)).toEqual(['Alpha']);
+      expect(fetchAndParseM3U).not.toHaveBeenCalled();
+      expect(fetchTextMock).toHaveBeenCalledOnce();
+      expect(connectionLimit(['x'])).toBe(0);
+      const info = JSON.stringify({ user_info: { max_connections: '1' } });
+      answer(info);
+      await vi.waitFor(() => expect(connectionLimit(['x'])).toBe(1));
+      resetConnectionLimits();
+      fetchTextMock.mockResolvedValueOnce(info);
+      await PlaylistService.refresh();
+      await vi.waitFor(() => expect(connectionLimit(['x'])).toBe(1));
+    } finally {
+      resetConnectionLimits();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refreshes a fixed format without waiting for the account limit', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Web0S Chrome/87.0' });
+    resetConnectionLimits();
+    let answer!: (value: string) => void;
+    const pending = new Promise<string>(resolve => { answer = resolve; });
+    try {
+      fetchTextMock.mockImplementationOnce(() => pending);
+      expect((await PlaylistService.refresh()).length).toBeGreaterThan(0);
+      expect(connectionLimit(['x'])).toBe(0);
+      answer(JSON.stringify({ user_info: { max_connections: '1' } }));
+      await vi.waitFor(() => expect(connectionLimit(['x'])).toBe(1));
+    } finally {
+      answer('{}');
+      resetConnectionLimits();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('skips the account limit lookup on desktop startup and refresh', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Chrome/132.0' });
+    resetConnectionLimits();
+    try {
+      cacheXtreamChannels();
+      await PlaylistService.load();
+      expect(fetchTextMock).not.toHaveBeenCalled();
+      await PlaylistService.refresh();
+      const requests = fetchTextMock.mock.calls.map(([url]) => new URL(url as string));
+      expect(requests.some(url => url.pathname === '/get.php')).toBe(true);
+      expect(requests.filter(url => url.pathname === '/player_api.php' && !url.searchParams.has('action'))).toEqual([]);
+    } finally {
+      resetConnectionLimits();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('fetches the derived get.php playlist URL, not the bare base', async () => {
     await PlaylistService.refresh();
     expect(fetchTextMock).toHaveBeenCalledWith(
@@ -1100,6 +1167,47 @@ http://host:8080/live/u1/p1/102.ts`;
         const output = new URL(url).searchParams.get('output');
         return Promise.resolve(`#EXTM3U\n#EXTINF:-1,Alpha\nhttp://host:8080/live/u1/p1/101.${output}`);
       });
+    });
+
+    it.each(['load', 'refresh'] as const)('shares one account lookup for Auto and the limit on webOS %s', async method => {
+      vi.stubGlobal('navigator', { userAgent: 'Web0S Chrome/87.0' });
+      resetConnectionLimits();
+      try {
+        const lookup = vi.fn(async () => JSON.stringify({
+          user_info: { ...HLS.user_info, max_connections: '2' },
+        }));
+        answer = lookup;
+        await PlaylistService[method]();
+        expect(lookup).toHaveBeenCalledOnce();
+        expect(connectionLimit(['x'])).toBe(2);
+        expect(urls()).toEqual(['http://host:8080/live/u1/p1/101.m3u8']);
+        answer = async () => JSON.stringify({ user_info: { max_connections: '1', allowed_output_formats: ['ts'] } });
+        await PlaylistService.refresh();
+        expect(connectionLimit(['x'])).toBe(1);
+        expect(urls()).toEqual(['http://host:8080/live/u1/p1/101.ts']);
+      } finally {
+        resetConnectionLimits();
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it.each(['0', undefined])('clears the old Auto limit when a successful reply reports %s', async max => {
+      vi.stubGlobal('navigator', { userAgent: 'Web0S Chrome/87.0' });
+      resetConnectionLimits();
+      try {
+        answer = async () => JSON.stringify({ user_info: { ...HLS.user_info, max_connections: '2' } });
+        await PlaylistService.refresh();
+        expect(connectionLimit(['x'])).toBe(2);
+        answer = async () => { throw new Error('offline'); };
+        await PlaylistService.refresh();
+        expect(connectionLimit(['x'])).toBe(2);
+        answer = async () => JSON.stringify({ user_info: { ...HLS.user_info, max_connections: max } });
+        await PlaylistService.refresh();
+        expect(connectionLimit(['x'])).toBe(0);
+      } finally {
+        resetConnectionLimits();
+        vi.unstubAllGlobals();
+      }
     });
 
     // Another format is another address, so favorites and locks would stop matching.

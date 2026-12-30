@@ -229,6 +229,7 @@ export class Player {
   private errorAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
   private errorRetryPending = false;
   private readonly vodRetry = new VodReconnect();
+  private vodLimit: number | undefined;
   // Set while a live channel's recovery has failed: it stays until OK retries.
   private liveFailure: LiveFailureKey | null = null;
   // Manual A/V resync: true from the seek or reload until playback
@@ -932,8 +933,9 @@ export class Player {
   ): void {
     const resumeSecs = this.pendingSeekTarget ?? outage?.target ?? (el.currentTime || this.pendingResumeSecs || v.resumeSecs);
     const resumed: VodPlayback = { ...v, resumeSecs };
+    const limit = this.vodLimit;
     if (this.authorizeVod(resumed, () => {
-      if (reload || this.vod !== v) this.playVodResolved(resumed, outage, timing);
+      if (reload || this.vod !== v) this.playVodResolved(resumed, outage, timing, limit);
       else this.tracks.resumeVodTranslation();
     })) return;
     log.info('Resume waits for the parental PIN', 'event=parental.playback.relocked',
@@ -1146,6 +1148,7 @@ export class Player {
   }
 
   private startPlaybackGeneration(): void {
+    this.vodLimit = undefined;
     this.osd.setUpNextPrompt(0);
     this.upNextTiming = 'after';
     this.movieEnded = false;
@@ -1402,7 +1405,9 @@ export class Player {
     this.authorizeVod(v, () => this.playVodResolved(v));
   }
 
-  private playVodResolved(v: VodPlayback, outage: VodOutage | null = null, timing?: UpNextTiming): void {
+  private playVodResolved(
+    v: VodPlayback, outage: VodOutage | null = null, timing?: UpNextTiming, limit?: number,
+  ): void {
     this.saveChannelResume();
     this.episodeSkip.clear();
     if (this.liveSessionActive) this.rememberLiveAudio();
@@ -1427,6 +1432,7 @@ export class Player {
     this.catchupSession = null;
     this.liveFailure = null;
     this.vod = v;
+    this.vodLimit = limit ?? (isWebOS() ? connectionLimit([v.accountId]) : undefined);
     this.catchupCheckpointAt = Date.now();
     this.vodCheckpoint = -1;
     if (playbackQueue(v)?.length) {
@@ -1444,7 +1450,7 @@ export class Player {
       this.channelPlayed = true;
       this.vodRetry.restore(outage, Date.now());
     }
-    this.tracks.attachVod(v);
+    this.attachVodTracks(v);
     // Read codec/fps/HDR from the container header — the video element can't
     // expose them on webOS. Fires once, off the playback path; re-renders the OSD
     // when it resolves. Guarded so a stale probe can't clobber a newer VOD.
@@ -1456,6 +1462,11 @@ export class Player {
     });
     this.showOSD();
     show(this.container);
+  }
+
+  private attachVodTracks(v: VodPlayback): void {
+    const limitedMkv = this.vodLimit !== undefined && this.vodLimit <= 1 && extFromUrl(v.url) === 'mkv';
+    this.tracks.attachVod(v, limitedMkv);
   }
 
   // `advance: false` (stepping back) keeps an episode left in its credits from
@@ -1881,6 +1892,7 @@ export class Player {
     // The first press leaves the episode at once; later ones only move the
     // target, so a run of presses opens one stream.
     if (!this.episodeSkip.isSettling()) {
+      this.vodLimit = undefined;
       this.saveVodResume({ advance: step > 0 });
       this.releaseStream();
       this.pendingResumeSecs = 0;
@@ -3776,7 +3788,7 @@ export class Player {
     this.recreateVideoEl();
     this.videoEl?.classList.add('active');
     this.loadStream(v.url, null, reload ? { direct: true, reload } : { direct: true });
-    this.tracks.attachVod(v);
+    this.attachVodTracks(v);
   }
 
   // A movie that played is a format the TV plays, so a later error, such as
