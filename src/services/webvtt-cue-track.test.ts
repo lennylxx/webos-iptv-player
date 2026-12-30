@@ -146,6 +146,18 @@ describe('WebVttCueTrack with an external clock', () => {
     expect(renderer.owns(display as unknown as TextTrack)).toBe(true);
   });
 
+  it('removes the cues it is given, also from the screen', () => {
+    const { renderer, timeline, display, setNow } = clocked();
+    const alpha = renderer.addCue(100, 102, 'Alpha')!;
+    renderer.add(100, 102, 'Bravo');
+    setNow(101);
+
+    renderer.remove([alpha]);
+
+    expect(timeline.cues.map(cue => cue.text)).toEqual(['Bravo']);
+    expect(display.cues.map(cue => cue.text)).toEqual(['Bravo']);
+  });
+
   it('shows nothing while the clock has no position', () => {
     const { renderer, display, video, setNow } = clocked();
     renderer.add(0, 5, 'Alpha');
