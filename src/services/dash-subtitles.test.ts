@@ -663,6 +663,34 @@ describe('DashSubtitles over a failing server', () => {
       expect(loads).toHaveLength(new Set(loads).size);
     });
 
+    it('bounds a rolling untimed list while paused and resumes at the new position', async () => {
+      const { cues, video, service } = harness();
+      onTestFinished(() => { service.stop(); });
+      let first = 20;
+      const fetch = faultFetch(url => {
+        if (url.endsWith('.mpd')) {
+          return { body: UNTIMED.replace('static', 'dynamic').replace(/<SegmentURL.*\/>/,
+            `<SegmentURL media="sub-${String(first)}.vtt"/>`) };
+        }
+        const time = Number(url.replace(/\D/g, ''));
+        return { body: `WEBVTT\n\n${time % 8 ? line(time) : ''}` };
+      });
+      vi.stubGlobal('fetch', fetch);
+      await service.start(video, 'http://host/stream.mpd', { lang: 'l1' });
+
+      await vi.advanceTimersByTimeAsync(32_000);
+      const requests = fetch.calls.length;
+      for (first = 24; first < 100; first += 4) {
+        await vi.advanceTimersByTimeAsync(4000);
+      }
+      expect(fetch.calls).toHaveLength(requests);
+      expect(cues.map(cue => cue.text)).toEqual(['20']);
+
+      video.currentTime = first;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(cues.map(cue => cue.text)).toEqual(['100']);
+    });
+
     it('forgets a segment without timing that only one manifest listed', async () => {
       const { video, service } = harness();
       onTestFinished(() => { service.stop(); });

@@ -62,10 +62,19 @@ export class DashSubtitles {
       log.info('subtitles on:', 'format=webvtt', 'source=dash');
       await this.refresh(manifestUrl, want, gen);
       if (gen === this.gen) {
-        this.timer = setInterval(
-          () => void this.refresh(manifestUrl, want, gen),
-          POLL_MS,
-        );
+        const rolling = subtitle.dash?.needsManifestRefresh;
+        let position = this.now();
+        let idleMs = 0;
+        this.timer = setInterval(() => {
+          // A rolling manifest keeps adding segments while a paused playback clock can't retire them.
+          if (rolling) {
+            const now = this.now();
+            idleMs = now === position ? idleMs + POLL_MS : 0;
+            position = now;
+            if (idleMs >= CUE_RETENTION_S * 1000) return;
+          }
+          void this.refresh(manifestUrl, want, gen);
+        }, POLL_MS);
       }
     } catch (e) {
       this._active = false;
