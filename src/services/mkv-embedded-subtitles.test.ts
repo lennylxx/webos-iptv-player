@@ -154,6 +154,21 @@ describe('saved tracks', () => {
 
     expect(cues.size).toBe(6);
     expect(JSON.parse(store.data.get('mkv:a1:vod:1')!)).toMatchObject({ v: 1 });
+    expect(warnings('event=vod.subtitle.cache.failed')).toEqual([expect.stringContaining('container=mkv operation=read')]);
+  });
+
+  it('reports a cache write failure once without leaking the error or item key', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const store = memoryStore();
+    store.set = async () => { throw new Error('private-error'); };
+    serve(buildMkv([VIDEO, TEXT_1], BLOCKS).bytes);
+    const cues = trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, { ...FAST, cacheKey: 'private-key', store }));
+    cues.focus(0);
+    await cues.done;
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+    const events = warnings('event=vod.subtitle.cache.failed');
+    expect(events).toEqual([expect.stringContaining('container=mkv operation=write')]);
+    expect(events[0]).not.toContain('private');
   });
 });
 
@@ -221,6 +236,8 @@ describe('probeMkvSubtitles', () => {
   it('reports a file with no text subtitles', async () => {
     serve(buildMkv([VIDEO, { number: 2, type: 17, codec: 'S_HDMV/PGS' }], []).bytes);
     await expect(probeMkvSubtitles(URL_1, new AbortController().signal, FAST)).resolves.toEqual({ outcome: 'none' });
+    expect(vi.mocked(console.log).mock.calls.map(args => args.join(' ')).join('\n'))
+      .toContain('event=vod.subtitle.embedded outcome=none');
   });
 
   it('reports subtitles the file does not index', async () => {

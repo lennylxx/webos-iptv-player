@@ -93,11 +93,18 @@ describe('streaming MKV translation', () => {
     expect(runText.mock.calls.map(([task]) => task.user)).toEqual(['[1] Line 1', '[1] Line 3']);
     expect(onFailure).toHaveBeenCalledOnce();
     expect(stream.failed).toBe(true);
+    expect(logged().join('\n')).toMatch(/event=subtitle\.translate\.incomplete reason=schema .*streaming=1/);
     expect(Array.from(shown, cue => cue.text)).toEqual(['Line 1', 'Line 3', 'Line 5']);
     runText.mockImplementation(translate);
     stream.start();
     await vi.runAllTimersAsync();
     expect(Array.from(shown, cue => cue.text)).toEqual(['Line 1 (l2)', 'Line 3 (l2)', 'Line 5 (l2)']);
+    append(7, 'Another line');
+    await vi.runAllTimersAsync();
+    const events = logged().filter(line => line.includes('event=subtitle.translate.stream'));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toContain('format=text applied=3 window=3');
+    expect(events[0]).not.toContain('Line 1');
     off();
   });
 

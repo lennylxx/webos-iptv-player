@@ -139,34 +139,46 @@ export function openStreamProxy(
   });
 }
 
-export function observeStreamProxy(token: string, receive: (update: InspectionUpdate) => void): () => void {
+export type InspectionFailure = 'luna' | 'http' | 'unreadable' | 'oversize' | 'ended' | 'stream';
+
+export function observeStreamProxy(
+  token: string, receive: (update: InspectionUpdate) => void, onFailure?: (reason: InspectionFailure) => void,
+): () => void {
   let stopped = false;
+  let reported = false;
+  const fail = (reason: InspectionFailure) => {
+    if (stopped || reported) return;
+    reported = true;
+    onFailure?.(reason);
+  };
   const accept = (event: InspectionEvent): void => {
     if (!stopped && event.token === token && event.update) receive(event.update);
   };
   if (isLunaAvailable()) {
     const request = lunaRequest<InspectionEvent>(`luna://${CONFIG.SERVICE_ID}`, {
       method: INSPECTION_METHOD, parameters: { token }, subscribe: true, onSuccess: accept,
+      onFailure: () => fail('luna'),
     });
     return () => { stopped = true; request.cancel(); };
   }
   const controller = new AbortController();
   void postControl(INSPECTION_PATH, { token }, controller.signal).then(async response => {
-    if (!response.ok || !response.body) return;
+    if (!response.ok) return fail('http');
+    if (!response.body) return fail('unreadable');
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let line = '';
     try {
       while (!stopped) {
         const chunk = await reader.read();
-        if (chunk.done) break;
+        if (chunk.done) return fail('ended');
         const parts = (line + decoder.decode(chunk.value, { stream: true })).split('\n');
         line = parts.pop()!;
-        if (line.length > 256 * 1024) break;
+        if (line.length > 256 * 1024) return fail('oversize');
         for (const part of parts) accept(JSON.parse(part) as InspectionEvent);
       }
     } finally { await reader.cancel(); }
-  }).catch(() => { /* playback does not depend on inspection */ });
+  }).catch(() => fail('stream'));
   return () => { stopped = true; controller.abort(); };
 }
 

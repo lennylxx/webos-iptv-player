@@ -2,7 +2,7 @@ import { parseMp4Info } from '../../shared/mp4-info';
 import { Mp4Movie, type Mp4SubtitleIndex } from '../../shared/mp4-subtitles';
 import type { EmbeddedAudioTrack } from '../../shared/inspection';
 import { parseMkvInfo } from '../../shared/mkv-info';
-import { extFromUrl, vodInspectionMode } from '../utils/url';
+import { vodInspectionMode } from '../utils/url';
 import { getCachedCatalog, setCachedCatalog } from './idb-cache';
 import type { MediaInfo } from '../../shared/media-info';
 import { createLogger } from '../utils/logger';
@@ -83,33 +83,51 @@ async function fetchRange(
 // Caches successful parses per stream in the IndexedDB catalog store. Returns
 // null (caller falls back to the element's resolution) for unsupported
 // containers, servers without range support, or an unparseable header.
-export async function probeMedia(url: string, cacheKey: string): Promise<ProbedMedia | null> {
+export async function probeMedia(url: string, cacheKey: string, label = ''): Promise<ProbedMedia | null> {
   const parser = parserFor(url);
-  if (!parser) { log.debug('unsupported container', extFromUrl(url) || '(none)', cacheKey); return null; }
+  if (!parser) return null;
+
+  let source = 'cache';
+  const report = (info: ProbedMedia | null, reason: string) => {
+    const write = info ? log.info : log.warn;
+    write('VOD media probe', 'event=vod.media.probe', label, `container=${vodInspectionMode(url)}`,
+      `source=${source}`, `outcome=${info ? 'parsed' : 'failed'}`, `reason=${reason}`,
+      `audio=${info?.audioTracks?.length ?? 0}`, `indexed=${info?.mp4Tracks?.length ?? 0}`,
+      `resolution=${+!!info?.width}`, `fps=${+!!info?.fps}`, `hdr=${+!!info?.hdr}`);
+    return info;
+  };
 
   // Older MP4 probe entries lack default timed text styles.
   if (parser === parseMp4Info) cacheKey += `|mp4-index-v3|${contentHash([stableStreamUrl(url)])}`;
-  const cached = await getCachedCatalog<ProbedMedia>(cacheKey);
-  if (cached) { log.debug('cache hit', cacheKey); return cached.data; }
-
   try {
+    const cached = await getCachedCatalog<ProbedMedia>(cacheKey);
+    if (cached) return report(cached.data, 'hit');
+    source = 'front';
     const front = await fetchRange(url, 0, FRONT_BYTES, true);
-    if (!front) { log.warn('no usable range response', cacheKey); return null; }
+    if (!front) return report(null, 'unusable_range');
     // A server ignoring Range can supply metadata but not individual samples.
     let info = parseHeader(parser, front.bytes, front.partial);
 
     if (!info && parser === parseMp4Info && front.total > front.bytes.length) {
+      source = 'tail';
       const start = Math.max(front.bytes.length, front.total - TAIL_BYTES);
       const tail = await fetchRange(url, start, TAIL_BYTES, false);
-      if (tail) info = parseHeader(parser, tail.bytes, tail.partial);
+      if (!tail) return report(null, 'unusable_range');
+      info = parseHeader(parser, tail.bytes, tail.partial);
     }
 
-    if (!info) { log.warn('unparseable header', extFromUrl(url), cacheKey); return null; }
-    await setCachedCatalog(cacheKey, info, null);
-    log.debug('probed', cacheKey, info.videoCodec || '?', `${info.width}x${info.height}`, info.hdr || '');
-    return info;
+    if (!info) return report(null, 'unparseable');
+    let stored = false;
+    try {
+      stored = (await setCachedCatalog(cacheKey, info, null)) !== null;
+    } catch { /* A failed cache write must not discard the parsed header. */ }
+    if (!stored) {
+      log.warn('VOD media not cached', 'event=vod.media.cache.failed', label,
+        `container=${vodInspectionMode(url)}`, 'operation=write');
+    }
+    return report(info, front.partial ? 'range' : 'range_ignored');
   } catch (err) {
-    log.warn('probe failed:', err);
-    return null;
+    return report(null, source === 'cache' ? 'cache_read'
+      : err instanceof Error && err.name === 'FetchStopError' ? 'timeout' : 'network');
   }
 }

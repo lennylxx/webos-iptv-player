@@ -578,6 +578,7 @@ exit 23
           view: 'view-player',
           channelsRendered: 1,
           media: {
+            tracks: { audio: 2, enabled: 1, text: 1, showing: [{ index: 0, cues: 3, active: 1 }], ass: 0 },
             src: 'http://host/live/user1/pass1/7.ts',
             sources: [{
               src: 'http://host/movie/user1/pass1/7.mkv',
@@ -622,6 +623,7 @@ exit 23
         lines: [
           '2026-01-01T00:00:00.000Z log [fetch] fetchManifest outcome=ok status=200',
           '2026-01-01T00:00:01.000Z warn [lan] fetch http://host/get.php?username=user1 failed',
+          '2026-01-01T00:00:02.000Z warn [proxy] event=vod.inspection.degraded container=mp4 reason=bytes',
         ],
         error: '',
       },
@@ -630,6 +632,11 @@ exit 23
     const serialized = JSON.stringify(report);
     expect(report.schemaVersion).toBe(5);
     expect(report.serviceLog.lines[0]).toContain('fetchManifest outcome=ok');
+    expect(report.serviceLog.diagnostics).toMatchObject([
+      { observedAt: '2026-01-01T00:00:02.000Z', code: 'vod.inspection.degraded', level: 'warn' },
+    ]);
+    expect(formatDiagnosticSummary(report)).toContain('Tracks: audio=2 enabled=1 text=1 showing=1 ass=0');
+    expect(formatDiagnosticSummary(report)).toContain('Proxy service events: 1');
     expect(serialized).not.toContain('user1');
     expect(serialized).not.toContain('pass1');
     expect(serialized).not.toContain('Alpha.m3u8');
@@ -642,7 +649,7 @@ exit 23
     );
     expect(summary).toContain('Codec support: 1/2 playable | rejected: video/x-matroska');
     expect(summary).toContain(
-      'Service log: 2 lines, 2026-01-01T00:00:00.000Z to 2026-01-01T00:00:01.000Z | warnings=1 errors=0',
+      'Service log: 3 lines, 2026-01-01T00:00:00.000Z to 2026-01-01T00:00:02.000Z | warnings=2 errors=0',
     );
   });
 

@@ -62,6 +62,26 @@ describe('active diagnostics probe', () => {
     expect(probe.state).not.toHaveProperty('channels');
   });
 
+  it.each([['snapshot', runSnapshot], ['active', runProbe]])('captures %s subtitle state without names or dialogue', async (_, run) => {
+    document.body.innerHTML = '<video></video><div id="ass-overlay"><span class="ASS-dialogue">private</span></div>';
+    const video = document.querySelector('video');
+    const cue = { startTime: 2, endTime: 5, text: 'private-caption', line: 20, position: 30, size: 45, snapToLines: false };
+    Object.defineProperties(video, {
+      audioTracks: { value: [{ enabled: false }, { enabled: true, label: 'private-audio' }] },
+      textTracks: { value: [
+        { mode: 'disabled' },
+        { mode: 'showing', label: 'private-title', cues: [cue], activeCues: [cue] },
+        { mode: 'showing', get cues() { throw new Error('private-native'); } },
+      ] },
+    });
+    const tracks = (await run()).state.media.tracks;
+    expect(tracks).toMatchObject({ audio: 2, enabled: 1, text: 3, ass: 1, showing: [
+      { index: 1, cues: 1, active: 1, first: { start: 2, end: 5, line: 20, position: 30, size: 45, snapToLines: false } },
+      { index: 2, cues: null, active: null },
+    ] });
+    expect(JSON.stringify(tracks)).not.toContain('private');
+  });
+
   it('bounds playlist previews with an exact range and cancels ignored ranges', async () => {
     localStorage.setItem('iptv_playlists', JSON.stringify([{
       source: 'm3u',

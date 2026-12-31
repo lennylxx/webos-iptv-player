@@ -1436,7 +1436,7 @@ export class Player {
     log.info('VOD tracks', 'event=vod.tracks', ...(phase ? [`phase=${phase}`] : []),
       `audio=${el.audioTracks ? el.audioTracks.length : 'none'}`,
       `text=${this.tracks.nativeTextTrackCount(el.textTracks)}`,
-      `mse=${this.pipeline.isMseActive() ? 1 : 0}`);
+      `mse=${this.pipeline.isMseActive() ? 1 : 0}`, this.playbackLabel());
   }
 
   // Tracks can arrive after loadedmetadata; report the first such add once per load.
@@ -1505,7 +1505,7 @@ export class Player {
     this.vodInfo = null;
     if (!this.vodProxy) {
       const key = `${v.accountId}|media_probe|${v.kind}|${v.itemId}`;
-      this.vodProbe = probeMedia(v.url, key);
+      this.vodProbe = probeMedia(v.url, key, this.playbackLabel());
       void this.vodProbe.then(info => {
         if (this.vod !== v || !info) return;
         this.vodInfo = info;
@@ -1521,7 +1521,13 @@ export class Player {
     const format = vodInspectionMode(v.url);
     const limited = (format === 'mkv' || format === 'mp4') && this.vodLimit !== undefined
       && !connectionPolicy(this.vodLimit).allowSubtitleProbe;
-    this.tracks.attachVod(v, this.vodProxy ? 'proxy' : limited ? 'disabled' : 'probe');
+    const mode = this.vodProxy ? 'proxy' : limited ? 'disabled' : 'probe';
+    const limit = this.vodLimit;
+    log.info('VOD playback policy', 'event=vod.playback.policy', this.playbackLabel(),
+      `container=${format ?? 'other'}`, `route=${this.vodProxy ? this.vodProxy.direct ? 'fallback' : 'proxy' : 'direct'}`,
+      `limit=${limit === undefined ? 'unchecked' : limit === 1 ? 'single' : limit > 1 ? 'multiple' : 'unknown'}`,
+      `subtitles=${format !== 'mkv' && format !== 'mp4' || this.vodProxy?.direct ? 'native' : mode}`);
+    this.tracks.attachVod(v, mode);
   }
 
   // `advance: false` (stepping back) keeps an episode left in its credits from

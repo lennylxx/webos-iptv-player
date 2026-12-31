@@ -12,6 +12,7 @@ export interface Block {
 }
 
 export interface Sink {
+  degraded(reason: 'steps' | 'bytes'): void;
   movie(movie: Mp4Movie): void;
   tracks(bytes: Uint8Array): void;
   scale(value: number): void;
@@ -118,7 +119,7 @@ export class InspectionReader {
   push(chunk: Uint8Array, offset: number, budget: { steps: number; bytes: number }): void {
     let i = this.position - offset;
     while (!this.done && i >= 0 && i < chunk.length) {
-      if (--budget.steps < 0) return this.finish();
+      if (--budget.steps < 0) return this.finish('steps');
       if (this.seeking) {
         if (this.mp4) {
           // A tail Range can begin inside mdat; retain the size before moov.
@@ -164,7 +165,7 @@ export class InspectionReader {
       }
       if (this.used < this.need) {
         const count = Math.min(this.need - this.used, chunk.length - i);
-        if ((budget.bytes -= count) < 0) return this.finish();
+        if ((budget.bytes -= count) < 0) return this.finish('bytes');
         for (let j = 0; j < count; j++) this.data[this.used++] = chunk[i++];
         this.position += count;
         if (this.used < this.need) return;
@@ -255,7 +256,8 @@ export class InspectionReader {
     else this.read(8, this.box);
   }
 
-  private finish(): void {
+  private finish(reason?: 'steps' | 'bytes'): void {
+    if (reason) this.sink.degraded(reason);
     this.done = true;
     if (this.movie) this.sink.movie(this.movie);
   }

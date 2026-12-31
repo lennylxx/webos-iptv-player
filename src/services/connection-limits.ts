@@ -1,5 +1,8 @@
 import type { PlaylistEntry } from '../types';
 import { createXtreamClient, type XtreamAccountInfo } from './xtream-client';
+import { createLogger } from '../utils/logger';
+
+const log = createLogger('ConnectionLimits');
 
 // The connection limit each playlist declares, kept per source so one never
 // clears the other: an Xtream account's max_connections, and an M3U
@@ -11,6 +14,7 @@ const headerLimits = new Map<string, number>();
 type AccountRead = Promise<XtreamAccountInfo | null>;
 interface Account {
   key: string;
+  reported?: string;
   pending?: AccountRead;
   signal?: AbortSignal;
 }
@@ -52,9 +56,14 @@ function readAccount(entry: PlaylistEntry, account: Account, signal?: AbortSigna
     if (account.pending !== read) return;
     account.pending = undefined;
     account.signal = undefined;
-    if (!signal?.aborted && accounts.get(entry.id) === account && info) {
-      setLimit(accountLimits, entry.id, info.maxConnections);
-    }
+    if (signal?.aborted || accounts.get(entry.id) !== account) return;
+    if (info) setLimit(accountLimits, entry.id, info.maxConnections);
+    const outcome = !info ? 'unavailable' : !accountLimits.has(entry.id) ? 'undeclared'
+      : info.maxConnections === 1 ? 'single' : 'multiple';
+    if (account.reported === outcome) return;
+    account.reported = outcome;
+    log.info('Connection limit lookup', 'event=xtream.connection.limit', `outcome=${outcome}`,
+      `header=${+headerLimits.has(entry.id)}`);
   };
   void read.then(finish, () => finish(null));
   return read;

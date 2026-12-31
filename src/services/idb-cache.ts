@@ -2061,9 +2061,9 @@ export async function getCachedSubtitle(key: string): Promise<string | null> {
   return raw && typeof raw.text === 'string' ? raw.text : null;
 }
 
-export async function setCachedSubtitle(key: string, text: string): Promise<void> {
+export function setCachedSubtitle(key: string, text: string): Promise<boolean> {
   const timestamp = Date.now();
-  await putRaw(SUBTITLE_STORE, {
+  return putRaw(SUBTITLE_STORE, {
     key,
     timestamp,
     text,

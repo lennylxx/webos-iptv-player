@@ -34,6 +34,7 @@ import { AssTranslationDoc, RedrawThrottle } from '../services/ass-translation';
 import { CueTranslationDoc } from '../services/cue-translation';
 import { StreamingTranslation } from '../services/streaming-translation';
 import { getCachedSubtitle, setCachedSubtitle } from '../services/idb-cache';
+import { idbCueStore } from '../services/indexed-cue-cache';
 import { isLunaAvailable, lunaRequest } from '../services/luna';
 import {
   audioLabel,
@@ -153,8 +154,9 @@ export class PlayerTracks {
   private subs = new HlsSubtitles(); // self-rendered subtitles on the webOS native path
   private dashSubs = new DashSubtitles(); // self-rendered DASH WebVTT on the native path
   private attachedVod: VodPlayback | null = null;
-  private assSubs = new AssSubtitles(); // sidecar ASS/SSA subtitles for VOD, drawn by assjs
-  private vodSubs = new VodSubtitles(this.assSubs);
+  private assSubs = new AssSubtitles(() => this.options.playbackLabel());
+  private vodSubs = new VodSubtitles(this.assSubs, () => this.options.playbackLabel());
+  private lastVodChoice = '';
   private vodTextSidecars: SidecarSubtitle[] = []; // SRT/WebVTT sidecars of the current VOD item
   private vodAssSidecars: SidecarSubtitle[] = []; // the ASS/SSA sidecars of the current VOD item
   private activeAssIndex = -1; // index into vodAssSidecars currently shown (-1 = none)
@@ -285,12 +287,14 @@ export class PlayerTracks {
       const probe = new AbortController();
       this.embeddedProbe = probe;
       const cacheKey = `${vod.accountId}:${vod.kind}:${vod.itemId}`;
+      // The final cache write may run after the viewer has changed titles.
+      const store = { ...idbCueStore, label: this.options.playbackLabel() };
       if (media) {
         const info = await media;
         audioTracks = info?.audioTracks ?? [];
-        found = await mp4SubtitleTracks(vod.url, info?.mp4Tracks ?? [], cacheKey, probe.signal);
+        found = await mp4SubtitleTracks(vod.url, info?.mp4Tracks ?? [], cacheKey, probe.signal, store);
       } else {
-        const result = await probeMkvSubtitles(vod.url, probe.signal, { cacheKey });
+        const result = await probeMkvSubtitles(vod.url, probe.signal, { cacheKey, store });
         if (result.outcome === 'found') {
           found = result.tracks;
           audioTracks = result.audioTracks;
@@ -315,10 +319,22 @@ export class PlayerTracks {
 
   private attachEmbedded(video: HTMLVideoElement, found: (IndexedTrack | ObservedTrack)[]): void {
     const mp4 = this.attachedVod && vodInspectionMode(this.attachedVod.url) === 'mp4';
+    let forcedCount = 0;
+    let samples = 0;
+    let restored = 0;
+    let styled = 0;
+    let webvtt = 0;
     for (const cues of found) {
       const lang = subtitleTrackLanguage(cues.track.language);
       const forced = cues.track.isForced || (lang && 'forcedBy' in cues.track
         && cues.track.forcedBy?.some(source => subtitleTrackLanguage(source) === lang));
+      if (forced) forcedCount++;
+      if (cues.track.assHeader) styled++;
+      if ('mp4Codec' in cues.track && cues.track.mp4Codec === 'wvtt') webvtt++;
+      if ('size' in cues) {
+        samples += cues.size;
+        restored += cues.resolvedSamples;
+      }
       const subtitle: SidecarSubtitle = {
         id: `${mp4 ? 'mp4' : 'mkv'}:${cues.track.number}`,
         name: cues.track.name || subtitleLanguageName(lang) || t('player.subtitleFallback', { number: cues.track.number }),
@@ -330,6 +346,12 @@ export class PlayerTracks {
       this.vodSubs.addProgressive(video, subtitle, cues);
     }
     this.embeddedSubtitles = true;
+    log.info('Embedded tracks', 'event=vod.subtitle.tracks', this.options.playbackLabel(),
+      `container=${mp4 ? 'mp4' : 'mkv'}`, `source=${this.observed ? 'proxy' : 'range'}`,
+      `tracks=${found.length}`, `forced=${forcedCount}`, `audio=${this.embeddedAudio.length}`,
+      `paired=${+(!!this.embeddedAudio.length && this.audioOrderMatches(this.audioOptions()))}`,
+      ...(mp4 ? [`tx3g=${found.length - webvtt}`, `wvtt=${webvtt}`] : [`ass=${styled}`, `utf8=${found.length - styled}`]),
+      ...(this.observed ? [] : [`samples=${samples}`, `resolved=${restored}`]));
     this.applyNativeSubtitleSelection();
     this.options.onChanged?.();
   }
@@ -380,7 +402,7 @@ export class PlayerTracks {
     const index = chooseSubtitleIndex(options, null, this.audioLanguage());
     const active = options.find(option => option.active)?.index ?? -1;
     if (index === active) return;
-    this.logSubtitleChoice('vod-native', options, null, index);
+    this.logVodChoice(index, index < 0 ? 'no_match' : 'forced');
     this.applySubtitleChoice(index);
     this.options.onChanged?.();
   }
@@ -418,6 +440,7 @@ export class PlayerTracks {
   }
 
   private clearVodSubtitles(reload = false): void {
+    this.lastVodChoice = '';
     if (!reload && this.attachedVod) this.closeSubtitleSearch();
     this.attachedVod = null;
     this.translations.forEach(job => job.stop());
@@ -484,7 +507,17 @@ export class PlayerTracks {
     if (this.offsetOverlay) return this.offsetOverlay;
     const container = $('#subtitle-offset');
     if (!container) return null;
-    this.offsetOverlay = new SubtitleOffsetOverlay(container, (s) => this.setSubtitleOffset(s));
+    let changed = false;
+    this.offsetOverlay = new SubtitleOffsetOverlay(container, (s) => {
+      changed = true;
+      this.setSubtitleOffset(s);
+    }, () => {
+      if (changed && this.attachedVod) {
+        log.info('VOD subtitle sync', 'event=vod.subtitle.sync', this.options.playbackLabel(),
+          `offsetMs=${Math.round(this.subtitleOffsetS * 1000)}`);
+      }
+      changed = false;
+    });
     return this.offsetOverlay;
   }
 
@@ -532,7 +565,7 @@ export class PlayerTracks {
     const key = this.preferenceKey();
     if (key) StorageService.setSubtitleOffset(key, this.subtitleOffsetS);
     this.applySubtitleOffset();
-    log.debug('subtitle offset', formatSubtitleOffset(this.subtitleOffsetS),
+    if (!this.attachedVod) log.debug('subtitle offset', formatSubtitleOffset(this.subtitleOffsetS),
       key ? '(persisted)' : '(not persisted)');
   }
 
@@ -789,7 +822,7 @@ export class PlayerTracks {
         error => {
           this.options.onChanged?.();
           this.translationFailed(error);
-        });
+        }, () => this.options.playbackLabel());
       const entry = this.vodSubs.addTranslation(source, name, target, stream ?? undefined);
       if (stream) this.streamingTranslations.set(VOD_SUBTITLE_BASE + entry, stream);
       return entry;
@@ -1787,9 +1820,31 @@ export class PlayerTracks {
     }
     const key = this.preferenceKey();
     if (key) StorageService.setSubtitlePref(key, pref);
+    if (this.attachedVod) {
+      const active = this.vodSubs.activeIndex >= 0 ? VOD_SUBTITLE_BASE + this.vodSubs.activeIndex
+        : this.activeAssIndex >= 0 ? ASS_SUBTITLE_BASE + this.activeAssIndex : index;
+      this.logVodChoice(pref.off ? -1 : active, 'manual');
+      return;
+    }
     log.info('subtitle: user picked',
       pref.off ? 'Off' : (pref.name || pref.lang || '(unnamed)'),
       key ? '— saved to storage' : '(no channel key, not saved)');
+  }
+
+  private logVodChoice(index: number, reason: 'manual' | 'forced' | 'no_match' | 'saved' | 'saved_off'): void {
+    const at = this.sidecarEntry(index);
+    const source = at ? this.sourceOf(at.kind, at.entry) : -1;
+    const entry = at && source < 0 ? at.entry : source;
+    const embedded = this.embeddedSubtitles && at?.kind === 'text' ? this.vodSubs.progressiveOf(entry)?.track : undefined;
+    const format = embedded ? embedded.mp4Codec === 'tx3g' || embedded.mp4Codec === 'wvtt'
+      ? embedded.mp4Codec : embedded.assHeader ? 'ass' : 'utf8'
+      : index < 0 ? 'off' : at?.kind ?? 'native';
+    const detail = `reason=${reason} index=${index} format=${format} embedded=${+!!embedded}`
+      + ` forced=${+!!(at && this.sidecarsOf(at.kind)[entry]?.forced)} ai=${+(source >= 0)}`
+      + ` offsetMs=${Math.round(this.subtitleOffsetS * 1000)}`;
+    if (detail === this.lastVodChoice) return;
+    this.lastVodChoice = detail;
+    log.info('VOD subtitle choice', 'event=vod.subtitle.pick', this.options.playbackLabel(), detail);
   }
 
   private logSubtitleChoice(
@@ -1861,9 +1916,10 @@ export class PlayerTracks {
           || chooseSubtitleIndex([current, candidate], pref) !== pick) return;
       }
       const index = source ? this.restoreTranslation(source, pref) : pick;
-      this.logSubtitleChoice('vod-native', options, pref, index);
       this.applySubtitleChoice(index);
       this.loadSubtitleOffset();
+      this.logVodChoice(index, pref?.off ? 'saved_off' : index < 0 ? 'no_match'
+        : isSubtitlePrefMatch(options.find(option => option.index === pick), pref) ? 'saved' : 'forced');
       return;
     }
     if (this.ccAvailable() && pref?.cc) {

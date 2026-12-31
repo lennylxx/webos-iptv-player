@@ -78,7 +78,7 @@ export class MkvAssWindow {
   private previous = '';
   private included = new Set<VttCue>();
 
-  constructor(private source: ProgressiveCueSource, private renderer: EmbeddedAssRenderer) {}
+  constructor(private source: ProgressiveCueSource, private renderer: EmbeddedAssRenderer, private onInvalid?: () => void) {}
 
   advance(time: number): void {
     if (time >= this.from && time < this.until - 10) return;
@@ -102,7 +102,10 @@ export class MkvAssWindow {
       for (const cue of this.source.loaded) {
         if (cue.start >= this.until || cue.end <= this.from) continue;
         const event = packet(cue.text);
-        if (!event) continue;
+        if (!event) {
+          this.onInvalid?.();
+          continue;
+        }
         this.included.add(cue);
         const start = Math.round(cue.start * 100);
         const end = Math.max(start + 1, Math.round(cue.end * 100));

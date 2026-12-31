@@ -31,6 +31,9 @@ type AssConstructor = new (content: string, video: HTMLVideoElement, options: { 
  * at a time, into an `#ass-overlay` positioned over the video plane.
  */
 export class AssSubtitles {
+  constructor(private playbackLabel = () => '') {}
+
+  private embeddedState: 'ready' | 'failed' | null = null;
   private video: HTMLVideoElement | null = null;
   private container: HTMLElement | null = null;
   private overlay: HTMLElement | null = null;
@@ -45,6 +48,7 @@ export class AssSubtitles {
   // Record the video, the DOM host for the overlay, and the ASS sidecars. No
   // assjs instance is created yet — that waits for the first `show`.
   attach(video: HTMLVideoElement, container: HTMLElement, sidecars: SidecarSubtitle[]): void {
+    this.embeddedState = null;
     this.gen++;
     this.destroyInstance();
     this.video = video;
@@ -85,10 +89,19 @@ export class AssSubtitles {
       if (!this.Ass) this.Ass = (await import('assjs')).default as unknown as AssConstructor;
       if (gen !== this.gen) return;
       this.destroyInstance();
-      this.render(content);
-    } catch (e) {
-      log.warn('Embedded ASS render failed:', e);
+      const outcome = this.render(content) ? 'ready' : 'failed';
+      this.reportEmbedded(outcome);
+    } catch {
+      if (gen === this.gen) this.reportEmbedded('failed');
     }
+  }
+
+  private reportEmbedded(outcome: 'ready' | 'failed'): void {
+    if (this.embeddedState === outcome) return;
+    this.embeddedState = outcome;
+    const write = outcome === 'ready' ? log.info : log.warn;
+    write('Embedded ASS renderer', 'event=vod.subtitle.render', this.playbackLabel(),
+      `renderer=ass outcome=${outcome}`, `offsetMs=${Math.round(this.delay * 1000)}`);
   }
 
   /** The text of the i-th sidecar, fetched once. */

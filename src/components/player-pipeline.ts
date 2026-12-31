@@ -1183,8 +1183,7 @@ export class PlayerPipeline {
     if (this.proxySession && proxyToken === this.proxyToken) this.proxySession.cookies = cookies;
   }
 
-  // Once per session and reason, when the session ends: the service's own
-  // log is not in a diag report.
+  // The app's load label ties the service's counters to this playback.
   private static logProxyCookies(label: string, cookies: StreamProxyCookies): void {
     Object.keys(cookies).sort().forEach(reason => {
       log.warn('Local proxy did not keep a cookie', 'event=playback.proxy.cookie', label,
@@ -1272,11 +1271,29 @@ export class PlayerPipeline {
         preview: adaptive ? { streamUrl: result.url, mime } : undefined,
       };
       this.startProxyTouch(token, true);
+      const label = this.callbacks.playbackLabel(token);
+      const inspection = adaptive ? null : route.mode;
+      log.info('VOD proxy opened', 'event=playback.proxy.opened', label, 'scope=vod',
+        `inspection=${inspection ?? 'none'}`, `adaptive=${+adaptive}`,
+        `serial=${+(!adaptive && connectionPolicy(opts.proxyLimit ?? 0).singleConnection)}`);
+      const current = () => this.loadToken === token && this.proxyToken === result.token;
+      const failed = (reason: string) => {
+        if (current()) log.warn('VOD inspection unavailable', 'event=vod.proxy.inspection', label,
+          `container=${inspection}`, 'outcome=failed', `reason=${reason}`);
+      };
+      let received = false;
       try {
-        if (route.mode && !adaptive) this.unsubscribeProxy = observeStreamProxy(result.token, update => {
-          if (this.loadToken === token && this.proxyToken === result.token) this.callbacks.onInspection?.(update);
-        });
-      } catch { /* Native playback still works without inspection. */ }
+        if (inspection) this.unsubscribeProxy = observeStreamProxy(result.token, update => {
+          if (!current()) return;
+          if (!received && (update.info || update.tracks)) {
+            received = true;
+            log.info('VOD inspection', 'event=vod.proxy.inspection', label, `container=${inspection}`,
+              'outcome=received', `metadata=${+!!update.info}`, `audio=${update.audioTracks?.length ?? 0}`,
+              `tracks=${update.tracks?.length ?? 0}`);
+          }
+          this.callbacks.onInspection?.(update);
+        }, failed);
+      } catch { failed('subscribe'); }
       this.loadSource(result.url, null, token, opts, { step: 'proxy', original: url });
     });
   }

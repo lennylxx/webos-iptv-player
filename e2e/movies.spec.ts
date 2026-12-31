@@ -1103,6 +1103,8 @@ test('direct MP4 shares the header probe and loads timed text on selection for t
 });
 
 test('MP4 sync moves simultaneous WebVTT cues together without applying tx3g classes', async ({ page }) => {
+  const events: string[] = [];
+  page.on('console', msg => { if (msg.text().includes('event=vod.')) events.push(msg.text()); });
   const line = (text: string, pos: number) => box('vttc', box('sttg', Buffer.from(`line:${pos}%`)), box('payl', Buffer.from(text)));
   const sample = Buffer.concat([line('<c.tx-00000000-100>Alpha</c>', 10), line('Bravo', 80)]);
   const { meta, mdat } = buildMp4([sample, box('vtte'), box('vtte')], { codec: 'wvtt' });
@@ -1125,9 +1127,23 @@ test('MP4 sync moves simultaneous WebVTT cues together without applying tx3g cla
     for (let i = 0; i < steps; i++) await page.keyboard.press(key);
     expect(await times()).toEqual([[10, delta, 1 + delta], [80, delta, 1 + delta]]);
   }
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
+  await expect(page.locator('#subtitle-offset')).toBeHidden();
+  expect(events.filter(s => s.includes('event=vod.subtitle.sync'))).toEqual([expect.stringContaining('offsetMs=0')]);
+  expect(events).toEqual(expect.arrayContaining([
+    expect.stringContaining('container=mp4 route=direct'),
+    expect.stringContaining('container=mp4 source=front outcome=parsed reason=range'),
+    expect.stringContaining('container=mp4 source=range tracks=1'),
+    expect.stringContaining('wvtt=1 samples=3 resolved=0'),
+    expect.stringContaining('renderer=blink outcome=queued positioned=1'),
+  ]));
 });
 
 test('selects and translates MP4 timed text without another media read', async ({ page }) => {
+  const events: string[] = [];
+  page.on('console', msg => {
+    if (/event=(vod\.|playback\.proxy\.opened|subtitle\.translate\.stream)/.test(msg.text())) events.push(msg.text());
+  });
   const { ai, reads, menu } = await observedMovie(page, 'mp4', {
     tracks: [
       { number: 3, language: '', name: '', isDefault: false, isForced: false, mp4Codec: 'tx3g' },
@@ -1159,6 +1175,16 @@ test('selects and translates MP4 timed text without another media read', async (
   })).toEqual({ line: 20, snapToLines: false, position: 30, size: 45, align: 'start' });
   expect(ai.sent).toEqual(['[1] Alpha & Charlie', '[1] Alpha']);
   expect(reads).toEqual([]);
+  expect(events).toEqual(expect.arrayContaining([
+    expect.stringContaining('container=mp4 route=proxy'),
+    expect.stringContaining('scope=vod inspection=mp4'),
+    expect.stringContaining('container=mp4 outcome=received metadata=0 audio=0 tracks=2'),
+    expect.stringContaining('container=mp4 source=proxy tracks=2'),
+    expect.stringContaining('tx3g=1 wvtt=1'),
+    expect.stringContaining('format=wvtt embedded=1 forced=0 ai=1'),
+    expect.stringContaining('event=subtitle.translate.stream'),
+  ]));
+  expect(events.join('\n')).not.toMatch(/Alpha|Bravo|Charlie|Track 2|http:|a{32}/);
 });
 
 test('plays and translates observed MKV subtitles without a separate media fetch', async ({ page }) => {

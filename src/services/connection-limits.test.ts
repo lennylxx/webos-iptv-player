@@ -48,6 +48,22 @@ describe('connection limits', () => {
     expect(xtream.getAccountInfo).toHaveBeenCalledOnce();
   });
 
+  it('only reports changed lookup outcomes, never the account identity', async () => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      for (const answer of [null, null, { maxConnections: 0 }, { maxConnections: 1 }]) {
+        xtream.getAccountInfo.mockResolvedValueOnce(answer);
+        await requestXtreamConnectionLimits([ACCOUNT]).get(ACCOUNT.id);
+      }
+      const events = info.mock.calls.map(args => args.join(' ')).filter(s => s.includes('event=xtream.connection.limit'));
+      expect(events).toEqual(['unavailable', 'undeclared', 'single'].map(outcome =>
+        expect.stringContaining(`event=xtream.connection.limit outcome=${outcome} header=0`)));
+      expect(events.join(' ')).not.toMatch(/http:|Alpha|x1|u1|p1/);
+    } finally {
+      info.mockRestore();
+    }
+  });
+
   it('reads an account the panel did not answer for again on the next request', async () => {
     xtream.getAccountInfo.mockResolvedValueOnce(null).mockResolvedValueOnce({ maxConnections: 1 });
     requestXtreamConnectionLimits([ACCOUNT]);

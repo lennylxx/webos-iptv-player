@@ -7,7 +7,9 @@ import { InspectionReader, type Block, type Sink } from './inspection-reader';
 import { MAX_TEXT_BYTES, SubtitleDecoder, trackName, trackText } from './inspection-text';
 import type { Mp4Movie } from '../shared/mp4-subtitles';
 import { Mp4Samples } from './mp4-subtitles';
+import { createLogger } from '../logger';
 
+const log = createLogger('proxy');
 const MAX_READERS = 4;
 const MAX_TRACKS = 32;
 const MAX_BOUNDARIES = 128;
@@ -38,7 +40,8 @@ export class VodInspector implements Sink {
   private fallback: Record<number, InspectionCue> | null = null;
   private boundaries: { start: number; end: number }[] = [];
   private subtitles: Record<number, MkvSubtitleTrack> = {};
-  private decoder = new SubtitleDecoder();
+  private decoder = new SubtitleDecoder(() => this.degraded('inflate_queue'));
+  private reported: Record<string, boolean> = {};
   private seconds = 0.001;
   private stopped = false;
   private discovered = false;
@@ -48,6 +51,17 @@ export class VodInspector implements Sink {
 
   constructor(private mode: InspectionMode, private emit: (update: InspectionUpdate) => void) {}
 
+  degraded(reason: 'steps' | 'bytes' | 'readers' | 'samples' | 'inflate_queue' | 'sample_queue' | 'ass_headers' | 'parser'): void {
+    if (this.reported[reason] || this.stopped) return;
+    this.reported[reason] = true;
+    log.warn('event=vod.inspection.degraded', `container=${this.mode}`, `reason=${reason}`);
+  }
+
+  private abortInspection(): void {
+    this.degraded('parser');
+    this.stop();
+  }
+
   private startTurn(): void {
     this.budget.steps = 8192;
     this.budget.bytes = 1024 * 1024;
@@ -56,7 +70,7 @@ export class VodInspector implements Sink {
       this.reset = null;
       if (!this.samples?.pending) return;
       this.startTurn();
-      try { this.samples.drain(this.budget, this.sendSample); } catch { this.stop(); }
+      try { this.samples.drain(this.budget, this.sendSample); } catch { this.abortInspection(); }
     });
   }
 
@@ -81,14 +95,14 @@ export class VodInspector implements Sink {
         }
         let cursor: Cursor | undefined;
         if (!started) {
-          if (--this.budget.steps < 0) return;
+          if (--this.budget.steps < 0) return this.degraded('steps');
           started = true;
           let slot = -1;
           if (this.readers.length >= MAX_READERS) {
             for (let i = 0; i < this.readers.length; i++) {
               if (!this.readers[i].active) { slot = i; break; }
             }
-            if (slot < 0) return;
+            if (slot < 0) return this.degraded('readers');
           }
           cursor = { id, start: offset, active: true, offset, used: 0 };
           // The reader can jump past an unread payload of known length.
@@ -152,7 +166,7 @@ export class VodInspector implements Sink {
             }
           }
           if (!cursor.early) {
-            if (this.budget.bytes < MAX_EARLY_BYTES) return;
+            if (this.budget.bytes < MAX_EARLY_BYTES) return this.degraded('bytes');
             this.budget.bytes -= MAX_EARLY_BYTES;
             cursor.early = new Uint8Array(MAX_EARLY_BYTES);
           }
@@ -205,13 +219,13 @@ export class VodInspector implements Sink {
         }
         this.flushFallback();
       } catch {
-        this.stop();
+        this.abortInspection();
       } finally {
         if (this.samples && retained < original.length) {
           try {
             const bytes = retained ? original.slice(retained) : original;
             this.samples.push(bytes, start + retained, this.budget, this.sendSample);
-          } catch { this.stop(); }
+          } catch { this.abortInspection(); }
         }
       }
     };
@@ -266,7 +280,7 @@ export class VodInspector implements Sink {
     if (!movie.info.videoCodec) return;
     const tracks = movie.tracks;
     this.emit({ info: movie.info, tracks: tracks.map(track => track.description), audioTracks: movie.audioTracks });
-    const samples = new Mp4Samples(tracks);
+    const samples = new Mp4Samples(tracks, () => this.degraded('sample_queue'));
     if (samples.empty) return this.stop();
     this.samples = samples;
     for (const reader of this.readers) {
@@ -302,7 +316,7 @@ export class VodInspector implements Sink {
       const item: InspectionTrack = { number, name, language, isDefault, isForced };
       if (track.assHeader) {
         const size = Buffer.byteLength(JSON.stringify(track.assHeader), 'utf8');
-        if (size > headerBudget) return;
+        if (size > headerBudget) return this.degraded('ass_headers');
         headerBudget -= size;
         item.assHeader = track.assHeader;
       }
@@ -324,7 +338,8 @@ export class VodInspector implements Sink {
 
   block(block: Block, duration: number): void {
     const { track, offset, time, bytes } = block;
-    if (this.stopped || !isSafeInteger(time) || time < 0 || !isSafeInteger(duration) || --this.budget.cues < 0) return;
+    if (this.stopped || !isSafeInteger(time) || time < 0 || !isSafeInteger(duration)) return;
+    if (--this.budget.cues < 0) return this.degraded('samples');
     const start = time * this.seconds;
     const previous = this.fallback?.[track];
     if (previous && this.fallback) {
@@ -342,7 +357,7 @@ export class VodInspector implements Sink {
         if (!duration && encoding?.kind !== 'zlib') (this.fallback ??= {})[track] = cue;
         else this.emit({ cues: [cue] });
       } catch {
-        this.stop();
+        this.abortInspection();
       }
     });
   }

@@ -166,6 +166,20 @@ describe('VOD response inspection', () => {
     expect(cues.map(c => c.text).sort()).toEqual(['first', 'second', 'third']);
   });
 
+  it('reports dropped samples once per inspection without exposing subtitle text', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { read } = inspect();
+      read(buildMkv([video, subtitle], Array.from({ length: 80 }, (_, i) =>
+        ({ ...line, time: 100 * i, text: 'private-caption', duration: 80 }))).bytes);
+      expect(warn.mock.calls.map(args => args.join(' '))).toEqual([
+        '[proxy] event=vod.inspection.degraded container=mkv reason=samples',
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('queues compressed bursts without reusing input from later blocks', async () => {
     const lines = Array.from({ length: 16 }, (_, i) => ({ ...line, time: 100 * i, text: 'line ' + i }));
     const { read, cues } = inspect();

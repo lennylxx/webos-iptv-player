@@ -365,6 +365,50 @@ describe('VodSubtitles', () => {
       expect(track.cues[0]).toBe(original);
     });
 
+    it('reports unsupported positioning once while still adding the cues', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        vi.stubGlobal('VTTCue', class extends FakeVTTCue {
+          constructor(start: number, end: number, text: string) {
+            super(start, end, text);
+            Object.defineProperty(this, 'line', { set() { throw new Error('private-error'); } });
+          }
+        });
+        const observed = new ObservedSubtitles([{
+          number: 1, language: '', name: '', isDefault: false, isForced: false, mp4Codec: 'wvtt',
+        }]);
+        subs.attach(video, []);
+        await subs.show(subs.addProgressive(video, sidecar(), observed.tracks[0]));
+        for (let offset = 0; offset < 3; offset++) {
+          observed.append([{ track: 1, offset, start: 42, end: 43, text: 'private-text', sttg: 'line:10%' }]);
+        }
+        expect(track.cues).toHaveLength(3);
+        expect(warn.mock.calls.map(args => args.join(' '))).toEqual([
+          expect.stringContaining('renderer=blink outcome=degraded reason=position'),
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('reports native cue rejection once per selection without including the rejected text', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const observed = new ObservedSubtitles([{ number: 1, language: '', name: '', isDefault: false, isForced: false }]);
+        vi.spyOn(track, 'addCue').mockImplementation(() => { throw new Error('private-error'); });
+        subs.attach(video, []);
+        await subs.show(subs.addProgressive(video, sidecar(), observed.tracks[0]));
+        for (let offset = 0; offset < 3; offset++) {
+          observed.append([{ track: 1, offset, start: 42, end: 43, text: 'private-text' }]);
+        }
+        const events = warn.mock.calls.map(args => args.join(' ')).filter(s => s.includes('event=vod.subtitle.render'));
+        expect(events).toEqual([expect.stringContaining('outcome=failed reason=add_cue')]);
+        expect(events[0]).not.toContain('private');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('creates one native cue per line across repeated evictions, time corrections and seeks', async () => {
       const observed = new ObservedSubtitles([{ number: 1, name: '', language: 'l1', isDefault: false, isForced: false }]);
       let created = 0;

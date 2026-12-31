@@ -4,7 +4,9 @@ import { SubtitleTranslation } from './subtitle-translation';
 import type { LlmError } from './llm/client';
 import type { VttCue } from '../utils/webvtt';
 import type { CueListener, ProgressiveCueSource } from './vod-subtitles';
+import { createLogger } from '../utils/logger';
 
+const log = createLogger('StreamingTranslation');
 const LOOKAHEAD_S = 60;
 const MAX_LINES = 16;
 const COALESCE_MS = 250;
@@ -24,6 +26,7 @@ export class StreamingTranslation implements ProgressiveCueSource {
   private position = 0;
   private nextAt = Infinity;
   private stopped = true;
+  private reported = false;
   failed = false;
 
   constructor(
@@ -31,6 +34,7 @@ export class StreamingTranslation implements ProgressiveCueSource {
     private target: string,
     private allowed: () => boolean,
     private onFailure: (error: LlmError) => void,
+    private playbackLabel = () => '',
   ) {}
 
   get loaded(): VttCue[] {
@@ -96,6 +100,7 @@ export class StreamingTranslation implements ProgressiveCueSource {
     this.skipped = new WeakSet();
     this.replies = { unusable: 0 };
     this.failed = this.stopped = false;
+    this.reported = false;
     this.schedule();
   }
 
@@ -141,7 +146,13 @@ export class StreamingTranslation implements ProgressiveCueSource {
       changed.push(copy);
     };
     const flush = () => {
-      if (changed.length) this.listener?.(changed.splice(0));
+      if (!changed.length) return;
+      if (!this.reported) {
+        this.reported = true;
+        log.info('First translated cues', 'event=subtitle.translate.stream', this.playbackLabel(),
+          `format=${this.assHeader ? 'ass' : 'text'}`, `applied=${changed.length}`, `window=${batch.length}`);
+      }
+      this.listener?.(changed.splice(0));
     };
     const doc = this.assHeader
       ? (this.ass ??= new AssPacketTranslations()).prepare(batch, write)
@@ -158,7 +169,7 @@ export class StreamingTranslation implements ProgressiveCueSource {
         doc.texts(indices, texts).forEach((text, i) => write(indices[i], text));
       } else doc.apply(indices, texts);
       flush();
-    }, undefined, { streaming: this.replies });
+    }, undefined, { streaming: this.replies, finish: () => ['streaming=1', this.playbackLabel()] });
     this.job = job;
     void job.start().then(({ error }) => {
       if (this.job !== job) return;

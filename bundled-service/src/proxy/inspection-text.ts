@@ -31,6 +31,8 @@ export function subtitleText(bytes: Buffer, stop: number, encoding: 'utf8' | 'ut
 }
 
 export class SubtitleDecoder {
+  constructor(private onOverflow?: () => void) {}
+
   private active: zlib.Inflate[] = [];
   private waiting: { input: Buffer; accept: (line: string) => void }[] = [];
   private waitingBytes = 0;
@@ -56,7 +58,7 @@ export class SubtitleDecoder {
     }
     if (bytes.length > MAX_TEXT_BYTES) return;
     if (this.active.length >= MAX_INFLATERS) {
-      if (this.waiting.length >= MAX_WAITING || this.waitingBytes + bytes.length > MAX_WAITING_BYTES) return;
+      if (this.waiting.length >= MAX_WAITING || this.waitingBytes + bytes.length > MAX_WAITING_BYTES) return this.onOverflow?.();
       this.waiting.push({ input: bufferFromBytes(bytes), accept });
       this.waitingBytes += bytes.length;
       return;

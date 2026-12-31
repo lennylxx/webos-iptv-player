@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { Tx3gStyles, tx3gText } from './tx3g-styles';
 import { embeddedCue } from './observed-subtitles';
 
@@ -23,7 +23,8 @@ it('escapes literal tags and restores the default face after a plain override', 
 });
 
 it('deduplicates bounded color rules and clears them when the track closes', () => {
-  const styles = new Tx3gStyles();
+  const limit = vi.fn();
+  const styles = new Tx3gStyles(limit);
   const text = tx3gText('Alpha', { face: 0, size: 24, rgba: 0xff000080 });
   styles.add(text);
   styles.add(text + '<c.tx-ff000080-999>Bad</c>');
@@ -33,6 +34,7 @@ it('deduplicates bounded color rules and clears them when the track closes', () 
   styles.add(Array.from({ length: 200 }, (_, i) =>
     tx3gText('Alpha', { face: 0, size: 24, rgba: i + 1 })).join(''));
   expect(sheet.textContent?.match(/::cue\(/g)).toHaveLength(128);
+  expect(limit).toHaveBeenCalledOnce();
   styles.clear();
   expect(document.head.contains(sheet)).toBe(false);
 });

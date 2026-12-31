@@ -6543,7 +6543,7 @@ describe('Player VOD mode', () => {
     player.playVod(item);
     await flush();
     expect(subtitles).toHaveBeenCalledTimes(limit > 1 ? 1 : 0);
-    expect(probeMedia).toHaveBeenCalledWith(item.url, 'x1|media_probe|vod|10');
+    expect(probeMedia).toHaveBeenCalledWith(item.url, 'x1|media_probe|vod|10', expect.stringMatching(/^session=\d+ load=\d+$/));
     noteConnectionLimit('x1', 2);
     (player as unknown as { reloadVod(v: typeof item, retry: boolean): void }).reloadVod(item, true);
     await flush();
@@ -6553,6 +6553,7 @@ describe('Player VOD mode', () => {
   });
 
   it.each([0, 1, 2])('only offers direct MP4 sample reads for confirmed multiple connections (limit %i)', async limit => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Web0S Chrome/87.0');
     noteConnectionLimit('x1', limit);
     vi.mocked(probeMedia).mockResolvedValueOnce({
@@ -6572,8 +6573,41 @@ describe('Player VOD mode', () => {
     await vi.waitFor(() => expect(container.querySelector('.osd-stream-info')?.textContent).toContain('24fps'));
     await flush();
     expect(player.getSubtitleTracks().some(track => track.label === 'Track 7')).toBe(limit > 1);
+    const policy = info.mock.calls.map(args => args.join(' ')).filter(line => line.includes('event=vod.playback.policy'));
+    expect(policy).toEqual([expect.stringContaining(
+      `container=mp4 route=direct limit=${['unknown', 'single', 'multiple'][limit]} subtitles=${limit > 1 ? 'probe' : 'disabled'}`)]);
+    expect(policy[0]).not.toContain('http');
     expect(player.getAudioTracks().map(track => track.label)).toEqual(['qaa', 'qab']);
     player.stop();
+  });
+
+  it('distinguishes an open proxy from an inspection failure and ignores stale events', async () => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    player.init(fakeVideo(3600));
+    noteConnectionLimit('x1', 1);
+    vi.mocked(StorageService.getVodProxy).mockReturnValueOnce(true);
+    vi.spyOn(proxy, 'openStreamProxy').mockResolvedValue({
+      ok: true, token: 'private-token', url: 'http://127.0.0.1:1/private.mp4',
+    });
+    const observe = vi.spyOn(proxy, 'observeStreamProxy').mockReturnValue(vi.fn());
+    vi.spyOn(proxy, 'closeStreamProxy').mockResolvedValue({});
+    player.playVod(req({ url: 'http://host/private.mp4' }));
+    await flush();
+    const [, update, fail] = observe.mock.calls[0];
+    update({ tracks: [] });
+    update({ tracks: [] });
+    fail!('luna');
+    player.stop();
+    fail!('http');
+    const events = [...info.mock.calls, ...warn.mock.calls].map(args => args.join(' '))
+      .filter(s => /event=(?:playback\.proxy\.opened|vod\.proxy\.inspection)/.test(s));
+    expect(events).toEqual([
+      expect.stringContaining('scope=vod inspection=mp4 adaptive=0 serial=1'),
+      expect.stringContaining('container=mp4 outcome=received metadata=0 audio=0 tracks=0'),
+      expect.stringContaining('container=mp4 outcome=failed reason=luna'),
+    ]);
+    expect(events.join(' ')).not.toContain('private');
   });
 
   it('suppresses both probes while opening and after fallback, and closes stale opens', async () => {
@@ -7007,7 +7041,7 @@ describe('Player VOD mode', () => {
     video.dispatchEvent(new Event('loadedmetadata'));
     await flush(); // let the probe promise resolve and re-render the OSD
     const info = container.querySelector('.osd-stream-info')?.textContent ?? '';
-    expect(probeMedia).toHaveBeenCalledWith('http://host:8080/movie/u/p/10.mp4', 'x1|media_probe|vod|10');
+    expect(probeMedia).toHaveBeenCalledWith('http://host:8080/movie/u/p/10.mp4', 'x1|media_probe|vod|10', expect.any(String));
     expect(info).toContain('4K');
     expect(info).toContain('HEVC');
     expect(info).toContain('24fps');
@@ -7103,7 +7137,7 @@ describe('Player VOD mode', () => {
     expect(container.textContent).toContain('Movie Two');
 
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|vod|11');
+    expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|vod|11', expect.any(String));
   });
 
   it('leaves the player while a locked next item waits for the PIN', () => {
@@ -7244,7 +7278,7 @@ describe('Player VOD mode', () => {
       expect(current.onBack).toHaveBeenCalledOnce();
       expect(probeMedia).not.toHaveBeenCalled();
     } else {
-      expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|episode|e2');
+      expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|episode|e2', expect.any(String));
     }
   });
 
@@ -7268,7 +7302,7 @@ describe('Player VOD mode', () => {
     expect(container.textContent).toContain('Series One — S1E2');
 
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|episode|e2');
+    expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|episode|e2', expect.any(String));
     expect(player.isVod()).toBe(true);
   });
 

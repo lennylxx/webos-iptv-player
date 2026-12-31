@@ -63,6 +63,7 @@ import { CACHE_FORMAT, cacheEntryMetaId } from './idb-schema';
 import { isPackedEpg, packEpg, packEpgFilter } from './epg-cache-codec';
 import { PLAYLIST_CHUNK_SIZE, PLAYLIST_FIRST_CHUNK_SIZE, playlistChunkKey } from './playlist-chunks';
 import { LiveChannel, plainChannel } from './live-channel-block';
+import { idbCueStore, persistTracks, SAVE_DELAY_MS, type CueSnapshot } from './indexed-cue-cache';
 
 const channel = (id: string): Channel => ({
   id,
@@ -117,6 +118,39 @@ describe('idb-cache', () => {
   afterEach(() => {
     Reflect.deleteProperty(navigator, 'storage');
     delete (navigator as Navigator & { webkitTemporaryStorage?: unknown }).webkitTemporaryStorage;
+  });
+
+  it('reports a refused delayed subtitle write against the original load after quota retry', async () => {
+    const put = IDBObjectStore.prototype.put;
+    let attempts = 0;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+      this: IDBObjectStore, ...args: Parameters<IDBObjectStore['put']>
+    ) {
+      if (this.name === SUBTITLE_STORE) {
+        attempts++;
+        throw new DOMException('full', 'QuotaExceededError');
+      }
+      return put.apply(this, args);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const store = { ...idbCueStore, label: 'session=1 load=2' };
+      const track: CueSnapshot<number> = { track: { number: 7 }, snapshot: () => ({ points: [], cues: [] }) };
+      persistTracks(store, 'mp4:private-key', 'file', [track], false);
+      track.onSampleRead!();
+      store.label = 'session=2 load=3';
+      await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+      await flushCacheWrites();
+      expect(attempts).toBe(2);
+      const events = warn.mock.calls.map(args => args.join(' ')).filter(line => line.includes('event=vod.subtitle.cache.failed'));
+      expect(events).toEqual([expect.stringContaining('session=1 load=2 container=mp4 operation=write')]);
+      expect(events[0]).not.toContain('private-key');
+    } finally {
+      vi.useRealTimers();
+      spy.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   describe('storage quota', () => {

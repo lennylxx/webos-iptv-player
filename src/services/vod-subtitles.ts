@@ -35,7 +35,7 @@ export interface ProgressiveCueSource {
  * paint them on some older webOS releases, while `addTextTrack()` does.
  */
 export class VodSubtitles {
-  constructor(private ass?: EmbeddedAssRenderer) {}
+  constructor(private ass?: EmbeddedAssRenderer, private playbackLabel = () => '') {}
 
   private entries: Array<{
     name: string;
@@ -51,8 +51,11 @@ export class VodSubtitles {
   // Cues added for the shown entry, by its cue index, so a translation can update them.
   private shownCues: Array<VTTCue | null> = [];
   private video: HTMLVideoElement | null = null;
-  private cueTrack = new WebVttCueTrack();
+  private cueTrack = new WebVttCueTrack(() => this.renderFallback('position'));
   private styles?: Tx3gStyles;
+  private renderReported = false;
+  private renderFailed = false;
+  private fallbacks = new Set<string>();
   private gen = 0;
   private _activeIndex = -1;
   // The progressive source being shown, and how its live cues stop.
@@ -102,12 +105,14 @@ export class VodSubtitles {
       && (this.entries[previous].source ?? previous) === (entry.source ?? index);
     const gen = ++this.gen;
     this._activeIndex = index;
+    this.renderReported = this.renderFailed = false;
+    this.fallbacks.clear();
     this.shownCues = [];
     this.stopStreaming(continuing);
     this.cueTrack.disable();
     this.styles?.clear();
     this.styles = this.entries[entry.source ?? index].progressive?.track?.mp4Codec === 'tx3g'
-      ? new Tx3gStyles() : undefined;
+      ? new Tx3gStyles(() => this.renderFallback('style_limit')) : undefined;
     if (entry.progressive && !entry.cues) {
       this.stream(entry, entry.progressive, video, gen, continuing);
       return;
@@ -143,7 +148,7 @@ export class VodSubtitles {
     const time = this.cueTime(video);
     if (source.assHeader) {
       if (!this.ass) return;
-      const window = new MkvAssWindow(source, this.ass);
+      const window = new MkvAssWindow(source, this.ass, () => this.renderFallback('ass_packet'));
       this.streaming = { source, window, unsubscribe: source.subscribe(window.update) };
       window.advance(time);
     } else {
@@ -170,9 +175,27 @@ export class VodSubtitles {
     });
   }
 
+  private renderFallback(reason: 'position' | 'style_limit' | 'ass_packet'): void {
+    if (this.fallbacks.has(reason)) return;
+    this.fallbacks.add(reason);
+    log.warn('Subtitle rendering fallback', 'event=vod.subtitle.render', this.playbackLabel(),
+      `renderer=${reason === 'ass_packet' ? 'ass' : 'blink'} outcome=degraded reason=${reason}`);
+  }
+
   private addCue(cue: VttCue): VTTCue | null {
     this.styles?.add(cue.text);
-    return this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings);
+    const added = this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings);
+    if (!added && !this.renderFailed) {
+      this.renderFailed = true;
+      log.warn('VOD cue rejected', 'event=vod.subtitle.render', this.playbackLabel(),
+        'renderer=blink outcome=failed reason=add_cue');
+    } else if (added && !this.renderReported && this.entries[this._activeIndex]?.progressive) {
+      this.renderReported = true;
+      log.info('First embedded cue', 'event=vod.subtitle.render', this.playbackLabel(),
+        'renderer=blink outcome=queued', `positioned=${+!!cue.settings}`, `styled=${+!!(this.styles && /<(?:[biu]|c\.tx-[^>]+)>/.test(cue.text))}`,
+        `startS=${Math.floor(cue.start)}`, `endS=${Math.ceil(cue.end)}`);
+    }
+    return added;
   }
 
   private renderCues(source: ProgressiveCueSource, video: HTMLVideoElement): CueListener {

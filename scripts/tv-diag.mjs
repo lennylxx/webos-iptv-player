@@ -433,6 +433,13 @@ export function assembleDiagnosticReport({
     } : null,
   }));
   const safeLogs = logs.map((entry) => ({ ...entry, text: redactor.text(entry.text) }));
+  const serviceLines = (serviceLog?.lines ?? []).map(line => redactor.text(line));
+  // The service log can span several app launches. Keep its own timestamps
+  // separate from the CDP timeline rather than attributing old events to it.
+  const serviceEvents = extractDiagnosticTimeline(serviceLines.flatMap(text => {
+    const match = /^(\S+) (log|info|warn|error) \[proxy\] event=/.exec(text);
+    return match ? [{ observedAt: match[1], level: match[2], text }] : [];
+  }));
   const safeNativeMetrics = nativeMetrics ? {
     ...nativeMetrics,
     oomEvents: (nativeMetrics.oomEvents ?? []).map((event) => redactor.text(event)),
@@ -466,7 +473,8 @@ export function assembleDiagnosticReport({
     xtream: extractXtreamTimeline(safeLogs),
     logs: safeLogs,
     serviceLog: serviceLog ? {
-      lines: serviceLog.lines.map((line) => redactor.text(line)),
+      lines: serviceLines,
+      ...(serviceEvents.length ? { diagnostics: serviceEvents } : {}),
       error: redactor.text(serviceLog.error),
     } : null,
     network: normalizeNetworkRecords(networkEvents, redactor),
@@ -507,6 +515,11 @@ export function formatDiagnosticSummary(report) {
       + `${media.playbackRate != null && media.playbackRate !== 1
         ? ` rate=${String(media.playbackRate)}` : ''}`,
     );
+    if (media.tracks) {
+      const tracks = media.tracks;
+      lines.push(`Tracks: audio=${countText(tracks.audio)} enabled=${countText(tracks.enabled)}`
+        + ` text=${countText(tracks.text)} showing=${tracks.showing.length} ass=${countText(tracks.ass)}`);
+    }
     for (const source of media.sources ?? []) {
       const verdict = source.canPlayType
         ? `canPlayType=${source.canPlayType}`
@@ -615,6 +628,7 @@ export function formatDiagnosticSummary(report) {
     }
   };
   listEvents('Diagnostic events', report.diagnostics ?? [], 'code');
+  if (report.serviceLog?.diagnostics?.length) listEvents('Proxy service events', report.serviceLog.diagnostics, 'code');
   listEvents('Input events', report.input ?? [], 'event');
   listEvents('Xtream events', report.xtream ?? [], 'event');
   lines.push(`Network requests: ${String(report.network?.length ?? 0)}`);
@@ -640,10 +654,46 @@ export function formatDiagnosticSummary(report) {
   return lines.join('\n');
 }
 
+// Evaluated in the TV page. Never read track labels, cue text or the ASS DOM text.
+function trackSnapshot(video) {
+  const audio = video.audioTracks;
+  const text = video.textTracks;
+  const showing = [];
+  let enabled = -1;
+  for (let i = 0; audio && i < audio.length; i++) {
+    if (audio[i].enabled) { enabled = i; break; }
+  }
+  for (let i = 0; text && i < text.length && showing.length < 8; i++) {
+    const track = text[i];
+    if (track.mode !== 'showing') continue;
+    const item = { index: i, cues: null, active: null };
+    try {
+      const cues = track.cues;
+      const active = track.activeCues;
+      item.cues = cues ? cues.length : null;
+      item.active = active ? active.length : null;
+      if (active && active.length) {
+        item.first = {
+          start: active[0].startTime, end: active[0].endTime,
+          line: typeof active[0].line === 'number' ? active[0].line : null,
+          position: typeof active[0].position === 'number' ? active[0].position : null,
+          size: active[0].size, snapToLines: active[0].snapToLines,
+        };
+      }
+    } catch { /* Some native tracks expose mode but not cues. */ }
+    showing.push(item);
+  }
+  return {
+    audio: audio ? audio.length : null, enabled, text: text ? text.length : null, showing,
+    ass: document.querySelectorAll('#ass-overlay .ASS-dialogue').length,
+  };
+}
+
 export const activeProbeExpression = `(${function activeProbe(
   previewBytes,
   probeTimeoutMs,
   singleConnectionSkipReason,
+  readTracks,
 ) {
   // The containers the app hands to <source type>, plus the codecs a webOS
   // pipeline can refuse silently. A rejected type makes the resource selection
@@ -795,7 +845,7 @@ export const activeProbeExpression = `(${function activeProbe(
     } catch {}
     const visible = [...document.querySelectorAll('.view')]
       .find((element) => !element.classList.contains('hidden'));
-    const video = document.querySelector('video');
+    const video = document.querySelector('#video-player') || document.querySelector('video');
     const capabilityVideo = video || document.createElement('video');
     const canPlay = (type) => {
       if (!type) return '';
@@ -819,6 +869,7 @@ export const activeProbeExpression = `(${function activeProbe(
         // catalog size comes from the playlist.load.completed event instead.
         channelsRendered: document.querySelectorAll('.channel-item').length,
         media: video ? {
+          tracks: readTracks(video),
           src: video.currentSrc || video.src || '',
           sources,
           readyState: video.readyState,
@@ -852,9 +903,9 @@ export const activeProbeExpression = `(${function activeProbe(
     };
   })();
 }.toString()})(${String(PREVIEW_BYTES)},${String(PLAYLIST_PROBE_TIMEOUT_MS)},`
-  + `${JSON.stringify(SINGLE_CONNECTION_SKIP_REASON)})`;
+  + `${JSON.stringify(SINGLE_CONNECTION_SKIP_REASON)},${trackSnapshot.toString()})`;
 
-export const snapshotProbeExpression = `(${function snapshotProbe() {
+export const snapshotProbeExpression = `(${function snapshotProbe(readTracks) {
   const source = (() => {
     try { return JSON.parse(localStorage.getItem('iptv_playlists') || '[]'); } catch { return []; }
   })();
@@ -872,7 +923,7 @@ export const snapshotProbeExpression = `(${function snapshotProbe() {
     }));
   const visible = [...document.querySelectorAll('.view')]
     .find((element) => !element.classList.contains('hidden'));
-  const video = document.querySelector('video');
+  const video = document.querySelector('#video-player') || document.querySelector('video');
   return {
     app: {},
     state: {
@@ -880,6 +931,7 @@ export const snapshotProbeExpression = `(${function snapshotProbe() {
       loading: !!document.querySelector('.tab-bar-progress.active'),
       channelsRendered: document.querySelectorAll('.channel-item').length,
       media: video ? {
+        tracks: readTracks(video),
         src: video.currentSrc || video.src || '',
         sources: [...video.querySelectorAll('source')].map((element) => ({
           src: element.src || element.getAttribute('src') || '',
@@ -910,7 +962,7 @@ export const snapshotProbeExpression = `(${function snapshotProbe() {
     },
     playlists,
   };
-}.toString()})()`;
+}.toString()})(${trackSnapshot.toString()})`;
 
 export { inspectorWebSocketUrl, startAresInspector };
 

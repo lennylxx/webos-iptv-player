@@ -38,6 +38,8 @@ export function tx3gText(text: string, base?: Tx3gStyle, runs?: Tx3gRun[]): stri
 
 // Only numeric colors and bounded sizes enter CSS, never file-supplied CSS or fonts.
 export class Tx3gStyles {
+  constructor(private onLimit?: () => void) {}
+
   private rules = new Map<string, string>();
   private sheet?: HTMLStyleElement;
 
@@ -45,9 +47,13 @@ export class Tx3gStyles {
     if (text.indexOf('<c.tx-') < 0 || typeof document === 'undefined') return;
     const pattern = /<c\.(tx-([a-f0-9]{8})-(\d{2,3}))>/g;
     const before = this.rules.size;
-    for (let match = pattern.exec(text); match && this.rules.size < 128; match = pattern.exec(text)) {
+    for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
       const [, name, hex, scale] = match;
       if (this.rules.has(name) || +scale < 70 || +scale > 200) continue;
+      if (this.rules.size >= 128) {
+        this.onLimit?.();
+        break;
+      }
       const rgba = parseInt(hex, 16);
       const color = `rgba(${rgba >>> 24},${(rgba >>> 16) & 255},${(rgba >>> 8) & 255},${(rgba & 255) / 255})`;
       this.rules.set(name, `#video-player::cue(.${name}){color:${color};font-size:${scale}%}`);

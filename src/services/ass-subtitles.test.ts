@@ -88,6 +88,28 @@ describe('AssSubtitles', () => {
   });
   afterEach(() => { container.remove(); });
 
+  it('reports an unavailable ASS overlay and its recovery without logging dialogue on redraws', async () => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      subs = new AssSubtitles(() => 'session=2 load=3');
+      await subs.showEmbedded('private-caption');
+      await subs.showEmbedded('private-caption');
+      subs.attach(video, container, []);
+      await subs.showEmbedded('private-caption');
+      await subs.showEmbedded('private-caption');
+      expect(warn.mock.calls.map(args => args.join(' '))).toEqual([
+        expect.stringContaining('event=vod.subtitle.render session=2 load=3 renderer=ass outcome=failed'),
+      ]);
+      const events = info.mock.calls.map(args => args.join(' ')).filter(line => line.includes('event=vod.subtitle.render'));
+      expect(events).toEqual([expect.stringContaining('renderer=ass outcome=ready')]);
+      expect(events.join(' ')).not.toContain('private');
+    } finally {
+      info.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it('fetches the ASS body and renders it into an #ass-overlay inside the container', async () => {
     fetchTextMock.mockResolvedValue('[Script Info]\n');
     subs.attach(video, container, [sidecar()]);

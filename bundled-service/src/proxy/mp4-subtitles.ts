@@ -37,7 +37,7 @@ export class Mp4Samples {
   private waiting: { track: InspectionTrack; sample: Sample; data: Uint8Array }[] = [];
   private waitingBytes = 0;
 
-  constructor(private tracks: Mp4SubtitleIndex[]) {}
+  constructor(private tracks: Mp4SubtitleIndex[], private onOverflow?: () => void) {}
 
   get empty(): boolean { return !this.tracks.length; }
   get pending(): boolean { return this.waiting.length > 0; }
@@ -69,7 +69,7 @@ export class Mp4Samples {
       for (let i = low; i < samples.length && samples[i].offset < end; i++) {
         const sample = samples[i];
         if (!sample.size || sample.size > MAX_MP4_SAMPLE_BYTES || sample.end <= sample.start) continue;
-        if (this.waiting.length >= MAX_PENDING || this.waitingBytes + sample.size > MAX_PENDING_BYTES) return;
+        if (this.waiting.length >= MAX_PENDING || this.waitingBytes + sample.size > MAX_PENDING_BYTES) return this.onOverflow?.();
         const data = this.collect(sample, bytes, offset);
         if (!data) continue;
         if (budget.cues > 0) {

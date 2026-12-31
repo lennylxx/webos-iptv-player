@@ -2189,7 +2189,9 @@ describe('PlayerTracks', () => {
       tracks.attachVod(request);
       await vi.waitFor(() => expect(tracks.getSubtitleTracks()).toHaveLength(2));
 
-      expect(probeMkvSubtitles).toHaveBeenCalledWith('http://host/movie/1.mkv', expect.anything(), { cacheKey: 'x1:vod:10' });
+      expect(probeMkvSubtitles).toHaveBeenCalledWith('http://host/movie/1.mkv', expect.anything(), {
+        cacheKey: 'x1:vod:10', store: expect.objectContaining({ label: 'session=1 load=7' }),
+      });
       expect(tracks.getSubtitleTracks().map(item => item.label)).toEqual(['Track 1', 'l2']);
     });
 
@@ -3271,6 +3273,10 @@ describe('PlayerTracks subtitle translation', () => {
       await vi.waitFor(() => expect(assContents).toHaveLength(1));
       expect(assContents[0]).toContain('Dialogue: 2,0:00:01.25,0:00:03.50,' + fields + '{\\i1}Alpha, Bravo');
       expect(assContents[0]).not.toContain('injected');
+      const drops = vi.mocked(console.warn).mock.calls.map(args => args.join(' '))
+        .filter(s => s.includes('event=vod.subtitle.render'));
+      expect(drops).toEqual([expect.stringContaining('renderer=ass outcome=degraded reason=ass_packet')]);
+      expect(drops[0]).not.toMatch(/Actor|Alpha|Bravo|injected/);
       expect(cueList).toEqual([]);
       tracks.translateSubtitles();
       await vi.waitFor(() => expect(assContents.at(-1)).toContain(fields + '{\\i1}Alpha, Bravo (de)'));
@@ -3305,6 +3311,17 @@ describe('PlayerTracks subtitle translation', () => {
       await Promise.resolve();
       expect(LlmService.runText).toHaveBeenCalledTimes(2);
       expect(cueList).toEqual([]);
+      const events = vi.mocked(console.log).mock.calls.map(args => args.join(' '))
+        .filter(line => line.includes('event=vod.subtitle.'));
+      expect(events).toEqual(expect.arrayContaining([
+        expect.stringContaining('event=vod.subtitle.tracks session=1 load=7 container=mkv source=proxy tracks=1 forced=0'),
+        expect.stringContaining('reason=manual index=2001 format=utf8 embedded=1 forced=0 ai=1'),
+        expect.stringContaining('reason=manual index=-1 format=off'),
+      ]));
+      expect(events.filter(line => line.includes('event=vod.subtitle.render'))).toEqual([
+        expect.stringContaining('renderer=blink outcome=queued'),
+      ]);
+      expect(events.join(' ')).not.toMatch(/Track 1|Alpha|Bravo|Charlie|http:/);
     });
   });
 

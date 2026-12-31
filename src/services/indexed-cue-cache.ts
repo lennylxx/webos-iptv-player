@@ -24,21 +24,24 @@ interface Saved<P> {
 }
 
 export interface CueStore {
+  readonly label?: string;
   get(key: string): Promise<string | null>;
-  set(key: string, text: string): Promise<void>;
+  set(key: string, text: string): Promise<boolean | void>;
 }
 
 export const idbCueStore: CueStore = { get: getCachedSubtitle, set: setCachedSubtitle };
 
 /** The tracks saved for `key`, if they were read from the same file. */
 export async function readSavedTracks<P>(store: CueStore, key: string, file: string): Promise<Record<string, SavedTrack<P>> | null> {
+  const label = store.label ?? '';
   try {
     const text = await store.get(key);
     if (!text) return null;
     const saved = JSON.parse(text) as Saved<P>;
     return saved && saved.v === VERSION && saved.file === file && saved.tracks ? saved.tracks : null;
-  } catch (error) {
-    log.warn('Saved embedded subtitles unreadable:', error);
+  } catch {
+    log.warn('Saved embedded subtitles unreadable', 'event=vod.subtitle.cache.failed', label,
+      `container=${key.startsWith('mp4:') ? 'mp4' : 'mkv'}`, 'operation=read');
     return null;
   }
 }
@@ -52,6 +55,14 @@ export interface CueSnapshot<P> {
 /** Saves the tracks now, then again a while after new cues load. */
 export function persistTracks<P>(store: CueStore, key: string, file: string, tracks: CueSnapshot<P>[], saveIndex = true): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let reported = false;
+  const label = store.label ?? '';
+  const failed = () => {
+    if (reported) return;
+    reported = true;
+    log.warn('Embedded subtitles not saved', 'event=vod.subtitle.cache.failed', label,
+      `container=${saveIndex ? 'mkv' : 'mp4'}`, 'operation=write');
+  };
   const save = (): void => {
     timer = null;
     const saved: Saved<P> = { v: VERSION, file, tracks: {} };
@@ -60,9 +71,9 @@ export function persistTracks<P>(store: CueStore, key: string, file: string, tra
       if (!saveIndex) track.points = [];
       saved.tracks[cues.track.number] = track;
     }
-    store.set(key, JSON.stringify(saved)).catch((error: unknown) => {
-      log.warn('Embedded subtitles not saved:', error);
-    });
+    void store.set(key, JSON.stringify(saved)).then(stored => {
+      if (stored === false) failed();
+    }, failed);
   };
   if (saveIndex) save();
   // The timer outlives a stopped track, so the last cues it read are kept.

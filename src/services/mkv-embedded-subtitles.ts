@@ -155,6 +155,8 @@ export async function probeMkvSubtitles(
       `saved=${outcome.saved ? 'yes' : 'no'}`);
   } else if (outcome.outcome === 'no_index') {
     log.info('Embedded subtitles not indexed', 'event=vod.subtitle.embedded', 'outcome=no_index');
+  } else if (outcome.outcome === 'none') {
+    log.info('No readable MKV subtitle tracks', 'event=vod.subtitle.embedded', 'outcome=none');
   }
   return outcome;
 }

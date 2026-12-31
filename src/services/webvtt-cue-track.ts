@@ -13,6 +13,8 @@ const CUE_LAYOUT = [
  * TextTracks consistent.
  */
 export class WebVttCueTrack {
+  constructor(private onSettingsRejected?: () => void) {}
+
   private track: TextTrack | null = null;
   private video: HTMLVideoElement | null = null;
   private offset = 0;
@@ -88,7 +90,7 @@ export class WebVttCueTrack {
     if (settings) {
       try {
         applyCueSettings(cue, settings);
-      } catch { /* positioning unsupported */ }
+      } catch { this.onSettingsRejected?.(); }
     }
     try {
       this.track.addCue(cue);

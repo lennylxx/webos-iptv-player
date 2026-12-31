@@ -67,6 +67,40 @@ afterEach(() => {
 });
 
 describe('probeMedia', () => {
+  it.each(['refused', 'rejected'])('keeps parsed media and identifies a %s cache write', async outcome => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    mp4.mockReturnValue(INFO);
+    if (outcome === 'refused') setCache.mockResolvedValueOnce(null);
+    else setCache.mockRejectedValueOnce(new Error('private-error'));
+    fetchMock.mockResolvedValueOnce(streamResponse(new Uint8Array([1]), 100).response);
+    expect(await probeMedia('http://host/private.mp4', 'private-key', 'session=4 load=5')).toEqual(INFO);
+    const lines = warn.mock.calls.map(args => args.join(' '));
+    expect(lines).toEqual([expect.stringContaining('event=vod.media.cache.failed session=4 load=5 container=mp4 operation=write')]);
+    expect(lines[0]).not.toContain('private');
+  });
+
+  it('distinguishes a range-ignoring reply, a cache hit and a failed probe without logging the URL or key', async () => {
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => { info.mockRestore(); warn.mockRestore(); });
+    const probe = () => probeMedia('http://host/private.mp4', 'private-key', 'session=2 load=5');
+    mp4.mockReturnValue(INFO);
+    fetchMock.mockResolvedValueOnce(streamResponse(new Uint8Array([1]), 0, 200).response);
+    await probe();
+    getCache.mockResolvedValueOnce({ key: 'k', timestamp: 0, data: INFO });
+    await probe();
+    fetchMock.mockRejectedValueOnce(new Error('private-error'));
+    await probe();
+    const events = [...info.mock.calls, ...warn.mock.calls].map(args => args.join(' ')).filter(s => s.includes('event=vod.media.probe'));
+    expect(events).toEqual([
+      expect.stringContaining('session=2 load=5 container=mp4 source=front outcome=parsed reason=range_ignored'),
+      expect.stringContaining('source=cache outcome=parsed reason=hit'),
+      expect.stringContaining('source=front outcome=failed reason=network'),
+    ]);
+    expect(events.join(' ')).not.toMatch(/private|http:/);
+  });
+
   it('returns null for an unsupported extension without fetching or touching the cache', async () => {
     expect(await probeMedia('http://host/movie/10.avi', 'k')).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();

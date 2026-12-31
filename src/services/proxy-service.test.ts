@@ -38,6 +38,19 @@ afterEach(() => {
 });
 
 describe('openStreamProxy over Luna', () => {
+  it('reports an inspection refusal only once and ignores cancellation', () => {
+    const bridge = installBridge();
+    const failure = vi.fn();
+    const off = observeStreamProxy(TOKEN, vi.fn(), failure);
+    bridge.calls[0].reply({ returnValue: false, errorText: 'private-error' });
+    bridge.calls[0].reply({ returnValue: false });
+    off();
+    const cancel = observeStreamProxy(TOKEN, vi.fn(), failure);
+    cancel();
+    bridge.calls[1].reply({ returnValue: false });
+    expect(failure.mock.calls).toEqual([['luna']]);
+  });
+
   it('accepts inspection events only for the active subscription', async () => {
     const bridge = installBridge();
     const vod = { inspection: 'mkv', connectionLimit: 1, adaptive: false } as const;

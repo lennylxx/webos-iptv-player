@@ -175,6 +175,10 @@ export abstract class IndexedTrackCues<P extends CuePoint, T extends InspectionT
     return this.points.length;
   }
 
+  get resolvedSamples(): number {
+    return this.points.length - this.remaining;
+  }
+
   get assHeader(): string | undefined { return this.track.assHeader; }
 
   get loaded(): VttCue[] {
@@ -267,7 +271,8 @@ export abstract class IndexedTrackCues<P extends CuePoint, T extends InspectionT
         if (this.failures >= MAX_FAILURES) {
           this.active = false;
           log.warn('Embedded subtitle load paused', 'event=vod.subtitle.embedded.failed', `reason=${failed}`,
-            `loaded=${this.points.length - this.remaining}`, `total=${this.points.length}`);
+            `loaded=${this.resolvedSamples}`, `total=${this.points.length}`,
+            `container=${this.track.mp4Codec ? 'mp4' : 'mkv'}`, `track=${this.track.number}`);
           this.onPaused?.();
         } else {
           await wait(BACKOFF_MS * Math.pow(2, this.failures - 1), this.abort.signal);
