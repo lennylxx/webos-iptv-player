@@ -198,6 +198,8 @@ export class MkvTrackCues implements ProgressiveCueSource {
     return this.points.length;
   }
 
+  get assHeader(): string | undefined { return this.track.assHeader; }
+
   get loaded(): VttCue[] {
     return this.cues.filter((cue): cue is VttCue => !!cue);
   }
@@ -213,19 +215,30 @@ export class MkvTrackCues implements ProgressiveCueSource {
     this.active = true;
     this.failures = 0;
     this.position = time;
-    this.generation++;
-    let first = this.points.findIndex(point => point.time >= time - LOOK_BEHIND_S);
-    if (first < 0) first = this.points.length;
-    const order: number[] = [];
-    for (let i = first; i < this.points.length; i++) if (this.pending(i)) order.push(i);
-    for (let i = 0; i < first; i++) if (this.pending(i)) order.push(i);
-    this.queue = order;
+    this.queueFromPosition();
     this.pump();
+  }
+
+  private beforeWindow(point: MkvSubtitleCuePoint): boolean {
+    // A sign may have started well before the seek and still be on screen.
+    return point.time < this.position - LOOK_BEHIND_S
+      && (!this.assHeader || point.time + point.duration <= this.position);
+  }
+
+  private queueFromPosition(): void {
+    this.generation++;
+    const order: number[] = [];
+    for (let i = 0; i < this.points.length; i++) {
+      if (this.pending(i) && !this.beforeWindow(this.points[i])) order.push(i);
+    }
+    this.queue = order;
   }
 
   /** Playback moved on; loads the window ahead of it. */
   advance(time: number): void {
+    const backwards = time < this.position;
     this.position = time;
+    if (backwards && this.active && this.assHeader) this.queueFromPosition();
     this.pump();
   }
 
@@ -251,7 +264,7 @@ export class MkvTrackCues implements ProgressiveCueSource {
   // queues it again.
   private next(): number {
     while (this.queue.length && (!this.pending(this.queue[0])
-      || this.points[this.queue[0]].time < this.position - LOOK_BEHIND_S)) this.queue.shift();
+      || this.beforeWindow(this.points[this.queue[0]]))) this.queue.shift();
     if (!this.queue.length) return -1;
     const index = this.queue[0];
     // The window ends LOOKAHEAD_S after the position.
@@ -292,7 +305,8 @@ export class MkvTrackCues implements ProgressiveCueSource {
       const next = this.points[index + 1];
       const end = point.time + (block?.duration || point.duration
         || Math.min(FALLBACK_CUE_S, next ? Math.max(next.time - point.time, 0.5) : FALLBACK_CUE_S));
-      const cue = block && block.text.trim() ? srtTextCue(point.time, end, block.text) : null;
+      const cue = !block || !block.text.trim() ? null : this.assHeader
+        ? { start: point.time, end, text: block.text } : srtTextCue(point.time, end, block.text);
       this.finish(index, cue);
       return '';
     } catch (error) {

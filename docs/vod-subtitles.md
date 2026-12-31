@@ -57,8 +57,8 @@ without independent probes. Native and external subtitles remain available.
 subtitle reads if the connection limit is one or unknown at title start.
 The media information probe is independent of this limit.
 
-The webOS native pipeline plays an MKV's video and audio but doesn't surface its `S_TEXT/UTF8`
-(SRT) subtitle tracks, so the app reads them out of the file itself, with HTTP range requests and
+The webOS native pipeline can play an MKV's video and audio without exposing its `S_TEXT/UTF8`,
+`S_TEXT/ASS`, or `S_TEXT/SSA` subtitles. The app reads them with HTTP range requests and
 never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedded-subtitles.ts`):
 
 1. **Probe** (on every `.mkv` VOD, in the background, 3 s after the item opens so the video and
@@ -87,6 +87,18 @@ never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedde
    the file to fill gaps in the index. The original text stays visible until translated.
    When the menu merges a native track with its extracted counterpart, translation
    uses the extracted text. A saved translation keeps the source's forced flag.
+
+**Embedded ASS/SSA.** Both paths read the script and styles from `CodecPrivate`
+(up to 32 KiB per track). `MkvAssWindow` reconstructs Dialogue events from block
+times and packet fields in read order. It coalesces arrivals for 50 ms and feeds
+`assjs` a rolling window from five seconds behind to 30 seconds ahead, including
+longer events that overlap it. The overlay uses the same sync offset and font
+fallback as ASS sidecars. Embedded fonts are not loaded. Missing or oversized
+headers and malformed packets are skipped. Translation uses the ASS text splitter,
+so actor names, styling and drawings stay local and karaoke stays in the original.
+Unknown header sections are skipped without discarding later styles. Direct reads
+also include signs that started before the look-behind window when `CueDuration`
+shows that they are still active. The proxy never fetches earlier blocks.
 
 **Forced tracks.** A track the file flags `FlagForced` is forced, its only track included; nothing
 else is guessed. Forced tracks are listed like any other, labeled *(Forced)* unless their name says
@@ -123,7 +135,8 @@ read in flight; webOS 4's `fetch` can't abort, so there the small read still com
 **Saved tracks.** `mkv-cue-cache.ts` keeps each title's Cues index and the cues read so far in the
 subtitle cache (IndexedDB, 30 days, evicted with it), keyed by account, kind, and item, and saves
 again ten seconds after new cues load. Opening the title again reads only the front of the file:
-when it describes the same file (segment, index position, timecode scale, and text tracks), the
+when it describes the same file (segment, index position, timecode scale, text tracks,
+and a fingerprint of each normalized ASS/SSA header), the
 saved index and cues come back, so the Cues index and every block read before cost nothing; a
 changed or unreadable save is ignored and the file probed as usual. The probe's
 `event=vod.subtitle.embedded` carries `saved=<yes|no>`.
@@ -131,8 +144,8 @@ changed or unreadable save is ignored and the file probed as usual. The probe's
 Blocks are found behind a Cluster header of unknown length (5–12 bytes), so each length is tried,
 the one learned from two agreeing blocks first; a candidate counts only as a block of the track
 whose payload decodes as strict UTF-8 with no control characters (after undoing zlib compression
-or header stripping). Encrypted tracks, tracks with no indexed positions, image subtitles
-(PGS/VobSub), and ASS inside the MKV are not read.
+or header stripping). Direct reads skip encrypted tracks, tracks with no indexed
+positions, and image subtitles (PGS/VobSub).
 
 Diagnostics: `event=vod.subtitle.embedded outcome=<found|no_index|failed>` (`tracks`, or
 `reason` such as `http_403`/`timeout`) once per probe, and `event=vod.subtitle.embedded.failed
@@ -435,7 +448,9 @@ while the PIN holds it open: its subtitles are not sent, and a saved translation
   and `{`, `}`, and `\` are removed from replies so they can't form tags. Karaoke lines (`\k`),
   drawings (`\p1` until `\p0`), and lines with no visible text are not sent; signs are. One
   text repeated across layers or events (border and fill layers, tracked signs) is sent once and
-  translated alike; units go in time order, a repeated one at its earliest showing. The
+  translated alike; units go in time order, a repeated one at its earliest showing. Embedded
+  tracks reuse replies across batches while selected, up to 512 recent texts or 128 Ki UTF-16
+  code units for the source and reply combined. Each layer keeps its own styling. The
   translation is a synthetic ASS entry that `assjs` draws from the rebuilt file, which leaves out
   the sections `assjs` doesn't read (`[Fonts]`, `[Graphics]`, …). A shown source is parsed only
   while a translation could be offered (AI features on, VOD, no MSE), once, and kept while it or

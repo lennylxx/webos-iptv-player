@@ -57,6 +57,37 @@ describe('parseMkvSubtitleHeader', () => {
     expect(parseMkvSubtitleHeader(mkv.bytes)?.tracks.map(t => [t.number, t.language])).toEqual([[4, 'eng']]);
   });
 
+  it.each([512, 35000])('rejects a truncated %i-byte style header without dropping other tracks', size => {
+    const codecPrivate = '[Script Info]\n;' + 'x'.repeat(size - 15);
+    const { bytes } = buildMkv([TEXT_1, { ...TEXT_2, codec: 'S_TEXT/ASS', codecPrivate }], []);
+    const partial = bytes.subarray(0, bytes.indexOf(91) + 30);
+    expect(parseMkvSubtitleHeader(partial)?.tracks.map(t => t.number)).toEqual([2]);
+  });
+
+  it('uses SSA background color for outlines and applies AlphaLevel to all colors', () => {
+    const codecPrivate = [
+      '[V4 Styles]', 'Format: Name, PrimaryColour, SecondaryColour, BackColour, AlphaLevel',
+      'Style: Top,16777215,&H00FF00,255,128',
+    ].join('\n');
+    const { bytes } = buildMkv([{ ...TEXT_1, codec: 'S_TEXT/SSA', codecPrivate }], []);
+    const header = parseMkvSubtitleHeader(bytes)?.tracks[0].assHeader;
+    expect(header).toContain('OutlineColour');
+    expect(header).toContain('&H80FFFFFF');
+    expect(header).toContain('&H8000FF00');
+    expect(header?.match(/&H800000FF/g)).toHaveLength(2);
+  });
+
+  it('maps SSA top and middle alignment to ASS and ignores oversized style headers', () => {
+    const codecPrivate = '[V4 Styles]\nFormat: Name, Alignment, Fontsize\nStyle: Top,6,18\nStyle: Middle,10,24';
+    const mkv = buildMkv([
+      { ...TEXT_1, codec: 'S_TEXT/SSA', codecPrivate },
+      { ...TEXT_2, codec: 'S_TEXT/ASS', codecPrivate: '[Script Info]\n' + 'x'.repeat(32768) },
+    ], []);
+    const tracks = parseMkvSubtitleHeader(mkv.bytes)?.tracks;
+    expect(tracks).toHaveLength(1);
+    expect(tracks?.[0].assHeader).toContain('Style: Top,8,18\nStyle: Middle,5,24');
+  });
+
   it('reads how a track stores its payloads and skips encrypted tracks', () => {
     const mkv = buildMkv([
       VIDEO,

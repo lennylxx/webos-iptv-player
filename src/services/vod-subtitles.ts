@@ -5,6 +5,7 @@ import { createLogger } from '../utils/logger';
 import { t } from '../i18n';
 import { WebVttCueTrack } from './webvtt-cue-track';
 import type { VttCue } from '../utils/webvtt';
+import { MkvAssWindow, type EmbeddedAssRenderer } from './mkv-ass';
 
 const log = createLogger('VodSubs');
 
@@ -12,6 +13,7 @@ export type CueListener = (added: VttCue[], removed?: VttCue) => void;
 
 /** Cues that arrive over time, such as a subtitle track read out of the video file. */
 export interface ProgressiveCueSource {
+  readonly assHeader?: string;
   /** Cues loaded so far, in no particular order. */
   readonly loaded: VttCue[];
   /** Every cue in time order, once all have loaded. */
@@ -30,6 +32,8 @@ export interface ProgressiveCueSource {
  * paint them on some older webOS releases, while `addTextTrack()` does.
  */
 export class VodSubtitles {
+  constructor(private ass?: EmbeddedAssRenderer) {}
+
   private entries: Array<{
     name: string;
     lang: string;
@@ -48,13 +52,19 @@ export class VodSubtitles {
   private gen = 0;
   private _activeIndex = -1;
   // The progressive source being shown, and how its live cues stop.
-  private streaming: { source: ProgressiveCueSource; unsubscribe: () => void } | null = null;
+  private streaming: { source: ProgressiveCueSource; unsubscribe: () => void; window?: MkvAssWindow } | null = null;
   private offset = 0;
   private readonly onSeeking = (): void => {
-    if (this.streaming && this.video) this.streaming.source.focus(this.cueTime(this.video));
+    if (!this.streaming || !this.video) return;
+    const time = this.cueTime(this.video);
+    this.streaming.window?.advance(time);
+    this.streaming.source.focus(time);
   };
   private readonly onTimeUpdate = (): void => {
-    if (this.streaming && this.video) this.streaming.source.advance(this.cueTime(this.video));
+    if (!this.streaming || !this.video) return;
+    const time = this.cueTime(this.video);
+    this.streaming.window?.advance(time);
+    this.streaming.source.advance(time);
   };
 
   get activeIndex(): number {
@@ -123,9 +133,39 @@ export class VodSubtitles {
     gen: number,
     continuing: boolean,
   ): void {
-    this.cueTrack.attach(video, entry.name, entry.lang);
+    const time = this.cueTime(video);
+    if (source.assHeader) {
+      if (!this.ass) return;
+      const window = new MkvAssWindow(source, this.ass);
+      this.streaming = { source, window, unsubscribe: source.subscribe(window.update) };
+      window.advance(time);
+    } else {
+      this.cueTrack.attach(video, entry.name, entry.lang);
+      const add = this.renderCues(source, video);
+      add(source.loaded);
+      this.streaming = { source, unsubscribe: source.subscribe(add) };
+    }
+    video.addEventListener('seeking', this.onSeeking);
+    video.addEventListener('timeupdate', this.onTimeUpdate);
+    if (continuing) source.advance(time);
+    else source.focus(time);
+    if (!source.done || source.assHeader) return;
+    this.load(entry).then((cues) => {
+      if (gen !== this.gen) return;
+      this.stopStreaming();
+      this.cueTrack.clear();
+      this.shownCues = cues.map(cue => this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings));
+      this.cueTrack.redraw();
+      log.info('loaded', cues.length, 'embedded cues');
+    }, () => {
+      // The source logged why; the cues loaded so far stay on screen.
+      if (gen === this.gen) this.stopStreaming();
+    });
+  }
+
+  private renderCues(source: ProgressiveCueSource, video: HTMLVideoElement): CueListener {
     const rendered = source.done ? null : new Map<VttCue, VTTCue>();
-    const add: CueListener = (cues, removed) => {
+    return (cues, removed) => {
       let redraw = false;
       if (removed && rendered) {
         const old = rendered.get(removed);
@@ -147,29 +187,12 @@ export class VodSubtitles {
       }
       if (rendered && (redraw || video.paused)) this.cueTrack.redraw();
     };
-    add(source.loaded);
-    this.streaming = { source, unsubscribe: source.subscribe(add) };
-    video.addEventListener('seeking', this.onSeeking);
-    video.addEventListener('timeupdate', this.onTimeUpdate);
-    if (continuing) source.advance(this.cueTime(video));
-    else source.focus(this.cueTime(video));
-    if (!source.done) return;
-    this.load(entry).then((cues) => {
-      if (gen !== this.gen) return;
-      this.stopStreaming();
-      this.cueTrack.clear();
-      this.shownCues = cues.map(cue => this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings));
-      this.cueTrack.redraw();
-      log.info('loaded', cues.length, 'embedded cues');
-    }, () => {
-      // The source logged why; the cues loaded so far stay on screen.
-      if (gen === this.gen) this.stopStreaming();
-    });
   }
 
   private stopStreaming(keepReader = false): void {
     if (!this.streaming) return;
     this.streaming.unsubscribe();
+    this.streaming.window?.stop();
     if (!keepReader) this.streaming.source.pause();
     this.streaming = null;
     this.video?.removeEventListener('seeking', this.onSeeking);
@@ -307,7 +330,7 @@ export class VodSubtitles {
   setOffset(seconds: number): void {
     this.offset = seconds;
     this.cueTrack.setOffset(seconds);
-    if (this.video && this.streaming && !this.streaming.source.done) this.streaming.source.advance(this.cueTime(this.video));
+    if (this.streaming && (!this.streaming.source.done || this.streaming.window)) this.onTimeUpdate();
   }
 
   owns(track: TextTrack): boolean {

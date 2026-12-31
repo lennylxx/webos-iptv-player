@@ -1,4 +1,5 @@
 import { CueTranslationDoc } from './cue-translation';
+import { AssPacketTranslations } from './mkv-ass';
 import { SubtitleTranslation } from './subtitle-translation';
 import type { LlmError } from './llm/client';
 import type { VttCue } from '../utils/webvtt';
@@ -15,6 +16,7 @@ export class StreamingTranslation implements ProgressiveCueSource {
   private copies = new Map<VttCue, VttCue>();
   private translated = new WeakSet<VttCue>();
   private skipped = new WeakSet<VttCue>();
+  private ass?: AssPacketTranslations;
   private replies = { unusable: 0 };
   private listener?: CueListener;
   private job?: SubtitleTranslation;
@@ -34,6 +36,8 @@ export class StreamingTranslation implements ProgressiveCueSource {
   get loaded(): VttCue[] {
     return this.source.loaded.map(cue => this.copy(cue));
   }
+
+  get assHeader(): string | undefined { return this.source.assHeader; }
 
   private copy(cue: VttCue): VttCue {
     let copy = this.copies.get(cue);
@@ -57,6 +61,7 @@ export class StreamingTranslation implements ProgressiveCueSource {
       off();
       this.listener = undefined;
       this.copies.clear();
+      this.ass = undefined;
       this.translated = new WeakSet();
     };
   }
@@ -127,19 +132,32 @@ export class StreamingTranslation implements ProgressiveCueSource {
       if (batch.length > MAX_LINES) batch.pop();
     });
     if (!batch.length) return;
-    const doc = new CueTranslationDoc(batch);
+    const changed: VttCue[] = [];
+    const write = (index: number, text: string) => {
+      const copy = this.copies.get(batch[index]);
+      if (!copy) return;
+      this.translated.add(batch[index]);
+      copy.text = text;
+      changed.push(copy);
+    };
+    const flush = () => {
+      if (changed.length) this.listener?.(changed.splice(0));
+    };
+    const doc = this.assHeader
+      ? (this.ass ??= new AssPacketTranslations()).prepare(batch, write)
+      : new CueTranslationDoc(batch);
+    flush();
+    if (!doc.units.length) {
+      for (const cue of batch) this.translated.add(cue);
+      this.schedule();
+      return;
+    }
     const job = new SubtitleTranslation(doc.units, this.target, () => this.position, (indices, texts) => {
       if (this.job !== job || !this.allowed()) return;
-      const translated = doc.texts(indices, texts);
-      const changed: VttCue[] = [];
-      indices.forEach((index, i) => {
-        const copy = this.copies.get(batch[index]);
-        if (!copy) return;
-        this.translated.add(batch[index]);
-        copy.text = translated[i];
-        changed.push(copy);
-      });
-      if (changed.length) this.listener?.(changed);
+      if (doc instanceof CueTranslationDoc) {
+        doc.texts(indices, texts).forEach((text, i) => write(indices[i], text));
+      } else doc.apply(indices, texts);
+      flush();
     }, undefined, { streaming: this.replies });
     this.job = job;
     void job.start().then(({ error }) => {

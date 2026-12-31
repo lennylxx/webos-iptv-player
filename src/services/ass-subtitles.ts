@@ -79,6 +79,18 @@ export class AssSubtitles {
     return this.shown === index && !!this.ass;
   }
 
+  async showEmbedded(content: string): Promise<void> {
+    const gen = ++this.gen;
+    try {
+      if (!this.Ass) this.Ass = (await import('assjs')).default as unknown as AssConstructor;
+      if (gen !== this.gen) return;
+      this.destroyInstance();
+      this.render(content);
+    } catch (e) {
+      log.warn('Embedded ASS render failed:', e);
+    }
+  }
+
   /** The text of the i-th sidecar, fetched once. */
   contentOf(index: number): Promise<string> {
     const sidecar = this.sidecars[index];

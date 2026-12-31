@@ -11,6 +11,7 @@ export const EL = {
   TrackNumber: 0xd7,
   TrackType: 0x83,
   CodecID: 0x86,
+  CodecPrivate: 0x63a2,
   DefaultDuration: 0x23e383,
   Video: 0xe0,
   PixelWidth: 0xb0,
@@ -46,6 +47,7 @@ export const EL = {
 
 const TRACK_TYPE_SUBTITLE = 17;
 const TEXT_CODEC = 'S_TEXT/UTF8';
+const MAX_ASS_HEADER = 32 * 1024;
 /** How a track's block payloads are stored: zlib-compressed, or with a common prefix stripped. */
 export type MkvContentEncoding = { kind: 'zlib' } | { kind: 'strip'; prefix: Uint8Array };
 
@@ -57,6 +59,7 @@ export interface MkvSubtitleTrack {
   isDefault: boolean;
   isForced: boolean;
   encoding?: MkvContentEncoding;
+  assHeader?: string;
 }
 
 export interface MkvAudioTrack {
@@ -151,13 +154,62 @@ function parseEncoding(b: Uint8Array, el: Element): MkvContentEncoding | undefin
 
 const TRACK_TYPE_AUDIO = 2;
 
+function ssaStyle(line: string, format: string[]): string {
+  const fields = line.slice(line.indexOf(':') + 1).trim().split(/\s*,\s*/);
+  const alignment = format.indexOf('alignment');
+  // assjs converts inline SSA alignment but treats style alignment as ASS.
+  const value = Number(fields[alignment]);
+  if (value >= 5 && value <= 7) fields[alignment] = String(value + 2);
+  if (value >= 9 && value <= 11) fields[alignment] = String(value - 5);
+  const alpha = Number(fields[format.indexOf('alphalevel')]);
+  if (alpha >= 0 && alpha <= 255) {
+    const opacity = ('0' + Math.floor(alpha).toString(16)).slice(-2);
+    for (const name of ['primarycolour', 'secondarycolour', 'backcolour', 'outlinecolour']) {
+      const i = format.indexOf(name);
+      if (i < 0 || !fields[i]) continue;
+      const color = Number(fields[i].replace(/^&H/i, '0x').replace(/&$/, ''));
+      if (isFinite(color)) fields[i] = '&H' + (opacity + ('000000' + (color & 0xffffff).toString(16)).slice(-6)).toUpperCase();
+    }
+  }
+  const back = format.indexOf('backcolour');
+  if (back >= 0 && format.indexOf('outlinecolour') < 0) fields.push(fields[back]);
+  return 'Style: ' + fields.join(',');
+}
+
+function assHeader(text: string): string {
+  const lines: string[] = [];
+  let keep = false;
+  let legacy = false;
+  let format: string[] = [];
+  for (const raw of text.split(/\r\n?|\n/)) {
+    const line = raw.trim();
+    if (line[0] === '[') {
+      // Only the container's timed blocks supply events, never CodecPrivate.
+      keep = /^\[(?:Script Info|V4\+? Styles)\]$/i.test(line);
+      legacy = /^\[V4 Styles\]$/i.test(line);
+      format = [];
+    }
+    if (!keep) continue;
+    if (legacy && /^format\s*:/i.test(line)) {
+      format = line.slice(line.indexOf(':') + 1).trim().toLowerCase().split(/\s*,\s*/);
+      const outline = format.indexOf('backcolour') >= 0 && format.indexOf('outlinecolour') < 0;
+      lines.push(outline ? line + ', OutlineColour' : line);
+    } else if (legacy && format.length && /^style\s*:/i.test(line)) {
+      lines.push(ssaStyle(line, format));
+    } else lines.push(line);
+  }
+  return lines.join('\n').trim();
+}
+
 // A text subtitle track, an audio track, or null for any other.
 export function parseTrack(
   b: Uint8Array, el: Element, readUtf8: (bytes: Uint8Array, start: number, end: number) => string,
+  readPrivate = readUtf8,
 ): MkvSubtitleTrack | { audio: MkvAudioTrack } | null {
   let number = 0;
   let type = 0;
   let codec = '';
+  let data: Element | undefined;
   let name = '';
   let language = 'eng';
   let ietf = '';
@@ -169,6 +221,7 @@ export function parseTrack(
       case EL.TrackNumber: number = readUint(b, child.start, child.end); break;
       case EL.TrackType: type = readUint(b, child.start, child.end); break;
       case EL.CodecID: codec = readAscii(b, child.start, child.end); break;
+      case EL.CodecPrivate: data = child.next === child.end ? child : undefined; break;
       case EL.Name: name = readUtf8(b, child.start, child.end).trim(); break;
       case EL.Language: language = readAscii(b, child.start, child.end); break;
       case EL.LanguageIETF: ietf = readAscii(b, child.start, child.end); break;
@@ -178,8 +231,14 @@ export function parseTrack(
     }
   });
   if (type === TRACK_TYPE_AUDIO) return { audio: { language: ietf || language, isDefault } };
-  if (type !== TRACK_TYPE_SUBTITLE || codec !== TEXT_CODEC || !number || encoding === null) return null;
+  if (type !== TRACK_TYPE_SUBTITLE || !number || encoding === null) return null;
   const track: MkvSubtitleTrack = { number, name, language: ietf || language, isDefault, isForced };
+  if (codec === 'S_TEXT/ASS' || codec === 'S_TEXT/SSA') {
+    if (!data || data.end - data.start > MAX_ASS_HEADER) return null;
+    const header = assHeader(readPrivate(b, data.start, data.end));
+    if (!/^\[(?:Script Info|V4\+? Styles)\]/im.test(header)) return null;
+    track.assHeader = header;
+  } else if (codec !== TEXT_CODEC) return null;
   if (encoding) track.encoding = encoding;
   return track;
 }

@@ -1036,8 +1036,15 @@ test('plays and translates observed MKV subtitles without a separate media fetch
   });
   await page.route(control + INSPECTION_PATH, route => {
     expect(route.request().postDataJSON()).toEqual({ token });
-    const tracks = [{ number: 2, language: 'l1', name: 'Track 1', isDefault: false, isForced: false }];
-    const cues = [{ track: 2, offset: 88, start: 1, end: 3, text: 'Line 1' }];
+    const tracks = [
+      { number: 2, language: 'l1', name: 'Track 1', isDefault: false, isForced: false },
+      { number: 3, language: 'l1', name: 'Track 2', isDefault: false, isForced: false,
+        assHeader: SAMPLE_ASS.split('[Events]')[0] },
+    ];
+    const cues = [
+      { track: 2, offset: 88, start: 1, end: 3, text: 'Line 1' },
+      { track: 3, offset: 98, start: 0, end: 3, text: '1,0,Default,Actor,0,0,0,,{\\an7\\pos(40,30)}Line 2' },
+    ];
     return route.fulfill({ contentType: 'application/x-ndjson',
       body: [{ tracks }, { cues }].map(update => JSON.stringify({ returnValue: true, token, update }) + '\n').join('') });
   });
@@ -1055,7 +1062,46 @@ test('plays and translates observed MKV subtitles without a separate media fetch
   await expect.poll(() => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
     (video.textTracks[0]?.cues?.[0] as VTTCue | undefined)?.text)).toBe('Bravo');
   expect(ai.sent).toEqual(['[1] Line 1']);
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.getByText('Track 2', { exact: true }).click();
+  const overlay = page.locator('#ass-overlay .ASS-dialogue');
+  await expect(overlay).toHaveText('Line 2');
+  const before = await overlay.boundingBox();
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.locator('[data-menu-action="__subs_translate__"]').click();
+  await expect(overlay).toHaveText('Bravo');
+  expect((await overlay.boundingBox())!.x).toBeCloseTo(before!.x, 0);
+  expect(ai.sent).toEqual(['[1] Line 1', '[1] Line 2']);
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.getByText('Off', { exact: true }).click();
+  await expect(overlay).toHaveCount(0);
   expect(reads).toEqual([]);
+});
+
+test('renders indexed MKV SSA dialogue after the final block loads', async ({ page }) => {
+  const codecPrivate = [
+    '[Script Info]', 'ScriptType: v4.00', 'PlayResX: 640', 'PlayResY: 480', '[Project]', 'Title: ignored', '[V4 Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding',
+    'Style: Default,sans-serif,24,16777215,0,0,255,0,0,1,2,0,6,10,10,10,128,1',
+  ].join('\n');
+  const file = buildMkv([{ number: 2, type: 17, codec: 'S_TEXT/SSA', language: 'l1', name: 'Track 1', codecPrivate }],
+    [{ track: 2, time: 0, duration: 5000, text: '0,0,Default,,0,0,0,,Alpha, Bravo' }]);
+  const found = page.waitForEvent('console', msg => msg.text().includes('event=vod.subtitle.embedded outcome=found'));
+  await startFakeVod(page, file.bytes);
+  await found;
+  await page.mouse.move(1900, 540);
+  const menu = page.locator('#player-menu');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.getByText('Track 1', { exact: true }).click();
+  const dialogue = page.locator('#ass-overlay .ASS-dialogue');
+  await expect(dialogue).toHaveText('Alpha, Bravo');
+  expect((await dialogue.boundingBox())!.y).toBeLessThan(270);
+  const colors = await dialogue.locator('[data-text]').first().evaluate(el => {
+    const style = getComputedStyle(el);
+    return ['fill', 'border'].map(key => style.getPropertyValue(`--ass-${key}-color`).replace(/\s/g, ''));
+  });
+  expect(colors[0]).toMatch(/^rgba\(255,255,255,0\.49/);
+  expect(colors[1]).toMatch(/^rgba\(255,0,0,0\.49/);
 });
 
 test('a late native duplicate keeps MKV subtitle focus and OK selects its new playback index', async ({ page }) => {

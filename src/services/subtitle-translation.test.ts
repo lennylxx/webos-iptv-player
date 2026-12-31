@@ -48,9 +48,9 @@ function later(task: LlmTextTask): Promise<Outcome> {
 }
 
 describe('streaming MKV translation', () => {
-  function setup() {
+  function setup(assHeader?: string) {
     vi.useFakeTimers();
-    const observed = new ObservedSubtitles([{ number: 1, name: '', language: 'l1', isDefault: true, isForced: false }]);
+    const observed = new ObservedSubtitles([{ number: 1, name: '', language: 'l1', isDefault: true, isForced: false, assHeader }]);
     const onFailure = vi.fn();
     const stream = new StreamingTranslation(observed.tracks[0], 'l2', () => true, onFailure);
     const shown = new Set<VttCue>();
@@ -60,10 +60,28 @@ describe('streaming MKV translation', () => {
     });
     stream.focus(0);
     stream.start();
-    const append = (start: number, text: string) =>
-      observed.append([{ track: 1, offset: start, start, end: start + 2, text }]);
+    const append = (start: number, text: string, offset = start) =>
+      observed.append([{ track: 1, offset, start, end: start + 2, text }]);
     return { stream, shown, off, append, onFailure };
   }
+
+  it.each([false, true])('translates overlapping ASS layers once and preserves each style (late=%s)', async late => {
+    const { append, shown, off } = setup('[Script Info]');
+    runText.mockImplementation(translate);
+    append(1, '0,0,Border,,0,0,0,,{\\bord3}Alpha', 1);
+    if (late) await vi.runAllTimersAsync();
+    append(1, '1,1,Fill,,0,0,0,,{\\bord0}Alpha', 2);
+    append(3, '2,0,Default,,0,0,0,,Bravo', 3);
+    await vi.runAllTimersAsync();
+    expect(runText.mock.calls.map(([task]) => task.user)).toEqual(
+      late ? ['[1] Alpha', '[1] Bravo'] : ['[1] Alpha\n[2] Bravo']);
+    expect(Array.from(shown, cue => [cue.start, cue.end, cue.text])).toEqual([
+      [1, 3, '0,0,Border,,0,0,0,,{\\bord3}Alpha (l2)'],
+      [1, 3, '1,1,Fill,,0,0,0,,{\\bord0}Alpha (l2)'],
+      [3, 5, '2,0,Default,,0,0,0,,Bravo (l2)'],
+    ]);
+    off();
+  });
 
   it('stops after two unusable replies across arrivals and retries the originals on demand', async () => {
     const { stream, shown, off, append, onFailure } = setup();

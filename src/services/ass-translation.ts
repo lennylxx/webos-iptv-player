@@ -30,8 +30,8 @@ interface AssEvent extends TextParts {
   end: number;
 }
 
-const KARAOKE = /\\(?:k[fot]?|K)\d/;
-const DRAWING = /\\p(\d+(?:\.\d+)?)/g;
+const KARAOKE = /\\(?:k[fot]?|K)-?\d/;
+const DRAWING = /[()]|\\p(-?\d[^\\{}()]*)/g;
 // Whitespace, \h, and line breaks around the text stay where they are.
 const EDGE_START = /^(?:\s|\\[Nnh])+/;
 const EDGE_END = /(?:\s|\\[Nnh])+$/;
@@ -59,7 +59,7 @@ function splitFields(body: string, count: number): string[] | null {
 }
 
 // Text runs, override blocks, and drawing runs (\p1 until \p0, as libass draws them), kept unsent.
-function pieces(text: string): Piece[] {
+function pieces(text: string): Piece[] | null {
   const out: Piece[] = [];
   let drawing = false;
   let at = 0;
@@ -72,7 +72,17 @@ function pieces(text: string): Piece[] {
     const block = text.slice(open, close + 1);
     out.push({ kind: 'block', raw: block });
     DRAWING.lastIndex = 0;
-    for (let match = DRAWING.exec(block); match; match = DRAWING.exec(block)) drawing = Number(match[1]) > 0;
+    let depth = 0;
+    for (let match = DRAWING.exec(block); match; match = DRAWING.exec(block)) {
+      if (match[0] === '(') depth++;
+      else if (match[0] === ')') depth--;
+      // A drawing toggle inside a transform is not a top-level mode change.
+      else {
+        const scale = Number(match[1]);
+        if (depth !== 0 || !Number.isFinite(scale)) return null;
+        drawing = scale !== 0;
+      }
+    }
     at = close + 1;
   }
   return out;
@@ -147,6 +157,13 @@ const ASS_DIALECT: Omit<Dialect, 'sendable'> = {
 /** The Text field for a translation, with each marker back as its block; markers that don't add up drop the styling. */
 export function reassemble(parts: TextParts, translated: string): Reassembled {
   return reassembleWith(parts, translated, clean);
+}
+
+export function splitAssText(text: string) {
+  if (KARAOKE.test(text)) return null;
+  const hardSoftBreaks = /\\q2/.test(text);
+  const runs = pieces(text);
+  return runs && splitText(runs, { ...ASS_DIALECT, sendable: raw => sendable(raw, hardSoftBreaks) });
 }
 
 /**
@@ -240,9 +257,7 @@ export class AssTranslationDoc {
 
   // Splits a Text field into what stays and what is sent; null skips the event.
   private event(line: number, head: string, text: string, start: number, end: number): { event: AssEvent; sent: string } | null {
-    if (KARAOKE.test(text)) return null;
-    const hardSoftBreaks = /\\q2/.test(text);
-    const split = splitText(pieces(text), { ...ASS_DIALECT, sendable: raw => sendable(raw, hardSoftBreaks) });
+    const split = splitAssText(text);
     if (!split) return null;
     const { sent, ...parts } = split;
     const event: AssEvent = { line, head, ...parts, start, end };

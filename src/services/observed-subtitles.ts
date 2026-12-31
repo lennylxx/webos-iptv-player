@@ -10,6 +10,8 @@ export class ObservedTrack implements ProgressiveCueSource {
 
   constructor(readonly track: InspectionTrack) {}
 
+  get assHeader(): string | undefined { return this.track.assHeader; }
+
   subscribe(listener: CueListener): () => void {
     this.listener = listener;
     return () => { this.listener = undefined; };
@@ -54,7 +56,8 @@ export class ObservedSubtitles {
     for (const cue of cues) {
       const source = this.tracks.find(item => item.track.number === cue.track);
       if (!source || source.loaded.some(item => item.offset === cue.offset)) continue;
-      const text = cue.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const text = source.assHeader ? cue.text
+        : cue.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       source.add({ ...cue, text });
       this.history.push(source);
       this.length += text.length;

@@ -324,6 +324,19 @@ describe('VOD response inspection', () => {
     expect(bytes[cues[1].offset]).toBe(ID.SimpleBlock);
   });
 
+  it.each(['ASS', 'SSA'])('streams %s styles and packets without Cues or the track-name length limit', codec => {
+    const header = '[Script Info]\n;' + 'x'.repeat(600) + '\nPlayResX: 640';
+    const text = '4,1,Default,,0,0,0,,{\\i1}Alpha, Bravo';
+    const { bytes } = buildMkv([video, {
+      ...subtitle, codec: 'S_TEXT/' + codec, codecPrivate: header +
+        '\r\n[Project]\r\nTitle: ignored\r\n[V4+ Styles]\r\nFormat: Name, Alignment\r\nStyle: Top,8\r\n[Events]\r\nDialogue: ignored',
+    }], [{ ...line, duration: 700, text }], { omitCues: true });
+    const { read, updates, cues } = inspect();
+    read(bytes, 0, 3);
+    expect(updates[0].tracks).toMatchObject([{ number: 2, assHeader: header + '\n[V4+ Styles]\nFormat: Name, Alignment\nStyle: Top,8' }]);
+    expect(cues).toMatchObject([{ track: 2, start: 1.5, end: 2.2, text }]);
+  });
+
   it('reports WebM metadata only', () => {
     const { read, updates } = inspect('webm');
     read(buildMkv([video, subtitle], [line]).bytes);

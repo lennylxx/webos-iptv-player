@@ -4,7 +4,7 @@ import type { MediaInfo } from '../shared/media-info';
 import { parseMkvTracksInfo } from '../shared/mkv-info';
 import { EL, eachElement, parseTrack, type MkvAudioTrack, type MkvSubtitleTrack } from '../shared/mkv-tracks';
 import { InspectionReader, type Block, type Sink } from './inspection-reader';
-import { MAX_TEXT_BYTES, SubtitleDecoder, trackName } from './inspection-text';
+import { MAX_TEXT_BYTES, SubtitleDecoder, trackName, trackText } from './inspection-text';
 
 const MAX_READERS = 4;
 const MAX_TRACKS = 32;
@@ -232,10 +232,11 @@ export class VodInspector implements Sink {
       return;
     }
     const tracks: InspectionTrack[] = [];
+    let headerBudget = 64 * 1024;
     const audioTracks: MkvAudioTrack[] = [];
     eachElement(bytes, 0, bytes.length, (entry) => {
       if (entry.id !== EL.TrackEntry || entry.next > bytes.length) return;
-      const track = parseTrack(bytes, entry, trackName);
+      const track = parseTrack(bytes, entry, trackName, trackText);
       if (!track) return;
       if ('audio' in track) {
         if (audioTracks.length < MAX_TRACKS && track.audio.language.length <= 64) audioTracks.push(track.audio);
@@ -244,8 +245,15 @@ export class VodInspector implements Sink {
       const { number, name, language, isDefault, isForced, encoding } = track;
       if (!isSafeInteger(number) || language.length > 64 || tracks.length >= MAX_TRACKS || this.subtitles[number]) return;
       if (encoding?.kind === 'strip' && encoding.prefix.length > MAX_TEXT_BYTES) return;
+      const item: InspectionTrack = { number, name, language, isDefault, isForced };
+      if (track.assHeader) {
+        const size = Buffer.byteLength(JSON.stringify(track.assHeader), 'utf8');
+        if (size > headerBudget) return;
+        headerBudget -= size;
+        item.assHeader = track.assHeader;
+      }
       this.subtitles[number] = track;
-      tracks.push({ number, name, language, isDefault, isForced });
+      tracks.push(item);
     });
     this.discovered = true;
     this.emit({ ...(info ? { info } : {}), tracks, audioTracks });

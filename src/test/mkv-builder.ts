@@ -71,6 +71,7 @@ export const ID = {
   TrackNumber: 0xd7,
   TrackType: 0x83,
   CodecID: 0x86,
+  CodecPrivate: 0x63a2,
   Name: 0x536e,
   Language: 0x22b59c,
   FlagForced: 0x55aa,
@@ -94,12 +95,14 @@ export const ID = {
   CueTrack: 0xf7,
   CueClusterPosition: 0xf1,
   CueRelativePosition: 0xf0,
+  CueDuration: 0xb2,
 };
 
 export interface TestTrack {
   number: number;
   type: number;
   codec: string;
+  codecPrivate?: string;
   name?: string;
   language?: string;
   forced?: boolean;
@@ -124,6 +127,7 @@ export interface TestBlock {
   time: number;
   /** Milliseconds; a SimpleBlock when absent. */
   duration?: number;
+  cueDuration?: number;
   text: string;
 }
 
@@ -169,6 +173,7 @@ export function buildMkv(tracks: TestTrack[], blocks: TestBlock[], options: Test
     el(ID.TrackNumber, uint(t.number)),
     el(ID.TrackType, uint(t.type)),
     el(ID.CodecID, str(t.codec)),
+    ...(t.codecPrivate ? [el(ID.CodecPrivate, str(t.codecPrivate))] : []),
     ...(t.name ? [el(ID.Name, str(t.name))] : []),
     ...(t.language ? [el(ID.Language, str(t.language))] : []),
     ...(t.forced ? [el(ID.FlagForced, uint(1))] : []),
@@ -199,6 +204,7 @@ export function buildMkv(tracks: TestTrack[], blocks: TestBlock[], options: Test
     const location = (track: number, relative: number) => el(ID.CueTrackPositions, [
       el(ID.CueTrack, uint(track)), el(ID.CueClusterPosition, uint(p.cluster)),
       ...(options.noRelative ? [] : [el(ID.CueRelativePosition, uint(relative))]),
+      ...(track === p.block.track && p.block.cueDuration ? [el(ID.CueDuration, uint(p.block.cueDuration))] : []),
     ]);
     const indexed = options.indexedSubtitles;
     return el(ID.CuePoint, [

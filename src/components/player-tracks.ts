@@ -150,8 +150,8 @@ export class PlayerTracks {
   private subs = new HlsSubtitles(); // self-rendered subtitles on the webOS native path
   private dashSubs = new DashSubtitles(); // self-rendered DASH WebVTT on the native path
   private attachedVod: VodPlayback | null = null;
-  private vodSubs = new VodSubtitles(); // sidecar SRT/WebVTT tracks for VOD (Xtream)
   private assSubs = new AssSubtitles(); // sidecar ASS/SSA subtitles for VOD, drawn by assjs
+  private vodSubs = new VodSubtitles(this.assSubs);
   private vodTextSidecars: SidecarSubtitle[] = []; // SRT/WebVTT sidecars of the current VOD item
   private vodAssSidecars: SidecarSubtitle[] = []; // the ASS/SSA sidecars of the current VOD item
   private activeAssIndex = -1; // index into vodAssSidecars currently shown (-1 = none)
@@ -1571,7 +1571,7 @@ export class PlayerTracks {
       if (index >= VOD_SUBTITLE_BASE) {
         this.disableNativeSubtitles(list);
         this.activeAssIndex = -1;
-        this.assSubs.hide();
+        if (this.vodSubs.activeIndex !== shownEntry) this.assSubs.hide();
         void this.vodSubs.show(shownEntry);
         void this.runTranslation(index);
         return;

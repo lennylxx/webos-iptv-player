@@ -8,8 +8,12 @@ const MAX_WAITING = 56;
 const MAX_WAITING_BYTES = 128 * 1024;
 
 export function trackName(bytes: Uint8Array, start: number, end: number): string {
+  return trackText(bytes, start, Math.min(start + 512, end));
+}
+
+export function trackText(bytes: Uint8Array, start: number, end: number): string {
   let stop = start;
-  while (stop < end && stop - start < 512 && bytes[stop]) stop++;
+  while (stop < end && bytes[stop]) stop++;
   return bufferFromBytes(bytes.subarray(start, stop)).toString('utf8');
 }
 

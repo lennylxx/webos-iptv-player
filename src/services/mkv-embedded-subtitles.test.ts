@@ -83,6 +83,27 @@ function memoryStore() {
 }
 
 describe('saved tracks', () => {
+  it('invalidates cached ASS dialogue when an equal-length header changes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const options = { ...FAST, cacheKey: 'a1:vod:1', store: memoryStore() };
+    const openTrack = async (n: number) => {
+      const track = { ...TEXT_1, codec: 'S_TEXT/ASS', codecPrivate: `[Script Info]\nTitle: Film ${n}` };
+      const text = `0,0,Default,,0,0,0,,Line ${n}`;
+      serve(buildMkv([VIDEO, track], [{ track: 2, time: 0, duration: 1000, text }]).bytes);
+      requests = [];
+      const cues = trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, options));
+      cues.focus(0);
+      expect((await cues.done)[0].text).toBe(text);
+      cues.stop();
+      await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+    };
+    await openTrack(1);
+    await openTrack(1);
+    expect(requests.map(r => r.start)).toEqual([0]);
+    await openTrack(2);
+    expect(requests.length).toBeGreaterThan(1);
+  });
+
   it('reads only the file\'s front when the same film opens again, and shows the cues read before', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const mkv = buildMkv([VIDEO, TEXT_1, TEXT_2], [...BLOCKS, { track: 3, time: 5000, text: 'Other' }]);
@@ -221,6 +242,26 @@ describe('probeMkvSubtitles', () => {
 });
 
 describe('MkvTrackCues', () => {
+  it.each(['select', 'seek', 'offset'])('loads a long ASS sign still active after %s but skips expired signs', async action => {
+    const header = '[Script Info]\n[Project]\nTitle: ignored\n[V4+ Styles]\nFormat: Name, Alignment\nStyle: Top,8';
+    const track = { ...TEXT_1, codec: 'S_TEXT/ASS', codecPrivate: header };
+    const mkv = buildMkv([VIDEO, track], [
+      { track: 2, time: 0, cueDuration: 30000, text: '1,0,Top,,0,0,0,,Alpha' },
+      { track: 2, time: 1000, cueDuration: 1000, text: '2,0,Top,,0,0,0,,Bravo' },
+      { track: 2, time: 2000, text: '3,0,Top,,0,0,0,,Charlie' },
+    ]);
+    serve(mkv.bytes);
+    const cues = trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, FAST));
+    if (action !== 'select') cues.focus(30);
+    if (action === 'offset') cues.advance(29);
+    else cues.focus(15);
+    await vi.waitFor(() => expect(starts(cues)).toEqual([0]));
+    expect(cues.loaded[0].end).toBe(30);
+    expect(requests.filter(r => isBlock(mkv, r.start))).toHaveLength(1);
+    expect(cues.assHeader).toContain('Style: Top,8');
+    expect(cues.assHeader).not.toContain('ignored');
+  });
+
   it('loads only the window ahead of playback, then more as it moves on', async () => {
     const step = LOOKAHEAD_S / 2;
     const blocks = [0, 1, 2, 3, 4].map(n => ({ track: 2, time: n * step * 1000, duration: 1000, text: `Line ${n + 1}` }));
@@ -264,6 +305,17 @@ describe('MkvTrackCues', () => {
     expect(requests.filter(r => isBlock(mkv, r.start))).toHaveLength(6);
     expect(maxOpen).toBe(1);
     for (let i = 1; i < requests.length; i++) expect(requests[i].at - requests[i - 1].at).toBeGreaterThanOrEqual(25);
+  });
+
+  it.each(['ASS', 'SSA'])('keeps indexed %s packets intact through zlib and uses block times', async codec => {
+    const header = '[Script Info]\nPlayResX: 640';
+    const track: TestTrack = { ...TEXT_1, codec: 'S_TEXT/' + codec, codecPrivate: header + '\n[Events]\nDialogue: ignored', encoding: 'zlib' };
+    const text = '4,1,Default,,0,0,0,,{\\i1}Alpha, Bravo & Charlie';
+    serve(buildMkv([VIDEO, track], [{ track: 2, time: 1250, duration: 500, text }]).bytes);
+    const cues = trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, FAST));
+    expect(cues.assHeader).toBe(header);
+    cues.focus(0);
+    await expect(cues.done).resolves.toEqual([{ start: 1.25, end: 1.75, text }]);
   });
 
   it('decodes a zlib-compressed track', async () => {

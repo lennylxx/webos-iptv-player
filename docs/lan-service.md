@@ -237,6 +237,11 @@ inspection. A 200 starts at zero; a 206 must have a valid Content-Range.
 HEAD, errors and encoded responses do not feed it. No inspection request
 goes upstream. A missing header or tail can leave stream info incomplete.
 
+MKV ASS/SSA tracks include `assHeader` with the script and styles from
+`CodecPrivate` (32 KiB per track, 64 KiB of serialized headers across
+the proxy session). Their timed text is the original Matroska dialogue
+packet. The app reconstructs the event times and draws the overlay.
+
 Each session retains at most 512 cues and 128 Ki UTF-16 code units across
 tracks. One subscriber receives the current snapshot and retained cues,
 then updates. Closing the session releases the parser, subscription and

@@ -114,7 +114,7 @@
 
 Off by default: turn on **Use AI features** and enter an OpenAI-compatible server — an online AI service or a local model on your home network — plus an API key if it needs one.
 
-- **Translation** — embedded MKV text subtitles as they arrive, SRT, WebVTT and ASS sidecars with styling preserved, program info in the Guide, Live, Search, and the player, and movie and series descriptions
+- **Translation** — embedded MKV text subtitles as they arrive (including styled ASS/SSA), SRT, WebVTT and ASS sidecars with styling preserved, program info in the Guide, Live, Search, and the player, and movie and series descriptions
 - **AI search** — find channels, programs, movies, and series from a request such as "football tonight", with AI-enhanced multilingual search and AI program genres
 - **AI suggestions** — for EPG mapping, parental controls, and channel tidy-up, and cleaner titles for online subtitle search
 - **Phone remote requests** — ask in your own words to find and play something, set a reminder, replay an aired program, seek or start over, switch episodes, or add favorites and Watchlist titles; most actions can be undone ([phone remote](docs/lan-service.md#phone-remote))

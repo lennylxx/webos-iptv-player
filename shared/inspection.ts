@@ -15,6 +15,7 @@ export interface ProxyOpenPayload {
 }
 
 export interface InspectionTrack {
+  assHeader?: string;
   number: number;
   name: string;
   language: string;

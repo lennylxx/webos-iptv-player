@@ -7,6 +7,7 @@ import type { SidecarSubtitle } from '../types';
 import { VodSubtitles, type ProgressiveCueSource } from './vod-subtitles';
 import type { VttCue } from '../utils/webvtt';
 import { ObservedSubtitles } from './observed-subtitles';
+import { StreamingTranslation } from './streaming-translation';
 
 class FakeVTTCue {
   line?: number;
@@ -435,6 +436,69 @@ describe('VodSubtitles', () => {
           if (type === 'timeupdate') timeupdate = null;
         }),
       } as unknown as HTMLVideoElement;
+    });
+
+    it.each([false, true])('removes a corrected ASS event outside the window before a short seek (translation=%s)', async translated => {
+      vi.useFakeTimers();
+      try {
+        const renderer = { showEmbedded: vi.fn<(script: string) => Promise<void>>(), hide: vi.fn() };
+        subs = new VodSubtitles(renderer);
+        const observed = new ObservedSubtitles([{
+          number: 2, language: 'l1', name: '', isDefault: false, isForced: false, assHeader: '[Script Info]',
+        }]);
+        const original = observed.tracks[0];
+        const source = translated ? new StreamingTranslation(original, 'l2', () => true, vi.fn()) : original;
+        video.currentTime = 15;
+        subs.attach(video, []);
+        await subs.show(subs.addProgressive(video, sidecar(), source));
+        observed.append([{ track: 2, offset: 1, start: 9, end: 14, fallback: true, text: '1,0,Default,,0,0,0,,Alpha' }]);
+        vi.runAllTimers();
+        expect(renderer.showEmbedded).toHaveBeenCalledOnce();
+        observed.append([{ track: 2, offset: 2, start: 9.5, end: 10, text: '2,0,Default,,0,0,0,,Bravo' }]);
+        video.currentTime = 10.5;
+        seeking?.();
+        vi.runAllTimers();
+        expect(renderer.hide).toHaveBeenCalledOnce();
+        expect(renderer.showEmbedded).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('coalesces ASS packets, rebuilds the window on seek and cancels pending redraws on Off', async () => {
+      vi.useFakeTimers();
+      try {
+        const renderer = { showEmbedded: vi.fn<(script: string) => Promise<void>>(), hide: vi.fn() };
+        subs = new VodSubtitles(renderer);
+        const observed = new ObservedSubtitles([{
+          number: 2, language: 'l1', name: '', isDefault: false, isForced: false, assHeader: '[Script Info]',
+        }]);
+        subs.attach(video, []);
+        await subs.show(subs.addProgressive(video, sidecar(), observed.tracks[0]));
+        const append = (order: number, start: number, text: string) => observed.append([{
+          track: 2, offset: order, start, end: start + 5, text: `${order},0,Default,,0,0,0,,${text}`,
+        }]);
+        append(2, 42, 'Bravo');
+        append(1, 42, 'Alpha');
+        append(3, 600, 'Charlie');
+        vi.runAllTimers();
+        expect(renderer.showEmbedded).toHaveBeenCalledOnce();
+        const first = renderer.showEmbedded.mock.calls[0][0];
+        expect(first).toMatch(/Alpha\nDialogue: .*Bravo/);
+        expect(first).not.toContain('Charlie');
+        video.currentTime = 600;
+        seeking?.();
+        vi.runAllTimers();
+        expect(renderer.showEmbedded.mock.calls[1][0]).toContain('0:10:00.00,0:10:05.00,Default,,0,0,0,,Charlie');
+        append(4, 601, 'Delta');
+        subs.hide();
+        vi.runAllTimers();
+        expect(renderer.hide).toHaveBeenCalledOnce();
+        expect(renderer.showEmbedded).toHaveBeenCalledTimes(2);
+        expect(addTextTrack).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('shows cues as they arrive, from the playback position', async () => {

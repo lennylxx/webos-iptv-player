@@ -2,6 +2,7 @@ import type { MkvSubtitleCuePoint, MkvSubtitleHeader } from '../parsers/mkv-subt
 import type { VttCue } from '../utils/webvtt';
 import { getCachedSubtitle, setCachedSubtitle } from './idb-cache';
 import { createLogger } from '../utils/logger';
+import { contentHash } from './llm/hash';
 
 const log = createLogger('MkvSubs');
 
@@ -33,7 +34,10 @@ export const idbCueStore: CueStore = { get: getCachedSubtitle, set: setCachedSub
 
 /** What the file's front says about the rest: a replaced file reads differently. */
 export function mkvFileId(header: MkvSubtitleHeader): string {
-  const tracks = header.tracks.map(track => `${track.number}/${track.language}/${track.encoding?.kind ?? ''}`);
+  const tracks = header.tracks.map(track => {
+    const style = track.assHeader ? `/ass/${contentHash([track.assHeader])}` : '';
+    return `${track.number}/${track.language}/${track.encoding?.kind ?? ''}${style}`;
+  });
   return [header.segmentStart, header.cuesPosition, header.nextSeekHead, header.timecodeScale, ...tracks].join(':');
 }
 

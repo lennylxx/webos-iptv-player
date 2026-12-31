@@ -247,13 +247,21 @@ function inspectionSmoke() {
   }
   var header = Buffer.concat([
     hex('18538067ff'),
-    element('1654ae6b', [entry(2, hex('')), entry(3, hex('6d8086624083503480'))]),
+    element('1654ae6b', [
+      entry(2, hex('')), entry(3, hex('6d8086624083503480')),
+      element('ae', [hex('d78104838111868a'), from('S_TEXT/ASS', 'utf8'),
+        element('63a2', [from('[Script Info]\nPlayResX: 640\n[Events]', 'utf8')])]),
+    ]),
     hex('1f43b675ffe78203e8'),
   ]);
   return new Promise(function (resolve, reject) {
     var count = 0;
     var compressed = 0;
+    var styled = false;
     var inspector = new VodInspector('mkv', function (update) {
+      if (update.tracks) styled = update.tracks.some(function (track) {
+        return track.number === 4 && track.assHeader === '[Script Info]\nPlayResX: 640';
+      });
       if (!update.cues) return;
       var cue = update.cues[0];
       if (cue.start !== 0.999 || cue.text !== 'Line') return reject(new Error('inspection cue'));
@@ -262,6 +270,7 @@ function inspectionSmoke() {
     });
     var push = inspector.response(0);
     for (var i = 0; i < header.length; i++) push(header.slice(i, i + 1));
+    if (!styled) return reject(new Error('inspection ASS header'));
     var compressedLine = block(3, zlib.deflateSync(from('Line', 'utf8')));
     for (var k = 0; k < 16; k++) push(compressedLine);
     push(block(3, zlib.deflateSync(from(new Array(32769).join('x'), 'utf8'))));

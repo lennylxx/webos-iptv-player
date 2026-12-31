@@ -3134,6 +3134,39 @@ describe('PlayerTracks subtitle translation', () => {
       expect(tracks.getSubtitleTracks()).toHaveLength(2);
     });
 
+    it('draws only timed ASS packets and translates dialogue without sending style or actor fields', async () => {
+      vod = vodRequest({ url: 'http://host/a.mkv' });
+      tracks.resetForLoad();
+      tracks.attachVod(vod, 'proxy');
+      assContents.length = 0;
+      tracks.inspectVod({ tracks: [{ ...embedded().track, assHeader: '[Script Info]\nPlayResX: 640' }] });
+      tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
+      const cue = { track: 2, start: 1.25, end: 3.5, offset: 1 };
+      const fields = 'Default,Actor,10,20,30,,';
+      tracks.inspectVod({ cues: [
+        { ...cue, text: '7,2,' + fields + '{\\i1}Alpha, Bravo' },
+        { ...cue, offset: 2, text: '3,0,' + fields + '{\\p1}m 0 0 l 1 1' },
+        { ...cue, offset: 3, text: '8,0,' + fields + '{\\k10}Charlie' },
+        { ...cue, offset: 4, text: '9,0,' + fields + 'Bad\nDialogue: injected' },
+        { ...cue, offset: 5, text: '10,0,Default,Actor, Extra,0,0,0,Banner;30,Line' },
+        { ...cue, offset: 6, text: '11,0,' + fields + '{\\p1\\t(0,100,\\p0)}m 0 0 l 1 1 2 2' },
+        { ...cue, offset: 7, text: '12,0,' + fields + '{\\p-1}m 0 0 l 1 1 2 2' },
+        { ...cue, offset: 8, text: '13,0,' + fields + '{\\k-10}Delta' },
+      ] });
+      await vi.waitFor(() => expect(assContents).toHaveLength(1));
+      expect(assContents[0]).toContain('Dialogue: 2,0:00:01.25,0:00:03.50,' + fields + '{\\i1}Alpha, Bravo');
+      expect(assContents[0]).not.toContain('injected');
+      expect(cueList).toEqual([]);
+      tracks.translateSubtitles();
+      await vi.waitFor(() => expect(assContents.at(-1)).toContain(fields + '{\\i1}Alpha, Bravo (de)'));
+      expect(assContents.at(-1)).toContain('{\\k10}Charlie');
+      expect(assContents.at(-1)).toContain('{\\p-1}m 0 0 l 1 1 2 2');
+      expect(assContents.at(-1)).toContain('{\\k-10}Delta');
+      expect(vi.mocked(LlmService.runText).mock.calls.map(([task]) => task.user)).toEqual(['[1] Alpha, Bravo']);
+      expect(probeMkvSubtitles).not.toHaveBeenCalled();
+      tracks.stop();
+    });
+
     it('translates newly observed lines in place and stops sending when switched off', async () => {
       vod = vodRequest({ url: 'http://host/a.mkv' });
       tracks.resetForLoad();
