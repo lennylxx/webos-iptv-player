@@ -121,6 +121,7 @@ function tidyInput(channel: Channel): TidyChannel {
   return {
     key: channelKey(channel),
     name: channel.name,
+    sourceName: channel.sourceName,
     group: groupName(channel.group),
     tvgId: channel.id,
     tvgShift: channel.tvgShift ?? 0,
@@ -373,7 +374,7 @@ export class ChannelTidyFlow {
       if (channels.some(channel => !channel || playlistOf(channel) !== playlistOf(channels[0]!))) continue;
       const kept = set.keys.filter(key => ruleKeepers.has(key));
       const pool = kept.length ? kept : set.keys;
-      const keeper = pool[keeperIndex(pool.map(key => byKey.get(key)!.name))];
+      const keeper = pool[keeperIndex(pool.map(key => byKey.get(key)!))];
       for (const key of set.keys) {
         if (key !== keeper && !ruleKeepers.has(key)) {
           hides.push(this.aiSuggestion({ kind: 'hide', key, keeper }, set.likely));

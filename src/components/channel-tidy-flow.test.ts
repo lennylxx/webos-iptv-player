@@ -524,6 +524,24 @@ describe('ChannelTidyFlow', () => {
     ]);
   });
 
+  it('never offers to hide the better stream once its name was cleaned up', async () => {
+    source = [channel('Alpha HD', 'http://host/a', 'News'), channel('Alpha UHD', 'http://host/b', 'News')];
+    const tidy = flow();
+    tidy.start();
+    await flush();
+    expect(rows()).toEqual([
+      { title: 'Alpha HD', detail: 'Duplicate of “Alpha UHD”', tags: [] },
+      { title: 'Alpha UHD', detail: 'Rename to “Alpha”', tags: [] },
+    ]);
+    // The viewer keeps both streams and takes the new name.
+    review().onDecide([review().items[0].key], 'rejected');
+    review().onDecide([review().items[1].key], 'accepted');
+    review().onClose();
+
+    await startAi(tidy, aiResult({ same: [{ keys: [key(source[0]), key(source[1])], likely: true }] }));
+    expect(rows().filter(row => row.title === 'Alpha')).toEqual([]);
+  });
+
   it('never hides a channel the rules keep over its duplicates', async () => {
     source = [
       channel('Alpha HD', 'http://host/a', 'News'),
