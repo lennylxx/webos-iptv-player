@@ -157,6 +157,13 @@ is available again.
 An inactive account can migrate later. A failed or disabled manual source
 defers migration without suspending known locks or pruning pending reminders.
 Ambiguous matches and manual playlist records stay put.
+Until its records move, a channel's track, subtitle, picture and quality
+choices, its catch-up places and its resume point are read under its old
+keys where its own key has none, and Recently Watched lists it once. New
+values go to its own key alone; a reset or clear also reaches the old
+keys, including the one it shares with a manual playlist that lists it
+too. Another row with the same address, such as one with its own headers,
+keeps its records to itself.
 Favorites merge, protection wins over an allow rule, reminders deduplicate
 by start time, and the newest playback progress wins.
 

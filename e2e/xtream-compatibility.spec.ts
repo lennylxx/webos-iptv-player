@@ -313,6 +313,28 @@ test('a legacy channel keeps its records only when the viewer keeps the account'
   await expect(row.locator('.favorite-glyph.set')).toHaveCount(0);
 });
 
+test('a legacy channel keeps its own choices and one history row while a playlist is off', async ({ page }) => {
+  const server = await startServer({ profile: 'full' });
+  const legacy = channelKey({ url: server.origin + '/live/u1/p1/101.ts' } as Channel);
+  await page.addInitScript(({ url, key }) => {
+    localStorage.setItem('iptv_playlists', JSON.stringify([
+      { id: 'x1', name: 'Account 1', source: 'xtream', url, xtream: { username: 'u1', password: 'p1' } },
+      { id: 'm1', name: 'Playlist 1', url: 'http://host/playlist.m3u', enabled: false },
+    ]));
+    localStorage.setItem('iptv_aspect_ratios', JSON.stringify({ [key]: 'zoom' }));
+    localStorage.setItem('iptv_recently_watched_live', JSON.stringify(
+      ['xc:x1:101', key].map((channelKey, i) => ({ channelKey, updatedAt: Date.now() - i }))));
+  }, { url: server.origin, key: legacy });
+  await page.goto('/');
+  await liveLoaded(page);
+  await expect(page.locator('[data-group="builtin:recently-watched"] .group-count')).toHaveText('1');
+  const row = page.locator('.channel-main .channel-item').first();
+  await expect(row).toHaveAttribute('data-channel-key', 'xc:x1:101');
+  await row.click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  await expect(page.locator('#video-player')).toHaveCSS('object-fit', 'cover');
+});
+
 test('checks and saves a new account, then tunes its only advertised format after reload', async ({ page }) => {
   const server = await startServer({
     profile: 'full', account: { allowed_output_formats: ' M3U8, ', auth: 'true', exp_date: '1893456000000' },

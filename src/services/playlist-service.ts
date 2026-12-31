@@ -26,6 +26,7 @@ import {
   channelKey,
   channelUrlKey,
   alternateChannelKeys,
+  channelIdentityIndex,
   matchesChannelKey,
   channelExactStreamIdentity,
   channelExactStreamKey,
@@ -1808,6 +1809,31 @@ class PlaylistServiceImpl {
       if (index >= 0) indices.push(index);
     }
     return indices;
+  }
+
+  /** The other keys the channel with this Xtream key answers to: old ones still
+   *  waiting to move, and that of a manual playlist that lists it too. */
+  oldKeysOf(key: string): readonly string[] {
+    if (!key.startsWith('xc:')) return [];
+    const keys = new Set<string>();
+    for (const channel of this.rowsOfKey(key)) {
+      for (const old of alternateChannelKeys(channel, key)) {
+        // Another row with this address, such as one with its own headers, has its own records.
+        if (!this.rowsOfKey(old).some(row => channelKey(row) === old)) keys.add(old);
+      }
+    }
+    return Array.from(keys);
+  }
+
+  // Concealed rows too, as a channel can play on after its lock returns.
+  private rowsOfKey(key: string): Channel[] {
+    this.ensureDerivedIndexes();
+    const rows = this.unconcealedChannels;
+    const shown = this.keyIndex().get(key);
+    if (shown || rows === this.channels) return shown ?? [];
+    const { first, duplicates } = channelIdentityIndex(rows);
+    const at = first.get(key);
+    return at === undefined ? [] : (duplicates.get(key) ?? [at]).map(index => rows[index]);
   }
 
   /** `exactStream` (a channelExactStreamIdentity) picks the entry among

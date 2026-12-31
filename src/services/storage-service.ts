@@ -96,6 +96,7 @@ let userDataInitPromise: Promise<void> | null = null;
 let writeFailing = false;
 let onWriteFailure: (() => void) | null = null;
 let onPlaylistsReplaced: ((previous: PlaylistEntry[], next: PlaylistEntry[]) => void) | null = null;
+let oldKeysOf: (key: string) => readonly string[] = () => [];
 let onChannelListsChanged: (() => void) | null = null;
 let onMigratedReminders: ((removed: Reminder[]) => void) | null = null;
 const migratedAlarms = new Map<string, string>();
@@ -635,11 +636,34 @@ async function loadUserDataState(): Promise<UserDataState> {
   return data;
 }
 
+// A channel's own record, else the one still under an old key.
+function ownOrOld<T>(entries: Record<string, T>, key: string): T | undefined {
+  if (entries[key] !== undefined) return entries[key];
+  const old = oldKeysOf(key).find(item => entries[item] !== undefined);
+  return old === undefined ? undefined : entries[old];
+}
+
+// The channel's own slot for a program first, then those under its old keys.
+function catchupSlots(chKey: string, progStart: number): string[] {
+  return [chKey, ...oldKeysOf(chKey)].map(key => `${key}|${progStart}`);
+}
+
+function recentlyWatchedEntries(): RecentlyWatchedLiveEntry[] {
+  const entries = userData
+    ? cloneValue(userData.recentlyWatchedLive)
+    : get<RecentlyWatchedLiveEntry[]>('recently_watched_live', []);
+  return entries
+    .filter(entry => !!entry.channelKey && Number.isFinite(entry.updatedAt))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
 function writePreference<T>(key: string, entries: Record<string, T>, value: T | null,
   field: string, fallback: string): void {
   if (value === null) {
-    delete entries[key];
-    if (userData) persistUserChanges('channel-state', [], [field + ':' + key]);
+    // One left under an old key would come back.
+    const keys = [key, ...oldKeysOf(key).filter(old => entries[old] !== undefined)];
+    for (const item of keys) delete entries[item];
+    if (userData) persistUserChanges('channel-state', [], keys.map(item => field + ':' + item));
   } else {
     entries[key] = value;
     if (userData) persistUserChanges('channel-state', [record(field + ':' + key, value)]);
@@ -871,6 +895,12 @@ export const StorageService = {
   },
   setMigratedReminderHandler(handler: (removed: Reminder[]) => void): void {
     onMigratedReminders = handler;
+  },
+
+  // The other keys a live channel's records may be under. Reads fall back to
+  // them, writes go to its own key, and a reset or clear reaches them too.
+  setOldKeysLookup(lookup: (key: string) => readonly string[]): void {
+    oldKeysOf = lookup;
   },
 
   // Sees every source change, from Settings, phone setup, or a LAN upload.
@@ -1278,17 +1308,24 @@ export const StorageService = {
     set('show_hidden_channels', val);
   },
 
+  // A channel under both its own and an old key counts once, by the later entry.
   getRecentlyWatchedLive(): RecentlyWatchedLiveEntry[] {
-    const entries = userData
-      ? cloneValue(userData.recentlyWatchedLive)
-      : get<RecentlyWatchedLiveEntry[]>('recently_watched_live', []);
-    return entries
-      .filter(entry => !!entry.channelKey && Number.isFinite(entry.updatedAt))
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const entries = recentlyWatchedEntries();
+    const own = new Map<string, string>();
+    for (const { channelKey } of entries) {
+      for (const old of oldKeysOf(channelKey)) own.set(old, channelKey);
+    }
+    const seen = new Set<string>();
+    return entries.filter(({ channelKey }) => {
+      const key = own.get(channelKey) ?? channelKey;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   },
   touchRecentlyWatchedLive(chKey: string, now?: number): void {
     if (!chKey) return;
-    const entries = this.getRecentlyWatchedLive().filter(entry => entry.channelKey !== chKey);
+    const entries = recentlyWatchedEntries().filter(entry => entry.channelKey !== chKey);
     entries.unshift({ channelKey: chKey, updatedAt: now ?? Date.now() });
     const next = entries.slice(0, CONFIG.RECENTLY_WATCHED.MAX_LIVE_ENTRIES);
     if (!userData) {
@@ -1464,7 +1501,7 @@ export const StorageService = {
   getAudioPref(channelId: string): AudioPref | null {
     if (!channelId) return null;
     const all = userData ? userData.audioPrefs : get<Record<string, AudioPref>>('audio_prefs', {});
-    const pref = all[channelId] ?? null;
+    const pref = ownOrOld(all, channelId);
     return pref ? cloneValue(pref) : null;
   },
   setAudioPref(channelId: string, pref: AudioPref): void {
@@ -1480,7 +1517,7 @@ export const StorageService = {
     const all = userData
       ? userData.subtitlePrefs
       : get<Record<string, SubtitlePref>>('subtitle_prefs', {});
-    const pref = all[channelId] ?? null;
+    const pref = ownOrOld(all, channelId);
     return pref ? cloneValue(pref) : null;
   },
   setSubtitlePref(channelId: string, pref: SubtitlePref): void {
@@ -1496,7 +1533,7 @@ export const StorageService = {
     const all = userData
       ? userData.subtitleOffsets
       : get<Record<string, number>>('subtitle_offsets', {});
-    return all[channelId] ?? 0;
+    return ownOrOld(all, channelId) ?? 0;
   },
   setSubtitleOffset(channelId: string, seconds: number): void {
     if (!channelId) return;
@@ -1511,7 +1548,7 @@ export const StorageService = {
     const all = userData
       ? userData.aspectRatios
       : get<Record<string, AspectRatio>>('aspect_ratios', {});
-    const mode = all[channelId];
+    const mode = ownOrOld(all, channelId);
     return isAspectRatio(mode) ? mode : 'auto';
   },
   setAspectRatio(channelId: string, mode: AspectRatio): void {
@@ -1535,7 +1572,7 @@ export const StorageService = {
     const all = userData
       ? userData.qualityPicks
       : get<Record<string, string>>('quality_picks', {});
-    return parseOverride(all[channelId]);
+    return parseOverride(ownOrOld(all, channelId));
   },
   setQualityOverride(channelId: string, override: QualityOverride | null): void {
     if (!channelId) return;
@@ -1932,7 +1969,7 @@ export const StorageService = {
         set('catchup_progress', all);
       }
     }
-    const stored = all[`${chKey}|${progStart}`];
+    const stored = catchupSlots(chKey, progStart).map(slot => all[slot]).find(Boolean);
     if (!stored) return null;
     const { expiresAt: _x, ...entry } = stored;
     return entry;
@@ -1952,9 +1989,13 @@ export const StorageService = {
         delete all[k];
       }
     }
-    const key = `${entry.channelKey}|${entry.progStart}`;
+    const [key, ...oldSlots] = catchupSlots(entry.channelKey, entry.progStart);
     if (!entry.completed && entry.position < CONFIG.CATCHUP.RESUME_MIN_SECS) {
       delete all[key];
+      for (const slot of oldSlots.filter(old => all[old])) {
+        removed.push(all[slot]);
+        delete all[slot];
+      }
     } else {
       const expiresAt = entry.progEnd + effDays * 86400 * 1000;
       // Do not persist entries that are already expired at compute time (dead-on-arrival).
@@ -2033,21 +2074,16 @@ export const StorageService = {
 
   // Leaves the slot alone when it holds another programme's progress.
   clearCatchupProgress(chKey: string, programme: CatchupProgramme): void {
-    const key = `${chKey}|${programme.start}`;
-    if (userData) {
-      const stored = userData.catchupProgress[key];
-      if (!stored || !isSameCatchupProgramme(stored, programme)) return;
-      delete userData.catchupProgress[key];
-      persistUserChanges('playback-progress', [], [
-        catchupKey({ channelKey: chKey, progStart: programme.start }),
-      ]);
-      return;
-    }
-    const all = get<Record<string, StoredCatchup>>('catchup_progress', {});
-    const stored = all[key];
-    if (!stored || !isSameCatchupProgramme(stored, programme)) return;
-    delete all[key];
-    set('catchup_progress', all);
+    const all = userData
+      ? userData.catchupProgress
+      : get<Record<string, StoredCatchup>>('catchup_progress', {});
+    const slots = catchupSlots(chKey, programme.start)
+      .filter(slot => all[slot] && isSameCatchupProgramme(all[slot], programme));
+    if (!slots.length) return;
+    const cleared = slots.map(slot => catchupKey(all[slot]));
+    for (const slot of slots) delete all[slot];
+    if (userData) persistUserChanges('playback-progress', [], cleared);
+    else set('catchup_progress', all);
   },
 
   getCatchupProgressList(chKey: string, now?: number): CatchupProgressEntry[] {
@@ -2069,11 +2105,14 @@ export const StorageService = {
         set('catchup_progress', all);
       }
     }
-    const prefix = `${chKey}|`;
     const result: CatchupProgressEntry[] = [];
-    for (const k of Object.keys(all)) {
-      if (k.startsWith(prefix)) {
+    const taken = new Set<number>();
+    for (const key of [chKey, ...oldKeysOf(chKey)]) {
+      const prefix = `${key}|`;
+      for (const k of Object.keys(all)) {
+        if (!k.startsWith(prefix) || taken.has(all[k].progStart)) continue;
         const { expiresAt: _x, ...entry } = all[k];
+        taken.add(entry.progStart);
         result.push(entry);
       }
     }
@@ -2103,7 +2142,14 @@ export const StorageService = {
         set('catchup_progress', all);
       }
     }
-    return result.sort((a, b) => b.updatedAt - a.updatedAt);
+    // A program saved under the channel's own key too counts once, by that one.
+    const replaced = new Set<string>();
+    for (const entry of result) {
+      catchupSlots(entry.channelKey, entry.progStart).slice(1).forEach(slot => replaced.add(slot));
+    }
+    return result
+      .filter(entry => !replaced.has(`${entry.channelKey}|${entry.progStart}`))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
   },
 
   // Resume points for playlist channels that play a movie file.
@@ -2111,7 +2157,7 @@ export const StorageService = {
     const all = userData
       ? userData.channelResume
       : get<Record<string, ChannelResumeEntry>>('channel_resume', {});
-    const entry = all[chKey];
+    const entry = ownOrOld(all, chKey);
     return entry ? cloneValue(entry) : null;
   },
   // A point near either end drops the stored one: the next play starts over.
@@ -2123,9 +2169,10 @@ export const StorageService = {
       : get<Record<string, ChannelResumeEntry>>('channel_resume', {});
     const key = entry.channelKey;
     if (drop) {
-      if (!all[key]) return;
-      delete all[key];
-      if (userData) persistUserChanges('playback-progress', [], [channelResumeKey(key)]);
+      const keys = [key, ...oldKeysOf(key)].filter(item => all[item]);
+      if (!keys.length) return;
+      for (const item of keys) delete all[item];
+      if (userData) persistUserChanges('playback-progress', [], keys.map(channelResumeKey));
       else set('channel_resume', all);
       return;
     }

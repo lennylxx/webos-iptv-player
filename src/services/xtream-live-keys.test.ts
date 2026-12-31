@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { Channel } from '../types';
+import type { AspectRatio } from './aspect-ratio';
 import { fnv1a } from '../utils/channel-identity';
 import { initialLiveKeys, originalKeys } from './xtream-live-keys';
 import { clearAllUserData, loadUserRecords } from './idb-user-data';
@@ -560,6 +561,171 @@ it('moves preferences and removes the old records instead of retaining aliases',
   expect(storage.getSubtitleOffset('xc:x:101')).toBe(2);
   expect(storage.getAudioPref('22222222')).toBeNull();
   expect(storage.getSubtitleOffset('22222222')).toBe(0);
+});
+
+type Storage = Awaited<ReturnType<typeof boot>>;
+const own = 'xc:x:101';
+const legacy = '11111111';
+const program = { start: Date.now() - 3600_000, title: 'Program 1' };
+
+function saveRecords(storage: Storage, key: string, n: number, aspect: AspectRatio): void {
+  storage.setAudioPref(key, { name: `Track ${n}`, lang: 'l1' });
+  storage.setSubtitlePref(key, { off: false, name: `Track ${n}`, lang: 'l2' });
+  storage.setSubtitleOffset(key, n);
+  storage.setAspectRatio(key, aspect);
+  storage.setQualityOverride(key, { height: 100 * n, bandwidth: 1000 });
+  storage.setChannelResume({ channelKey: key, position: 100 * n, duration: 3600, updatedAt: n });
+  storage.setCatchupProgress({ channelKey: key, progStart: program.start, progEnd: program.start + 1800_000,
+    title: program.title, position: 100 * n, duration: 1800, updatedAt: n, completed: false }, 7);
+  storage.touchRecentlyWatchedLive(key, n);
+}
+
+function readRecords(storage: Storage, key: string) {
+  return {
+    audio: storage.getAudioPref(key)?.name, subtitle: storage.getSubtitlePref(key)?.name,
+    offset: storage.getSubtitleOffset(key), aspect: storage.getAspectRatio(key),
+    quality: storage.getQualityOverride(key), resume: storage.getChannelResume(key)?.position,
+    places: storage.getCatchupProgressList(key).map(entry => entry.position),
+    place: storage.getCatchupProgress(key, program.start)?.position,
+  };
+}
+
+const saved = (n: number, aspect: AspectRatio) => ({ audio: `Track ${n}`, subtitle: `Track ${n}`, offset: n, aspect,
+  quality: { height: 100 * n, bandwidth: 1000 }, resume: 100 * n, places: [100 * n], place: 100 * n });
+
+it.each([true, false])('reads a record under its old key, writes only the own one and clears both (IndexedDB: %s)', async available => {
+  const lookup = (key: string) => key === own ? [legacy] : [];
+  const start = async () => {
+    vi.resetModules();
+    if (!available) vi.spyOn(await import('./idb-database'), 'openPersistenceDb').mockResolvedValue(null);
+    const { StorageService: storage } = await import('./storage-service');
+    await storage.init();
+    storage.setOldKeysLookup(lookup);
+    return storage;
+  };
+  onTestFinished(() => { vi.restoreAllMocks(); });
+  const storage = await start();
+  saveRecords(storage, legacy, 1, 'zoom');
+  expect(readRecords(storage, own)).toEqual(saved(1, 'zoom'));
+  expect(storage.getRecentlyWatchedLive()).toEqual([{ channelKey: legacy, updatedAt: 1 }]);
+
+  saveRecords(storage, own, 2, '4x3');
+  expect(readRecords(storage, own)).toEqual(saved(2, '4x3'));
+  expect(readRecords(storage, legacy)).toEqual(saved(1, 'zoom'));
+  expect(storage.getRecentlyWatchedLive()).toEqual([{ channelKey: own, updatedAt: 2 }]);
+  expect(storage.getAllCatchupProgress().map(entry => entry.channelKey)).toEqual([own]);
+  // The old entries stay for a playlist that shares the key, also once it is watched again.
+  storage.touchRecentlyWatchedLive(own, 2);
+  storage.setOldKeysLookup(() => []);
+  expect(storage.getRecentlyWatchedLive().map(entry => entry.channelKey)).toEqual([own, legacy]);
+  expect(storage.getAllCatchupProgress().map(entry => entry.channelKey)).toEqual([own, legacy]);
+  storage.setOldKeysLookup(lookup);
+
+  storage.setSubtitleOffset(own, 0);
+  storage.setAspectRatio(own, 'auto');
+  storage.setQualityOverride(own, null);
+  storage.setChannelResume({ channelKey: own, position: 0, duration: 3600, updatedAt: 3 });
+  storage.clearCatchupProgress(own, program);
+  await storage.flush();
+  const next = await start();
+  for (const key of [own, legacy]) {
+    expect(readRecords(next, key)).toMatchObject({ offset: 0, aspect: 'auto', quality: null, resume: undefined, places: [] });
+  }
+});
+
+it('drops a place under the old key too when the program starts over', async () => {
+  const storage = await boot();
+  storage.setOldKeysLookup(key => key === own ? [legacy] : []);
+  saveRecords(storage, legacy, 1, 'zoom');
+  storage.setCatchupProgress({ channelKey: own, progStart: program.start, progEnd: program.start + 1800_000,
+    title: program.title, position: 0, duration: 1800, updatedAt: 2, completed: false }, 7);
+  await storage.flush();
+  expect((await boot()).getAllCatchupProgress()).toEqual([]);
+});
+
+it('keeps a place under the old key when a later one is past the shorter archive of its own', async () => {
+  const storage = await boot();
+  storage.setOldKeysLookup(key => key === own ? [legacy] : []);
+  const stop = Date.now() - 25 * 3600_000;
+  const place = { progStart: stop - 3600_000, progEnd: stop, position: 600, duration: 3600, updatedAt: 1, completed: false };
+  storage.setCatchupProgress({ ...place, channelKey: legacy }, 7);
+  storage.setCatchupProgress({ ...place, channelKey: own, position: 900 }, 1);
+  expect(storage.getAllCatchupProgress().map(entry => entry.position)).toEqual([600]);
+  await storage.flush();
+});
+
+it('leaves the records of another row with the same address alone', async () => {
+  const url = 'http://host/panel/live/a/old/101.ts';
+  // One playlist shares the account's row, the other names its own user agent and so has a row of its own.
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0],
+    { id: 'm1', name: 'Manual 1', url: 'http://host/list1' }, { id: 'm2', name: 'Manual 2', url: 'http://host/list2' }]));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
+    ? '[{"stream_id":101}]' : '#EXTM3U\n#EXTINF:-1,' + (request.includes('list2') ? 'Bravo\n#EXTVLCOPT:http-user-agent=X\n' : 'Alpha\n') + url));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { RecentlyWatchedService } = await import('./recently-watched');
+  storage.setOldKeysLookup(item => PlaylistService.oldKeysOf(item));
+  await PlaylistService.refresh();
+  storage.touchRecentlyWatchedLive(fnv1a(url), 1);
+  storage.touchRecentlyWatchedLive('xc:a:101', 2);
+  expect(PlaylistService.channels.map(ch => ch.name)).toEqual(['Alpha', 'Bravo']);
+  expect(RecentlyWatchedService.getItems('m2').map(item => item.channel.name)).toEqual(['Bravo']);
+  await storage.flush();
+});
+
+it('resets a channel that plays on after its lock hid it again', async () => {
+  const url = 'http://host/panel/live/a/old/101.ts';
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0],
+    { id: 'm', name: 'Manual', url: 'http://host/list', enabled: false }]));
+  localStorage.setItem('iptv_aspect_ratios', JSON.stringify({ [fnv1a(url)]: 'zoom' }));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
+    ? '[{"stream_id":101}]' : '#EXTM3U\n#EXTINF:-1,Alpha\n' + url));
+  const storage = await boot();
+  const { ParentalControlService: parental } = await import('./parental-control');
+  storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a'], concealMode: 'hide-locked',
+    pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' }, itemRules: { 'live-channel|xc%3Aa%3A101': 'protect' } });
+  parental.reload();
+  const { PlaylistService } = await import('./playlist-service');
+  storage.setOldKeysLookup(item => PlaylistService.oldKeysOf(item));
+  await PlaylistService.refresh();
+  expect(PlaylistService.channels).toEqual([]);
+  expect(storage.getAspectRatio('xc:a:101')).toBe('zoom');
+  storage.setAspectRatio('xc:a:101', 'auto');
+  expect(storage.getAspectRatio(fnv1a(url))).toBe('auto');
+  await storage.flush();
+});
+
+it.each(['is turned off', 'does not answer', 'lists the channel too'])('keeps a channel its own records while a manual playlist %s', async state => {
+  const url = 'http://host/panel/live/a/old/101.ts';
+  const key = fnv1a(url);
+  const manual = { id: 'm', name: 'Manual', url: 'http://host/list', enabled: state !== 'is turned off' };
+  let answers = state !== 'does not answer';
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0], manual]));
+  localStorage.setItem('iptv_aspect_ratios', JSON.stringify({ [key]: 'zoom' }));
+  localStorage.setItem('iptv_recently_watched_live', JSON.stringify([{ channelKey: key, updatedAt: 1 }]));
+  vi.stubGlobal('fetch', async (request: string) => {
+    if (request.includes('player_api.php')) return new Response('[{"stream_id":101}]');
+    if (request.includes('get.php')) return new Response('#EXTM3U\n#EXTINF:-1,Alpha\n' + url);
+    if (!answers) throw new TypeError('Failed to fetch');
+    return new Response('#EXTM3U\n#EXTINF:-1,Alpha\n' + (state === 'lists the channel too' ? url : 'http://host/b.ts'));
+  });
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { RecentlyWatchedService } = await import('./recently-watched');
+  storage.setOldKeysLookup(item => PlaylistService.oldKeysOf(item));
+  await PlaylistService.load();
+  expect(PlaylistService.oldKeysOf('xc:a:101')).toEqual([key]);
+  expect(storage.getAspectRatio('xc:a:101')).toBe('zoom');
+  storage.touchRecentlyWatchedLive('xc:a:101');
+  expect(RecentlyWatchedService.getItems().map(item => item.channel.url)).toEqual([url]);
+
+  // Once the move can finish, it takes along all but the playlist's own record.
+  answers = true;
+  storage.setPlaylists([accounts[0], { ...manual, enabled: true }]);
+  await PlaylistService.refresh();
+  expect(storage.getAspectRatio('xc:a:101')).toBe('zoom');
+  expect(storage.getAspectRatio(key)).toBe(state === 'lists the channel too' ? 'zoom' : 'auto');
+  await storage.flush();
 });
 
 it('does not offer new manual favorites or replacement accounts for matching', async () => {
