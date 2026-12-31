@@ -131,6 +131,8 @@ export class HlsSubtitles {
       this.cueTrack.attach(video, t('player.subtitles'), rend.lang || 'und', this.clock ?? undefined);
       log.info('subtitles on:', 'format=webvtt', `index=${String(rend.index)}`);
       await this.refresh(gen);
+      // Stopped meanwhile, or given up on a rendition it can't draw.
+      if (gen !== this.gen || !this._active) return;
       this.timer = setInterval(() => void this.refresh(gen), POLL_MS);
     } catch (e) {
       if (gen !== this.gen) return;
