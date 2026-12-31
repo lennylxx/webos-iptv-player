@@ -815,6 +815,33 @@ describe('EpgGrid.handleAction', () => {
     expect(container.querySelector('.epg-hints')?.textContent).toContain('Play catch-up');
   });
 
+  it('goes back to a program on air since the day before', () => {
+    vi.setSystemTime(new Date(Y, M, D + 1, 0, 15));
+    state.programmes = { 'Chan A': [prog(23, 30, 24, 30, 'Overnight'), prog(24, 30, 25, 30, 'Upcoming')] };
+    grid.resetDay();
+    grid.render();
+    expect(container.querySelector('.epg-date-item.selected.today')).not.toBeNull();
+    grid.handleAction('red');
+    Focus.flush();
+    expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Overnight');
+    expect(container.querySelector('.epg-date-item.selected.today')).toBeNull();
+    vi.setSystemTime(new Date(Y, M, D + 1, 0, 45));
+    grid.handleAction('red');
+    Focus.flush();
+    expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Upcoming');
+  });
+
+  it('stays on today for a program there that overlaps one from the day before', () => {
+    vi.setSystemTime(new Date(Y, M, D + 1, 0, 15));
+    state.programmes = { 'Chan A': [prog(22, 0, 27, 0, 'Block'), prog(24, 0, 25, 0, 'Part')] };
+    grid.resetDay();
+    grid.render();
+    grid.handleAction('red');
+    Focus.flush();
+    expect(container.querySelector('.epg-date-item.selected.today')).not.toBeNull();
+    expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Part');
+  });
+
   it('asks whether to watch the program on air live or start it over', async () => {
     state.channels[0] = { ...state.channels[0], catchupSource: 'http://host/catchup/{start}' };
     grid.render();
