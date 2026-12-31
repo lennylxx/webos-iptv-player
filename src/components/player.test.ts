@@ -6552,6 +6552,24 @@ describe('Player VOD mode', () => {
     player.stop();
   });
 
+  it.each([0, 1, 2])('only offers direct MP4 sample reads for confirmed multiple connections (limit %i)', async limit => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Web0S Chrome/87.0');
+    noteConnectionLimit('x1', limit);
+    vi.mocked(probeMedia).mockResolvedValueOnce({
+      videoCodec: 'avc1', audioCodec: '', width: 640, height: 360, hdr: '', fps: 24,
+      mp4Tracks: [{
+        description: { mp4Codec: 'tx3g', number: 7, name: 'Track 7', language: 'l1', isDefault: false, isForced: false },
+        samples: [{ start: 0, end: 3, offset: 1000, size: 8 }],
+      }],
+    });
+    player.init(fakeVideo(3600));
+    player.playVod(req({ url: 'http://host/movie/1.mp4' }));
+    await vi.waitFor(() => expect(container.querySelector('.osd-stream-info')?.textContent).toContain('24fps'));
+    await flush();
+    expect(player.getSubtitleTracks().some(track => track.label === 'Track 7')).toBe(limit > 1);
+    player.stop();
+  });
+
   it('suppresses both probes while opening and after fallback, and closes stale opens', async () => {
     const v = fakeVideo(3600);
     player.init(v);

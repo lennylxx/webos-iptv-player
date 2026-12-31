@@ -6,6 +6,7 @@
 
 import { EL, eachElement, parseTrack, readElement, readUint, vintLength,
   type Element, type MkvAudioTrack, type MkvSubtitleTrack } from '../../shared/mkv-tracks';
+import { decodeSubtitleText } from '../utils/subtitle-decode';
 
 // A Cluster's header is its 4-byte ID plus a 1–8 byte size.
 export const CLUSTER_HEADER_MIN = 5;
@@ -227,21 +228,6 @@ function readBlockAt(
   if (!payload) return null;
   const text = decode(payload);
   return text === null ? null : { text, duration };
-}
-
-const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
-
-/** Strict UTF-8 text with no control characters other than tab and line breaks, or null. */
-export function decodeSubtitleText(payload: Uint8Array): string | null {
-  let stop = payload.length;
-  while (stop > 0 && payload[stop - 1] === 0) stop--;
-  let text: string;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(payload.subarray(0, stop));
-  } catch {
-    return null;
-  }
-  return CONTROL.test(text) ? null : text;
 }
 
 /**

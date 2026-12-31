@@ -3,6 +3,11 @@ import {
 } from '../../shared/inspection';
 import type { CueListener, ProgressiveCueSource } from './vod-subtitles';
 
+export function embeddedCueText(track: InspectionTrack, text: string): string {
+  return track.assHeader || track.mp4Codec === 'wvtt' ? text
+    : text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 export class ObservedTrack implements ProgressiveCueSource {
   readonly done = null;
   readonly loaded: InspectionCue[] = [];
@@ -56,8 +61,7 @@ export class ObservedSubtitles {
     for (const cue of cues) {
       const source = this.tracks.find(item => item.track.number === cue.track);
       if (!source || source.loaded.some(item => item.offset === cue.offset)) continue;
-      const text = source.assHeader || source.track.mp4Codec === 'wvtt' ? cue.text
-        : cue.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const text = embeddedCueText(source.track, cue.text);
       source.add({ ...cue, text });
       this.history.push(source);
       this.length += text.length;

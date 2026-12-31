@@ -330,7 +330,7 @@ export class VodSubtitles {
   setOffset(seconds: number): void {
     this.offset = seconds;
     this.cueTrack.setOffset(seconds);
-    if (this.streaming && (!this.streaming.source.done || this.streaming.window)) this.onTimeUpdate();
+    if (this.streaming) this.onTimeUpdate();
   }
 
   owns(track: TextTrack): boolean {

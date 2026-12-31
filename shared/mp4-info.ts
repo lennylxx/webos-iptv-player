@@ -1,4 +1,5 @@
 import { hdrFromTransfer, type MediaInfo } from './media-info';
+import type { Mp4Movie } from './mp4-subtitles';
 
 // Pure ISO-BMFF (MP4/MOV/M4V) header parser for VOD stream info. Walks the box
 // tree down to each track's sample description, reading only what the video
@@ -188,10 +189,17 @@ export function readMp4Track(
   return null;
 }
 
-function parseMoov(b: Uint8Array, start: number, end: number): MediaInfo | null {
-  const info = emptyMp4Info();
-  eachBox(b, start, end, (type, cs, ce) => {
-    if (type === 'trak') readMp4Track(info, b, cs, ce);
+function parseMoov(b: Uint8Array, start: number, end: number, movie?: Mp4Movie): MediaInfo | null {
+  const info = movie?.info ?? emptyMp4Info();
+  // Edits use the movie clock even when mvhd follows the tracks.
+  if (movie) eachBox(b, start, end, (type, cs, ce, complete) => {
+    if (type === 'mvhd' && complete) movie.add(type, b.subarray(cs, ce), false);
+  });
+  eachBox(b, start, end, (type, cs, ce, complete) => {
+    if (type !== 'trak') return;
+    // A partial track can identify a codec but omit a trailing edit list.
+    if (movie && complete) movie.add(type, b.subarray(cs, ce), false);
+    else readMp4Track(info, b, cs, ce);
   });
   return info.videoCodec ? info : null;
 }
@@ -216,9 +224,9 @@ function locateMoov(b: Uint8Array): { start: number; end: number } | null {
   return null;
 }
 
-export function parseMp4Info(bytes: Uint8Array): MediaInfo | null {
+export function parseMp4Info(bytes: Uint8Array, movie?: Mp4Movie): MediaInfo | null {
   if (bytes.length < 16) return null;
   const moov = locateMoov(bytes);
   if (!moov) return null;
-  return parseMoov(bytes, moov.start, moov.end);
+  return parseMoov(bytes, moov.start, moov.end, movie);
 }

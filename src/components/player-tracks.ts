@@ -24,10 +24,12 @@ import {
 import { DashSubtitles } from '../services/dash-subtitles';
 import { VodSubtitles } from '../services/vod-subtitles';
 import { probeMkvSubtitles, type MkvTrackCues } from '../services/mkv-embedded-subtitles';
+import { mp4SubtitleTracks, type Mp4TrackCues } from '../services/mp4-embedded-subtitles';
+import type { ProbedMedia } from '../services/media-probe';
 import type { MkvAudioTrack } from '../../shared/mkv-tracks';
 import type { InspectionUpdate } from '../../shared/inspection';
 import { ObservedSubtitles, type ObservedTrack } from '../services/observed-subtitles';
-import { extFromUrl, vodInspectionMode } from '../utils/url';
+import { vodInspectionMode } from '../utils/url';
 import { AssSubtitles, isAssSidecar } from '../services/ass-subtitles';
 import { AssTranslationDoc, RedrawThrottle } from '../services/ass-translation';
 import { CueTranslationDoc } from '../services/cue-translation';
@@ -108,6 +110,7 @@ const ASS_NEAR_BEFORE_S = 5;
 const ASS_NEAR_AFTER_S = 60;
 
 type SidecarKind = 'text' | 'ass';
+type IndexedTrack = MkvTrackCues | Mp4TrackCues;
 
 function sidecarName(sidecar: SidecarSubtitle): string {
   return sidecar.name || sidecar.lang || t('player.subtitles');
@@ -118,6 +121,7 @@ function translationSourceName(sidecar: SidecarSubtitle): string {
 }
 
 interface PlayerTracksOptions {
+  getMediaProbe?: () => Promise<ProbedMedia | null> | undefined;
   getVideoElement: () => HTMLVideoElement | null;
   getChannel: () => Channel | null;
   getVod: () => VodPlayback | null;
@@ -173,7 +177,7 @@ export class PlayerTracks {
   // undefined: automatic/restored; null: explicit Off or an app-rendered track.
   private manualVodTrack: TextTrack | null | undefined;
   // The file's tracks and the cues they loaded, kept across a reload of the same file.
-  private embedded: { url: string; tracks: MkvTrackCues[]; audioTracks: MkvAudioTrack[] } | null = null;
+  private embedded: { url: string; tracks: IndexedTrack[]; audioTracks: MkvAudioTrack[] } | null = null;
   private embeddedAudio: MkvAudioTrack[] = [];
   private observed: ObservedSubtitles | null = null;
   private translationRestoreLoggedFor = ''; // one subtitle.translate.restore per opening, across reloads
@@ -241,9 +245,14 @@ export class PlayerTracks {
     this.assSubs.attach(video, video.parentElement ?? document.body, this.vodAssSidecars);
     void this.restoreOnlineSubtitle(vod);
     if (this.embedded && (mode !== 'probe' || this.embedded.url !== vod.url)) this.releaseEmbedded();
-    const mkv = extFromUrl(vod.url) === 'mkv';
-    this.awaitingProxyTracks = mode === 'proxy' && (mkv || vodInspectionMode(vod.url) === 'mp4');
-    if (mode === 'probe' && mkv) void this.loadEmbeddedSubtitles(vod, video);
+    const format = vodInspectionMode(vod.url);
+    this.awaitingProxyTracks = mode === 'proxy' && (format === 'mkv' || format === 'mp4');
+    if (mode !== 'probe') return;
+    if (format === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
+    if (format === 'mp4') {
+      const probe = this.options.getMediaProbe?.();
+      if (probe) void this.loadEmbeddedSubtitles(vod, video, probe);
+    }
   }
 
   inspectVod(update: InspectionUpdate): void {
@@ -267,24 +276,32 @@ export class PlayerTracks {
   }
 
   // Keep every entry indexed: the TV can expose native tracks after the probe.
-  private async loadEmbeddedSubtitles(vod: VodPlayback, video: HTMLVideoElement): Promise<void> {
+  private async loadEmbeddedSubtitles(vod: VodPlayback, video: HTMLVideoElement, media?: Promise<ProbedMedia | null>): Promise<void> {
     let found = this.embedded?.url === vod.url ? this.embedded.tracks : null;
     let audioTracks = this.embedded?.url === vod.url ? this.embedded.audioTracks : [];
     if (!found) {
       const probe = new AbortController();
       this.embeddedProbe = probe;
-      const result = await probeMkvSubtitles(vod.url, probe.signal, { cacheKey: `${vod.accountId}:${vod.kind}:${vod.itemId}` });
+      const cacheKey = `${vod.accountId}:${vod.kind}:${vod.itemId}`;
+      if (media) {
+        const info = await media;
+        found = await mp4SubtitleTracks(vod.url, info?.mp4Tracks ?? [], cacheKey, probe.signal);
+      } else {
+        const result = await probeMkvSubtitles(vod.url, probe.signal, { cacheKey });
+        if (result.outcome === 'found') {
+          found = result.tracks;
+          audioTracks = result.audioTracks;
+        }
+      }
       if (probe.signal.aborted || this.embeddedProbe !== probe || this.options.getVod() !== vod) {
-        if (result.outcome === 'found') result.tracks.forEach(track => track.stop());
+        found?.forEach(track => track.stop());
         return;
       }
       this.embeddedProbe = null;
-      if (result.outcome !== 'found') {
+      if (!found?.length) {
         this.applyNativeSubtitleSelection();
         return;
       }
-      found = result.tracks;
-      audioTracks = result.audioTracks;
       this.embedded = { url: vod.url, tracks: found, audioTracks };
     }
     this.embeddedAudio = audioTracks;
@@ -292,7 +309,7 @@ export class PlayerTracks {
     this.attachEmbedded(video, found);
   }
 
-  private attachEmbedded(video: HTMLVideoElement, found: (MkvTrackCues | ObservedTrack)[]): void {
+  private attachEmbedded(video: HTMLVideoElement, found: (IndexedTrack | ObservedTrack)[]): void {
     const mp4 = this.attachedVod && vodInspectionMode(this.attachedVod.url) === 'mp4';
     for (const cues of found) {
       const lang = subtitleTrackLanguage(cues.track.language);
@@ -326,7 +343,7 @@ export class PlayerTracks {
   }
 
   // Only a track on screen tells the viewer; one loading unseen stays quiet.
-  private embeddedLoadFailed(cues: MkvTrackCues): void {
+  private embeddedLoadFailed(cues: IndexedTrack): void {
     const index = this.vodSubs.activeIndex;
     const active = this.vodSubs.progressiveOf(index);
     if (active === cues || (active instanceof StreamingTranslation && active.source === cues)) showToast(t('subtitle.loadFailed'));

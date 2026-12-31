@@ -1,13 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LOOKAHEAD_S, MAX_FAILURES } from './indexed-subtitles';
 import {
-  LOOKAHEAD_S,
-  MAX_FAILURES,
   probeMkvSubtitles,
   type MkvTrackCues,
   type ProbeOptions,
 } from './mkv-embedded-subtitles';
 import { buildMkv, type TestBlock, type TestTrack } from '../test/mkv-builder';
-import { SAVE_DELAY_MS } from './mkv-cue-cache';
+import { SAVE_DELAY_MS } from './indexed-cue-cache';
 
 const URL_1 = 'http://host/movie/1.mkv';
 const VIDEO: TestTrack = { number: 1, type: 1, codec: 'V_MPEG4/ISO/AVC' };

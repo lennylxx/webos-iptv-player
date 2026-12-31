@@ -1,6 +1,7 @@
 import { dismissPlayerOsd, test, expect, routeLiveManifest, routeFakeAi, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, settled, CONFIG } from './helpers';
 import { seedXtream } from './fixtures/xtream';
 import { buildMkv } from '../src/test/mkv-builder';
+import { movie as buildMp4, tx3g } from './fixtures/mp4-builder';
 import { INSPECTION_PATH, type InspectionUpdate } from '../shared/inspection';
 
 const FOCUS_REPEAT_WINDOW_MS = CONFIG.NAVIGATION.FOCUS_REPEAT_WINDOW_MS;
@@ -29,7 +30,7 @@ const SAMPLE_ASS = [
 // .srt/.ass URLs serve small bodies.
 async function seedMovies(
   page: import('@playwright/test').Page,
-  opts: { subtitles?: boolean; ass?: boolean; streams?: number; backdrop?: boolean; name?: string; mkv?: Uint8Array } = {},
+  opts: { subtitles?: boolean; ass?: boolean; streams?: number; backdrop?: boolean; name?: string; mkv?: Uint8Array; mp4?: Uint8Array } = {},
 ): Promise<void> {
   await page.route('**/get.php*', (route) =>
     route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: SAMPLE_M3U }));
@@ -76,13 +77,14 @@ async function seedMovies(
   }
   // The movie file itself: a small response so play() doesn't hang the test.
   await page.route('**/movie/**', (route) => {
-    const range = /bytes=(\d+)-(\d+)/.exec(route.request().headers().range ?? '');
-    if (opts.mkv && range) {
+    const range = /bytes=(\d+)-(\d*)/.exec(route.request().headers().range ?? '');
+    const file = opts.mkv ?? opts.mp4;
+    if (file && range) {
       const start = Number(range[1]);
-      const end = Math.min(Number(range[2]) + 1, opts.mkv.length);
-      return route.fulfill({ status: 206, contentType: 'video/x-matroska',
-        headers: { 'Content-Range': `bytes ${start}-${end - 1}/${opts.mkv.length}` },
-        body: Buffer.from(opts.mkv.subarray(start, end)) });
+      const end = range[2] ? Math.min(Number(range[2]) + 1, file.length) : file.length;
+      return route.fulfill({ status: 206, contentType: opts.mkv ? 'video/x-matroska' : 'video/mp4',
+        headers: { 'Content-Range': `bytes ${start}-${end - 1}/${file.length}` },
+        body: Buffer.from(file.subarray(start, end)) });
     }
     return route.fulfill({ status: 200, contentType: 'video/mp4', body: '' });
   });
@@ -748,8 +750,8 @@ test('VOD Right opens the menu while the OSD is hidden and seeks while it shows'
   await expect(menu).toBeHidden();
 });
 
-async function startFakeVod(page: Page, mkv?: Uint8Array): Promise<void> {
-  await seedMovies(page, { mkv });
+async function startFakeVod(page: Page, mkv?: Uint8Array, mp4?: Uint8Array): Promise<void> {
+  await seedMovies(page, { mkv, mp4 });
   await routeLiveManifest(page);
   await neuterVideo(page);
   await page.goto('/');
@@ -1045,6 +1047,32 @@ async function observedMovie(page: Page, format: 'mkv' | 'mp4', { tracks, cues }
   await page.mouse.move(1900, 540);
   return { ai, reads, menu: page.locator('#player-menu') };
 }
+
+test('direct MP4 shares the header probe and loads timed text on selection for translation', async ({ page }) => {
+  const ai = await routeFakeAi(page, () => '[1] Bravo');
+  const first = tx3g('Alpha');
+  const { meta, mdat, start } = buildMp4([first, tx3g(''), tx3g('')]);
+  const reads: string[] = [];
+  page.on('request', request => {
+    if (request.url().includes('/movie/') && request.resourceType() !== 'media') reads.push(request.headers().range);
+  });
+  await startFakeVod(page, undefined, Buffer.concat([meta, mdat]));
+  await page.mouse.move(1900, 540);
+  const menu = page.locator('#player-menu');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  const track = menu.getByText('Track 1', { exact: true });
+  await expect(track).toBeVisible();
+  expect(reads).toEqual(['bytes=0-']);
+  await track.click();
+  const text = () => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
+    (video.textTracks[0]?.cues?.[0] as VTTCue | undefined)?.text);
+  await expect.poll(text).toBe('Alpha');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.locator('[data-menu-action="__subs_translate__"]').click();
+  await expect.poll(text).toBe('Bravo');
+  expect(ai.sent).toEqual(['[1] Alpha']);
+  expect(reads).toEqual(['bytes=0-', `bytes=${start}-${start + first.length - 1}`]);
+});
 
 test('selects and translates MP4 timed text without another media read', async ({ page }) => {
   const { ai, reads, menu } = await observedMovie(page, 'mp4', {

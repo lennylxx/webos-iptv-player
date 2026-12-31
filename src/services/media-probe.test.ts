@@ -3,7 +3,9 @@ import { LegacyAbortController } from '../test/legacy-fetch';
 import { faultFetch } from '../test/fault-fetch';
 import type { MediaInfo } from '../../shared/media-info';
 
-vi.mock('../../shared/mp4-info', () => ({ parseMp4Info: vi.fn() }));
+vi.mock(import('../../shared/mp4-info'), async importOriginal => ({
+  ...await importOriginal(), parseMp4Info: vi.fn(),
+}));
 vi.mock('../../shared/mkv-info', () => ({ parseMkvInfo: vi.fn() }));
 vi.mock('./idb-cache', () => ({ getCachedCatalog: vi.fn(), setCachedCatalog: vi.fn() }));
 
@@ -78,7 +80,7 @@ describe('probeMedia', () => {
     expect(result).toEqual(INFO);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][1].headers.Range).toBe('bytes=0-');
-    expect(setCache).toHaveBeenCalledWith('key1', INFO, null);
+    expect(setCache).toHaveBeenCalledWith(expect.stringMatching(/^key1\|mp4-index\|[a-z0-9-]+$/), INFO, null);
   });
 
   it('routes .mkv/.webm to the MKV parser and never fetches a tail range', async () => {

@@ -1,7 +1,7 @@
 import { isSafeInteger } from '../compat';
-import { Mp4Movie } from './mp4-subtitles';
+import { Mp4Movie } from '../shared/mp4-subtitles';
 import { EL, eachElement, readElement, readUint, vintLength } from '../shared/mkv-tracks';
-import { MAX_TEXT_BYTES } from './inspection-text';
+import { MAX_TEXT_BYTES, trackName } from './inspection-text';
 
 export interface Block {
   track: number;
@@ -219,7 +219,7 @@ export class InspectionReader {
       this.read(8, this.box);
       return;
     }
-    this.movie = new Mp4Movie();
+    this.movie = new Mp4Movie(trackName);
     this.movieEnd = start + size;
     this.nextBox(this.position);
   }

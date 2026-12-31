@@ -74,7 +74,7 @@ import { VodReconnect, type VodOutage } from './vod-reconnect';
 import { reconnectDelayMs } from './reconnect-backoff';
 import { Focus } from '../navigation/focus-scope';
 import { KeyHandler } from '../navigation/key-handler';
-import { probeMedia } from '../services/media-probe';
+import { probeMedia, type ProbedMedia } from '../services/media-probe';
 import { ChannelHealthService } from '../services/channel-health';
 import { createLogger } from '../utils/logger';
 import { t } from '../i18n';
@@ -247,6 +247,7 @@ export class Player {
   // A Video quality reload keeps the stream's tiers, so the menu row stays.
   private keptQualityTiers: QualityTier[] | null = null;
   private vodInfo: MediaInfo | null = null; // container-header stream info for the active VOD (codec/fps/HDR)
+  private vodProbe?: Promise<ProbedMedia | null>;
   private stallWatchdog: StallWatchdog;
   private startupWatchdog: StartupWatchdog;
   private startupPending = false;
@@ -366,6 +367,7 @@ export class Player {
     });
     this.tracks = new PlayerTracks(this.pipeline, {
       getVideoElement: () => this.videoEl,
+      getMediaProbe: () => this.vodProbe,
       getChannel: () => this.currentChannel,
       getVod: () => this.vod,
       isHidden: () => this.hidden,
@@ -1188,6 +1190,7 @@ export class Player {
 
   private startPlaybackGeneration(): void {
     this.vodLimit = undefined;
+    this.vodProbe = undefined;
     this.vodProxy = undefined;
     this.vodSuspended = false;
     this.vodRestartPaused = false;
@@ -1496,27 +1499,29 @@ export class Player {
       this.channelPlayed = true;
       this.vodRetry.restore(outage, Date.now());
     }
-    this.attachVodTracks(v);
     // Read codec/fps/HDR from the container header — the video element can't
     // expose them on webOS. Fires once, off the playback path; re-renders the OSD
     // when it resolves. Guarded so a stale probe can't clobber a newer VOD.
     this.vodInfo = null;
     if (!this.vodProxy) {
       const key = `${v.accountId}|media_probe|${v.kind}|${v.itemId}`;
-      void probeMedia(v.url, key).then(info => {
+      this.vodProbe = probeMedia(v.url, key);
+      void this.vodProbe.then(info => {
         if (this.vod !== v || !info) return;
         this.vodInfo = info;
         if (this.osd.isVisible()) this.osd.render();
       });
     }
+    this.attachVodTracks(v);
     this.showOSD();
     show(this.container);
   }
 
   private attachVodTracks(v: VodPlayback): void {
-    const limitedMkv = this.vodLimit !== undefined && !connectionPolicy(this.vodLimit).allowSubtitleProbe
-      && extFromUrl(v.url) === 'mkv';
-    this.tracks.attachVod(v, this.vodProxy ? 'proxy' : limitedMkv ? 'disabled' : 'probe');
+    const format = vodInspectionMode(v.url);
+    const limited = (format === 'mkv' || format === 'mp4') && this.vodLimit !== undefined
+      && !connectionPolicy(this.vodLimit).allowSubtitleProbe;
+    this.tracks.attachVod(v, this.vodProxy ? 'proxy' : limited ? 'disabled' : 'probe');
   }
 
   // `advance: false` (stepping back) keeps an episode left in its credits from

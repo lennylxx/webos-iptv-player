@@ -5,7 +5,8 @@ import { parseMkvTracksInfo } from '../shared/mkv-info';
 import { EL, eachElement, parseTrack, type MkvAudioTrack, type MkvSubtitleTrack } from '../shared/mkv-tracks';
 import { InspectionReader, type Block, type Sink } from './inspection-reader';
 import { MAX_TEXT_BYTES, SubtitleDecoder, trackName, trackText } from './inspection-text';
-import type { Mp4Movie, Mp4Samples } from './mp4-subtitles';
+import type { Mp4Movie } from '../shared/mp4-subtitles';
+import { Mp4Samples } from './mp4-subtitles';
 
 const MAX_READERS = 4;
 const MAX_TRACKS = 32;
@@ -262,8 +263,9 @@ export class VodInspector implements Sink {
 
   movie(movie: Mp4Movie): void {
     if (this.stopped || this.samples) return;
-    const samples = movie.finish(this.emit);
-    if (!samples) return;
+    if (!movie.info.videoCodec) return;
+    this.emit({ info: movie.info, tracks: movie.tracks.map(track => track.description) });
+    const samples = new Mp4Samples(movie.tracks);
     if (samples.empty) return this.stop();
     this.samples = samples;
     for (const reader of this.readers) {

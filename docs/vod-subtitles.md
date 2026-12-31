@@ -8,7 +8,7 @@ ASS/SSA through an `assjs` overlay.
 
 | | |
 |---|---|
-| **Code** | `src/components/player-tracks.ts`, `src/components/player-pipeline.ts`, `src/services/vod-subtitles.ts`, `src/services/subtitle-translation.ts`, `src/services/ass-translation.ts`, `src/services/ass-subtitles.ts`, `src/utils/srt.ts`, `src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedded-subtitles.ts`, `src/services/mkv-cue-cache.ts`, `src/services/xtream-client.ts`, `src/utils/subtitle-tracks.ts` |
+| **Code** | `src/components/player-tracks.ts`, `src/services/vod-subtitles.ts`, `src/services/indexed-subtitles.ts`, `src/services/indexed-cue-cache.ts`, `src/services/mkv-embedded-subtitles.ts`, `src/services/mp4-embedded-subtitles.ts`, `shared/mp4-subtitles.ts`, `src/services/subtitle-translation.ts`, `src/services/ass-translation.ts`, `src/services/ass-subtitles.ts`, `src/utils/srt.ts`, `src/parsers/mkv-subtitles.ts`, `src/services/xtream-client.ts`, `src/utils/subtitle-tracks.ts` |
 | **Live/HLS counterpart** | [`hls-subtitles.md`](hls-subtitles.md) |
 | **Audio counterpart** | [`audio-track-selection.md`](audio-track-selection.md) |
 
@@ -40,11 +40,19 @@ re-applied from `applyNativeSubtitleSelection` once the tracks arrive (`loadedme
 
 ### Text subtitles inside MP4, M4V and MOV
 
-Direct playback uses the tracks the TV exposes. With **Proxy for movies and
-series** on, the app also reads `tx3g` and `wvtt` from ordinary, nonfragmented
-files. It uses only bytes requested by playback. No extra video connection or
-subtitle range probe is opened. The same picker, sync offset, saved selection
-and streaming translation apply as for embedded MKV text.
+The app reads `tx3g` and `wvtt` from ordinary, nonfragmented files. The same
+picker, sync offset, saved selection and streaming translation apply as for MKV.
+
+**Direct playback** reuses the media probe's front or tail range and caches the
+sample index with its metadata. Only complete sample tables within those ranges
+are available. On webOS a single or unknown connection limit leaves selection
+to native and external tracks. Otherwise selecting a track reads its samples
+through the same paced reader, seek window and retry policy as MKV. Decoded
+cues are saved separately against the index fingerprint. A server that ignores
+Range can supply metadata but cannot supply indexed subtitles.
+
+**Proxy for movies and series** uses only bytes requested by playback. No extra
+video connection or subtitle range probe is opened.
 
 `tx3g` is displayed as plain UTF-8 or BOM-marked UTF-16 text without style
 records. `wvtt` keeps inline WebVTT markup and joins simultaneous payloads;
@@ -147,7 +155,7 @@ retried there; seeking back queues them again. Stopping playback or opening anot
 read in flight; webOS 4's `fetch` can't abort, so there the small read still completes unseen. A reload of the same file
 (a reconnect or quality change) reuses the tracks and the cues they loaded instead of probing again.
 
-**Saved tracks.** `mkv-cue-cache.ts` keeps each title's Cues index and the cues read so far in the
+**Saved tracks.** `indexed-cue-cache.ts` keeps each title's Cues index and the cues read so far in the
 subtitle cache (IndexedDB, 30 days, evicted with it), keyed by account, kind, and item, and saves
 again ten seconds after new cues load. Opening the title again reads only the front of the file:
 when it describes the same file (segment, index position, timecode scale, text tracks,

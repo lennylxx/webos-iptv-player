@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { unzlibSync } from 'fflate';
+import { decodeSubtitleText } from '../utils/subtitle-decode';
 import {
   CLUSTER_HEADER_MIN,
-  decodeSubtitleText,
   mkvCuesLength,
   parseMkvSeekHeadCues,
   parseMkvSubtitleBlock,

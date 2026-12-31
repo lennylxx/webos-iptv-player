@@ -8,6 +8,8 @@ import { VodSubtitles, type ProgressiveCueSource } from './vod-subtitles';
 import type { VttCue } from '../utils/webvtt';
 import { ObservedSubtitles } from './observed-subtitles';
 import { StreamingTranslation } from './streaming-translation';
+import { Mp4TrackCues } from './mp4-embedded-subtitles';
+import { RangeReader } from './indexed-subtitles';
 
 class FakeVTTCue {
   line?: number;
@@ -499,6 +501,23 @@ describe('VodSubtitles', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('loads a newly visible MP4 sample when sync changes while paused, without a timeupdate', async () => {
+      const reader = new RangeReader('http://host/a.mp4');
+      const read = vi.spyOn(reader, 'read').mockResolvedValue(new Uint8Array([0, 1, 65]));
+      const source = new Mp4TrackCues(reader, {
+        number: 7, language: '', name: '', mp4Codec: 'tx3g', isDefault: false, isForced: false,
+      }, [{ time: 80, duration: 5, offset: 100, size: 3 }]);
+      video.currentTime = 100;
+      Object.defineProperty(video, 'paused', { value: true });
+      subs.attach(video, []);
+      await subs.show(subs.addProgressive(video, sidecar(), source));
+      expect(read).not.toHaveBeenCalled();
+      subs.setOffset(20);
+      await vi.waitFor(() => expect(track.cues[0]).toMatchObject({ startTime: 100, endTime: 105, text: 'A' }));
+      expect(read).toHaveBeenCalledOnce();
+      subs.hide();
     });
 
     it('shows cues as they arrive, from the playback position', async () => {

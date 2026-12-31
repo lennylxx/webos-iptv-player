@@ -1,10 +1,13 @@
 import { parseMp4Info } from '../../shared/mp4-info';
+import { Mp4Movie, type Mp4SubtitleIndex } from '../../shared/mp4-subtitles';
 import { parseMkvInfo } from '../../shared/mkv-info';
 import { extFromUrl, vodInspectionMode } from '../utils/url';
 import { getCachedCatalog, setCachedCatalog } from './idb-cache';
 import type { MediaInfo } from '../../shared/media-info';
 import { createLogger } from '../utils/logger';
 import { FetchSession } from '../utils/fetch-session';
+import { stableStreamUrl } from '../utils/channel-identity';
+import { contentHash } from './llm/hash';
 
 const log = createLogger('MediaProbe');
 
@@ -20,6 +23,15 @@ export const TAIL_BYTES = 2 * 1024 * 1024;
 export const PROBE_TIMEOUT = 15000;
 
 type Parser = (bytes: Uint8Array) => MediaInfo | null;
+export type ProbedMedia = MediaInfo & { mp4Tracks?: Mp4SubtitleIndex[] };
+
+function parseHeader(parser: Parser, bytes: Uint8Array): ProbedMedia | null {
+  if (parser !== parseMp4Info) return parser(bytes);
+  const movie = new Mp4Movie((data, start, end) => new TextDecoder().decode(
+    data.subarray(start, Math.min(end, start + 512))).split('\0')[0]);
+  const info = parseMp4Info(bytes, movie);
+  return info && movie.tracks.length ? { ...info, mp4Tracks: movie.tracks } : info;
+}
 
 function parserFor(url: string): Parser | null {
   switch (vodInspectionMode(url)) {
@@ -45,7 +57,7 @@ async function fetchRange(
   start: number,
   maxBytes: number,
   acceptFull: boolean,
-): Promise<{ bytes: Uint8Array; total: number } | null> {
+): Promise<{ bytes: Uint8Array; total: number; partial: boolean } | null> {
   const session = new FetchSession(url, { timeout: PROBE_TIMEOUT });
   try {
     const res = await session.open({ headers: { Range: `bytes=${start}-` } });
@@ -56,7 +68,7 @@ async function fetchRange(
     // 200 would otherwise download the whole file.
     const bytes = await session.readPrefix(maxBytes);
     if (!bytes.length) return null;
-    return { bytes, total: Number.isFinite(total) ? total : 0 };
+    return { bytes, total: Number.isFinite(total) ? total : 0, partial: res.status === 206 };
   } finally {
     session.close();
   }
@@ -67,22 +79,25 @@ async function fetchRange(
 // Caches successful parses per stream in the IndexedDB catalog store. Returns
 // null (caller falls back to the element's resolution) for unsupported
 // containers, servers without range support, or an unparseable header.
-export async function probeMedia(url: string, cacheKey: string): Promise<MediaInfo | null> {
+export async function probeMedia(url: string, cacheKey: string): Promise<ProbedMedia | null> {
   const parser = parserFor(url);
   if (!parser) { log.debug('unsupported container', extFromUrl(url) || '(none)', cacheKey); return null; }
 
-  const cached = await getCachedCatalog<MediaInfo>(cacheKey);
+  // Older MP4 probe entries lack text sample tables.
+  if (parser === parseMp4Info) cacheKey += `|mp4-index|${contentHash([stableStreamUrl(url)])}`;
+  const cached = await getCachedCatalog<ProbedMedia>(cacheKey);
   if (cached) { log.debug('cache hit', cacheKey); return cached.data; }
 
   try {
     const front = await fetchRange(url, 0, FRONT_BYTES, true);
     if (!front) { log.warn('no usable range response', cacheKey); return null; }
-    let info = parser(front.bytes);
+    // A server ignoring Range can supply metadata but not individual samples.
+    let info = front.partial ? parseHeader(parser, front.bytes) : parser(front.bytes);
 
     if (!info && parser === parseMp4Info && front.total > front.bytes.length) {
       const start = Math.max(front.bytes.length, front.total - TAIL_BYTES);
       const tail = await fetchRange(url, start, TAIL_BYTES, false);
-      if (tail) info = parseMp4Info(tail.bytes);
+      if (tail) info = parseHeader(parser, tail.bytes);
     }
 
     if (!info) { log.warn('unparseable header', extFromUrl(url), cacheKey); return null; }
