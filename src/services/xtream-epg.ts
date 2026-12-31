@@ -56,11 +56,14 @@ function cached(channel: Channel, kind: Listing, now = Date.now()): Guide | unde
   return undefined;
 }
 
-function guideFrom(rows: XtreamArchiveListing[] | null, kind: Kind): Guide {
+function guideFrom(rows: XtreamArchiveListing[] | null, kind: Kind, askedAt = Date.now()): Guide {
   const programmes: Programme[] = [];
   const availability = new Map<number, boolean>();
   for (const row of rows ?? []) {
-    if (kind === 'full' && row.hasArchive !== null) availability.set(row.start, row.hasArchive);
+    // "No archive" for a program that had yet to end may only mean it was still
+    // being recorded, and this listing outlives it.
+    const settled = row.hasArchive || row.stop * 1000 <= askedAt;
+    if (kind === 'full' && row.hasArchive !== null && settled) availability.set(row.start, row.hasArchive);
     if (row.title) programmes.push({
       start: new Date(row.start * 1000), stop: new Date(row.stop * 1000),
       title: row.title, description: row.description || '', category: '', icon: '',
@@ -78,10 +81,11 @@ async function download(job: Job): Promise<Guide | null> {
   const account = StorageService.getPlaylists().find(item => item.id === id && isEnabledXtreamAccount(item));
   if (!account?.xtream) return guideFrom(null, kind);
   const client = createXtreamClient({ baseUrl: account.url, ...account.xtream });
+  const askedAt = Date.now();
   const rows = kind === 'full'
     ? await client.getArchiveListings(streamId, signal)
     : await client.getShortEpg(streamId, signal);
-  return signal.aborted ? null : guideFrom(rows, kind);
+  return signal.aborted ? null : guideFrom(rows, kind, askedAt);
 }
 
 function settle(job: Job, entry: Guide | null): void {
