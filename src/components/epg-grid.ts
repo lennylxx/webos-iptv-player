@@ -453,6 +453,19 @@ export class EpgGrid {
     return todayMs < options[0].getTime() ? 0 : options.length - 1;
   }
 
+  // The day that lists what the shown channel has on now: the one before today
+  // for a program that began ahead of midnight.
+  private findAiringDayIndex(options: Date[]): number {
+    const channel = PlaylistService.channels[this.paneChannel()];
+    const epgId = channel ? EpgService.findChannelId(channel, true) : null;
+    const now = Date.now();
+    // Where programs overlap, the last to begin.
+    const airing = epgId ? EpgService.getProgrammesIntersectingRange(epgId, now, now + 1).pop() : null;
+    const started = airing && startOfDisplayDay(airing.start).getTime();
+    const day = options.findIndex(option => option.getTime() === started);
+    return day < 0 ? this.findTodayIndex(options) : day;
+  }
+
   private getCurrentProgrammes(): Programme[] {
     return this.programmesCache?.list ?? [];
   }
@@ -2828,7 +2841,7 @@ export class EpgGrid {
 
       case 'red': {
         const days = this.getDateOptions();
-        this.selectedDay = this.findTodayIndex(days);
+        this.selectedDay = this.findAiringDayIndex(days);
         this.firstDay = days[0]?.getTime() ?? null;
         const programmes = this.readProgrammes();
         const now = Date.now();
