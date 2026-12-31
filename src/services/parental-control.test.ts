@@ -745,6 +745,34 @@ describe('ParentalControlService', () => {
     expect(ParentalControlService.groupLockState([group])).toBeNull();
   });
 
+  it('offers an unlock only while hide mode conceals an enabled source', () => {
+    const group = { kind: 'live-group' as const, playlistId: 'p1', groupKey: 'news' };
+    ParentalControlService.setConcealMode('hide-locked');
+    expect(ParentalControlService.viewingLock).toBeNull();
+    ParentalControlService.setGroupProtected(group, true);
+    expect(ParentalControlService.viewingLock).toBe('locked');
+    ParentalControlService.setConcealMode('show-locked');
+    expect(ParentalControlService.viewingLock).toBeNull();
+    ParentalControlService.setConcealMode('hide-locked');
+
+    storage.playlists = sources.map(entry => (entry.id === 'p1' ? { ...entry, enabled: false } : entry));
+    expect(ParentalControlService.viewingLock).toBeNull();
+    // A source added since is locked as a whole until it is reviewed.
+    storage.playlists = [...storage.playlists, { id: 'p3', name: 'P3', url: 'http://host/p3' }];
+    expect(ParentalControlService.viewingLock).toBe('locked');
+  });
+
+  it('unlocks viewing for the chosen duration with nothing to open', () => {
+    const group = { kind: 'live-group' as const, playlistId: 'p1', groupKey: 'news' };
+    ParentalControlService.setGroupProtected(group, true);
+    ParentalControlService.setConcealMode('hide-locked');
+    ParentalControlService.unlockViewing();
+    expect(ParentalControlService.viewingLock).toBe('unlocked');
+    expect(ParentalControlService.isConcealed(request([group]))).toBe(false);
+    ParentalControlService.lock('lock-now');
+    expect(ParentalControlService.viewingLock).toBe('locked');
+  });
+
   it('flags only concealment changes to subscribers', () => {
     const listener = vi.fn();
     const unsubscribe = ParentalControlService.subscribe(listener);

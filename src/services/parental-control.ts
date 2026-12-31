@@ -28,6 +28,7 @@ import { StorageService } from './storage-service';
 import { createParentalPin, verifyParentalPin } from './parental-pin';
 import { alternateChannelKeys, channelKey } from '../utils/channel';
 import { groupKeyOf } from './channel-customization';
+import { isSourceEnabled } from '../utils/playlist';
 import { createLogger } from '../utils/logger';
 
 const log = createLogger('Parental');
@@ -365,6 +366,31 @@ class ParentalControlServiceImpl {
   // A PIN entry left locked content open (timed or until backgrounded).
   get sessionActive(): boolean {
     return this.enabled && this.isUnlocked();
+  }
+
+  // What the tab bar offers: 'unlocked' can lock now; 'locked' can unlock what
+  // hide mode leaves nowhere else to enter the PIN for.
+  get viewingLock(): ParentalLockState {
+    if (this.sessionActive) return 'unlocked';
+    return this.concealing && this.locksEnabledSource() ? 'locked' : null;
+  }
+
+  // Rules outlive their source, and a disabled source has nothing to show.
+  private locksEnabledSource(): boolean {
+    const sources = StorageService.getPlaylists().filter(isSourceEnabled);
+    if (!sources.length) return false;
+    const ids = new Set(sources.map(entry => part(entry.id)));
+    return sources.some(entry => !this.sourceApproved('live', entry.id)
+        || (entry.source === 'xtream'
+          && (!this.sourceApproved('vod', entry.id) || !this.sourceApproved('series', entry.id))))
+      || Object.keys(this.config.groupRules).some(key => ids.has(key.split('|')[1]))
+      || Object.keys(this.config.itemRules).some(key => this.config.itemRules[key] === 'protect'
+        && (key.startsWith('live-channel|') || ids.has(key.split('|')[1])));
+  }
+
+  // Starts a session with nothing to open, once the caller has checked the PIN.
+  unlockViewing(): void {
+    if (this.enabled) this.unlockFor(this.config.unlockDuration);
   }
 
   // Whether hide mode keeps this hidden when no unlock session is open, for

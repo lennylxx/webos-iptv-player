@@ -25,6 +25,7 @@ export class ParentalPinPrompt {
   private title = '';
   private onVerified: (() => void) | null = null;
   private onCreated: (() => void) | null = null;
+  private onClosed: (() => void) | null = null;
   // A lockout disables the input until it ends. Like iOS, a lockout of a
   // minute or more counts down in whole minutes; a shorter one shows seconds.
   private blockedUntil = 0;
@@ -53,14 +54,17 @@ export class ParentalPinPrompt {
       : t('parental.enterForLocked');
     this.onVerified = null;
     this.onCreated = null;
+    this.onClosed = null;
     this.open();
   }
 
-  showVerify(title: string, onVerified: () => void): void {
+  // `onClosed` runs however the prompt closes, before `onVerified`.
+  showVerify(title: string, onVerified: () => void, onClosed: (() => void) | null = null): void {
     this.mode = 'verify';
     this.title = title;
     this.onVerified = onVerified;
     this.onCreated = null;
+    this.onClosed = onClosed;
     this.open();
   }
 
@@ -79,6 +83,7 @@ export class ParentalPinPrompt {
     this.firstPin = '';
     this.onVerified = null;
     this.onCreated = onCreated;
+    this.onClosed = null;
     this.open();
   }
 
@@ -110,6 +115,9 @@ export class ParentalPinPrompt {
     this.onVerified = null;
     this.onCreated = null;
     if (cancelPending) ParentalControlService.cancelChallenge();
+    const onClosed = this.onClosed;
+    this.onClosed = null;
+    onClosed?.();
   }
 
   handleAction(action: Action, event?: NumberEvent): void {

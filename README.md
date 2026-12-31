@@ -77,7 +77,7 @@
 - **Automatic VOD queues** — continue through series episodes or remaining Watchlist movies, removing completed titles from the Watchlist; choose when the Up Next countdown appears or turn autoplay off, and use the playback controls or CH−/CH+ to jump to the previous or next episode
 - **Catch-up & Live DVR** — replay past programs, start the program on air over from its archive, and pause / rewind / return to the live edge on live streams; M3U catch-up supports the `default`, `append`, `shift`, `archive`, `timeshift`, `vod` (XMLTV `catchup-id`), Flussonic, and Xtream (`xc`) formats ([details](docs/catchup-formats.md))
 - **Seek-bar previews** — press or hold Left/Right to move a seek target in steps that grow while held, then seek once; the bubble shows a preview frame when the server publishes thumbnails (OTT Navigator `seek_preview`, Flussonic, Nimble, HLS/DASH image tracks) ([details](docs/seek-preview.md))
-- **Parental controls** — lock Live TV groups, movie and series categories, or individual titles with a PIN, with adult groups suggested for locking; locked content can stay listed with a lock or be hidden, and you choose when the PIN is asked again
+- **Parental controls** — lock Live TV groups, movie and series categories, or individual titles with a PIN, with adult groups suggested for locking; locked content can stay listed with a lock or be hidden until you choose **Unlock** in the tab bar, and you choose when the PIN is asked again
 
 **Playback**
 
@@ -281,7 +281,7 @@ Open with the **Blue** key or the **Settings** tab in the top bar. Sections:
 
 - **Language** — follow the TV's system language when supported, or choose a language explicitly.
 - **Remote and setup from your phone or computer** — scan the QR code to use a phone as a remote or set up sources, or open the shown URL on a computer and enter the pairing code. A phone stays paired, so a bookmark of the page keeps working; **Reset pairing** makes every phone and computer pair again. The player menu's **Phone Remote** row shows the same QR code during playback.
-- **Parental controls** — set a PIN; lock Live TV groups, movie and series categories, or individual titles; show locked content with a lock or hide it; and choose when the PIN is asked again.
+- **Parental controls** — set a PIN; lock Live TV groups, movie and series categories, or individual titles; show locked content with a lock or hide it until you choose **Unlock** in the tab bar; and choose when the PIN is asked again.
 - **Xtream Accounts** — add, edit, remove, or temporarily disable accounts; check credentials, connection usage, and expiry; choose TS, HLS, or Auto for live streams; and pick the **Live categories** to load, optionally showing new ones automatically. The playlist and EPG are derived from the account credentials on Save.
 - **Playlists** — add, edit, remove, or temporarily disable M3U URLs. Re-applied on Save.
 - **Upload Playlists** — lists playlists uploaded through Remote and setup from your phone or computer, with controls to temporarily disable or remove each upload. New uploads appear automatically through Luna push.

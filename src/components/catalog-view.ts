@@ -297,6 +297,9 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   private browseReturn: BrowseReturn | null = null;
   private gridRequest = 0;
   private browseStale = false;
+  // What a lock change left out of date beneath the open grid or detail.
+  private reloadBrowse = false;
+  private reloadGrid = false;
   readonly focusScope: FocusScope;
   // How the element SpatialNav is picking was asked for; null only follows it.
   private pickVia: Via | null = null;
@@ -508,6 +511,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   protected abstract readonly parentalKind: 'vod' | 'series';
   protected abstract openDetail(item: I): Promise<void>;
   protected abstract renderDetail(restoreFocus?: boolean): void;
+  protected abstract detailConcealed(): boolean;
   protected abstract clearDetail(): void;                 // drop detail state on Back or leaving
   // Section-specific selects (play/resume/season/episode). Returns true if handled.
   protected abstract selectExtra(el: HTMLElement): boolean;
@@ -950,6 +954,67 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     this.clearLayer('browse');
     this.showLayer('browse');
     this.browseStale = true;
+    this.reloadBrowse = false;
+    this.reloadGrid = false;
+  }
+
+  // An unlock only adds titles, so an open grid or detail stays: the grid
+  // reloads in place, and what lies beneath reloads on the way back. Once
+  // content is concealed again, only a detail still allowed stays. False when
+  // the section has to open anew.
+  keepOnLockChange(account: PlaylistEntry): boolean {
+    if (this.mode === 'browse' || this.account?.id !== account.id) return false;
+    this.reloadBrowse = true;
+    if (ParentalControlService.concealing) {
+      if (this.mode !== 'detail' || this.detailConcealed()) return false;
+      this.gridCategory = null;
+      this.collection = null;
+      this.managing = false;
+      this.browseReturn = null;
+      this.clearLayer('grid');
+      this.clearLayer('browse');
+      return true;
+    }
+    this.reloadGrid = true;
+    if (this.mode === 'grid') void this.reloadGridInPlace();
+    return true;
+  }
+
+  private async reloadGridInPlace(): Promise<void> {
+    const account = this.account;
+    const signal = this.requestSignal;
+    if (!account || !signal || signal.aborted) return;
+    try {
+      const categories = await this.listCategories(account, signal);
+      // A detail opened meanwhile reloads the grid on Back.
+      if (!categories || this.mode !== 'grid') return;
+      this.reloadGrid = false;
+      this.closeSources();
+      this.railGeneration++;
+      this.railRequests = {};
+      this.categories = categories;
+      this.sidebarWindow = null;
+      if (this.gridCategory) await this.openGrid(this.gridCategory.id, true);
+      else this.renderGrid(false);
+    } catch (err) {
+      this.requestFailed('Unlocked grid', err, signal);
+    }
+  }
+
+  // The categories to show, or null once the request is superseded.
+  private async listCategories(account: PlaylistEntry, signal: AbortSignal): Promise<C[] | null> {
+    if (ParentalControlService.catalogProtection(this.parentalKind, account.id)?.lockedCategories.length) {
+      await this.checkMemberships(account, signal);
+      if (signal.aborted) return null;
+    }
+    this.resume = this.visibleResume(account.id);
+    const categories = await this.loadCategories(account, signal);
+    if (signal.aborted || this.account?.id !== account.id) return null;
+    return categories.filter(category => !ParentalControlService.isCategoryConcealed({
+      kind: this.parentalKind === 'vod' ? 'vod-category' : 'series-category',
+      accountId: account.id,
+      categoryId: category.id,
+    }));
   }
 
   async open(account: PlaylistEntry): Promise<void> {
@@ -966,6 +1031,8 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     this.deepLinkBack = null;
     this.browseReturn = null;
     this.browseStale = false;
+    this.reloadBrowse = false;
+    this.reloadGrid = false;
     this.clearLayer('grid');
     this.clearLayer('detail');
     this.categories = [];
@@ -985,18 +1052,9 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     this.clearLayer('browse');
     this.renderLoading('browse');
     try {
-      if (ParentalControlService.catalogProtection(this.parentalKind, account.id)?.lockedCategories.length) {
-        await this.checkMemberships(account, signal);
-        if (signal.aborted) return;
-      }
-      this.resume = this.visibleResume(account.id);
-      const categories = await this.loadCategories(account, signal);
-      if (signal.aborted || this.account?.id !== account.id) return;
-      this.categories = categories.filter(category => !ParentalControlService.isCategoryConcealed({
-        kind: this.parentalKind === 'vod' ? 'vod-category' : 'series-category',
-        accountId: account.id,
-        categoryId: category.id,
-      }));
+      const categories = await this.listCategories(account, signal);
+      if (!categories) return;
+      this.categories = categories;
       this.railSlots = this.categories.slice(0, CONFIG.XTREAM.RAIL_CATEGORIES)
         .map((category): RailSlot<C, I> => ({ category, state: 'pending', items: [] }));
       // Each rail fills in as it lands; only the rails on screen and the next
@@ -1086,7 +1144,9 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   // an interrupted browse, or one left on an account no longer active.
   ensureLoaded(account: PlaylistEntry | null): void {
     if (!account) return;
-    if (!this.browseStale && this.account?.id === account.id) {
+    const stale = this.browseStale || (this.reloadBrowse && this.mode === 'browse');
+    if (!stale && this.account?.id === account.id) {
+      if (this.reloadGrid && this.mode === 'grid') void this.reloadGridInPlace();
       // Browse may have rendered while hidden, when no rail could be measured.
       this.requestNearRails();
       this.repaintArt();
@@ -1099,7 +1159,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       'event=xtream.view.reload',
       'operation=browse',
       `mode=${this.parentalKind}`,
-      `reason=${this.browseStale ? 'stale' : 'account'}`,
+      `reason=${stale ? 'stale' : 'account'}`,
     );
     void this.open(account);
   }
@@ -1252,7 +1312,10 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
         back();
         return;
       }
-      this.gridCategory || this.collection ? this.renderGrid() : this.returnToBrowse();
+      if (this.gridCategory || this.collection) {
+        this.renderGrid();
+        if (this.reloadGrid) void this.reloadGridInPlace();
+      } else this.returnToBrowse();
       this.clearLayer('detail');
       return;
     }
@@ -1274,6 +1337,10 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
   // Browse shows again holding its rails still, though rails that landed or
   // dropped out (Watchlist, Continue Watching, failed) changed above them.
   private returnToBrowse(): void {
+    if (this.reloadBrowse && this.account) {
+      void this.open(this.account);
+      return;
+    }
     this.renderBrowseHeld();
     this.restoreBrowseFocus();
   }
@@ -1438,7 +1505,8 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       this.focusSidebar(via ?? 'key');
       return;
     }
-    this.renderBrowse();
+    if (this.reloadBrowse && this.account) void this.open(this.account);
+    else this.renderBrowse();
     this.clearLayer('grid');
   }
 

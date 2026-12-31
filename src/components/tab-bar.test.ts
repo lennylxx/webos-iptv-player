@@ -16,6 +16,7 @@ let onSelectAccount: Mock<Handlers['onSelectAccount']>;
 let onAccountMenuOpen: Mock<Handlers['onAccountMenuOpen']>;
 let onAccountMenuClose: Mock<Handlers['onAccountMenuClose']>;
 let onLockNow: Mock<Handlers['onLockNow']>;
+let onUnlock: Mock<Handlers['onUnlock']>;
 let bar: TabBar;
 
 beforeEach(() => {
@@ -30,9 +31,10 @@ beforeEach(() => {
   onAccountMenuOpen = vi.fn<Handlers['onAccountMenuOpen']>();
   onAccountMenuClose = vi.fn<Handlers['onAccountMenuClose']>();
   onLockNow = vi.fn<Handlers['onLockNow']>();
+  onUnlock = vi.fn<Handlers['onUnlock']>();
   bar = new TabBar({
     onSwitch, onEnter, onSearchQuery, onSearchLeave, onSearchClose, onSelectAccount, onAccountMenuOpen, onAccountMenuClose,
-    onLockNow,
+    onLockNow, onUnlock,
   });
   bar.setSections(true); // Xtream by default
   bar.setShown(true);
@@ -710,7 +712,7 @@ describe('TabBar account switcher', () => {
       document.body.innerHTML = '';
       bar = new TabBar({
         onSwitch, onEnter, onSearchQuery, onSearchLeave, onSearchClose, onSelectAccount, onAccountMenuOpen,
-        onAccountMenuClose, onLockNow,
+        onAccountMenuClose, onLockNow, onUnlock,
       });
       bar.init();
       bar.setSections(true);
@@ -784,7 +786,7 @@ describe('TabBar parental lock', () => {
     expect(lock()).toBe(null);
     bar.setAccounts([{ id: 'a1', name: 'Alpha', url: 'http://host/a', source: 'xtream',
       xtream: { username: 'u', password: 'p' } }], 'a1');
-    bar.setParentalSession(true);
+    bar.setParentalLock('unlocked');
     expect(lock()?.textContent).toBe('Lock now');
 
     bar.setActive('search');
@@ -802,7 +804,29 @@ describe('TabBar parental lock', () => {
     Focus.flush();
     expect(document.querySelector('.account-avatar')?.classList.contains('focused')).toBe(true);
 
-    bar.setParentalSession(false);
+    bar.setParentalLock(null);
     expect(lock()).toBe(null);
+  });
+
+  it('turns into Unlock while content is concealed, and leaves the button once it changes', () => {
+    const unlock = () => { Focus.flush(); return document.querySelector<HTMLElement>('[data-unlock]'); };
+    bar.setParentalLock('locked');
+    expect(unlock()?.textContent).toBe('Unlock');
+    expect(lock()).toBe(null);
+
+    bar.setActive('live');
+    bar.focus();
+    press('left');
+    expect(unlock()?.classList.contains('focused')).toBe(true);
+    press('select');
+    expect(onUnlock).toHaveBeenCalledTimes(1);
+    expect(onLockNow).not.toHaveBeenCalled();
+
+    // An OK after the last PIN digit must not lock again.
+    bar.setParentalLock('unlocked');
+    expect(unlock()).toBe(null);
+    expect(focusedLabel()).toBe('Live');
+    press('select');
+    expect(onLockNow).not.toHaveBeenCalled();
   });
 });

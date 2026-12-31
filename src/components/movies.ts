@@ -3,6 +3,7 @@ import type { PlaylistEntry, VodCategory, VodItem, VodInfo, ResumeKind, Watchlis
 import { html, raw, Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { runtimeMinutes } from '../utils/time';
+import { isVodConcealed } from '../services/parental-control';
 import { StorageService } from '../services/storage-service';
 import { loadVodCategories, loadVodInfo } from '../services/xtream-catalog';
 import { movieCategory } from '../services/category-source';
@@ -44,6 +45,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
   protected itemPoster(v: VodItem): string { return v.poster; }
   protected itemBackdrop(v: VodItem): string { return v.backdrop ?? ''; }
   protected itemCategoryId(v: VodItem): string { return v.categoryId; }
+  protected detailConcealed(): boolean { return !!this.currentVod && isVodConcealed(this.currentVod); }
   protected clearDetail(): void {
     this.detailController?.abort();
     this.detailController = null;

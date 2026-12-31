@@ -28,6 +28,7 @@ a new term after review, add a row here.
 | Animation modes | Full / Reduced / Essential | 完整 / 均衡 / 基础 |
 | Parental feature toggle | Use parental controls | 开启家长控制 |
 | PIN re-ask timing | Ask for PIN again | 再次要求 PIN |
+| Tab bar button that asks for the PIN while locked content is hidden; its PIN prompt | Unlock (rejected: Show hidden content, which reads as the viewer's own hidden channels; Unlock now) / Enter PIN to show locked content | 解锁（不用：显示隐藏内容、立即解锁）/ 输入 PIN 以显示已锁定的内容 |
 | Item that differs from its group | Set separately | 单独设置 |
 | Group with some items locked | Partly locked | 部分锁定 |
 | Xtream live category filter | Live categories | 直播分类 |

@@ -1829,6 +1829,278 @@ test('the remove-all prompt owns the remote ring, not the manager behind it', as
   await expect(page.locator('.focused:visible')).toHaveCount(1);
 });
 
+test('Unlock in the bar brings hidden channels back on the same screen', async ({ page }) => {
+  await openManagerWithNewPin(page);
+  const news = page.locator('#view-parental-controls [data-parental-group]').filter({ hasText: 'News' });
+  await news.click();
+  await expect(news).toContainText('Locked');
+  await chooseOption(page, 'parental-conceal', 'hide-locked');
+  await leaveLocked(page);
+  await enterTab(page, 'live');
+  const group = page.locator('#view-channels .group-item').filter({ hasText: 'News' });
+  const unlock = page.locator('.tab-bar [data-unlock]');
+  const lockNow = page.locator('.tab-bar [data-lock-now]');
+  await expect(group).toHaveCount(0);
+  await expect(unlock).toHaveText('Unlock');
+
+  // Offered from the start after a restart, too.
+  await page.reload();
+  await liveLoaded(page);
+  await expect(unlock).toBeVisible();
+  await expect(group).toHaveCount(0);
+
+  // After a pointer tab click the first key only shows the content's ring.
+  await enterTab(page, 'live');
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('#view-channels .focused')).toHaveCount(1);
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowLeft');
+  await expect(unlock).toHaveClass(/\bfocused\b/);
+  await page.keyboard.press('Enter');
+  const prompt = page.locator('.parental-pin-prompt');
+  await expect(prompt.locator('h2')).toHaveText('Enter PIN to show locked content');
+  await prompt.locator('.parental-pin-input').fill('9999');
+  await expect(prompt.locator('.parental-pin-error')).toHaveText('Incorrect PIN. Try again.');
+  await expect(group).toHaveCount(0);
+  await prompt.locator('.parental-pin-input').fill('1234');
+  await expect(prompt).toBeHidden();
+  await expect(group).toBeVisible();
+  await expect(page.locator('#view-channels')).toBeVisible();
+  await expect(unlock).toHaveCount(0);
+
+  // OK pressed out of habit after the last digit keeps the content unlocked.
+  await page.keyboard.press('Enter');
+  await expect(lockNow).toBeVisible();
+  await expect(group).toBeVisible();
+
+  await lockNow.click();
+  await expect(group).toHaveCount(0);
+  await unlock.click();
+  await expect(prompt).toBeVisible();
+  await prompt.locator('[data-pin-action="cancel"]').click();
+  await expect(prompt).toBeHidden();
+  await expect(group).toHaveCount(0);
+});
+
+test('Unlock over an open search box refreshes its results and gives the keys back', async ({ page }) => {
+  await openManagerWithNewPin(page);
+  const news = page.locator('#view-parental-controls [data-parental-group]').filter({ hasText: 'News' });
+  await news.click();
+  await expect(news).toContainText('Locked');
+  await chooseOption(page, 'parental-conceal', 'hide-locked');
+  await leaveLocked(page);
+  await enterTab(page, 'search');
+  const input = page.locator('.tab-bar-search-input');
+  await input.fill('channel');
+  const rows = page.locator('#view-search .search-channel-tile');
+  await expect(rows.filter({ hasText: 'Channel Two' })).toHaveCount(1);
+  await expect(rows.filter({ hasText: 'Channel One' })).toHaveCount(0);
+
+  await page.locator('.tab-bar [data-unlock]').click();
+  await page.locator('.parental-pin-input').fill('1234');
+  await expect(rows.filter({ hasText: 'Channel One' })).toHaveCount(1);
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('channel');
+});
+
+// Movies with Cat B locked and hidden; Cat A and its title stay in sight.
+async function openMoviesWithHiddenCategory(page: Page): Promise<void> {
+  await neuterVideo(page);
+  await routeVodCatalog(page, [
+    { category_id: '1', category_name: 'Cat A' },
+    { category_id: '2', category_name: 'Cat B' },
+  ], () => [
+    { name: 'Movie One', category_id: '1', container_extension: 'mp4', stream_id: 10 },
+    { name: 'Movie Two', category_id: '2', container_extension: 'mp4', stream_id: 20 },
+  ]);
+  await page.goto('/');
+  await createPinFromSettings(page);
+  const view = page.locator('#view-parental-controls');
+  await view.locator('#parental-kind [data-value="vod"]').click();
+  const group = view.locator('[data-parental-group]', { hasText: 'Cat B' });
+  await group.click();
+  await group.click();
+  await expect(group).toContainText('Locked');
+  await chooseOption(page, 'parental-conceal', 'hide-locked');
+  await leaveLocked(page);
+  await enterTab(page, 'movies');
+  await expect(page.locator('#view-movies [data-rail-key="cat:1"] [data-item-id="10"]')).toBeVisible();
+  await expect(page.locator('#view-movies [data-rail-key="cat:2"]')).toHaveCount(0);
+}
+
+async function unlockFromBar(page: Page): Promise<void> {
+  await page.locator('.tab-bar [data-unlock]').click();
+  await page.locator('.parental-pin-input').fill('1234');
+  await expect(page.locator('.tab-bar [data-lock-now]')).toBeVisible();
+}
+
+test('Unlock keeps an open movie, and Back shows the category it brought back', async ({ page }) => {
+  await openMoviesWithHiddenCategory(page);
+  await page.locator('#view-movies [data-rail-key="cat:1"] [data-item-id="10"]').click();
+  const detail = page.locator('#view-movies .catalog-layer-detail');
+  await expect(detail).toContainText('Movie One');
+  await unlockFromBar(page);
+  await expect(detail).toBeVisible();
+  await expect(detail).toContainText('Movie One');
+  await remoteKey(page, 461);
+  await expect(page.locator('#view-movies [data-rail-key="cat:2"] [data-item-id="20"]')).toBeVisible();
+});
+
+test('Unlock keeps an open category and adds the hidden one beside it', async ({ page }) => {
+  await openMoviesWithHiddenCategory(page);
+  await page.locator('#view-movies [data-all-categories]').click();
+  const grid = page.locator('#view-movies .catalog-layer-grid');
+  await expect(grid.locator('[data-item-id="10"]')).toBeVisible();
+  await expect(grid.locator('[data-sidebar-key="side:c:2"]')).toHaveCount(0);
+  await unlockFromBar(page);
+  await expect(grid.locator('[data-sidebar-key="side:c:2"]')).toBeVisible();
+  await expect(grid.locator('[data-item-id="10"]')).toBeVisible();
+
+  // Locking again never leaves the category listed.
+  await page.locator('.tab-bar [data-lock-now]').click();
+  await expect(page.locator('#view-movies [data-rail-key="cat:1"]')).toBeVisible();
+  await expect(page.locator('#view-movies [data-category-id="2"], #view-movies [data-sidebar-key="side:c:2"]')).toHaveCount(0);
+});
+
+test('Movies under Search follows an unlock and a relock once Search closes', async ({ page }) => {
+  await openMoviesWithHiddenCategory(page);
+  const hidden = page.locator('#view-movies [data-rail-key="cat:2"] [data-item-id="20"]');
+  const shown = page.locator('#view-movies [data-rail-key="cat:1"] [data-item-id="10"]');
+  const magnifier = page.locator('.tab-bar-item[data-section="search"]');
+  const input = page.locator('.tab-bar-search-input');
+  await enterTab(page, 'search');
+  await input.fill('Movie');
+  await expect(page.locator('#view-search')).toBeVisible();
+  await unlockFromBar(page);
+  await magnifier.click();
+  await expect(shown).toBeVisible();
+  await expect(hidden).toBeVisible();
+
+  await enterTab(page, 'search');
+  await input.fill('Movie');
+  await expect(page.locator('#view-search')).toBeVisible();
+  await page.locator('.tab-bar [data-lock-now]').click();
+  await magnifier.click();
+  await expect(shown).toBeVisible();
+  await expect(hidden).toHaveCount(0);
+});
+
+test('Movies under Search hides locked titles after a relock over a series result', async ({ page }) => {
+  await openMoviesWithHiddenCategory(page);
+  await page.route(/player_api\.php.*action=get_series/, route => {
+    const url = route.request().url();
+    const body = url.includes('get_series_categories') ? [{ category_id: '5', category_name: 'Cat S' }]
+      : url.includes('get_series_info') ? { info: {}, episodes: {} }
+        : [{ series_id: 50, name: 'Movie Series', category_id: '5' }];
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await unlockFromBar(page);
+  await expect(page.locator('#view-movies [data-rail-key="cat:2"] [data-item-id="20"]')).toBeVisible();
+
+  await enterTab(page, 'search');
+  await page.locator('.tab-bar-search-input').fill('Movie');
+  const results = page.locator('#view-search .catalog-tile');
+  await results.filter({ hasText: 'Movie One' }).click();
+  await expect(page.locator('#view-movies .catalog-layer-detail')).toContainText('Movie One');
+  await remoteKey(page, 461);
+  await results.filter({ hasText: 'Movie Series' }).click();
+  await expect(page.locator('#view-series .catalog-layer-detail')).toContainText('Movie Series');
+  await page.locator('.tab-bar [data-lock-now]').click();
+  await expect(page.locator('.tab-bar [data-unlock]')).toBeVisible();
+  await page.locator('.tab-bar-item[data-section="search"]').click();
+  await expect(page.locator('#view-movies [data-rail-key="cat:1"] [data-item-id="10"]')).toBeVisible();
+  await expect(page.locator('#view-movies')).not.toContainText('Cat B');
+});
+
+test('Unlock clicked over the account menu brings recent searches back', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_search_history', JSON.stringify(['Movie']));
+  });
+  await openMoviesWithHiddenCategory(page);
+  await enterTab(page, 'search');
+  const panel = page.locator('.search-history-panel');
+  await expect(panel).toBeVisible();
+  await page.locator('.account-avatar').click();
+  await expect(page.locator('.account-menu')).toBeVisible();
+  await expect(panel).toBeHidden();
+  await page.locator('.tab-bar [data-unlock]').click();
+  await page.locator('[data-pin-action="cancel"]').click();
+  await expect(page.locator('.parental-pin-prompt')).toBeHidden();
+  await expect(panel).toBeVisible();
+  await expect(page.locator('.tab-bar-search-input')).toBeFocused();
+});
+
+test('Lock now under Search hides Live channels once Search closes', async ({ page }) => {
+  await openManagerWithNewPin(page);
+  const news = page.locator('#view-parental-controls [data-parental-group]').filter({ hasText: 'News' });
+  await news.click();
+  await expect(news).toContainText('Locked');
+  await chooseOption(page, 'parental-conceal', 'hide-locked');
+  await page.locator('[data-parental-back]').click();
+  await enterTab(page, 'live');
+  const live = page.locator('#view-channels');
+  await expect(live.locator('.group-item').filter({ hasText: 'News' })).toBeVisible();
+
+  await enterTab(page, 'search');
+  await page.locator('.tab-bar-search-input').fill('channel');
+  await expect(page.locator('#view-search')).toBeVisible();
+  await page.locator('.tab-bar [data-lock-now]').click();
+  await page.locator('.tab-bar-item[data-section="search"]').click();
+  await expect(live).toBeVisible();
+  await expect(live.locator('.group-item').filter({ hasText: 'Movies' })).toBeVisible();
+  await expect(live.locator('.group-item').filter({ hasText: 'News' })).toHaveCount(0);
+  await expect(live.locator('.channel-item').filter({ hasText: 'Channel One' })).toHaveCount(0);
+});
+
+// Unlocks with a clock the test moves, so the session can expire on cue.
+async function unlockOnClock(page: Page): Promise<void> {
+  await page.clock.install();
+  await unlockFromBar(page);
+  await expect(page.locator('#view-movies [data-rail-key="cat:2"] [data-item-id="20"]')).toBeVisible();
+}
+
+async function playUntilExpiry(page: Page, category: string, item: string): Promise<void> {
+  await page.locator(`#view-movies [data-rail-key="cat:${category}"] [data-item-id="${item}"]`).click();
+  await page.locator('#view-movies [data-action="play"]').click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  await page.clock.fastForward(5 * 60 * 1000 + 1);
+  await dismissPlayerOsd(page);
+  await remoteKey(page, 461);
+  await expect(page.locator('#view-movies')).toBeVisible();
+}
+
+test('a locked movie is gone after playback once the unlock session expired', async ({ page }) => {
+  await openMoviesWithHiddenCategory(page);
+  await unlockOnClock(page);
+  await playUntilExpiry(page, '2', '20');
+  await expect(page.locator('#view-movies [data-rail-key="cat:1"] [data-item-id="10"]')).toBeVisible();
+  await expect(page.locator('#view-movies')).not.toContainText('Movie Two');
+  await expect(page.locator('#view-movies')).not.toContainText('Cat B');
+});
+
+test('an unlocked movie keeps its detail after the session expired, over a list without the locked one', async ({ page }) => {
+  await openMoviesWithHiddenCategory(page);
+  await unlockOnClock(page);
+  await playUntilExpiry(page, '1', '10');
+  await expect(page.locator('#view-movies .catalog-layer-detail')).toContainText('Movie One');
+  await remoteKey(page, 461);
+  await expect(page.locator('#view-movies [data-rail-key="cat:1"] [data-item-id="10"]')).toBeVisible();
+  await expect(page.locator('#view-movies')).not.toContainText('Cat B');
+});
+
+test('Movies reached from Search by its tab still has a list after the session expired', async ({ page }) => {
+  await openMoviesWithHiddenCategory(page);
+  await enterTab(page, 'search');
+  await page.locator('.tab-bar-search-input').fill('Movie');
+  await expect(page.locator('#view-search')).toBeVisible();
+  await page.locator('.tab-bar-item[data-section="movies"]').click();
+  await unlockOnClock(page);
+  await playUntilExpiry(page, '1', '10');
+  await expect(page.locator('#view-movies .catalog-layer-detail')).toContainText('Movie One');
+  await remoteKey(page, 461);
+  await expect(page.locator('#view-movies [data-rail-key="cat:1"] [data-item-id="10"]')).toBeVisible();
+});
+
 test('Lock now from the bar resumes Live on a row still shown', async ({ page }) => {
   await openManagerWithNewPin(page);
   const view = page.locator('#view-parental-controls');

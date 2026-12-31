@@ -2,7 +2,7 @@ import type { Action, PlaylistEntry } from '../types';
 import { html, raw } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { CONFIG } from '../config';
-import { SEARCH_ICON, UNLOCK_ICON } from './icons';
+import { SEARCH_ICON, LOCK_ICON, UNLOCK_ICON } from './icons';
 import { AccountSwitcher, type AccountMenuCloseReason } from './account-switcher';
 
 // `outside` is narrowed to a click on focusable content, which takes input and
@@ -10,6 +10,7 @@ import { AccountSwitcher, type AccountMenuCloseReason } from './account-switcher
 // slot, `blank` one on nothing focusable.
 export type TabBarAccountMenuCloseReason = AccountMenuCloseReason | 'bar' | 'blank';
 import { t } from '../i18n';
+import type { ParentalLockState } from '../services/parental-control';
 import { createLogger } from '../utils/logger';
 import { Focus, Tier, type FocusScope } from '../navigation/focus-scope';
 
@@ -81,6 +82,8 @@ interface TabBarHandlers {
   onAccountMenuClose: (reason: TabBarAccountMenuCloseReason, hit?: Element) => void;
   // End a parental unlock session before it times out.
   onLockNow: () => void;
+  // Ask for the PIN that brings back what hide mode conceals.
+  onUnlock: () => void;
 }
 
 // Persistent, docked top section bar (hidden on the full-screen player / EPG).
@@ -104,7 +107,7 @@ export class TabBar {
   private switcher: AccountSwitcher | null = null;
   private accounts: PlaylistEntry[] = [];
   private selectedAccountId = '';
-  private lockShown = false;
+  private lock: ParentalLockState = null;
   // Playlist load progress, 0..1; null when no load is under way.
   private loadFraction: number | null = null;
   private readonly scope: FocusScope;
@@ -136,17 +139,18 @@ export class TabBar {
   refresh(): void { this.render(); }
 
   private get accountShown(): boolean { return this.accounts.length > 0; }
-  // Focus targets = the sections, then "Lock now" and the account avatar when present.
+  // Focus targets = the sections, then "Lock now" or "Unlock" and the account avatar when present.
   private ringLength(): number {
     return this.sections.length + (this.lockShown ? 1 : 0) + (this.accountShown ? 1 : 0);
   }
+  private get lockShown(): boolean { return this.lock !== null; }
   private onLock(): boolean { return this.lockShown && this.focusIndex === this.sections.length; }
   private onAccount(): boolean {
     return this.accountShown
       && this.focusIndex === this.sections.length + (this.lockShown ? 1 : 0);
   }
   private focusKey(): string {
-    if (this.onLock()) return 'lock-now';
+    if (this.onLock()) return this.lock === 'locked' ? 'unlock' : 'lock-now';
     if (this.onAccount()) return 'account-avatar';
     return this.sections[this.focusIndex]?.id ?? this.active;
   }
@@ -159,11 +163,16 @@ export class TabBar {
     else Focus.pop(this.scope);
   }
 
-  // Shown while a parental PIN entry keeps locked content open.
-  setParentalSession(active: boolean): void {
-    if (this.lockShown === active) return;
-    this.lockShown = active;
-    if (this.focusIndex >= this.sections.length) {
+  // "Lock now" while a PIN entry keeps locked content open, "Unlock" while
+  // hide mode conceals some.
+  setParentalLock(state: ParentalLockState): void {
+    if (this.lock === state) return;
+    const moved = this.lockShown !== (state !== null);
+    // An OK pressed after the last PIN digit must not land on the button that
+    // just turned into "Lock now".
+    const park = moved ? this.focusIndex >= this.sections.length : this.onLock();
+    this.lock = state;
+    if (park) {
       this.focusIndex = Math.max(0, this.sections.findIndex((s) => s.id === this.active));
     }
     if (this._shown) this.render();
@@ -297,6 +306,12 @@ export class TabBar {
         if (this.searchExpanded) this.focus();
         return;
       }
+      if (hit?.closest('[data-unlock]')) {
+        // An open search box keeps the bar's keys; the host gives the caret back.
+        if (!this.searchExpanded) this.dropFocus();
+        this.handlers.onUnlock();
+        return;
+      }
       const item = hit?.closest<HTMLElement>('.tab-bar-item');
       if (!item || !item.dataset.section) return;
       const section = item.dataset.section as Section;
@@ -389,7 +404,8 @@ export class TabBar {
       case 'down':
         if (this.onLock()) {
           if (action === 'select') {
-            this.handlers.onLockNow();
+            if (this.lock === 'locked') this.handlers.onUnlock();
+            else this.handlers.onLockNow();
           } else {
             this.enterActive();
           }
@@ -545,7 +561,11 @@ export class TabBar {
         `;
         })}
         <div class="tab-bar-search ${this.searchExpanded ? 'expanded' : ''}" data-key="search-slot" data-morph-preserve></div>
-        ${this.lockShown ? html`
+        ${this.lock === 'locked' ? html`
+          <button class="tab-bar-item tab-bar-lock is-locked"
+                  data-key="unlock" data-unlock>${raw(LOCK_ICON)}<span>${t('parental.unlock')}</span></button>
+        ` : ''}
+        ${this.lock === 'unlocked' ? html`
           <button class="tab-bar-item tab-bar-lock"
                   data-key="lock-now" data-lock-now>${raw(UNLOCK_ICON)}<span>${t('parental.lockNow')}</span></button>
         ` : ''}

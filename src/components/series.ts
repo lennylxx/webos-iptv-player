@@ -3,6 +3,7 @@ import type { Action, PlaylistEntry, SeriesCategory, SeriesItem, SeriesInfo, Epi
 import { cleanUrl, html, raw, Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { runtimeMinutes } from '../utils/time';
+import { isSeriesConcealed } from '../services/parental-control';
 import { StorageService } from '../services/storage-service';
 import { loadSeriesCategories, loadSeriesInfo } from '../services/xtream-catalog';
 import { seriesCategory } from '../services/category-source';
@@ -86,6 +87,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
   protected itemPoster(s: SeriesItem): string { return s.poster; }
   protected itemBackdrop(s: SeriesItem): string { return s.backdrop ?? ''; }
   protected itemCategoryId(s: SeriesItem): string { return s.categoryId; }
+  protected detailConcealed(): boolean { return !!this.currentSeries && isSeriesConcealed(this.currentSeries); }
   protected clearDetail(): void {
     this.detailController?.abort();
     this.detailController = null;

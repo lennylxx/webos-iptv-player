@@ -331,6 +331,18 @@
   color: var(--bg-primary);
 }
 
+/* Locked is the resting state, so its button stays quiet. */
+.tab-bar-item.tab-bar-lock.is-locked {
+  border-color: var(--text-secondary);
+  color: var(--text-secondary);
+}
+
+.tab-bar-item.tab-bar-lock.is-locked.focused {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: #fff;
+}
+
 .parental-row .lock-badge {
   flex: 0 0 24px;
   width: 24px;

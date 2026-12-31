@@ -84,6 +84,9 @@ class App {
   private viewStack: ViewName[] = ['channels'];
   private backPressTime = 0;
   private viewBeforeSearch: ViewName | null = null;
+  // Locks changed under a view that hid these; they catch up when shown again.
+  private liveLocksStale = false;
+  private catalogLocksStale = false;
   // Catalog views a search result deep-linked into a detail; restored on the
   // way back to the view Search opened over.
   private readonly searchDetailViews = new Set<'movies' | 'series'>();
@@ -342,11 +345,11 @@ class App {
       onRevealTabBar: () => this.leaveUp(),
       onBack: () => this.goLive(),
       onPlayVod: (req) => {
+        this.catalogLocksStale = false;
         this.player.playVod({
           ...req,
           onBack: () => {
-            this.showView('movies');
-            this.movies.refreshPlaybackState();
+            this.returnToCatalog('movies');
           },
         });
       },
@@ -355,11 +358,11 @@ class App {
       onRevealTabBar: () => this.leaveUp(),
       onBack: () => this.goLive(),
       onPlayVod: (req) => {
+        this.catalogLocksStale = false;
         this.player.playVod({
           ...req,
           onBack: () => {
-            this.showView('series');
-            this.series.refreshPlaybackState();
+            this.returnToCatalog('series');
           },
         });
       },
@@ -435,10 +438,15 @@ class App {
         if (hit && this.historyDropdown.dismissedBy(hit)) return;
         // So does a tab's or the magnifier's: the switcher's capture-phase
         // listener closes the menu before the bar's handler acts on it.
-        if (hit?.closest('.tab-bar-item')) return;
+        // The lock button leaves the box open.
+        if (hit?.closest('.tab-bar-item:not(.tab-bar-lock)')) return;
         if (!this.lastSearchQuery.trim()) this.openHistoryDropdown();
       },
       onLockNow: () => ParentalControlService.lock('lock-now'),
+      onUnlock: () => this.parentalPinPrompt.showVerify(t('parental.enterToShow'),
+        () => ParentalControlService.unlockViewing(),
+        // The PIN field took the caret from an open search box.
+        () => { if (this.tabBar.searchOpen) this.tabBar.focus(); }),
     });
     this.tabBar.init();
 
@@ -615,6 +623,7 @@ class App {
         playlist.source === 'xtream' && playlist.xtream && isSourceEnabled(playlist));
     this.tabBar.setSections(xtreamAccounts.length > 0);
     this.tabBar.setAccounts(xtreamAccounts, this.activeXtreamAccount()?.id ?? '');
+    this.tabBar.setParentalLock(ParentalControlService.viewingLock);
     this.channelList.render();
     this.sidebar.refresh();
     this.livePreview?.refresh();
@@ -669,6 +678,7 @@ class App {
         // account avatars so the docked tab bar shows Live/Settings/Search only.
         this.tabBar.setSections(false);
         this.tabBar.setAccounts([], '');
+        this.tabBar.setParentalLock(ParentalControlService.viewingLock);
         this.channelList.render();
         this.settings.render();
         this.showView('settings');
@@ -681,6 +691,7 @@ class App {
         const xtreamAccounts = enabled.filter((p) => p.source === 'xtream' && p.xtream);
         this.tabBar.setSections(enabled.some((p) => p.source === 'xtream'));
         this.tabBar.setAccounts(xtreamAccounts, this.activeXtreamAccount()?.id ?? '');
+        this.tabBar.setParentalLock(ParentalControlService.viewingLock);
       };
       // Live shows at once and the keys work throughout: its list fills in
       // as channels arrive, with the progress along the tab bar.
@@ -928,7 +939,13 @@ class App {
     }
     syncTabBarOverArt();
     if (name === 'search') this.search.syncTranslation();
-    if (name === 'channels') this.channelList.loadVisibleLogos();
+    if (name === 'channels') {
+      if (this.liveLocksStale) {
+        this.liveLocksStale = false;
+        this.channelList.render();
+      }
+      this.channelList.loadVisibleLogos();
+    }
 
     if (name === 'player') {
       if (this.viewStack[this.viewStack.length - 1] !== name) this.viewStack.push(name);
@@ -988,6 +1005,16 @@ class App {
     if (this.search.active && !this.tabBar.searchOpen && !resultDetail) this.search.deactivate();
   }
 
+  // Playback ended over the catalog it started from.
+  private returnToCatalog(name: 'movies' | 'series'): void {
+    const stale = this.catalogLocksStale;
+    this.catalogLocksStale = false;
+    this.showView(name);
+    const account = this.activeXtreamAccount();
+    if (stale && account && !this[name].keepOnLockChange(account)) this.reopenAccountSection(account);
+    else this[name].refreshPlaybackState();
+  }
+
   // Map a tab-bar section to its view and show it (Live = the channels view).
   private switchSection(section: Section): void {
     if (section !== 'live' && this.channelList.isEditing) this.channelList.exitEditMode();
@@ -997,6 +1024,7 @@ class App {
       this.search.deactivate();
       // Nothing shown now returns to Search.
       this.searchDetailViews.clear();
+      this.viewBeforeSearch = null;
     }
     if (section === 'live') {
       if (!this.livePreview.returnFromFullscreen(false)) {
@@ -1265,6 +1293,7 @@ class App {
     if (boxOpen && !this.tabBar.searchOpen) {
       this.historyDropdown.close('dismiss');
       this.search.deactivate();
+      this.viewBeforeSearch = null;
       this.searchPrewarm.unblocked();
     }
     // Back into the shown section: re-opening it would drop unsaved edits and
@@ -1285,6 +1314,7 @@ class App {
           this.searchDetailViews.delete(section);
           view.adoptDeepLink();
           this.search.deactivate();
+          this.viewBeforeSearch = null;
         }
         view.resumeFocus();
         return;
@@ -1306,6 +1336,7 @@ class App {
     this.movies.deactivate();
     this.series.deactivate();
     this.search.deactivate();
+    this.viewBeforeSearch = null;
     this.player.stop();
     this.tabBar.setActive('live');
     this.showView('channels');
@@ -1451,13 +1482,26 @@ class App {
     }
     const account = this.activeXtreamAccount();
     if (account && (current === 'movies' || current === 'series')) {
-      if (concealmentChanged) this.reopenAccountSection(account);
-      else (current === 'movies' ? this.movies : this.series).refreshLocks();
+      const view = current === 'movies' ? this.movies : this.series;
+      if (!concealmentChanged) view.refreshLocks();
+      else if (!ParentalControlService.sessionActive || !view.keepOnLockChange(account)) {
+        this.reopenAccountSection(account);
+      }
+    }
+    if (concealmentChanged && current !== 'channels') this.liveLocksStale = true;
+    if (concealmentChanged && current === 'player') this.catalogLocksStale = true;
+    // The section Search covers reloads once Search closes. One on screen, or
+    // under the player, keeps what it shows for the way back.
+    const covered = this.viewBeforeSearch;
+    if (concealmentChanged && (covered === 'movies' || covered === 'series')
+      && this.viewStack.indexOf(covered) < 0) {
+      this[covered].deactivate();
     }
     this.sidebar.refresh(uploadChanged);
     ReminderService.refreshParentalCopy();
-    this.tabBar?.setParentalSession(ParentalControlService.sessionActive);
-    // The Lock button came or went, shifting the search box under the panel.
+    this.tabBar?.setParentalLock(ParentalControlService.viewingLock);
+    // The lock button came, went, or changed its label, shifting the search box
+    // under the panel.
     if (this.historyDropdown?.isOpen) this.openHistoryDropdown();
     if (concealmentChanged) this.livePreview?.refresh();
   }
@@ -1574,6 +1618,7 @@ class App {
     if (section !== 'series') this.series.deactivate();
     this.search.deactivate();
     this.searchDetailViews.clear();
+    this.viewBeforeSearch = null;
     this.player.stop();
     this.tabBar.setActive(section);
     this.showView(section);
