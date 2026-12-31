@@ -530,6 +530,8 @@ export interface SubtitlePref {
   forced?: boolean;
   // The pick was an AI translation of the subtitle named above into this language.
   translateTo?: string;
+  // Source kind and track ID distinguish translations of identically labeled tracks.
+  translationSourceId?: string;
 }
 
 export interface DashSubtitleSegment {

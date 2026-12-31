@@ -1516,7 +1516,7 @@ export class Player {
   private attachVodTracks(v: VodPlayback): void {
     const limitedMkv = this.vodLimit !== undefined && !connectionPolicy(this.vodLimit).allowSubtitleProbe
       && extFromUrl(v.url) === 'mkv';
-    this.tracks.attachVod(v, !!this.vodProxy || limitedMkv);
+    this.tracks.attachVod(v, this.vodProxy ? 'proxy' : limitedMkv ? 'disabled' : 'probe');
   }
 
   // `advance: false` (stepping back) keeps an episode left in its credits from

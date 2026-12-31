@@ -2160,7 +2160,7 @@ describe('PlayerTracks', () => {
       const snapshot = { tracks: [
         embeddedTrack(2, 'Track 1', 'l1', true).track, embeddedTrack(3, 'Track 2', 'l2').track,
       ] };
-      tracks.attachVod(request, true);
+      tracks.attachVod(request, 'proxy');
       tracks.inspectVod(snapshot);
       expect(tracks.getSubtitleTracks().map(item => item.active)).toEqual([false, true]);
       tracks.selectSubtitleTrack(-1);
@@ -2168,7 +2168,7 @@ describe('PlayerTracks', () => {
       expect(tracks.getSubtitleTracks().map(item => item.active)).toEqual([false, false]);
       tracks.resetForLoad(true);
       vi.mocked(StorageService.getSubtitlePref).mockReturnValue(null);
-      tracks.attachVod(request, true);
+      tracks.attachVod(request, 'proxy');
       tracks.inspectVod(snapshot);
       expect(tracks.getSubtitleTracks().map(item => item.active)).toEqual([true, false]);
       expect(probeMkvSubtitles).not.toHaveBeenCalled();
@@ -2935,38 +2935,228 @@ describe('PlayerTracks subtitle translation', () => {
       stop: vi.fn<() => void>(),
     });
 
-    async function playEmbedded(): Promise<ReturnType<typeof embedded>> {
+    async function playEmbedded(native = false, proxy = false): Promise<ReturnType<typeof embedded>> {
       // The test video lists its renderer up front, as if the TV listed a subtitle.
       const listed = (tracks as unknown as { options: { getVideoElement: () => HTMLVideoElement } })
         .options.getVideoElement().textTracks as unknown as unknown[];
       listed.length = 0;
+      if (native) listed.push(textTrack('disabled', 'Track 1', 'l1'));
       const found = embedded();
-      probeMkvSubtitles.mockResolvedValueOnce({ outcome: 'found', audioTracks: [], tracks: [found] });
+      if (!proxy) probeMkvSubtitles.mockResolvedValueOnce({ outcome: 'found', audioTracks: [], tracks: [found] });
       vod = vodRequest({ url: 'http://host/movie/1.mkv' });
       tracks.resetForLoad();
-      tracks.attachVod(vod);
-      await vi.waitFor(() => expect(tracks.getSubtitleTracks()).toHaveLength(1));
+      tracks.attachVod(vod, proxy ? 'proxy' : 'probe');
+      if (proxy) {
+        tracks.inspectVod({ tracks: [found.track] });
+        tracks.inspectVod({ cues: [{ ...found.loaded[0], track: 2, offset: 1 }] });
+      }
+      await vi.waitFor(() => expect(tracks.getSubtitleTracks()[0]?.label).toBe('Track 1'));
       return found;
     }
 
-    it('offers no translation, since the track loads along with playback', async () => {
-      await playEmbedded();
-      tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
-      await vi.waitFor(() => expect(cueList).toHaveLength(1));
-
-      expect(tracks.subtitleTranslationLabel()).toBeNull();
+    it.each([false, true])('translates through a native duplicate and restores it (proxy=%s)', async proxy => {
+      await playEmbedded(true, proxy);
+      tracks.selectSubtitleTrack(0);
+      await vi.waitFor(() => expect(tracks.subtitleTranslationLabel()).toBe('Translate to Deutsch'));
+      tracks.translateSubtitles();
+      await vi.waitFor(() => expect(cueList[0]?.text).toBe('Alpha (de)'));
+      expect(tracks.getSubtitleTracks()).toHaveLength(2);
+      tracks.stop();
+      vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 1', lang: 'l1', translateTo: 'de' });
+      await playEmbedded(true, proxy);
+      await vi.waitFor(() => expect(cueList[0]?.text).toBe('Alpha (de)'));
+      expect(tracks.getSubtitleTracks().map(item => item.active)).toEqual([false, true]);
+      if (proxy) expect(probeMkvSubtitles).not.toHaveBeenCalled();
     });
 
-    it('shows the track itself for a saved translation of it', async () => {
+    it.each([false, true])('does not translate a provisional sidecar before the saved MKV source (forced=%s)', async forced => {
+      vi.mocked(StorageService.getSubtitlePref).mockReturnValue({
+        off: false, name: forced ? 'Track 1' : 'Track 2', lang: 'l1', forced, translateTo: 'de',
+      });
+      tracks.applyNativeSubtitleSelection();
+      await vi.waitFor(() => expect(cueList[0]?.text).toBe('Alpha'));
+      expect(LlmService.runText).not.toHaveBeenCalled();
+      tracks.inspectVod({ tracks: [{ ...embedded().track, name: forced ? 'Track 1' : 'Track 2', isForced: forced }] });
+      tracks.inspectVod({ cues: [{ track: 2, offset: 1, start: 1, end: 2, text: 'Charlie' }] });
+      await vi.waitFor(() => expect(cueList[0]?.text).toBe('Charlie (de)'));
+      expect(vi.mocked(LlmService.runText).mock.calls.map(([task]) => task.user)).toEqual(['[1] Charlie']);
+    });
+
+    it('restores the selected MKV track rather than identical sidecar and embedded labels', async () => {
+      const { track } = embedded();
+      const sources = [track, { ...track, number: 3 }];
+      const play = () => {
+        tracks.inspectVod({ tracks: sources });
+        tracks.inspectVod({ cues: [
+          { track: 2, offset: 1, start: 1, end: 2, text: 'Charlie' },
+          { track: 3, offset: 2, start: 1, end: 2, text: 'Delta' },
+        ] });
+      };
+      vod = { ...vod, url: 'http://host/a.mkv' };
+      tracks.resetForLoad();
+      tracks.attachVod(vod, 'proxy');
+      play();
+      tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE + 2);
+      tracks.translateSubtitles();
+      await vi.waitFor(() => expect(cueList[0]?.text).toBe('Delta (de)'));
+      const saved = vi.mocked(StorageService.setSubtitlePref).mock.calls.slice(-1)[0][1];
+      tracks.stop();
+      vi.mocked(StorageService.getSubtitlePref).mockReturnValue(saved);
+      tracks.resetForLoad();
+      tracks.attachVod(vod, 'proxy');
+      tracks.applyNativeSubtitleSelection();
+      await vi.waitFor(() => expect(cueList[0]?.text).toBe('Alpha'));
+      play();
+      await vi.waitFor(() => expect(cueList[0]?.text).toBe('Delta (de)'));
+      expect(vi.mocked(LlmService.runText).mock.calls.map(([task]) => task.user)).toEqual(['[1] Delta', '[1] Delta']);
+    });
+
+    it('does not send an ambiguous source from a legacy translation preference', async () => {
+      vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 1', lang: 'l1', translateTo: 'de' });
+      vod = { ...vod, url: 'http://host/a.mkv' };
+      tracks.resetForLoad();
+      tracks.attachVod(vod, 'proxy');
+      tracks.applyNativeSubtitleSelection();
+      await vi.waitFor(() => expect(cueList[0]?.text).toBe('Alpha'));
+      tracks.inspectVod({ tracks: [embedded().track] });
+      expect(tracks.getSubtitleTracks()).toHaveLength(2);
+      expect(LlmService.runText).not.toHaveBeenCalled();
+    });
+
+    it.each(['disabled', 'proxy'] as const)('restores a unique legacy sidecar without an independent probe (%s)', async mode => {
+      vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 1', lang: 'l1', translateTo: 'de' });
+      vod = { ...vod, url: 'http://host/a.mkv' };
+      tracks.resetForLoad();
+      tracks.attachVod(vod, mode);
+      tracks.applyNativeSubtitleSelection();
+      if (mode === 'proxy') {
+        await vi.waitFor(() => expect(cueList[0]?.text).toBe('Alpha'));
+        tracks.inspectVod({ tracks: [] });
+      }
+      await vi.waitFor(() => expect(cueList[0]?.text).toBe('Alpha (de)'));
+      expect(probeMkvSubtitles).not.toHaveBeenCalled();
+    });
+
+    it('remembers the forced source of an embedded translation', async () => {
+      vod = vodRequest({ url: 'http://host/a.mkv' });
+      tracks.resetForLoad();
+      tracks.attachVod(vod, 'proxy');
+      const { track } = embedded();
+      const sources = [track, { ...track, number: 3, isForced: true }];
+      tracks.inspectVod({ tracks: sources });
+      tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE + 1);
+      tracks.translateSubtitles();
+      expect(StorageService.setSubtitlePref).toHaveBeenLastCalledWith(expect.any(String),
+        expect.objectContaining({ forced: true, translateTo: 'de' }));
+      const saved = vi.mocked(StorageService.setSubtitlePref).mock.calls.slice(-1)[0][1];
+      expect(tracks.getSubtitleTracks().find(item => item.active)).toMatchObject({
+        aiSource: 'Track 1 (Forced)', label: 'Track 1 (Forced) · AI translation (Deutsch)',
+      });
+      tracks.stop();
+      vi.mocked(StorageService.getSubtitlePref).mockReturnValue(saved);
+      tracks.resetForLoad();
+      tracks.attachVod(vod, 'proxy');
+      tracks.inspectVod({ tracks: sources });
+      tracks.inspectVod({ cues: [
+        { track: 2, offset: 1, start: 1, end: 2, text: 'Alpha' },
+        { track: 3, offset: 2, start: 1, end: 2, text: 'Bravo' },
+      ] });
+      await vi.waitFor(() => expect(cueList[0]?.text).toBe('Bravo (de)'));
+    });
+
+    it('translates indexed cues before the track finishes without changing the source', async () => {
+      const found = await playEmbedded();
+      tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
+      await vi.waitFor(() => expect(cueList).toHaveLength(1));
+      expect(tracks.subtitleTranslationLabel()).toBe('Translate to Deutsch');
+      tracks.translateSubtitles();
+      expect(cueList[0].text).toBe('Alpha');
+      await vi.waitFor(() => expect(cueList[0].text).toBe('Alpha (de)'));
+      expect(found.loaded[0].text).toBe('Alpha');
+      expect(probeMkvSubtitles).toHaveBeenCalledOnce();
+      expect(LlmService.runText).toHaveBeenCalledOnce();
+      expect(tracks.subtitleTranslationLabel()).toBeNull();
+      tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
+      expect(cueList[0].text).toBe('Alpha');
+      expect(found.focus).toHaveBeenCalledOnce();
+      expect(found.pause).not.toHaveBeenCalled();
+    });
+
+    it('restores a saved translation as the embedded track arrives', async () => {
       vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 1', lang: 'l1', translateTo: 'de' });
 
       const found = await playEmbedded();
 
       await vi.waitFor(() => expect(found.focus).toHaveBeenCalled());
-      expect(tracks.getSubtitleTracks().map(item => [item.label, item.active])).toEqual([['Track 1', true]]);
-      expect(LlmService.runText).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(cueList[0].text).toBe('Alpha (de)'));
+      expect(tracks.getSubtitleTracks().map(item => item.active)).toEqual([false, true]);
       expect(vi.mocked(console.log).mock.calls.map(args => args.join(' ')).join('\n'))
-        .toContain('event=subtitle.translate.restore outcome=embedded target=de');
+        .toContain('event=subtitle.translate.restore outcome=restored target=de');
+    });
+
+    it('keeps the saved embedded source when AI is disabled', async () => {
+      vi.mocked(LlmService.isReady).mockReturnValue(false);
+      vi.mocked(StorageService.getSubtitlePref).mockReturnValue({ off: false, name: 'Track 1', lang: 'l1', translateTo: 'l2' });
+      await playEmbedded();
+      expect(cueList[0].text).toBe('Alpha');
+      expect(tracks.subtitleTranslationLabel()).toBeNull();
+      expect(LlmService.runText).not.toHaveBeenCalled();
+    });
+
+    it('retries a single skipped reply only when the viewer reselects the translation', async () => {
+      await playEmbedded();
+      vi.useFakeTimers();
+      try {
+        vi.mocked(LlmService.runText).mockResolvedValueOnce({ text: 'Invalid', cached: false });
+        tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
+        tracks.translateSubtitles();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(LlmService.runText).toHaveBeenCalledOnce();
+        expect(cueList[0].text).toBe('Alpha');
+        tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE + 1);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(cueList[0].text).toBe('Alpha (de)');
+        expect(LlmService.runText).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('offers a retry after a failed embedded translation without losing the original', async () => {
+      await playEmbedded();
+      vi.mocked(LlmService.runText).mockRejectedValueOnce(new LlmError('http', 'HTTP 400', 400));
+      tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
+      tracks.translateSubtitles();
+      await vi.waitFor(() => expect(tracks.subtitleTranslationLabel()).toBe('Translate to Deutsch'));
+      expect(cueList[0].text).toBe('Alpha');
+      tracks.translateSubtitles();
+      await vi.waitFor(() => expect(cueList[0].text).toBe('Alpha (de)'));
+      expect(tracks.getSubtitleTracks()).toHaveLength(2);
+    });
+
+    it('translates newly observed lines in place and stops sending when switched off', async () => {
+      vod = vodRequest({ url: 'http://host/a.mkv' });
+      tracks.resetForLoad();
+      tracks.attachVod(vod, 'proxy');
+      tracks.inspectVod({ tracks: [embedded().track] });
+      tracks.selectSubtitleTrack(VOD_SUBTITLE_BASE);
+      tracks.translateSubtitles();
+      expect(LlmService.runText).not.toHaveBeenCalled();
+      const cue = { track: 2, offset: 1, start: 1, end: 3, text: 'Alpha' };
+      tracks.inspectVod({ cues: [cue] });
+      const original = cueList[0];
+      tracks.setSubtitleOffset(1);
+      await vi.waitFor(() => expect(original.text).toBe('Alpha (de)'));
+      expect(cueList[0]).toBe(original);
+      expect(original.startTime).toBe(2);
+      tracks.inspectVod({ cues: [{ ...cue, offset: 2, start: 5, end: 6, text: 'Bravo' }] });
+      await vi.waitFor(() => expect(cueList[1].text).toBe('Bravo (de)'));
+      expect(vi.mocked(LlmService.runText).mock.calls.map(([task]) => task.user)).toEqual(['[1] Alpha', '[1] Bravo']);
+      tracks.selectSubtitleTrack(-1);
+      tracks.inspectVod({ cues: [{ ...cue, offset: 3, text: 'Charlie' }] });
+      await Promise.resolve();
+      expect(LlmService.runText).toHaveBeenCalledTimes(2);
+      expect(cueList).toEqual([]);
     });
   });
 
@@ -2995,7 +3185,7 @@ describe('PlayerTracks subtitle translation', () => {
     ]);
     expect(StorageService.setSubtitlePref).toHaveBeenLastCalledWith(
       'vod:x1:vod:10',
-      { off: false, name: 'Track 1', lang: 'l1', translateTo: 'de' },
+      { off: false, name: 'Track 1', lang: 'l1', translateTo: 'de', translationSourceId: 'text:1' },
     );
     expect(tracks.subtitleTranslationLabel()).toBeNull();
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
@@ -3127,7 +3317,7 @@ describe('PlayerTracks subtitle translation', () => {
     // From the French translation, the one-press row still offers the default.
     expect(tracks.subtitleTranslationLabel()).toBe('Translate to Deutsch');
     expect(StorageService.setSubtitlePref).toHaveBeenLastCalledWith(
-      'vod:x1:vod:10', { off: false, name: 'Track 1', lang: 'l1', translateTo: 'fr' });
+      'vod:x1:vod:10', { off: false, name: 'Track 1', lang: 'l1', translateTo: 'fr', translationSourceId: 'text:1' });
 
     tracks.translateSubtitles();
     tracks.translateSubtitles('fr');
@@ -3301,7 +3491,7 @@ describe('PlayerTracks subtitle translation', () => {
       ]);
       expect(StorageService.setSubtitlePref).toHaveBeenLastCalledWith(
         'vod:x1:vod:10',
-        { off: false, name: 'Track 2', lang: 'l1', translateTo: 'de' },
+        { off: false, name: 'Track 2', lang: 'l1', translateTo: 'de', translationSourceId: 'ass:2' },
       );
       expect(vi.mocked(console.log).mock.calls.map(args => args.join(' ')).join('\n'))
         .toMatch(/event=subtitle\.translate\.start target=de lines=2 batches=1 remaining=1 resume=false format=ass skipped=0/);

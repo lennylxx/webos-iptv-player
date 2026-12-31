@@ -13,6 +13,8 @@ vi.mock('./storage-service', () => ({
 
 import { LlmError } from './llm/client';
 import type { LlmTextTask } from './llm/llm-service';
+import { ObservedSubtitles } from './observed-subtitles';
+import { StreamingTranslation } from './streaming-translation';
 import {
   batchOrder,
   englishName,
@@ -44,6 +46,95 @@ function translate(task: LlmTextTask): Promise<Outcome> {
 function later(task: LlmTextTask): Promise<Outcome> {
   return new Promise(resolve => setTimeout(() => resolve(translate(task)), 0));
 }
+
+describe('streaming MKV translation', () => {
+  function setup() {
+    vi.useFakeTimers();
+    const observed = new ObservedSubtitles([{ number: 1, name: '', language: 'l1', isDefault: true, isForced: false }]);
+    const onFailure = vi.fn();
+    const stream = new StreamingTranslation(observed.tracks[0], 'l2', () => true, onFailure);
+    const shown = new Set<VttCue>();
+    const off = stream.subscribe((added, removed) => {
+      if (removed) shown.delete(removed);
+      added.forEach(cue => shown.add(cue));
+    });
+    stream.focus(0);
+    stream.start();
+    const append = (start: number, text: string) =>
+      observed.append([{ track: 1, offset: start, start, end: start + 2, text }]);
+    return { stream, shown, off, append, onFailure };
+  }
+
+  it('stops after two unusable replies across arrivals and retries the originals on demand', async () => {
+    const { stream, shown, off, append, onFailure } = setup();
+    runText.mockResolvedValue({ text: 'Invalid', cached: false });
+    for (const start of [1, 3, 5]) {
+      append(start, 'Line ' + start);
+      await vi.advanceTimersByTimeAsync(600);
+    }
+    expect(runText.mock.calls.map(([task]) => task.user)).toEqual(['[1] Line 1', '[1] Line 3']);
+    expect(onFailure).toHaveBeenCalledOnce();
+    expect(stream.failed).toBe(true);
+    expect(Array.from(shown, cue => cue.text)).toEqual(['Line 1', 'Line 3', 'Line 5']);
+    runText.mockImplementation(translate);
+    stream.start();
+    await vi.runAllTimersAsync();
+    expect(Array.from(shown, cue => cue.text)).toEqual(['Line 1 (l2)', 'Line 3 (l2)', 'Line 5 (l2)']);
+    off();
+  });
+
+  it('counts consecutive unusable replies inside a split streaming window', async () => {
+    const { append, onFailure, off } = setup();
+    outputCap.mockReturnValue(1);
+    runText.mockImplementationOnce(translate).mockResolvedValue({ text: 'Invalid', cached: false });
+    for (let i = 1; i <= 4; i++) append(i, 'Line ' + i);
+    await vi.runAllTimersAsync();
+    expect(runText).toHaveBeenCalledTimes(3);
+    expect(onFailure).toHaveBeenCalledOnce();
+    off();
+  });
+
+  it('prioritizes a seek over a delayed batch and ignores replies after deselection', async () => {
+    const replies: Array<(value: Outcome) => void> = [];
+    runText.mockImplementation(() => new Promise(resolve => replies.push(resolve)));
+    const { stream, shown, off, append } = setup();
+    append(1, 'Alpha');
+    append(901, 'Bravo');
+    await vi.advanceTimersByTimeAsync(500);
+    stream.focus(900);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(runText.mock.calls.map(([task]) => task.user)).toEqual(['[1] Alpha', '[1] Bravo']);
+    replies[0]({ text: '[1] Old', cached: false });
+    off();
+    replies[1]({ text: '[1] Late', cached: false });
+    await vi.runAllTimersAsync();
+    expect(Array.from(shown, cue => cue.text)).toEqual(['Alpha', 'Bravo']);
+  });
+
+  it('coalesces a burst, escapes replies and drops evicted lines without a full track reload', async () => {
+    const { stream, shown, off, append } = setup();
+    runText.mockImplementation(translate);
+    append(2, 'Bravo');
+    append(0, 'Alpha');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(runText.mock.calls[0][0].user).toBe('[1] Alpha\n[2] Bravo');
+    expect(Array.from(shown, cue => cue.text)).toEqual(['Bravo (l2)', 'Alpha (l2)']);
+    let reply!: (value: Outcome) => void;
+    runText.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    append(4, 'Charlie');
+    await vi.advanceTimersByTimeAsync(500);
+    for (let i = 0; i < 512; i++) append(100 + i, 'Line ' + i);
+    reply({ text: '[1] Old', cached: false });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(shown.size).toBe(512);
+    expect(Array.from(shown)[0].text).toBe('Line 0');
+    runText.mockResolvedValueOnce({ text: '[1] <tag>&', cached: false });
+    stream.advance(40);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(Array.from(shown)[0].text).toBe('&lt;tag&gt;&amp;');
+    off();
+  });
+});
 
 function logged(): string[] {
   const lines = (method: 'warn' | 'log' | 'info') => vi.mocked(console[method]).mock.calls.map(args => args.join(' '));

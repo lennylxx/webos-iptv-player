@@ -81,13 +81,18 @@ export class VodSubtitles {
       return;
     }
     if (this._activeIndex === index) return;
+    // Switching renditions of the same track is not a seek: keep the
+    // reader's queue and any pause after repeated read failures.
+    const previous = this._activeIndex;
+    const continuing = !!this.streaming && !!entry.progressive && !entry.cues
+      && (this.entries[previous].source ?? previous) === (entry.source ?? index);
     const gen = ++this.gen;
     this._activeIndex = index;
     this.shownCues = [];
-    this.stopStreaming();
+    this.stopStreaming(continuing);
     this.cueTrack.disable();
     if (entry.progressive && !entry.cues) {
-      this.stream(entry, entry.progressive, video, gen);
+      this.stream(entry, entry.progressive, video, gen, continuing);
       return;
     }
     try {
@@ -110,17 +115,18 @@ export class VodSubtitles {
     }
   }
 
-  // Show a progressive source's cues as they arrive, then all of them in order
-  // once complete, so a translation's cue indices match the shown cues.
+  // Indexed tracks can finish. Streaming tracks update by cue identity instead.
   private stream(
     entry: typeof this.entries[number],
     source: ProgressiveCueSource,
     video: HTMLVideoElement,
     gen: number,
+    continuing: boolean,
   ): void {
     this.cueTrack.attach(video, entry.name, entry.lang);
     const rendered = source.done ? null : new Map<VttCue, VTTCue>();
     const add: CueListener = (cues, removed) => {
+      let redraw = false;
       if (removed && rendered) {
         const old = rendered.get(removed);
         if (old) this.cueTrack.remove([old]);
@@ -130,18 +136,23 @@ export class VodSubtitles {
         const shown = rendered?.get(cue);
         if (shown) {
           shown.endTime = cue.end + this.offset;
+          if (shown.text !== cue.text) {
+            shown.text = cue.text;
+            if (shown.startTime <= video.currentTime && video.currentTime < shown.endTime) redraw = true;
+          }
         } else {
           const added = this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings);
           if (added) rendered?.set(cue, added);
         }
       }
-      if (rendered && video.paused) this.cueTrack.redraw();
+      if (rendered && (redraw || video.paused)) this.cueTrack.redraw();
     };
     add(source.loaded);
     this.streaming = { source, unsubscribe: source.subscribe(add) };
     video.addEventListener('seeking', this.onSeeking);
     video.addEventListener('timeupdate', this.onTimeUpdate);
-    source.focus(this.cueTime(video));
+    if (continuing) source.advance(this.cueTime(video));
+    else source.focus(this.cueTime(video));
     if (!source.done) return;
     this.load(entry).then((cues) => {
       if (gen !== this.gen) return;
@@ -156,10 +167,10 @@ export class VodSubtitles {
     });
   }
 
-  private stopStreaming(): void {
+  private stopStreaming(keepReader = false): void {
     if (!this.streaming) return;
     this.streaming.unsubscribe();
-    this.streaming.source.pause();
+    if (!keepReader) this.streaming.source.pause();
     this.streaming = null;
     this.video?.removeEventListener('seeking', this.onSeeking);
     this.video?.removeEventListener('timeupdate', this.onTimeUpdate);
@@ -251,14 +262,9 @@ export class VodSubtitles {
     return this.entries[index]?.progressive ?? null;
   }
 
-  /** Whether entry `index` loads its cues along with playback, so it never has them all up front. */
-  isProgressive(index: number): boolean {
-    return !!this.entries[index]?.progressive;
-  }
-
   /** Add a translation of entry `source` and return its picker index. */
-  addTranslation(source: number, name: string, lang: string): number {
-    this.entries.push({ name, lang, url: '', source });
+  addTranslation(source: number, name: string, lang: string, progressive?: ProgressiveCueSource): number {
+    this.entries.push({ name, lang, url: '', source, progressive });
     return this.entries.length - 1;
   }
 
@@ -301,6 +307,7 @@ export class VodSubtitles {
   setOffset(seconds: number): void {
     this.offset = seconds;
     this.cueTrack.setOffset(seconds);
+    if (this.video && this.streaming && !this.streaming.source.done) this.streaming.source.advance(this.cueTime(this.video));
   }
 
   owns(track: TextTrack): boolean {

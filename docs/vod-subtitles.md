@@ -26,7 +26,7 @@ ASS/SSA through an `assjs` overlay.
   offered for VOD once a provider is configured, not only when the bundled tracks come up empty;
   downloaded results reuse the in-memory-text paths for SRT/WebVTT/ASS and are cached to
   avoid re-fetching on replay.
-- With AI features on, a shown SRT/WebVTT or ASS/SSA sidecar (bundled or downloaded) can be
+- With AI features on, a shown SRT/WebVTT or ASS/SSA sidecar or app-extracted MKV text track can be
   **translated** into the preferred subtitle language; only cue text is sent, timings and ASS
   styling stay on the TV.
 
@@ -81,11 +81,12 @@ never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedde
    180 s after it, and more as playback moves on (`timeupdate`). A seek moves the window. Cues
    appear as they arrive; the sync adjuster shifts them like any sidecar's, and once every block has
    loaded the track is rebuilt in time order. Switching away pauses the load and keeps what it has.
-4. **No AI translation.** A translation needs every cue up front, which for an embedded track means
-   reading the whole file's subtitles (about 25 minutes at the pacing below), so the Translate row
-   stays hidden while one is shown, and a saved translation of one shows the track itself
-   (`event=subtitle.translate.restore outcome=embedded`). A subtitle found through **Search
-   online…** downloads in one request and translates as usual.
+4. **AI translation** works on the cues already received, both with the proxy and with
+   indexed Range reads. Switching between the original and its translations keeps the
+   same reader, including a pause after repeated read failures. Translation never scans
+   the file to fill gaps in the index. The original text stays visible until translated.
+   When the menu merges a native track with its extracted counterpart, translation
+   uses the extracted text. A saved translation keeps the source's forced flag.
 
 **Forced tracks.** A track the file flags `FlagForced` is forced, its only track included; nothing
 else is guessed. Forced tracks are listed like any other, labeled *(Forced)* unless their name says
@@ -337,10 +338,10 @@ OpenSubtitles password lives only in the TV's `localStorage`.
 
 With **Use AI features** on (see the AI features settings), the Subtitles menu adds
 **"Translate to {language}"** under the subtitle list while the shown subtitle is an SRT/WebVTT
-or ASS/SSA sidecar, bundled or downloaded, whose language differs from the target (not a track
-read from inside an MKV; see above). The target is the
+or ASS/SSA sidecar or an MKV text track extracted by the app, and the target language differs.
+The target is the
 **Preferred subtitle language**, else the UI language; Traditional and Simplified Chinese count as
-different languages. In-container tracks and live subtitles are not translated. The row
+different languages. Native-only tracks and live subtitles are not translated. The row
 stays hidden while AI features are off, and for a title that parental controls protect, also
 while the PIN holds it open: its subtitles are not sent, and a saved translation shows the source.
 
@@ -351,9 +352,22 @@ while the PIN holds it open: its subtitles are not sent, and a saved translation
   the toast when it is picked from the list (Translate itself shows no toast over the OSD).
   Untranslated lines keep the original text; translated batches replace cue text in place
   (`setCueTexts` updates the live `VTTCue.text`), so the offset and sync adjuster still apply.
-  While it runs, the entry and the OSD's subtitle readout show its progress.
+  File translations show progress in the picker and OSD. Streaming tracks have no known total.
+- For embedded MKV text, `StreamingTranslation` shares the selected track's playback
+  window. It groups arrivals for 250 ms and takes up to 16 lines at a time from the
+  current position through the next 60 seconds, accounting for subtitle sync. Seeking
+  reprioritizes the next batch. Late replies cannot restore evicted cues or overwrite a
+  new selection. Identical batches use the existing AI cache. Each window sends one
+  request at a time. After a seek, the new window can start while a request already
+  sent for the old position finishes into the cache. Two consecutive unusable replies
+  stop translation, including replies to parts of a split batch. Reselecting the
+  translation retries skipped lines without replacing successful translations.
+- A saved translation resumes only when the source type, track ID, name, language,
+  and forced flag match. Older picks without an ID wait for pending MKV discovery
+  and require one unambiguous metadata match. A temporary language-only match can
+  play but isn't sent to the model.
 - **"Translate to another language…"** opens a **Translation language** list while the shown
-  subtitle is a sidecar or its translation: the default target first, then the Settings
+  subtitle is translatable: the default target first, then the Settings
   languages, the UI language, and targets already used, less the source's own language. Picking
   one translates into it for this playback only; the Settings language stays, and the title
   remembers the pick like any subtitle choice. Each language keeps its own entry, and the
@@ -380,7 +394,7 @@ while the PIN holds it open: its subtitles are not sent, and a saved translation
   original text, so batches of such cues keep their cache; only a batch with markers gets the
   extra system-prompt sentence asking to keep them. A cue with more than eight inner markers is
   sent as plain text the way heavy ASS typesetting is (ASS: more than four).
-- Two workers each take the unfinished batch nearest the **current** playback position (then the
+- For sidecar files, two workers each take the unfinished batch nearest the **current** playback position (then the
   ones before it), so a seek is translated next; batches within a minute of it go out at
   foreground priority.
 - Fixed batches make every usable answer a cache hit on replay (the `llm-cache` store). A reply

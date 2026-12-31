@@ -201,7 +201,7 @@ export class SubtitleTranslation {
     private onLines: (indices: number[], texts: string[]) => void,
     private onProgress: () => void = () => {},
     // Extra diagnostic fields for the start and the end of a run.
-    private extra: { start?: string[]; finish?: () => string[] } = {},
+    private extra: { start?: string[]; finish?: () => string[]; streaming?: { unusable: number } } = {},
   ) {
     this.total = cues.length;
     this.contextTokens = LlmService.contextTokens();
@@ -258,7 +258,7 @@ export class SubtitleTranslation {
     const failed = new Set<number>();
     const counts = { cached: 0, requested: 0 };
     let usable = 0;
-    log.info(
+    if (!this.extra.streaming) log.info(
       'Subtitle translation started',
       'event=subtitle.translate.start',
       `target=${this.target}`,
@@ -287,7 +287,9 @@ export class SubtitleTranslation {
             usable++;
           } else {
             failed.add(batch);
-            if (!usable && failed.size >= FAILED_BATCHES_TO_STOP) fail(new LlmError('schema', 'Replies were not usable'));
+            if (!this.extra.streaming && !usable && failed.size >= FAILED_BATCHES_TO_STOP) {
+              fail(new LlmError('schema', 'Replies were not usable'));
+            }
           }
         } catch (e) {
           fail(e instanceof LlmError ? e : new LlmError('network', 'Translation failed'));
@@ -297,7 +299,8 @@ export class SubtitleTranslation {
       }
     };
     const workers: Promise<void>[] = [];
-    for (let i = 0; i < WORKERS; i++) workers.push(worker());
+    const concurrency = this.extra.streaming ? 1 : WORKERS;
+    for (let i = 0; i < concurrency; i++) workers.push(worker());
     const drained = Promise.all(workers).then(() => signal.removeEventListener('abort', onStop));
     this.drain = drained;
     // A stop or failure reports at once; sent batches finish in the background.
@@ -329,7 +332,7 @@ export class SubtitleTranslation {
         `failed_batches=${failed.size}`,
         ...totals,
       );
-    } else {
+    } else if (!this.extra.streaming) {
       log.info('Subtitle translation finished', 'event=subtitle.translate.done', ...totals);
     }
     return { error: failure };
@@ -406,16 +409,33 @@ export class SubtitleTranslation {
       if (outcome.cached) counts.cached++;
       else counts.requested++;
       // Cut off at its budget: lines may end mid-sentence, so none is used.
-      if (outcome.truncated) return batch.length > 1 ? this.requestHalves(batch, near, signal, counts) : null;
+      if (outcome.truncated) {
+        if (batch.length > 1) return this.requestHalves(batch, near, signal, counts);
+        this.recordReply(false, signal);
+        return null;
+      }
     } catch (e) {
       // A batch the server's content policy blocks counts as unusable; the run goes on.
-      if (e instanceof LlmError && e.reason === 'blocked') return null;
+      if (e instanceof LlmError && e.reason === 'blocked') {
+        this.recordReply(false, signal);
+        return null;
+      }
       if (e instanceof LlmError && e.reason === 'context' && batch.length > 1 && !signal.aborted) {
         return this.requestHalves(batch, near, signal, counts);
       }
       throw e;
     }
-    return parseLines(reply, batch.length);
+    const lines = parseLines(reply, batch.length);
+    this.recordReply(lines.size >= minimum, signal);
+    return lines;
+  }
+
+  // Count actual replies, including split requests, across playback windows.
+  private recordReply(usable: boolean, signal: AbortSignal): void {
+    const stream = this.extra.streaming;
+    if (!stream || signal.aborted) return;
+    stream.unusable = usable ? 0 : stream.unusable + 1;
+    if (stream.unusable >= FAILED_BATCHES_TO_STOP) throw new LlmError('schema', 'Replies were not usable');
   }
 
   private async requestHalves(

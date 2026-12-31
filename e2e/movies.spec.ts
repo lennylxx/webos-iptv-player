@@ -1,4 +1,4 @@
-import { dismissPlayerOsd, test, expect, routeLiveManifest, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, settled, CONFIG } from './helpers';
+import { dismissPlayerOsd, test, expect, routeLiveManifest, routeFakeAi, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, settled, CONFIG } from './helpers';
 import { seedXtream } from './fixtures/xtream';
 import { buildMkv } from '../src/test/mkv-builder';
 import { INSPECTION_PATH } from '../shared/inspection';
@@ -1020,7 +1020,8 @@ test('VOD Back hides a paused OSD, so Right reaches the menu, then leaves', asyn
   await expect(page.locator('#view-movies')).toBeVisible();
 });
 
-test('plays observed MKV subtitles without a separate media fetch', async ({ page }) => {
+test('plays and translates observed MKV subtitles without a separate media fetch', async ({ page }) => {
+  const ai = await routeFakeAi(page, () => '[1] Bravo');
   const token = 'a'.repeat(32);
   const control = `http://127.0.0.1:${CONFIG.PLAYER.DEV_PROXY_PORT}`;
   const url = `${control}/p/${token}/http/host/a.mkv`;
@@ -1049,6 +1050,11 @@ test('plays observed MKV subtitles without a separate media fetch', async ({ pag
   await menu.getByText('Track 1', { exact: true }).click();
   await expect.poll(() => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
     (video.textTracks[0]?.cues?.[0] as VTTCue | undefined)?.text)).toBe('Line 1');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.locator('[data-menu-action="__subs_translate__"]').click();
+  await expect.poll(() => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
+    (video.textTracks[0]?.cues?.[0] as VTTCue | undefined)?.text)).toBe('Bravo');
+  expect(ai.sent).toEqual(['[1] Line 1']);
   expect(reads).toEqual([]);
 });
 

@@ -50,8 +50,12 @@ export function subtitleLanguageName(code: string): string {
  *  then a positional fallback. */
 export function subtitleLabel(opt: SubtitleOption): string {
   const name = opt.name || (opt.lang ? languageName(opt.lang) : t('player.subtitleFallback', { number: opt.index + 1 }));
-  // A forced track often shares its name with the full one.
-  return opt.isForced && !/forced/i.test(name) ? t('player.subtitleForced', { name }) : name;
+  return subtitleTrackName(name, opt.isForced);
+}
+
+// A forced track often shares its name with the full one.
+export function subtitleTrackName(name: string, forced?: boolean): string {
+  return forced && !/forced/i.test(name) ? t('player.subtitleForced', { name }) : name;
 }
 
 /** Normalize hls.js subtitle renditions. `currentIdx` is hls.subtitleTrack (-1 = off). */

@@ -31,6 +31,7 @@ import { extFromUrl } from '../utils/url';
 import { AssSubtitles, isAssSidecar } from '../services/ass-subtitles';
 import { AssTranslationDoc, RedrawThrottle } from '../services/ass-translation';
 import { CueTranslationDoc } from '../services/cue-translation';
+import { StreamingTranslation } from '../services/streaming-translation';
 import { getCachedSubtitle, setCachedSubtitle } from '../services/idb-cache';
 import { isLunaAvailable, lunaRequest } from '../services/luna';
 import {
@@ -48,6 +49,7 @@ import {
   closedCaptionLabel,
   formatSubtitleOffset,
   isSubtitlePrefMatch,
+  subtitleTrackName,
   languageKey,
   languageName,
   manifestSubtitleOptions,
@@ -111,6 +113,10 @@ function sidecarName(sidecar: SidecarSubtitle): string {
   return sidecar.name || sidecar.lang || t('player.subtitles');
 }
 
+function translationSourceName(sidecar: SidecarSubtitle): string {
+  return subtitleTrackName(sidecarName(sidecar), sidecar.forced);
+}
+
 interface PlayerTracksOptions {
   getVideoElement: () => HTMLVideoElement | null;
   getChannel: () => Channel | null;
@@ -150,6 +156,7 @@ export class PlayerTracks {
   private vodAssSidecars: SidecarSubtitle[] = []; // the ASS/SSA sidecars of the current VOD item
   private activeAssIndex = -1; // index into vodAssSidecars currently shown (-1 = none)
   private translations = new Map<number, SubtitleTranslation>(); // by the translated entry's picker index
+  private streamingTranslations = new Map<number, StreamingTranslation>();
   private assSources = new Map<number, number>(); // ASS translation entry -> its source entry
   private assDocs = new Map<number, AssTranslationDoc>(); // by ASS translation entry
   private assRedraws = new Map<number, RedrawThrottle>(); // by ASS translation entry
@@ -161,6 +168,7 @@ export class PlayerTracks {
   private translationGen = 0;
   // Reads the subtitles muxed into an MKV, which the native pipeline doesn't surface.
   private embeddedProbe: AbortController | null = null;
+  private awaitingProxyTracks = false;
   private embeddedSubtitles = false;
   // undefined: automatic/restored; null: explicit Off or an app-rendered track.
   private manualVodTrack: TextTrack | null | undefined;
@@ -220,7 +228,7 @@ export class PlayerTracks {
     if (manifest.closedCaptions.length) this.applyNativeSubtitleSelection();
   }
 
-  attachVod(vod: VodPlayback, skipEmbeddedProbe = false): void {
+  attachVod(vod: VodPlayback, mode: 'probe' | 'proxy' | 'disabled' = 'probe'): void {
     const video = this.options.getVideoElement();
     if (!video) return;
     this.attachedVod = vod;
@@ -232,13 +240,19 @@ export class PlayerTracks {
     this.vodSubs.attach(video, this.vodTextSidecars);
     this.assSubs.attach(video, video.parentElement ?? document.body, this.vodAssSidecars);
     void this.restoreOnlineSubtitle(vod);
-    if (this.embedded && (skipEmbeddedProbe || this.embedded.url !== vod.url)) this.releaseEmbedded();
-    if (!skipEmbeddedProbe && extFromUrl(vod.url) === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
+    if (this.embedded && (mode !== 'probe' || this.embedded.url !== vod.url)) this.releaseEmbedded();
+    const mkv = extFromUrl(vod.url) === 'mkv';
+    this.awaitingProxyTracks = mode === 'proxy' && mkv;
+    if (mode === 'probe' && mkv) void this.loadEmbeddedSubtitles(vod, video);
   }
 
   inspectVod(update: InspectionUpdate): void {
     const video = this.options.getVideoElement();
     if (!video || !this.attachedVod) return;
+    if (this.awaitingProxyTracks && update.tracks) {
+      this.awaitingProxyTracks = false;
+      if (!update.tracks.length) this.applyNativeSubtitleSelection();
+    }
     if (!this.observed && update.tracks?.length) {
       this.observed = new ObservedSubtitles(update.tracks);
       this.embeddedAudio = update.audioTracks ?? [];
@@ -265,7 +279,10 @@ export class PlayerTracks {
         return;
       }
       this.embeddedProbe = null;
-      if (result.outcome !== 'found') return;
+      if (result.outcome !== 'found') {
+        this.applyNativeSubtitleSelection();
+        return;
+      }
       found = result.tracks;
       audioTracks = result.audioTracks;
       this.embedded = { url: vod.url, tracks: found, audioTracks };
@@ -310,7 +327,8 @@ export class PlayerTracks {
   // Only a track on screen tells the viewer; one loading unseen stays quiet.
   private embeddedLoadFailed(cues: MkvTrackCues): void {
     const index = this.vodSubs.activeIndex;
-    if (index >= 0 && this.vodSubs.progressiveOf(index) === cues) showToast(t('subtitle.loadFailed'));
+    const active = this.vodSubs.progressiveOf(index);
+    if (active === cues || (active instanceof StreamingTranslation && active.source === cues)) showToast(t('subtitle.loadFailed'));
   }
 
   /** The audio track changed. With no subtitle pick saved, the forced
@@ -331,6 +349,7 @@ export class PlayerTracks {
   suspend(): void {
     this.subs.stop();
     this.dashSubs.stop();
+    this.streamingTranslations.forEach(job => job.stop());
     if (this.attachedVod && ParentalControlService.protects(vodParentalRequest(this.attachedVod))) {
       this.closeSubtitleSearch();
       this.translations.forEach(job => job.stop());
@@ -339,11 +358,15 @@ export class PlayerTracks {
 
   resumeVodTranslation(): void {
     const vod = this.attachedVod;
+    const stream = this.streamingTranslations.get(VOD_SUBTITLE_BASE + this.vodSubs.activeIndex);
+    if (stream && !stream.failed && this.canTranslate()) stream.start();
     if (!vod || !ParentalControlService.protects(vodParentalRequest(vod))) return;
     const options = this.subtitleOptions();
     const active = options.find(option => option.active);
     if (!active) return;
-    const index = this.restoreTranslation(options, active.index, StorageService.getSubtitlePref(this.preferenceKey()));
+    const pref = StorageService.getSubtitlePref(this.preferenceKey());
+    const source = this.savedTranslationSource(options, pref);
+    const index = source && source.index === active.index ? this.restoreTranslation(source, pref) : active.index;
     if (index !== active.index) this.applySubtitleChoice(index);
     else void this.runTranslation(index);
   }
@@ -360,6 +383,8 @@ export class PlayerTracks {
     this.attachedVod = null;
     this.translations.forEach(job => job.stop());
     this.translations.clear();
+    this.streamingTranslations.forEach(job => job.stop());
+    this.streamingTranslations.clear();
     this.assRedraws.forEach(redraw => redraw.cancel());
     this.assRedraws.clear();
     this.assSources.clear();
@@ -373,6 +398,7 @@ export class PlayerTracks {
     this.translationGen++;
     this.embeddedProbe?.abort();
     this.embeddedProbe = null;
+    this.awaitingProxyTracks = false;
     this.embeddedSubtitles = false;
     this.manualVodTrack = undefined;
     this.embeddedAudio = [];
@@ -634,11 +660,13 @@ export class PlayerTracks {
 
   private translationContext(): { kind: SidecarKind; active: number; source: number } | null {
     if (!this.canTranslate()) return null;
-    const text = this.vodSubs.activeIndex;
+    let text = this.vodSubs.activeIndex;
+    if (text < 0 && this.embeddedSubtitles && this.activeAssIndex < 0) {
+      const paired = this.subtitleOptions().find(option => option.active)?.menuIndex;
+      if (paired !== undefined) text = paired - VOD_SUBTITLE_BASE;
+    }
     const kind: SidecarKind | null = this.vodTextSidecars[text] ? 'text' : this.vodAssSidecars[this.activeAssIndex] ? 'ass' : null;
     if (!kind) return null;
-    // An embedded track loads along with playback; translating it would mean reading the whole file's subtitles.
-    if (kind === 'text' && this.vodSubs.isProgressive(text)) return null;
     const active = kind === 'text' ? text : this.activeAssIndex;
     const source = this.sourceOf(kind, active);
     if (kind === 'ass' && source < 0) this.checkAssReadable(active);
@@ -655,7 +683,9 @@ export class PlayerTracks {
     const target = translationTarget();
     if (context.source !== context.active) {
       const lang = sidecars[context.active].lang;
-      const job = this.translations.get(this.pickerIndex(context.kind, context.active));
+      const index = this.pickerIndex(context.kind, context.active);
+      if (this.streamingTranslations.get(index)?.failed) return lang;
+      const job = this.translations.get(index);
       if (job && !job.complete && !job.running) return lang;
       if (sameTarget(lang, target)) return null;
     }
@@ -710,9 +740,20 @@ export class PlayerTracks {
       : sidecars.findIndex((sidecar, index) => this.assSources.get(index) === source && sidecar.lang === target);
     if (existing >= 0) return existing;
     const sidecar = sidecars[source];
-    const name = t('player.aiTranslation', { name: sidecarName(sidecar), language: subtitleLanguageName(target) });
+    const name = t('player.aiTranslation', { name: translationSourceName(sidecar), language: subtitleLanguageName(target) });
     sidecars.push({ id: `${sidecar.id}|${target}`, name, lang: target, url: '' });
-    if (kind === 'text') return this.vodSubs.addTranslation(source, name, target);
+    if (kind === 'text') {
+      const embedded = this.vodSubs.progressiveOf(source);
+      const stream = embedded && new StreamingTranslation(embedded, target,
+        () => !this.options.isHidden?.() && this.canTranslate(),
+        error => {
+          this.options.onChanged?.();
+          this.translationFailed(error);
+        });
+      const entry = this.vodSubs.addTranslation(source, name, target, stream ?? undefined);
+      if (stream) this.streamingTranslations.set(VOD_SUBTITLE_BASE + entry, stream);
+      return entry;
+    }
     this.assSources.set(sidecars.length - 1, source);
     return sidecars.length - 1;
   }
@@ -839,6 +880,11 @@ export class PlayerTracks {
   private async runTranslation(index: number): Promise<void> {
     const at = this.sidecarEntry(index);
     if (!at || this.sourceOf(at.kind, at.entry) < 0 || !this.aiReady(SUBTITLE_TRANSLATION_FEATURE)) return;
+    const stream = this.streamingTranslations.get(index);
+    if (stream) {
+      if (!this.options.isHidden?.()) stream.start();
+      return;
+    }
     const gen = this.translationGen;
     let job = this.translations.get(index);
     if (!job) {
@@ -854,8 +900,10 @@ export class PlayerTracks {
     if (gen !== this.translationGen) return;
     if (at.kind === 'ass') this.assRedraws.get(at.entry)?.flush();
     this.options.onChanged?.();
-    const reason = report.error?.reason;
-    if (!reason || reason === 'cancelled') return;
+    if (report.error && report.error.reason !== 'cancelled') this.translationFailed(report.error);
+  }
+
+  private translationFailed({ reason }: LlmError): void {
     // A prompt too long for the model needs a smaller Context size, a setup matter.
     const setup = reason === 'auth' || reason === 'disabled' || reason === 'config' || reason === 'context';
     showToast(reason === 'cap' || reason === 'quota' ? t('ai.translateLimit') : setup ? t('ai.setupProblem') : t('subtitle.translateFailed'));
@@ -864,7 +912,7 @@ export class PlayerTracks {
   private translationSource(index: number): string | undefined {
     const at = this.sidecarEntry(index);
     const source = at ? this.sourceOf(at.kind, at.entry) : -1;
-    return at && source >= 0 ? sidecarName(this.sidecarsOf(at.kind)[source]) : undefined;
+    return at && source >= 0 ? translationSourceName(this.sidecarsOf(at.kind)[source]) : undefined;
   }
 
   private translationDetail(index: number): string | undefined {
@@ -872,22 +920,41 @@ export class PlayerTracks {
     return job?.running ? t('subtitle.translationProgress', { percent: job.percent }) : undefined;
   }
 
-  // A saved translation comes back over its source while AI features are on.
-  private restoreTranslation(options: SubtitleOption[], index: number, pref: SubtitlePref | null): number {
-    const at = this.sidecarEntry(index);
-    if (!pref?.translateTo || !at || !this.sidecarsOf(at.kind)[at.entry]) return index;
-    if (this.sourceOf(at.kind, at.entry) >= 0 || !isSubtitlePrefMatch(options.find(o => o.index === index), pref)) return index;
+  private translationSourceId(kind: SidecarKind, entry: number): string {
+    const id = this.sidecarsOf(kind)[entry].id;
+    return kind === 'text' && this.vodSubs.progressiveOf(entry) ? id : `${kind}:${id}`;
+  }
+
+  private savedTranslationSource(options: SubtitleOption[], pref: SubtitlePref | null): SubtitleOption | undefined {
+    if (!pref?.translateTo || pref.off) return undefined;
+    if (!pref.translationSourceId && (this.embeddedProbe || this.awaitingProxyTracks)) return undefined;
+    // A provisional language match can play, but must not be sent to AI.
+    const matches = options.filter(option => {
+      const at = this.sidecarEntry(option.menuIndex ?? option.index);
+      if (!at || this.sourceOf(at.kind, at.entry) >= 0) return false;
+      const source = this.sidecarsOf(at.kind)[at.entry];
+      return source && !!source.forced === !!pref.forced
+        && this.optionName(at.kind, source).toLowerCase() === pref.name.toLowerCase()
+        && subtitleTrackLanguage(source.lang) === subtitleTrackLanguage(pref.lang)
+        && (!pref.translationSourceId || this.translationSourceId(at.kind, at.entry) === pref.translationSourceId);
+    });
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  private restoreTranslation(option: SubtitleOption, pref: SubtitlePref | null): number {
+    const index = option.index;
+    const at = this.sidecarEntry(option.menuIndex ?? index);
+    if (!at || !pref?.translateTo) return index;
     if (at.kind === 'ass' && this.assUnreadable.has(at.entry)) return index;
-    const embedded = at.kind === 'text' && this.vodSubs.isProgressive(at.entry);
     const ready = this.aiReady(SUBTITLE_TRANSLATION_FEATURE);
     const unread = LlmService.isReady(SUBTITLE_TRANSLATION_FEATURE) ? 'locked' : 'ai_off';
     const item = this.preferenceKey();
     if (this.translationRestoreLoggedFor !== item) {
       this.translationRestoreLoggedFor = item;
       log.info('Saved subtitle translation', 'event=subtitle.translate.restore',
-        `outcome=${embedded ? 'embedded' : ready ? 'restored' : unread}`, `target=${pref.translateTo}`);
+        `outcome=${ready ? 'restored' : unread}`, `target=${pref.translateTo}`);
     }
-    if (embedded || !ready) return index;
+    if (!ready) return index;
     const entry = this.translationEntry(at.kind, at.entry, pref.translateTo);
     if (at.kind === 'ass') this.restoredAss = entry;
     return this.pickerIndex(at.kind, entry);
@@ -1393,14 +1460,19 @@ export class PlayerTracks {
     this.ccRefusedMediaId = '';
     this.setNativeCC(false);
     this.subtitlePick = 'user';
+    if (option.active) this.streamingTranslations.get(index)?.retrySkipped();
     this.applySubtitleChoice(index);
     const at = this.sidecarEntry(index);
     const source = at ? this.sourceOf(at.kind, at.entry) : -1;
-    const forced = option.isForced ? { forced: true } : {};
     if (at && source >= 0) {
       const sidecar = this.sidecarsOf(at.kind)[source];
-      this.rememberSubtitle({ off: false, name: this.optionName(at.kind, sidecar), lang: sidecar.lang, translateTo: option.lang, ...forced });
+      const forced = sidecar.forced ? { forced: true } : {};
+      this.rememberSubtitle({
+        off: false, name: this.optionName(at.kind, sidecar), lang: sidecar.lang, translateTo: option.lang,
+        translationSourceId: this.translationSourceId(at.kind, source), ...forced,
+      });
     } else {
+      const forced = option.isForced ? { forced: true } : {};
       this.rememberSubtitle({ off: false, name: option.name, lang: option.lang, ...forced }, index);
     }
     if (announce) showToast(t('player.subtitlesTrack', { name: subtitleLabel(option) }));
@@ -1730,8 +1802,9 @@ export class PlayerTracks {
       }
       const options = this.subtitleOptions();
       if (!options.length) return;
-      const pick = chooseSubtitleIndex(options, pref, this.audioLanguage());
-      if (active >= 0) {
+      const source = this.savedTranslationSource(options, pref);
+      const pick = source?.index ?? chooseSubtitleIndex(options, pref, this.audioLanguage());
+      if (active >= 0 && !source) {
         // A late arrival must beat the provisional match, not just tie it.
         if (pick === active) return;
         const candidate = options.find(o => o.index === pick);
@@ -1739,7 +1812,7 @@ export class PlayerTracks {
         if (!candidate || !current || !isSubtitlePrefMatch(candidate, pref)
           || chooseSubtitleIndex([current, candidate], pref) !== pick) return;
       }
-      const index = this.restoreTranslation(options, pick, pref);
+      const index = source ? this.restoreTranslation(source, pref) : pick;
       this.logSubtitleChoice('vod-native', options, pref, index);
       this.applySubtitleChoice(index);
       this.loadSubtitleOffset();
