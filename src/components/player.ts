@@ -497,6 +497,8 @@ export class Player {
     const syncPlayback = () => {
       if (this.osd.isVisible()) this.osd.syncPlayback(el.paused);
     };
+    // A title's metadata came without the length its resume needs.
+    let awaitsLength = false;
     // Magic Remote OK can click the video, a sibling of the OSD container.
     onCurrent('click', () => {
       if (Focus.owner()?.id !== 'view.player') return;
@@ -527,6 +529,7 @@ export class Player {
     // sourceless element, which is not a startup attempt.
     onCurrent('loadstart', () => {
       this.vodTracksLatePending = false;
+      awaitsLength = false;
       if (!el.currentSrc && !el.getAttribute('src') && !el.querySelector('source')) return;
       this.movieFileLoadStarted = true;
       this.startupWatchdog.start();
@@ -544,6 +547,7 @@ export class Player {
         this.vodTracksLatePending = true;
       }
       this.applyPendingResume(el);
+      awaitsLength = !!this.vod && !(el.duration > 0 && Number.isFinite(el.duration));
       this.tracks.applyNativeAudioSelection();
       this.tracks.applyNativeSubtitleSelection();
       if (this.osd.isVisible()) this.osd.render();
@@ -686,6 +690,8 @@ export class Player {
         this.onPlaybackStateChanged();
         if (this.osd.isVisible()) this.osd.render();
       } else {
+        // A file sent without a length gets one at its end, too late to go back.
+        if (awaitsLength && el.currentTime < CONFIG.XTREAM.RESUME_MIN_SECS) this.applyPendingResume(el);
         this.logMovieFileMiss(el);
       }
       this.reconcileLiveDvrPosition(el);
