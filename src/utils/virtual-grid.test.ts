@@ -51,6 +51,17 @@ describe('VirtualGrid', () => {
     expect(grid.getAdjacentIndex(1, 'up', 10)).toBe(1);
   });
 
+  it('goes down to the last item from above the empty end of the last row', () => {
+    const grid = createGrid();
+
+    expect(grid.getAdjacentIndex(5, 'down', 10)).toBe(9);
+    expect(grid.getAdjacentIndex(6, 'down', 10)).toBe(9);
+    expect(grid.getAdjacentIndex(7, 'down', 10)).toBe(9);
+    // A full last row, and a grid of one short row, have nothing below.
+    expect(grid.getAdjacentIndex(6, 'down', 8)).toBe(6);
+    expect(grid.getAdjacentIndex(1, 'down', 3)).toBe(1);
+  });
+
   it('scrolls the focused row into view', () => {
     const grid = createGrid();
 
