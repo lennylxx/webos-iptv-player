@@ -242,6 +242,18 @@ MKV ASS/SSA tracks include `assHeader` with the script and styles from
 the proxy session). Their timed text is the original Matroska dialogue
 packet. The app reconstructs the event times and draws the overlay.
 
+For MP4, M4V and MOV, `mp4Codec` identifies `tx3g` or `wvtt`. The inspector
+starts with 8 KiB per `trak`, skipping large audio/video tables once the
+metadata is known. It expands an incomplete prefix to at most 256 KiB.
+It maps `stts`, `stsc`, `stsz` and `stco`/`co64` to absolute
+sample offsets and presentation times, including a single rate-one edit
+with an optional empty lead-in. It accepts up to 16 text tracks and 16,384
+samples in total. A reader retains up to 64 KiB of initial data until the
+index arrives. After discovery at most four incomplete samples of up to
+16 KiB each are assembled across overlapping or out-of-order responses.
+Each turn decodes up to 64 samples. Bursts queue up to 512 additional
+samples or 128 KiB of copied subtitle bytes, whichever comes first.
+
 Each session retains at most 512 cues and 128 Ki UTF-16 code units across
 tracks. One subscriber receives the current snapshot and retained cues,
 then updates. Closing the session releases the parser, subscription and

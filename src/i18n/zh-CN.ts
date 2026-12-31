@@ -574,7 +574,7 @@ export const ZH_CN_MESSAGES = {
   'settings.httpHeadersMediaService': '媒体服务',
   'settings.httpHeadersLocalProxy': '本地代理',
   'settings.vodProxy': '电影和剧集代理',
-  'settings.vodProxyHint': '如果账号只允许一个连接，建议尝试开启。可帮助显示缺失的 MKV 内嵌字幕，但在部分电视上可能导致播放卡顿。下次播放时生效。',
+  'settings.vodProxyHint': '如果账号只允许一个连接，或内嵌字幕不显示，可以尝试开启。开启后，部分电视可能出现播放卡顿。下次播放电影或剧集时生效。',
   'settings.numberEntryOsdTimeout': '频道号码输入超时',
   'settings.numberEntryOsdTimeoutHint': '每次输入数字后重新计时；超时后切换到已输入的频道号码。',
   'settings.playerOsdTimeout': '播放器控制栏自动隐藏时间',

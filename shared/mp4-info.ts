@@ -7,20 +7,21 @@ import { hdrFromTransfer, type MediaInfo } from './media-info';
 // the file is enough for a fast-start `moov`. Returns null when no video track
 // is found (caller falls back to the element's resolution).
 
-const u32at = (b: Uint8Array, o: number): number =>
+export const u32at = (b: Uint8Array, o: number): number =>
   b[o] * 0x1000000 + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3];
-const u16at = (b: Uint8Array, o: number): number => (b[o] << 8) + b[o + 1];
+export const u16at = (b: Uint8Array, o: number): number => (b[o] << 8) + b[o + 1];
+export const u64at = (b: Uint8Array, o: number): number => u32at(b, o) * 0x100000000 + u32at(b, o + 4);
 const fourccAt = (b: Uint8Array, o: number): string =>
   String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
 
 const isPrintableType = (t: string): boolean => /^[\x20-\x7e]{4}$/.test(t);
 
-type BoxVisitor = (type: string, contentStart: number, contentEnd: number) => void;
+type BoxVisitor = (type: string, contentStart: number, contentEnd: number, complete: boolean) => void;
 
 // Iterate the boxes in [start, end), invoking `visit` for each. Tolerant of a
 // truncated final box (content end is clamped to the buffer) and stops on the
 // first structurally invalid header so a mid-buffer walk fails cleanly.
-function eachBox(b: Uint8Array, start: number, end: number, visit: BoxVisitor): void {
+export function eachBox(b: Uint8Array, start: number, end: number, visit: BoxVisitor): void {
   let o = start;
   while (o + 8 <= end) {
     const size = u32at(b, o);
@@ -31,20 +32,27 @@ function eachBox(b: Uint8Array, start: number, end: number, visit: BoxVisitor): 
     let boxEnd: number;
     if (size === 1) {
       if (o + 16 > end) break;
-      boxEnd = o + u32at(b, o + 8) * 0x100000000 + u32at(b, o + 12);
+      boxEnd = o + u64at(b, o + 8);
       contentStart = o + 16;
     } else if (size === 0) {
       boxEnd = end;
     } else {
       boxEnd = o + size;
     }
-    visit(type, contentStart, Math.min(boxEnd, end));
-    if (boxEnd <= o) break;
+    if (boxEnd < contentStart) break;
+    visit(type, contentStart, Math.min(boxEnd, end), boxEnd <= end);
     o = boxEnd;
   }
 }
 
-type TrackInfo = { kind: 'video' | 'audio'; codec: string; width: number; height: number; fps: number; hdr: string };
+export interface Mp4TextTrack {
+  number: number;
+  codec: 'tx3g' | 'wvtt';
+  timescale: number;
+  language: string;
+  label: Uint8Array;
+  table: Uint8Array;
+}
 
 function parseSampleEntry(b: Uint8Array, start: number, end: number): { codec: string; width: number; height: number; hdr: string } {
   const codec = start + 8 <= end ? fourccAt(b, start + 4) : '';
@@ -87,18 +95,35 @@ function countStttsSamples(b: Uint8Array, start: number, end: number): number {
   return total;
 }
 
-function parseMdhd(b: Uint8Array, start: number, end: number): { timescale: number; duration: number } {
+export function parseMdhd(b: Uint8Array, start: number, end: number): { timescale: number; duration: number } {
   const version = b[start];
   if (version === 1) {
     if (start + 32 > end) return { timescale: 0, duration: 0 };
-    return { timescale: u32at(b, start + 20), duration: u32at(b, start + 24) * 0x100000000 + u32at(b, start + 28) };
+    return { timescale: u32at(b, start + 20), duration: u64at(b, start + 24) };
   }
   if (start + 20 > end) return { timescale: 0, duration: 0 };
   return { timescale: u32at(b, start + 12), duration: u32at(b, start + 16) };
 }
 
-function parseTrak(b: Uint8Array, start: number, end: number): TrackInfo | null {
+export function emptyMp4Info(): MediaInfo {
+  return { videoCodec: '', audioCodec: '', width: 0, height: 0, fps: 0, hdr: '' };
+}
+
+// Direct probes and proxy reads share the track walk. Only the proxy
+// consumes the returned text table, before releasing its header buffer.
+export function readMp4Track(
+  info: MediaInfo, b: Uint8Array, start: number, end: number, prefix = false,
+): Mp4TextTrack | 'incomplete' | null {
   let handler = '';
+  let number = 0;
+  let lang = 0;
+  let labelStart = 0;
+  let labelEnd = 0;
+  let tableStart = 0;
+  let tableEnd = 0;
+  let singleEntry = false;
+  let descriptionComplete = false;
+  let timingComplete = false;
   let timescale = 0;
   let duration = 0;
   let codec = '';
@@ -108,49 +133,67 @@ function parseTrak(b: Uint8Array, start: number, end: number): TrackInfo | null 
   let samples = 0;
 
   eachBox(b, start, end, (type, cs, ce) => {
+    if (type === 'tkhd') {
+      const id = cs + (b[cs] === 1 ? 20 : 12);
+      if (id + 4 <= ce) number = u32at(b, id);
+    }
     if (type !== 'mdia') return;
     eachBox(b, cs, ce, (t2, cs2, ce2) => {
       if (t2 === 'hdlr') {
         if (cs2 + 12 <= ce2) handler = fourccAt(b, cs2 + 8);
+        labelStart = Math.min(cs2 + 24, ce2);
+        labelEnd = ce2;
       } else if (t2 === 'mdhd') {
         ({ timescale, duration } = parseMdhd(b, cs2, ce2));
+        const at = cs2 + (b[cs2] === 1 ? 32 : 20);
+        if (at + 2 <= ce2) lang = u16at(b, at);
       } else if (t2 === 'minf') {
-        eachBox(b, cs2, ce2, (t3, cs3, ce3) => {
+        eachBox(b, cs2, ce2, (t3, cs3, ce3, complete) => {
           if (t3 !== 'stbl') return;
-          eachBox(b, cs3, ce3, (t4, cs4, ce4) => {
-            if (t4 === 'stsd') ({ codec, width, height, hdr } = parseStsdCodec(b, cs4, ce4));
-            else if (t4 === 'stts') samples = countStttsSamples(b, cs4, ce4);
+          if (complete) { tableStart = cs3; tableEnd = ce3; }
+          eachBox(b, cs3, ce3, (t4, cs4, ce4, whole) => {
+            if (t4 === 'stsd') {
+              descriptionComplete = whole;
+              ({ codec, width, height, hdr } = parseStsdCodec(b, cs4, ce4));
+              const size = u32at(b, cs4 + 8);
+              singleEntry = u32at(b, cs4 + 4) === 1 && size >= 16 && cs4 + 8 + size <= ce4;
+            } else if (t4 === 'stts') {
+              timingComplete = whole;
+              samples = countStttsSamples(b, cs4, ce4);
+            }
           });
         });
       }
     });
   });
 
-  const kind = handler === 'vide' ? 'video' : handler === 'soun' ? 'audio' : null;
-  if (!kind || !codec) return null;
-  const fps = kind === 'video' && samples > 0 && duration > 0 && timescale > 0 ? (samples * timescale) / duration : 0;
-  return { kind, codec, width, height, hdr, fps };
+  if (prefix && (!codec || !handler || !descriptionComplete ||
+      (handler === 'vide' && duration && !timingComplete) ||
+      ((codec === 'tx3g' || codec === 'wvtt') && !tableEnd))) return 'incomplete';
+  if (!codec) return null;
+  if (handler === 'vide' && !info.videoCodec) {
+    info.videoCodec = codec;
+    info.width = width;
+    info.height = height;
+    info.hdr = hdr;
+    info.fps = duration > 0 ? (samples * timescale) / duration : 0;
+  } else if (handler === 'soun' && !info.audioCodec) {
+    info.audioCodec = codec;
+  } else if (number && timescale && tableEnd && singleEntry && (codec === 'tx3g' || codec === 'wvtt')
+      && /^(?:text|sbtl|subt|clcp)$/.test(handler)) {
+    const code = String.fromCharCode(96 + ((lang >> 10) & 31), 96 + ((lang >> 5) & 31), 96 + (lang & 31));
+    const language = /^[a-z]{3}$/.test(code) && code !== 'und' ? code : '';
+    return { number, codec, timescale, language, label: b.subarray(labelStart, labelEnd), table: b.subarray(tableStart, tableEnd) };
+  }
+  return null;
 }
 
 function parseMoov(b: Uint8Array, start: number, end: number): MediaInfo | null {
-  const info: MediaInfo = { videoCodec: '', audioCodec: '', width: 0, height: 0, fps: 0, hdr: '' };
-  let hasVideo = false;
+  const info = emptyMp4Info();
   eachBox(b, start, end, (type, cs, ce) => {
-    if (type !== 'trak') return;
-    const t = parseTrak(b, cs, ce);
-    if (!t) return;
-    if (t.kind === 'video' && !hasVideo) {
-      hasVideo = true;
-      info.videoCodec = t.codec;
-      info.width = t.width;
-      info.height = t.height;
-      info.fps = t.fps;
-      info.hdr = t.hdr;
-    } else if (t.kind === 'audio' && !info.audioCodec) {
-      info.audioCodec = t.codec;
-    }
+    if (type === 'trak') readMp4Track(info, b, cs, ce);
   });
-  return hasVideo ? info : null;
+  return info.videoCodec ? info : null;
 }
 
 function locateMoov(b: Uint8Array): { start: number; end: number } | null {

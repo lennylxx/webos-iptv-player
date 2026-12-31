@@ -5,6 +5,7 @@ import { parseMkvTracksInfo } from '../shared/mkv-info';
 import { EL, eachElement, parseTrack, type MkvAudioTrack, type MkvSubtitleTrack } from '../shared/mkv-tracks';
 import { InspectionReader, type Block, type Sink } from './inspection-reader';
 import { MAX_TEXT_BYTES, SubtitleDecoder, trackName, trackText } from './inspection-text';
+import type { Mp4Movie, Mp4Samples } from './mp4-subtitles';
 
 const MAX_READERS = 4;
 const MAX_TRACKS = 32;
@@ -20,6 +21,8 @@ interface Cursor {
   tail?: InspectionReader;
   offset: number;
   early?: Uint8Array;
+  prefix?: Uint8Array;
+  prefixLength?: number;
   used: number;
 }
 
@@ -38,10 +41,23 @@ export class VodInspector implements Sink {
   private seconds = 0.001;
   private stopped = false;
   private discovered = false;
+  private samples?: Mp4Samples;
   private budget = { steps: 0, bytes: 0, cues: 0 };
   private reset: NodeJS.Immediate | null = null;
 
   constructor(private mode: InspectionMode, private emit: (update: InspectionUpdate) => void) {}
+
+  private startTurn(): void {
+    this.budget.steps = 8192;
+    this.budget.bytes = 1024 * 1024;
+    this.budget.cues = 64;
+    this.reset = setImmediate(() => {
+      this.reset = null;
+      if (!this.samples?.pending) return;
+      this.startTurn();
+      try { this.samples.drain(this.budget, this.sendSample); } catch { this.stop(); }
+    });
+  }
 
   response(offset: number): (chunk: Buffer | null) => void {
     const id = ++this.serial;
@@ -53,12 +69,14 @@ export class VodInspector implements Sink {
         return;
       }
       if (this.stopped || !chunk.length || offset < 0 || !isSafeInteger(offset + chunk.length)) return;
+      const start = offset;
+      const original = chunk;
+      let retained = 0;
       try {
-        if (!this.reset) {
-          this.budget.steps = 8192;
-          this.budget.bytes = 1024 * 1024;
-          this.budget.cues = 64;
-          this.reset = setImmediate(() => { this.reset = null; });
+        if (!this.reset) this.startTurn();
+        if (this.samples) {
+          offset += chunk.length;
+          return;
         }
         let cursor: Cursor | undefined;
         if (!started) {
@@ -91,6 +109,16 @@ export class VodInspector implements Sink {
           for (const current of this.readers) if (current.id === id && current.active) cursor = current;
         }
         if (!cursor) return;
+        // A tail moov can describe samples from the first playback chunk.
+        // Keep a bounded prefix, never a reference to the video buffer.
+        if (this.mode === 'mp4' && offset - cursor.start < MAX_EARLY_BYTES) {
+          const from = offset - cursor.start;
+          if (!cursor.prefix) cursor.prefix = new Uint8Array(MAX_EARLY_BYTES);
+          const count = Math.min(chunk.length, MAX_EARLY_BYTES - from);
+          for (let i = 0; i < count; i++) cursor.prefix[from + i] = chunk[i];
+          cursor.prefixLength = from + count;
+          retained = count;
+        }
         if (cursor.reader && cursor.offset > offset) {
           const skip = Math.min(chunk.length, cursor.offset - offset);
           offset += skip;
@@ -177,6 +205,13 @@ export class VodInspector implements Sink {
         this.flushFallback();
       } catch {
         this.stop();
+      } finally {
+        if (this.samples && retained < original.length) {
+          try {
+            const bytes = retained ? original.slice(retained) : original;
+            this.samples.push(bytes, start + retained, this.budget, this.sendSample);
+          } catch { this.stop(); }
+        }
       }
     };
   }
@@ -221,6 +256,22 @@ export class VodInspector implements Sink {
     if (this.stopped) return;
     this.emit({ info });
     this.stop();
+  }
+
+  private sendSample = (cue: InspectionCue): void => this.emit({ cues: [cue] });
+
+  movie(movie: Mp4Movie): void {
+    if (this.stopped || this.samples) return;
+    const samples = movie.finish(this.emit);
+    if (!samples) return;
+    if (samples.empty) return this.stop();
+    this.samples = samples;
+    for (const reader of this.readers) {
+      if (!reader.prefix || !reader.prefixLength) continue;
+      samples.push(reader.prefix.subarray(0, reader.prefixLength), reader.start, this.budget, this.sendSample);
+    }
+    this.readers = [];
+    this.boundaries = [];
   }
 
   tracks(bytes: Uint8Array): void {
@@ -295,6 +346,7 @@ export class VodInspector implements Sink {
 
   stop(): void {
     this.stopped = true;
+    this.samples = undefined;
     if (this.reset) clearImmediate(this.reset);
     this.reset = null;
     this.readers = [];

@@ -27,7 +27,7 @@ import { probeMkvSubtitles, type MkvTrackCues } from '../services/mkv-embedded-s
 import type { MkvAudioTrack } from '../../shared/mkv-tracks';
 import type { InspectionUpdate } from '../../shared/inspection';
 import { ObservedSubtitles, type ObservedTrack } from '../services/observed-subtitles';
-import { extFromUrl } from '../utils/url';
+import { extFromUrl, vodInspectionMode } from '../utils/url';
 import { AssSubtitles, isAssSidecar } from '../services/ass-subtitles';
 import { AssTranslationDoc, RedrawThrottle } from '../services/ass-translation';
 import { CueTranslationDoc } from '../services/cue-translation';
@@ -242,7 +242,7 @@ export class PlayerTracks {
     void this.restoreOnlineSubtitle(vod);
     if (this.embedded && (mode !== 'probe' || this.embedded.url !== vod.url)) this.releaseEmbedded();
     const mkv = extFromUrl(vod.url) === 'mkv';
-    this.awaitingProxyTracks = mode === 'proxy' && mkv;
+    this.awaitingProxyTracks = mode === 'proxy' && (mkv || vodInspectionMode(vod.url) === 'mp4');
     if (mode === 'probe' && mkv) void this.loadEmbeddedSubtitles(vod, video);
   }
 
@@ -293,11 +293,12 @@ export class PlayerTracks {
   }
 
   private attachEmbedded(video: HTMLVideoElement, found: (MkvTrackCues | ObservedTrack)[]): void {
+    const mp4 = this.attachedVod && vodInspectionMode(this.attachedVod.url) === 'mp4';
     for (const cues of found) {
       const lang = subtitleTrackLanguage(cues.track.language);
       const subtitle: SidecarSubtitle = {
-        id: `mkv:${cues.track.number}`,
-        name: cues.track.name || subtitleLanguageName(lang),
+        id: `${mp4 ? 'mp4' : 'mkv'}:${cues.track.number}`,
+        name: cues.track.name || subtitleLanguageName(lang) || t('player.subtitleFallback', { number: cues.track.number }),
         lang,
         url: '',
         ...(cues.track.isForced ? { forced: true } : {}),

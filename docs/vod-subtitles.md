@@ -26,7 +26,7 @@ ASS/SSA through an `assjs` overlay.
   offered for VOD once a provider is configured, not only when the bundled tracks come up empty;
   downloaded results reuse the in-memory-text paths for SRT/WebVTT/ASS and are cached to
   avoid re-fetching on replay.
-- With AI features on, a shown SRT/WebVTT or ASS/SSA sidecar or app-extracted MKV text track can be
+- With AI features on, a shown SRT/WebVTT or ASS/SSA sidecar or app-extracted text track can be
   **translated** into the preferred subtitle language; only cue text is sent, timings and ASS
   styling stay on the TV.
 
@@ -37,6 +37,21 @@ Where the engine exposes subtitle streams muxed into the mp4/mkv as real `video.
 `applySubtitleChoice()` toggles the chosen track's `mode`. The saved pick (or explicit *off*) is
 re-applied from `applyNativeSubtitleSelection` once the tracks arrive (`loadedmetadata` /
 `addtrack`).
+
+### Text subtitles inside MP4, M4V and MOV
+
+Direct playback uses the tracks the TV exposes. With **Proxy for movies and
+series** on, the app also reads `tx3g` and `wvtt` from ordinary, nonfragmented
+files. It uses only bytes requested by playback. No extra video connection or
+subtitle range probe is opened. The same picker, sync offset, saved selection
+and streaming translation apply as for embedded MKV text.
+
+`tx3g` is displayed as plain UTF-8 or BOM-marked UTF-16 text without style
+records. `wvtt` keeps inline WebVTT markup and joins simultaneous payloads;
+per-cue positioning and regions are not reconstructed. Encrypted tracks,
+fragmented sample runs and complex edit lists are not handled by this path.
+If the index is at the end, earlier samples outside the retained prefix
+are available only if playback reads their bytes again.
 
 ### Text subtitles inside an MKV
 
@@ -351,7 +366,7 @@ OpenSubtitles password lives only in the TV's `localStorage`.
 
 With **Use AI features** on (see the AI features settings), the Subtitles menu adds
 **"Translate to {language}"** under the subtitle list while the shown subtitle is an SRT/WebVTT
-or ASS/SSA sidecar or an MKV text track extracted by the app, and the target language differs.
+or ASS/SSA sidecar or a text track extracted by the app, and the target language differs.
 The target is the
 **Preferred subtitle language**, else the UI language; Traditional and Simplified Chinese count as
 different languages. Native-only tracks and live subtitles are not translated. The row
@@ -366,7 +381,7 @@ while the PIN holds it open: its subtitles are not sent, and a saved translation
   Untranslated lines keep the original text; translated batches replace cue text in place
   (`setCueTexts` updates the live `VTTCue.text`), so the offset and sync adjuster still apply.
   File translations show progress in the picker and OSD. Streaming tracks have no known total.
-- For embedded MKV text, `StreamingTranslation` shares the selected track's playback
+- For embedded text, `StreamingTranslation` shares the selected track's playback
   window. It groups arrivals for 250 ms and takes up to 16 lines at a time from the
   current position through the next 60 seconds, accounting for subtitle sync. Seeking
   reprioritizes the next batch. Late replies cannot restore evicted cues or overwrite a
@@ -376,7 +391,7 @@ while the PIN holds it open: its subtitles are not sent, and a saved translation
   stop translation, including replies to parts of a split batch. Reselecting the
   translation retries skipped lines without replacing successful translations.
 - A saved translation resumes only when the source type, track ID, name, language,
-  and forced flag match. Older picks without an ID wait for pending MKV discovery
+  and forced flag match. Older picks without an ID wait for pending track discovery
   and require one unambiguous metadata match. A temporary language-only match can
   play but isn't sent to the model.
 - **"Translate to another language…"** opens a **Translation language** list while the shown

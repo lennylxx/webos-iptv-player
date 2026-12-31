@@ -581,7 +581,7 @@ export const PT_BR_MESSAGES = {
   'settings.httpHeadersMediaService': 'Serviço de mídia',
   'settings.httpHeadersLocalProxy': 'Proxy local',
   'settings.vodProxy': 'Proxy para filmes e séries',
-  'settings.vodProxyHint': 'Se sua conta permite apenas uma conexão, experimente ativar esta opção. Pode ajudar a exibir legendas integradas que não aparecem em arquivos MKV, mas a reprodução pode travar em algumas TVs. A mudança vale a partir da próxima reprodução.',
+  'settings.vodProxyHint': 'Experimente ativar esta opção se sua conta permite apenas uma conexão ou se as legendas integradas não aparecem. A reprodução pode travar em algumas TVs. A mudança vale na próxima vez que você iniciar um filme ou episódio.',
   'settings.numberEntryOsdTimeout': 'Tempo limite para inserir o canal',
   'settings.numberEntryOsdTimeoutHint': 'Reinicia após cada dígito. Ao terminar, sintoniza o número de canal inserido.',
   'settings.playerOsdTimeout': 'Atraso para ocultar os controles',

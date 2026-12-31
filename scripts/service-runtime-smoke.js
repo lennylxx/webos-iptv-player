@@ -232,8 +232,16 @@ startServer(0, dataDir).then(function (bound) {
 
 function inspectionSmoke() {
   var VodInspector = require(path.join(buildDir, 'proxy', 'inspection')).VodInspector;
+  var Mp4Samples = require(path.join(buildDir, 'proxy', 'mp4-subtitles')).Mp4Samples;
   var from = require(path.join(buildDir, 'compat')).bufferFrom;
   function hex(value) { return from(value, 'hex'); }
+  var sample = new Mp4Samples([{
+    description: { number: 2, mp4Codec: 'tx3g' },
+    samples: [{ offset: 100, size: 6, start: 1, end: 3 }],
+  }]);
+  var decoded;
+  sample.push(hex('00044c696e65'), 100, { cues: 1 }, function (cue) { decoded = cue.text; });
+  if (decoded !== 'Line') throw new Error('MP4 timed text');
   function entry(number, extra) {
     return element('ae', [hex('d7810' + number + '838111868b'), from('S_TEXT/UTF8', 'utf8'), extra]);
   }

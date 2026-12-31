@@ -56,7 +56,7 @@ export class ObservedSubtitles {
     for (const cue of cues) {
       const source = this.tracks.find(item => item.track.number === cue.track);
       if (!source || source.loaded.some(item => item.offset === cue.offset)) continue;
-      const text = source.assHeader ? cue.text
+      const text = source.assHeader || source.track.mp4Codec === 'wvtt' ? cue.text
         : cue.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       source.add({ ...cue, text });
       this.history.push(source);

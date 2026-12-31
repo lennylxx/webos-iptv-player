@@ -1,7 +1,6 @@
 import { isSafeInteger } from '../compat';
-import { parseMp4Info } from '../shared/mp4-info';
+import { Mp4Movie } from './mp4-subtitles';
 import { EL, eachElement, readElement, readUint, vintLength } from '../shared/mkv-tracks';
-import type { MediaInfo } from '../shared/media-info';
 import { MAX_TEXT_BYTES } from './inspection-text';
 
 export interface Block {
@@ -12,7 +11,7 @@ export interface Block {
 }
 
 export interface Sink {
-  info(info: MediaInfo): void;
+  movie(movie: Mp4Movie): void;
   tracks(bytes: Uint8Array): void;
   scale(value: number): void;
   accepts(track: number): boolean;
@@ -26,6 +25,7 @@ export interface Sink {
 }
 
 const MAX_HEADER = 256 * 1024;
+const MP4_TRACK_PREFIX = 8192;
 const MAX_OFFSET = 9007199254740991;
 const TIMESTAMP = 0xe7;
 const MAX_CANDIDATE_BYTES = 64 * 1024;
@@ -62,6 +62,8 @@ export class InspectionReader {
   private pending: Block | null = null;
   private duration = 0;
   private done = false;
+  private movie?: Mp4Movie;
+  private movieEnd = 0;
 
   constructor(public position: number, private mp4: boolean, private sink: Sink) {
     this.seeking = position !== 0;
@@ -78,7 +80,7 @@ export class InspectionReader {
   }
 
   get partial(): boolean {
-    return !this.seeking && (this.used > 0 || this.groupEnd > 0 || this.next !== (this.mp4 ? this.box : this.element));
+    return !this.seeking && (!!this.movie || this.used > 0 || this.groupEnd > 0 || this.next !== (this.mp4 ? this.box : this.element));
   }
 
   // A second response can continue a split field without taking the
@@ -88,6 +90,8 @@ export class InspectionReader {
     budget.bytes -= this.data.length;
     const copy = new InspectionReader(this.position, this.mp4, this.sink);
     copy.next = this.next;
+    copy.movie = this.movie?.fork();
+    copy.movieEnd = this.movieEnd;
     copy.used = this.used;
     copy.need = this.need;
     copy.seeking = this.seeking;
@@ -113,7 +117,7 @@ export class InspectionReader {
   push(chunk: Uint8Array, offset: number, budget: { steps: number; bytes: number }): void {
     let i = this.position - offset;
     while (!this.done && i >= 0 && i < chunk.length) {
-      if (--budget.steps < 0) { this.done = true; return; }
+      if (--budget.steps < 0) return this.finish();
       if (this.seeking) {
         if (this.mp4) {
           // A tail Range can begin inside mdat; retain the size before moov.
@@ -159,7 +163,7 @@ export class InspectionReader {
       }
       if (this.used < this.need) {
         const count = Math.min(this.need - this.used, chunk.length - i);
-        if ((budget.bytes -= count) < 0) { this.done = true; return; }
+        if ((budget.bytes -= count) < 0) return this.finish();
         for (let j = 0; j < count; j++) this.data[this.used++] = chunk[i++];
         this.position += count;
         if (this.used < this.need) return;
@@ -189,21 +193,46 @@ export class InspectionReader {
     }
     const start = this.position - this.used;
     if (size < this.used || !isSafeInteger(start + size)) { this.done = true; return; }
+    if (this.movie) {
+      const end = start + size;
+      if (end > this.movieEnd) { this.done = true; return; }
+      const type = String.fromCharCode(this.data[4], this.data[5], this.data[6], this.data[7]);
+      if (type !== 'mvhd' && type !== 'trak') return this.nextBox(end);
+      // Large video sample tables precede subtitle tracks in many movies.
+      // Read only the prefix needed for media info and jump to the next track.
+      const limit = Math.min(MAX_HEADER, end - this.position);
+      this.read(Math.min(MP4_TRACK_PREFIX, limit), function (this: InspectionReader) {
+        const bytes = this.data.subarray(0, this.used);
+        if (!this.movie!.add(type, bytes, this.used < limit)) {
+          this.data = new Uint8Array(limit);
+          this.data.set(bytes);
+          this.need = limit;
+          return;
+        }
+        this.nextBox(end);
+      });
+      return;
+    }
     if (!this.moov()) {
       this.sink.boundary(start, start + size);
       this.position = start + size;
       this.read(8, this.box);
       return;
     }
-    const header = this.data;
-    const length = this.used;
-    this.read(Math.min(MAX_HEADER, size), function (this: InspectionReader) {
-      const info = parseMp4Info(this.data.subarray(0, this.used));
-      if (info) this.sink.info(info);
-      this.done = true;
-    });
-    this.data.set(header.subarray(0, length));
-    this.used = length;
+    this.movie = new Mp4Movie();
+    this.movieEnd = start + size;
+    this.nextBox(this.position);
+  }
+
+  private nextBox(position: number): void {
+    this.position = position;
+    if (position === this.movieEnd) this.finish();
+    else this.read(8, this.box);
+  }
+
+  private finish(): void {
+    this.done = true;
+    if (this.movie) this.sink.movie(this.movie);
   }
 
   private element(): void {

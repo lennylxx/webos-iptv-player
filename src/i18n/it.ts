@@ -579,7 +579,7 @@ export const IT_MESSAGES = {
   'settings.httpHeadersMediaService': 'Servizio multimediale',
   'settings.httpHeadersLocalProxy': 'Proxy locale',
   'settings.vodProxy': 'Proxy per film e serie',
-  'settings.vodProxyHint': 'Se il tuo account consente una sola connessione, prova ad attivare questa opzione. Può aiutare a visualizzare i sottotitoli incorporati nei file MKV che non appaiono, ma su alcuni TV la riproduzione può andare a scatti. Si applica dalla prossima riproduzione.',
+  'settings.vodProxyHint': 'Prova ad attivare questa opzione se il tuo account consente una sola connessione o se non compaiono i sottotitoli incorporati. Su alcuni TV la riproduzione può andare a scatti. Si applica al prossimo avvio di un film o episodio.',
   'settings.numberEntryOsdTimeout': 'Timeout inserimento numero canale',
   'settings.numberEntryOsdTimeoutHint': 'Riparte dopo ogni cifra. Alla scadenza viene sintonizzato il numero di canale inserito.',
   'settings.playerOsdTimeout': 'Ritardo scomparsa controlli del lettore',

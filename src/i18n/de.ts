@@ -581,7 +581,7 @@ export const DE_MESSAGES = {
   'settings.httpHeadersMediaService': 'Mediendienst',
   'settings.httpHeadersLocalProxy': 'Lokaler Proxy',
   'settings.vodProxy': 'Proxy für Filme und Serien',
-  'settings.vodProxyHint': 'Erlaubt Ihr Konto nur eine Verbindung, versuchen Sie es mit dieser Option. Kann fehlende eingebettete Untertitel in MKV-Dateien anzeigen. Auf manchen Fernsehern kann die Wiedergabe dadurch ruckeln. Gilt ab der nächsten Wiedergabe.',
+  'settings.vodProxyHint': 'Aktivieren Sie diese Option, wenn Ihr Konto nur eine Verbindung erlaubt oder eingebettete Untertitel fehlen. Auf manchen Fernsehern kann die Wiedergabe ruckeln. Gilt ab dem nächsten Film oder der nächsten Folge.',
   'settings.numberEntryOsdTimeout': 'Zeitlimit für die Sendernummerneingabe',
   'settings.numberEntryOsdTimeoutHint': 'Beginnt nach jeder Ziffer neu. Nach Ablauf wird zur eingegebenen Sendernummer gewechselt.',
   'settings.playerOsdTimeout': 'Ausblendverzögerung der Player-Steuerung',

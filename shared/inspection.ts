@@ -15,6 +15,7 @@ export interface ProxyOpenPayload {
 }
 
 export interface InspectionTrack {
+  mp4Codec?: 'tx3g' | 'wvtt';
   assHeader?: string;
   number: number;
   name: string;

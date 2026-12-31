@@ -583,7 +583,7 @@ export const EN_MESSAGES = {
   'settings.httpHeadersMediaService': 'Media service',
   'settings.httpHeadersLocalProxy': 'Local proxy',
   'settings.vodProxy': 'Proxy for movies and series',
-  'settings.vodProxyHint': 'Try enabling this if your account allows only one connection. May help show missing embedded MKV subtitles, but playback may stutter on some TVs. Takes effect the next time you start a movie or episode.',
+  'settings.vodProxyHint': 'Try turning this on if your account allows only one connection or embedded subtitles don’t appear. Playback may stutter on some TVs. Takes effect the next time you start a movie or episode.',
   'settings.numberEntryOsdTimeout': 'Number Entry OSD timeout',
   'settings.numberEntryOsdTimeoutHint': 'Restarts after each digit. When it expires, the entered channel number is tuned.',
   'settings.playerOsdTimeout': 'Player OSD auto-hide delay',

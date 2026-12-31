@@ -1,7 +1,7 @@
 import { dismissPlayerOsd, test, expect, routeLiveManifest, routeFakeAi, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, settled, CONFIG } from './helpers';
 import { seedXtream } from './fixtures/xtream';
 import { buildMkv } from '../src/test/mkv-builder';
-import { INSPECTION_PATH } from '../shared/inspection';
+import { INSPECTION_PATH, type InspectionUpdate } from '../shared/inspection';
 
 const FOCUS_REPEAT_WINDOW_MS = CONFIG.NAVIGATION.FOCUS_REPEAT_WINDOW_MS;
 
@@ -1020,39 +1020,74 @@ test('VOD Back hides a paused OSD, so Right reaches the menu, then leaves', asyn
   await expect(page.locator('#view-movies')).toBeVisible();
 });
 
-test('plays and translates observed MKV subtitles without a separate media fetch', async ({ page }) => {
+async function observedMovie(page: Page, format: 'mkv' | 'mp4', { tracks, cues }: InspectionUpdate) {
   const ai = await routeFakeAi(page, () => '[1] Bravo');
   const token = 'a'.repeat(32);
   const control = `http://127.0.0.1:${CONFIG.PLAYER.DEV_PROXY_PORT}`;
-  const url = `${control}/p/${token}/http/host/a.mkv`;
+  const url = `${control}/p/${token}/http/host/a.${format}`;
   const reads: string[] = [];
   page.on('request', request => {
-    if (request.url().endsWith('.mkv') && request.resourceType() !== 'media') reads.push(request.url());
+    if (request.url().endsWith('.' + format) && request.resourceType() !== 'media') reads.push(request.url());
   });
   await page.addInitScript(() => localStorage.setItem('iptv_vod_proxy', 'true'));
   await page.route(control + '/open', route => {
-    expect(route.request().postDataJSON().vod.inspection).toBe('mkv');
+    expect(route.request().postDataJSON().vod.inspection).toBe(format);
     return route.fulfill({ json: { returnValue: true, token, url } });
   });
   await page.route(control + INSPECTION_PATH, route => {
     expect(route.request().postDataJSON()).toEqual({ token });
-    const tracks = [
-      { number: 2, language: 'l1', name: 'Track 1', isDefault: false, isForced: false },
-      { number: 3, language: 'l1', name: 'Track 2', isDefault: false, isForced: false,
-        assHeader: SAMPLE_ASS.split('[Events]')[0] },
-    ];
-    const cues = [
-      { track: 2, offset: 88, start: 1, end: 3, text: 'Line 1' },
-      { track: 3, offset: 98, start: 0, end: 3, text: '1,0,Default,Actor,0,0,0,,{\\an7\\pos(40,30)}Line 2' },
-    ];
     return route.fulfill({ contentType: 'application/x-ndjson',
       body: [{ tracks }, { cues }].map(update => JSON.stringify({ returnValue: true, token, update }) + '\n').join('') });
   });
   await page.route(url, route => route.fulfill({ body: '' }));
   await page.route(control + '/close', route => route.fulfill({ json: { returnValue: true } }));
-  await startFakeVod(page, new Uint8Array());
+  await startFakeVod(page, format === 'mkv' ? new Uint8Array() : undefined);
   await page.mouse.move(1900, 540);
-  const menu = page.locator('#player-menu');
+  return { ai, reads, menu: page.locator('#player-menu') };
+}
+
+test('selects and translates MP4 timed text without another media read', async ({ page }) => {
+  const { ai, reads, menu } = await observedMovie(page, 'mp4', {
+    tracks: [
+      { number: 3, language: '', name: '', isDefault: false, isForced: false, mp4Codec: 'tx3g' },
+      { number: 4, language: 'l1', name: 'Track 2', isDefault: false, isForced: false, mp4Codec: 'wvtt' },
+    ],
+    cues: [
+      { track: 3, offset: 100, start: 0, end: 3, text: 'Alpha & Charlie' },
+      { track: 4, offset: 200, start: 0, end: 3, text: '<i>Alpha</i>' },
+    ],
+  });
+  const text = () => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
+    (video.textTracks[0]?.cues?.[0] as VTTCue | undefined)?.text);
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.getByText('Subtitle 3', { exact: true }).click();
+  await expect.poll(text).toBe('Alpha &amp; Charlie');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.locator('[data-menu-action="__subs_translate__"]').click();
+  await expect.poll(text).toBe('Bravo');
+  expect(ai.sent).toEqual(['[1] Alpha & Charlie']);
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.getByText('Track 2', { exact: true }).click();
+  await expect.poll(text).toBe('<i>Alpha</i>');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.locator('[data-menu-action="__subs_translate__"]').click();
+  await expect.poll(text).toBe('<i>Bravo</i>');
+  expect(ai.sent).toEqual(['[1] Alpha & Charlie', '[1] Alpha']);
+  expect(reads).toEqual([]);
+});
+
+test('plays and translates observed MKV subtitles without a separate media fetch', async ({ page }) => {
+  const { ai, reads, menu } = await observedMovie(page, 'mkv', {
+    tracks: [
+      { number: 2, language: 'l1', name: 'Track 1', isDefault: false, isForced: false },
+      { number: 3, language: 'l1', name: 'Track 2', isDefault: false, isForced: false,
+        assHeader: SAMPLE_ASS.split('[Events]')[0] },
+    ],
+    cues: [
+      { track: 2, offset: 88, start: 1, end: 3, text: 'Line 1' },
+      { track: 3, offset: 98, start: 0, end: 3, text: '1,0,Default,Actor,0,0,0,,{\\an7\\pos(40,30)}Line 2' },
+    ],
+  });
   await menu.getByText('Subtitles', { exact: true }).click();
   await menu.getByText('Track 1', { exact: true }).click();
   await expect.poll(() => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>

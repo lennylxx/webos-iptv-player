@@ -17,6 +17,19 @@ export function trackText(bytes: Uint8Array, start: number, end: number): string
   return bufferFromBytes(bytes.subarray(start, stop)).toString('utf8');
 }
 
+export function subtitleText(bytes: Buffer, stop: number, encoding: 'utf8' | 'utf16le' = 'utf8'): string {
+  if (encoding === 'utf8') while (stop && !bytes[stop - 1]) stop--;
+  const line = bytes.toString(encoding, 0, stop);
+  if (!line.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(line)) return '';
+  // Only a replacement character can signal malformed UTF-8 on old Node.
+  if (encoding === 'utf8' && line.indexOf('\ufffd') >= 0) {
+    const encoded = bufferFrom(line, 'utf8');
+    if (encoded.length !== stop) return '';
+    for (let i = 0; i < stop; i++) if (encoded[i] !== bytes[i]) return '';
+  }
+  return line.replace(/^\ufeff/, '');
+}
+
 export class SubtitleDecoder {
   private active: zlib.Inflate[] = [];
   private waiting: { input: Buffer; accept: (line: string) => void }[] = [];
@@ -24,16 +37,8 @@ export class SubtitleDecoder {
   private scratch?: Buffer;
 
   private text(bytes: Buffer, stop: number, accept: (line: string) => void): void {
-    while (stop && !bytes[stop - 1]) stop--;
-    const line = bytes.toString('utf8', 0, stop);
-    if (!line.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(line)) return;
-    // Only a replacement character can signal malformed UTF-8 on old Node.
-    if (line.indexOf('\ufffd') >= 0) {
-      const encoded = bufferFrom(line, 'utf8');
-      if (encoded.length !== stop) return;
-      for (let i = 0; i < stop; i++) if (encoded[i] !== bytes[i]) return;
-    }
-    accept(line.replace(/^\ufeff/, ''));
+    const line = subtitleText(bytes, stop);
+    if (line) accept(line);
   }
 
   decode(bytes: Uint8Array, encoding: MkvContentEncoding | undefined, accept: (line: string) => void): void {
