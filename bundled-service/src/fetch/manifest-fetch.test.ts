@@ -88,6 +88,9 @@ beforeAll(async () => {
     } else if (path === '/loop') {
       res.writeHead(302, { Location: '/loop' });
       res.end();
+    } else if (path === '/malformed') {
+      res.writeHead(302, { Location: 'http://[x/a.m3u8' });
+      res.end();
     } else if (path === '/scheme') {
       res.writeHead(302, { Location: 'file:///etc/passwd' });
       res.end();
@@ -214,11 +217,13 @@ describe('fetchManifest', () => {
   });
 
   it('rejects anything but http and https, including by redirect', async () => {
-    for (const url of ['file:///etc/passwd', 'ftp://host/a', 'data:text/plain,a', 'http://', '', 7]) {
+    for (const url of ['file:///etc/passwd', 'ftp://host/a', 'data:text/plain,a', 'http://', 'http://u1:100%@host/a', '', 7]) {
       expect(await fetchResult({ url })).toMatchObject({ returnValue: false, errorCode: 'bad_url' });
     }
-    expect(await fetchResult({ url: `${base}/scheme` }))
-      .toMatchObject({ returnValue: false, errorCode: 'bad_url' });
+    for (const redirect of ['scheme', 'malformed']) {
+      expect(await fetchResult({ url: `${base}/${redirect}` }))
+        .toMatchObject({ returnValue: false, errorCode: 'bad_url' });
+    }
   });
 
   it('reports an HTTP error status', async () => {
