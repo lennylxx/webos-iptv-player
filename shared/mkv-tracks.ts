@@ -1,3 +1,6 @@
+import { readAscii } from './media-info';
+import type { EmbeddedAudioTrack } from './inspection';
+
 export const EL = {
   Segment: 0x18538067,
   SeekHead: 0x114d9b74,
@@ -62,11 +65,6 @@ export interface MkvSubtitleTrack {
   assHeader?: string;
 }
 
-export interface MkvAudioTrack {
-  language: string;
-  isDefault: boolean;
-}
-
 export type Element = { id: number; start: number; end: number };
 
 export function vintLength(first: number): number {
@@ -113,12 +111,6 @@ export function readUint(b: Uint8Array, start: number, end: number): number {
   let v = 0;
   for (let o = start; o < end; o++) v = v * 256 + b[o];
   return v;
-}
-
-export function readAscii(b: Uint8Array, start: number, end: number): string {
-  let s = '';
-  for (let o = start; o < end && b[o] !== 0; o++) s += String.fromCharCode(b[o]);
-  return s;
 }
 
 // The frames' encoding, or null for one the reader can't undo (encryption,
@@ -205,7 +197,7 @@ function assHeader(text: string): string {
 export function parseTrack(
   b: Uint8Array, el: Element, readUtf8: (bytes: Uint8Array, start: number, end: number) => string,
   readPrivate = readUtf8,
-): MkvSubtitleTrack | { audio: MkvAudioTrack } | null {
+): MkvSubtitleTrack | { audio: EmbeddedAudioTrack } | null {
   let number = 0;
   let type = 0;
   let codec = '';

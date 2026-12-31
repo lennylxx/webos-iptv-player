@@ -5,7 +5,8 @@
 // a small range read.
 
 import { EL, eachElement, parseTrack, readElement, readUint, vintLength,
-  type Element, type MkvAudioTrack, type MkvSubtitleTrack } from '../../shared/mkv-tracks';
+  type Element, type MkvSubtitleTrack } from '../../shared/mkv-tracks';
+import type { EmbeddedAudioTrack } from '../../shared/inspection';
 import { decodeSubtitleText } from '../utils/subtitle-decode';
 
 // A Cluster's header is its 4-byte ID plus a 1–8 byte size.
@@ -25,7 +26,7 @@ export interface MkvSubtitleHeader {
   clusterHeader: number;
   tracks: MkvSubtitleTrack[];
   /** The audio tracks, in the file's track order. */
-  audioTracks: MkvAudioTrack[];
+  audioTracks: EmbeddedAudioTrack[];
 }
 
 export interface MkvSubtitleCuePoint {
@@ -61,7 +62,7 @@ export function parseMkvSubtitleHeader(b: Uint8Array): MkvSubtitleHeader | null 
   let nextSeekHead = -1;
   let clusterHeader = 0;
   let tracks: MkvSubtitleTrack[] | null = null;
-  let audioTracks: MkvAudioTrack[] = [];
+  let audioTracks: EmbeddedAudioTrack[] = [];
   let pos = seg.start;
   while (pos < seg.end) {
     const el = readElement(b, pos, seg.end);

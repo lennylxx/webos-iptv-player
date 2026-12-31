@@ -26,8 +26,7 @@ import { VodSubtitles } from '../services/vod-subtitles';
 import { probeMkvSubtitles, type MkvTrackCues } from '../services/mkv-embedded-subtitles';
 import { mp4SubtitleTracks, type Mp4TrackCues } from '../services/mp4-embedded-subtitles';
 import type { ProbedMedia } from '../services/media-probe';
-import type { MkvAudioTrack } from '../../shared/mkv-tracks';
-import type { InspectionUpdate } from '../../shared/inspection';
+import type { EmbeddedAudioTrack, InspectionUpdate } from '../../shared/inspection';
 import { ObservedSubtitles, type ObservedTrack } from '../services/observed-subtitles';
 import { vodInspectionMode } from '../utils/url';
 import { AssSubtitles, isAssSidecar } from '../services/ass-subtitles';
@@ -170,15 +169,16 @@ export class PlayerTracks {
   private assChecking = -1; // the ASS source being loaded for its check
   private seekVideo: HTMLVideoElement | null = null;
   private translationGen = 0;
-  // Reads the subtitles muxed into an MKV, which the native pipeline doesn't surface.
+  // Reads indexed subtitles the native pipeline doesn't surface.
   private embeddedProbe: AbortController | null = null;
   private awaitingProxyTracks = false;
   private embeddedSubtitles = false;
   // undefined: automatic/restored; null: explicit Off or an app-rendered track.
   private manualVodTrack: TextTrack | null | undefined;
+  private manualVodAudio?: AudioTrack;
   // The file's tracks and the cues they loaded, kept across a reload of the same file.
-  private embedded: { url: string; tracks: IndexedTrack[]; audioTracks: MkvAudioTrack[] } | null = null;
-  private embeddedAudio: MkvAudioTrack[] = [];
+  private embedded: { url: string; tracks: IndexedTrack[]; audioTracks: EmbeddedAudioTrack[] } | null = null;
+  private embeddedAudio: EmbeddedAudioTrack[] = [];
   private observed: ObservedSubtitles | null = null;
   private translationRestoreLoggedFor = ''; // one subtitle.translate.restore per opening, across reloads
   private subsOverlay: SubtitleSearchOverlay | null = null; // online subtitle search overlay
@@ -247,24 +247,26 @@ export class PlayerTracks {
     if (this.embedded && (mode !== 'probe' || this.embedded.url !== vod.url)) this.releaseEmbedded();
     const format = vodInspectionMode(vod.url);
     this.awaitingProxyTracks = mode === 'proxy' && (format === 'mkv' || format === 'mp4');
-    if (mode !== 'probe') return;
-    if (format === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
-    if (format === 'mp4') {
+    if (mode === 'probe' && format === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
+    if (mode !== 'proxy' && format === 'mp4') {
       const probe = this.options.getMediaProbe?.();
-      if (probe) void this.loadEmbeddedSubtitles(vod, video, probe);
+      if (probe && mode === 'probe') void this.loadEmbeddedSubtitles(vod, video, probe);
+      else if (probe) void probe.then(info => {
+        if (this.attachedVod === vod && this.options.getVideoElement() === video) this.setEmbeddedAudio(info?.audioTracks);
+      });
     }
   }
 
   inspectVod(update: InspectionUpdate): void {
     const video = this.options.getVideoElement();
     if (!video || !this.attachedVod) return;
+    if (update.audioTracks) this.setEmbeddedAudio(update.audioTracks);
     if (this.awaitingProxyTracks && update.tracks) {
       this.awaitingProxyTracks = false;
       if (!update.tracks.length) this.applyNativeSubtitleSelection();
     }
     if (!this.observed && update.tracks?.length) {
       this.observed = new ObservedSubtitles(update.tracks);
-      this.embeddedAudio = update.audioTracks ?? [];
       this.attachEmbedded(video, this.observed.tracks);
     }
     if (update.cues) this.observed?.append(update.cues);
@@ -285,6 +287,7 @@ export class PlayerTracks {
       const cacheKey = `${vod.accountId}:${vod.kind}:${vod.itemId}`;
       if (media) {
         const info = await media;
+        audioTracks = info?.audioTracks ?? [];
         found = await mp4SubtitleTracks(vod.url, info?.mp4Tracks ?? [], cacheKey, probe.signal);
       } else {
         const result = await probeMkvSubtitles(vod.url, probe.signal, { cacheKey });
@@ -299,12 +302,13 @@ export class PlayerTracks {
       }
       this.embeddedProbe = null;
       if (!found?.length) {
+        this.setEmbeddedAudio(audioTracks);
         this.applyNativeSubtitleSelection();
         return;
       }
       this.embedded = { url: vod.url, tracks: found, audioTracks };
     }
-    this.embeddedAudio = audioTracks;
+    this.setEmbeddedAudio(audioTracks);
     for (const cues of found) cues.onPaused = () => this.embeddedLoadFailed(cues);
     this.attachEmbedded(video, found);
   }
@@ -313,12 +317,14 @@ export class PlayerTracks {
     const mp4 = this.attachedVod && vodInspectionMode(this.attachedVod.url) === 'mp4';
     for (const cues of found) {
       const lang = subtitleTrackLanguage(cues.track.language);
+      const forced = cues.track.isForced || (lang && 'forcedBy' in cues.track
+        && cues.track.forcedBy?.some(source => subtitleTrackLanguage(source) === lang));
       const subtitle: SidecarSubtitle = {
         id: `${mp4 ? 'mp4' : 'mkv'}:${cues.track.number}`,
         name: cues.track.name || subtitleLanguageName(lang) || t('player.subtitleFallback', { number: cues.track.number }),
         lang,
         url: '',
-        ...(cues.track.isForced ? { forced: true } : {}),
+        ...(forced ? { forced: true } : {}),
       };
       this.vodTextSidecars.push(subtitle);
       this.vodSubs.addProgressive(video, subtitle, cues);
@@ -326,6 +332,15 @@ export class PlayerTracks {
     this.embeddedSubtitles = true;
     this.applyNativeSubtitleSelection();
     this.options.onChanged?.();
+  }
+
+  private setEmbeddedAudio(tracks?: EmbeddedAudioTrack[]): void {
+    if (!tracks?.length) return;
+    this.embeddedAudio = tracks;
+    if (this.attachedVod && vodInspectionMode(this.attachedVod.url) === 'mp4') {
+      this.applyNativeAudioSelection();
+      this.options.onChanged?.();
+    }
   }
 
   // The language the viewer hears: the playing audio track's, as the element
@@ -336,10 +351,16 @@ export class PlayerTracks {
     const active = options.find(option => option.active);
     if (active?.lang) return active.lang;
     const file = this.embeddedAudio;
-    const track = active && options.length === file.length
-      ? file[active.index]
-      : file.find(audio => audio.isDefault) ?? file[0];
-    return track?.language ?? '';
+    const paired = active && this.audioOrderMatches(options) ? file[active.index]?.language : '';
+    return paired || file.find(audio => audio.isDefault && audio.language)?.language
+      || file.find(audio => audio.language)?.language || '';
+  }
+
+  private audioOrderMatches(options: AudioOption[]): boolean {
+    return options.length === this.embeddedAudio.length && options.every(option => {
+      const lang = this.embeddedAudio[option.index]?.language;
+      return !lang || !option.lang || audioLanguageKey(lang) === audioLanguageKey(option.lang);
+    });
   }
 
   // Only a track on screen tells the viewer; one loading unseen stays quiet.
@@ -419,6 +440,7 @@ export class PlayerTracks {
     this.awaitingProxyTracks = false;
     this.embeddedSubtitles = false;
     this.manualVodTrack = undefined;
+    this.manualVodAudio = undefined;
     this.embeddedAudio = [];
     this.observed = null;
     this.vodSubs.clear();
@@ -1141,7 +1163,13 @@ export class PlayerTracks {
     if (this.pipeline.isLunaActive()) return this.lunaAudioOptions().options;
     const list = this.options.getVideoElement()?.audioTracks;
     if (!list) return [];
-    return mergeManifestNames(nativeAudioOptions(list), this.manifestAudio);
+    const options = mergeManifestNames(nativeAudioOptions(list), this.manifestAudio);
+    if (this.attachedVod && vodInspectionMode(this.attachedVod.url) === 'mp4' && this.audioOrderMatches(options)) {
+      for (const option of options) {
+        if (!option.lang) option.lang = this.embeddedAudio[option.index].language;
+      }
+    }
+    return options;
   }
 
   // Picker-facing options. When webOS collapses same-language renditions (the
@@ -1192,6 +1220,7 @@ export class PlayerTracks {
     } else {
       const list = this.options.getVideoElement()?.audioTracks;
       if (!list || index < 0 || index >= list.length) return;
+      if (this.attachedVod) this.manualVodAudio = list[index];
       for (let i = 0; i < list.length; i++) list[i].enabled = (i === index);
     }
     this.rememberAudio(option);
@@ -1327,6 +1356,7 @@ export class PlayerTracks {
   private restoreNativeAudio(): void {
     const list = this.options.getVideoElement()?.audioTracks;
     if (!list || list.length < 2) return;
+    if (this.manualVodAudio?.enabled && Array.prototype.indexOf.call(list, this.manualVodAudio) >= 0) return;
     const options = this.audioOptions();
     const pref = StorageService.getAudioPref(this.preferenceKey());
     const index = chooseAudioIndex(options, pref);

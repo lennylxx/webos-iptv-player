@@ -9,7 +9,8 @@ import {
   type MkvSubtitleCuePoint,
   type MkvSubtitleHeader,
 } from '../parsers/mkv-subtitles';
-import type { MkvAudioTrack, MkvSubtitleTrack } from '../../shared/mkv-tracks';
+import type { MkvSubtitleTrack } from '../../shared/mkv-tracks';
+import type { EmbeddedAudioTrack } from '../../shared/inspection';
 import { IndexedTrackCues, RangeReader, MIN_REQUEST_GAP_MS, wait, failureReason } from './indexed-subtitles';
 import { createLogger } from '../utils/logger';
 import { srtTextCue } from '../utils/srt';
@@ -112,7 +113,7 @@ export class MkvTrackCues extends IndexedTrackCues<MkvSubtitleCuePoint, MkvSubti
 }
 
 export type MkvSubtitleProbe =
-  | { outcome: 'found'; tracks: MkvTrackCues[]; audioTracks: MkvAudioTrack[]; saved?: boolean }
+  | { outcome: 'found'; tracks: MkvTrackCues[]; audioTracks: EmbeddedAudioTrack[]; saved?: boolean }
   | { outcome: 'none' | 'no_index' | 'failed' };
 
 export interface ProbeOptions {

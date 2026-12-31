@@ -18,7 +18,7 @@ ASS/SSA through an `assjs` overlay.
   picker entries rendered through one reusable track created by `video.addTextTrack()`.
 - ASS/SSA sidecars can't be a native `<track>`; they join the **same picker** as synthetic
   options at `ASS_SUBTITLE_BASE + i` and are drawn by `assjs` into an `#ass-overlay`.
-- **Off by default** unless a saved pick applies. The choice is **remembered per item** under a
+- **Off by default** unless a saved pick or matching forced track applies. The choice is **remembered per item** under a
   `vod:<account>:<kind>:<itemId>` key — the same key the VOD audio memory uses.
 - Blink draws native and application-track cues, so `::cue` styling applies on-device; `assjs`
   draws ASS cues as HTML/CSS in the overlay.
@@ -53,6 +53,22 @@ Range can supply metadata but cannot supply indexed subtitles.
 
 **Proxy for movies and series** uses only bytes requested by playback. No extra
 video connection or subtitle range probe is opened.
+
+**Audio language and forced subtitles.** Both paths use the same track parser.
+An `elng` language tag takes precedence over the packed `mdhd` code. The player
+fills missing native audio languages by position only when track counts agree
+and existing languages do not conflict. If the active language is unknown,
+the first enabled file audio track with a language is the fallback, then the
+first track with a language.
+Missing audio labels can be filled even when independent subtitle reads are disabled.
+
+Whole-track signals are the `forced-subtitle` role in `udta/kind`, both high
+`tx3g` display flags set, or the target of a `tref/forc` reference within the
+same nonzero alternate group and language. References allow equivalent ISO
+language codes but keep regional and script distinctions. A track being enabled, its name,
+or a flag that only some samples are forced does not turn it on. Individual
+`frcd` samples are not extracted into a separate track. Automatic selection
+follows the audio language unless the viewer has chosen a track or **Off**.
 
 `tx3g` is displayed as plain UTF-8 or BOM-marked UTF-16 text without style
 records. `wvtt` keeps inline WebVTT markup and joins simultaneous payloads;

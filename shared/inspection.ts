@@ -16,6 +16,8 @@ export interface ProxyOpenPayload {
 
 export interface InspectionTrack {
   mp4Codec?: 'tx3g' | 'wvtt';
+  // Languages of same-group forc sources, normalized by the app's ISO tables.
+  forcedBy?: string[];
   assHeader?: string;
   number: number;
   name: string;
@@ -33,10 +35,15 @@ export interface InspectionCue {
   text: string;
 }
 
+export interface EmbeddedAudioTrack {
+  language: string;
+  isDefault: boolean;
+}
+
 export interface InspectionUpdate {
   info?: MediaInfo;
   tracks?: InspectionTrack[];
-  audioTracks?: { language: string; isDefault: boolean }[];
+  audioTracks?: EmbeddedAudioTrack[];
   cues?: InspectionCue[];
 }
 

@@ -19,6 +19,50 @@ function inspect() {
 }
 
 describe('MP4 subtitle inspection', () => {
+  it.each([9000, 400000])('reads an extended language after a %i-byte audio table', padding => {
+    const { meta } = movie([tx3g('A'), tx3g(''), tx3g('B')], {
+      audio: [{ language: 'qaa', extended: 'qaa-AA', trailingAfter: padding }],
+    });
+    const { headers, read } = inspect();
+    const split = meta.indexOf('elng') + 2;
+    read(meta.subarray(0, split));
+    read(meta.subarray(split), split);
+    expect(headers[0].audioTracks).toEqual([{ language: 'qaa-AA', isDefault: false }]);
+  });
+
+  it.each([
+    ['tx3g', 0, '', false],
+    ['tx3g', 0x40000000, '', false],
+    ['tx3g', 0xc0000020, '', true],
+    ['wvtt', 0xc0000000, '', false],
+    ['wvtt', 0, 'forced-subtitle', true],
+    ['tx3g', 0, 'forced-subtitle-extra', false],
+  ] as const)('reads audio languages and whole-track flags for %s %i %s', (codec, displayFlags, role, forced) => {
+    const { meta } = movie([tx3g('A'), tx3g(''), tx3g('B')], {
+      codec, displayFlags, role, language: 'qab', textPadding: 9000,
+      audio: [{ language: 'qaa', extended: 'qaa-AA' }, { language: 'qab', enabled: true }],
+    });
+    const { read, headers } = inspect();
+    read(meta);
+    expect(headers).toMatchObject([{
+      tracks: [{ language: 'qab', isForced: forced }],
+      audioTracks: [{ language: 'qaa-AA', isDefault: false }, { language: 'qab', isDefault: true }],
+    }]);
+  });
+
+  it.each([[2, 'qaa', true, 'tx3g'], [3, 'qaa', false, 'tx3g'], [2, 'qab', false, 'tx3g'],
+    [2, 'qaa', true, 'stpp'], [3, 'qaa', false, 'stpp'], [2, 'qab', false, 'stpp']] as const)(
+    'only marks the matching forc target (group %i, language %s, forced %s, source %s)', (group, language, forced, codec) => {
+      const lines = [tx3g('A'), tx3g(''), tx3g('B')];
+      const source = movie(lines, { group: 2, language: 'qaa', forcedRef: 8, codec });
+      const target = movie(lines, { group, language, trackId: 8 });
+      const text = (meta: Buffer) => meta.subarray(meta.lastIndexOf('trak') - 4);
+      const { read, headers } = inspect();
+      read(box('moov', source.video, text(target.meta), text(source.meta)));
+      expect(headers[0].tracks).toMatchObject([{ number: 8, isForced: forced },
+        ...(codec === 'tx3g' ? [{ number: 7, isForced: false }] : [])]);
+    });
+
   it.each([false, true])('skips large audio tables before subtitles (yield between chunks: %s)', async yieldTurn => {
     const { meta, mdat } = movie([tx3g('Alpha'), tx3g(''), tx3g('Bravo')], { padding: 270000, audioTracks: 3 });
     const { inspector, headers, cues } = inspect();

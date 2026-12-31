@@ -6557,16 +6557,22 @@ describe('Player VOD mode', () => {
     noteConnectionLimit('x1', limit);
     vi.mocked(probeMedia).mockResolvedValueOnce({
       videoCodec: 'avc1', audioCodec: '', width: 640, height: 360, hdr: '', fps: 24,
+      audioTracks: [{ language: 'qaa', isDefault: true }, { language: 'qab', isDefault: false }],
       mp4Tracks: [{
         description: { mp4Codec: 'tx3g', number: 7, name: 'Track 7', language: 'l1', isDefault: false, isForced: false },
         samples: [{ start: 0, end: 3, offset: 1000, size: 8 }],
       }],
     });
-    player.init(fakeVideo(3600));
+    const video = fakeVideo(3600);
+    Object.defineProperty(video, 'audioTracks', { value: trackList([
+      { label: '', language: '', enabled: true }, { label: '', language: '', enabled: false },
+    ]) });
+    player.init(video);
     player.playVod(req({ url: 'http://host/movie/1.mp4' }));
     await vi.waitFor(() => expect(container.querySelector('.osd-stream-info')?.textContent).toContain('24fps'));
     await flush();
     expect(player.getSubtitleTracks().some(track => track.label === 'Track 7')).toBe(limit > 1);
+    expect(player.getAudioTracks().map(track => track.label)).toEqual(['qaa', 'qab']);
     player.stop();
   });
 

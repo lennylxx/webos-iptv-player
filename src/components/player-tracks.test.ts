@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type M
 import type { Channel, VodPlayback } from '../types';
 import { channelKey } from '../utils/channel';
 import * as subtitleTracks from '../utils/subtitle-tracks';
+import { iso6392BTo1 } from 'iso-639-2/2b-to-1';
+import { iso6392TTo1 } from 'iso-639-2/2t-to-1';
 import { setLocale } from '../i18n';
 import { ParentalControlService } from '../services/parental-control';
 import { StorageService } from '../services/storage-service';
@@ -2124,7 +2126,7 @@ describe('PlayerTracks', () => {
     });
   });
 
-  describe('subtitles muxed into an MKV', () => {
+  describe('subtitles muxed into a video file', () => {
     function embeddedTrack(number: number, name: string, language: string, forced = false) {
       return {
         track: { number, name, language, isDefault: true, isForced: forced },
@@ -2334,6 +2336,119 @@ describe('PlayerTracks', () => {
       function shown(): string | undefined {
         return tracks.getSubtitleTracks().find(item => item.active)?.label;
       }
+
+      it('normalizes equivalent forc language codes but keeps region and script differences', () => {
+        mkvVideo();
+        const term = Object.keys(iso6392TTo1)[0];
+        const two = iso6392TTo1[term];
+        const b = Object.keys(iso6392BTo1).find(code => iso6392BTo1[code] === two)!;
+        vod = vodRequest({ url: 'http://host/a.mp4' });
+        tracks.attachVod(vod, 'proxy');
+        tracks.inspectVod({ tracks: [
+          { ...embeddedTrack(3, 'Track 1', term).track, forcedBy: [two] },
+          { ...embeddedTrack(4, 'Track 2', b).track, forcedBy: [term] },
+          { ...embeddedTrack(5, 'Track 3', `${two}-AA`).track, forcedBy: [`${term}-BB`] },
+          { ...embeddedTrack(6, 'Track 4', `${two}-Abcd`).track, forcedBy: [`${term}-Efgh`] },
+        ] });
+        expect(tracks.getSubtitleTracks().map(track => track.label)).toEqual([
+          'Track 1 (Forced)', 'Track 2 (Forced)', 'Track 3', 'Track 4',
+        ]);
+      });
+
+      it.each(['probe', 'proxy'] as const)('falls back to enabled audio when the playing track has no language (%s)', async mode => {
+        mkvVideo();
+        Object.defineProperty(video, 'audioTracks', { value: nativeAudio(1) });
+        const audioTracks = [{ language: 'qaa', isDefault: true }, { language: '', isDefault: false }];
+        const forced = [embeddedTrack(3, 'Track 1', 'qab', true).track, embeddedTrack(4, 'Track 2', 'qaa', true).track];
+        tracks = new PlayerTracks(pipeline(), {
+          getVideoElement: () => video, getChannel: () => null, getVod: () => vod, playbackLabel: () => 'session=1 load=7',
+          getMediaProbe: async () => ({
+            videoCodec: 'avc1', audioCodec: 'mp4a', width: 640, height: 360, hdr: '', fps: 24, audioTracks,
+            mp4Tracks: forced.map(description => ({ description: { ...description, mp4Codec: 'tx3g' },
+              samples: [{ start: 600, end: 601, offset: 100, size: 4 }] })),
+          }),
+        });
+        vod = vodRequest({ url: 'http://host/a.mp4' });
+        tracks.attachVod(vod, mode);
+        if (mode === 'proxy') tracks.inspectVod({ audioTracks, tracks: forced });
+        await vi.waitFor(() => expect(tracks.getSubtitleTracks()).toHaveLength(2));
+        expect(shown()).toBe('Track 2 (Forced)');
+        tracks.selectSubtitleTrack(-1);
+        tracks.refreshAutoSubtitle();
+        expect(shown()).toBeUndefined();
+        tracks.stop();
+      });
+
+      it.each(['probe', 'proxy'] as const)('keeps a manual pick between identically named audio tracks when %s metadata arrives', async mode => {
+        mkvVideo();
+        const list = nativeAudio(0).map(item => ({ ...item, label: 'Track' }));
+        Object.defineProperty(video, 'audioTracks', { value: list });
+        const audioTracks = [{ language: 'qaa', isDefault: true }, { language: 'qab', isDefault: false }];
+        const description = embeddedTrack(7, 'Track 7', 'qab', true).track;
+        const info = {
+          videoCodec: 'avc1', audioCodec: 'mp4a', width: 640, height: 360, hdr: '', fps: 24, audioTracks,
+          mp4Tracks: [{ description: { ...description, mp4Codec: 'tx3g' as const },
+            samples: [{ start: 600, end: 601, offset: 100, size: 4 }] }],
+        };
+        tracks = new PlayerTracks(pipeline(), {
+          getVideoElement: () => video, getChannel: () => null, getVod: () => vod,
+          getMediaProbe: () => Promise.resolve(info), playbackLabel: () => 'session=1 load=7',
+        });
+        vod = vodRequest({ url: 'http://host/a.mp4' });
+        tracks.attachVod(vod, mode);
+        tracks.selectAudioTrack(1);
+        vi.mocked(StorageService.getAudioPref).mockReturnValue({ name: 'Track', lang: '' });
+        if (mode === 'proxy') tracks.inspectVod({ tracks: [description], audioTracks });
+        await vi.waitFor(() => expect(tracks.getSubtitleTracks()).toHaveLength(1));
+        expect(list.map(track => track.enabled)).toEqual([false, true]);
+        expect(shown()).toBe('Track 7 (Forced)');
+        tracks.stop();
+      });
+
+      it('uses MP4 audio languages to restore the audio pick and follow it with forced subtitles', () => {
+        mkvVideo();
+        const list = nativeAudio(0);
+        Object.defineProperty(video, 'audioTracks', { value: list });
+        vi.mocked(StorageService.getAudioPref).mockReturnValue({ name: '', lang: 'qab' });
+        vod = vodRequest({ url: 'http://host/a.m4v' });
+        tracks.attachVod(vod, 'proxy');
+        tracks.inspectVod({
+          audioTracks: [{ language: 'qaa', isDefault: true }, { language: 'qab', isDefault: false }],
+          tracks: [embeddedTrack(3, 'Track 1', 'qaa', true).track, embeddedTrack(4, 'Track 2', 'qab', true).track],
+        });
+        expect(list.map(track => track.enabled)).toEqual([false, true]);
+        expect(shown()).toBe('Track 2 (Forced)');
+        tracks.selectAudioTrack(0);
+        expect(shown()).toBe('Track 1 (Forced)');
+        tracks.selectSubtitleTrack(-1);
+        tracks.selectAudioTrack(1);
+        expect(shown()).toBeUndefined();
+      });
+
+      it('does not assign MP4 labels by position when native languages disagree', () => {
+        mkvVideo();
+        const list = nativeAudio(0);
+        list[0].language = 'qab';
+        Object.defineProperty(video, 'audioTracks', { value: list });
+        vod = vodRequest({ url: 'http://host/a.mov' });
+        tracks.attachVod(vod, 'proxy');
+        const before = tracks.getAudioTracks();
+        tracks.inspectVod({ tracks: [], audioTracks: [
+          { language: 'qaa', isDefault: true }, { language: 'qab', isDefault: false },
+        ] });
+        expect(tracks.getAudioTracks()).toEqual(before);
+      });
+
+      it('uses the enabled file audio as a fallback when no native audio list is available', () => {
+        mkvVideo();
+        vod = vodRequest({ url: 'http://host/a.mp4' });
+        tracks.attachVod(vod, 'proxy');
+        tracks.inspectVod({
+          audioTracks: [{ language: 'qaa', isDefault: false }, { language: 'qab', isDefault: true }],
+          tracks: [embeddedTrack(3, 'Track 1', 'qaa', true).track, embeddedTrack(4, 'Track 2', 'qab', true).track],
+        });
+        expect(shown()).toBe('Track 2 (Forced)');
+      });
 
       beforeEach(() => {
         vi.spyOn(console, 'log').mockImplementation(() => {});

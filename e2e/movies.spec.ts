@@ -1048,6 +1048,24 @@ async function observedMovie(page: Page, format: 'mkv' | 'mp4', { tracks, cues }
   return { ai, reads, menu: page.locator('#player-menu') };
 }
 
+test('direct MP4 automatically shows the forced track matching the file audio and honors Off', async ({ page }) => {
+  const { meta, mdat } = buildMp4([tx3g('Alpha'), tx3g(''), tx3g('')], {
+    audio: [{ language: 'qaa' }, { language: 'qab', enabled: true }],
+    language: 'qab', role: 'forced-subtitle',
+  });
+  await startFakeVod(page, undefined, Buffer.concat([meta, mdat]));
+  const video = page.locator('#video-player');
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) =>
+    (v.textTracks[0]?.cues?.[0] as VTTCue | undefined)?.text)).toBe('Alpha');
+  await page.mouse.move(1900, 540);
+  const menu = page.locator('#player-menu');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await expect(menu.locator('.menu-item').filter({ hasText: 'Track 1 (Forced)' }).locator('.menu-check')).toHaveText('✓');
+  await menu.getByText('Off', { exact: true }).click();
+  await video.evaluate((v: HTMLVideoElement) => v.dispatchEvent(new Event('loadedmetadata')));
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.textTracks[0].mode)).toBe('disabled');
+});
+
 test('direct MP4 shares the header probe and loads timed text on selection for translation', async ({ page }) => {
   const ai = await routeFakeAi(page, () => '[1] Bravo');
   const first = tx3g('Alpha');

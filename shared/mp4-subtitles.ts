@@ -1,5 +1,6 @@
-import type { InspectionTrack } from './inspection';
-import { eachBox, emptyMp4Info, parseMdhd, readMp4Track, u16at, u32at, u64at, type Mp4TextTrack } from './mp4-info';
+import type { EmbeddedAudioTrack, InspectionTrack } from './inspection';
+import { eachBox, emptyMp4Info, parseMdhd, readMp4Track, u16at, u32at, u64at,
+  type ForcedSource, type Mp4TextTrack, type Mp4AudioTail } from './mp4-info';
 
 const MAX_SAMPLES = 16384;
 const MAX_TRACKS = 16;
@@ -121,7 +122,9 @@ export class Mp4Movie {
   private scale = 0;
   private remaining = MAX_SAMPLES;
   info = emptyMp4Info();
-  tracks: Mp4SubtitleIndex[] = [];
+  audioTracks: EmbeddedAudioTrack[] = [];
+  private indexed: Array<Mp4SubtitleIndex & { group: number }> = [];
+  private sources: ForcedSource[] = [];
 
   constructor(private trackName: (bytes: Uint8Array, start: number, end: number) => string) {}
 
@@ -130,24 +133,38 @@ export class Mp4Movie {
     copy.scale = this.scale;
     copy.remaining = this.remaining;
     copy.info = { ...this.info };
-    copy.tracks = this.tracks.slice();
+    copy.audioTracks = this.audioTracks.slice();
+    copy.indexed = this.indexed.slice();
+    copy.sources = this.sources.slice();
     return copy;
   }
 
-  add(type: string, bytes: Uint8Array, prefix: boolean): boolean {
+  // Resolve references only after all tracks have arrived, in either order.
+  get tracks(): Mp4SubtitleIndex[] {
+    return this.indexed.map(({ description, samples, group }) => {
+      const forcedBy = this.sources.filter(source => source.group === group && source.number !== description.number
+        && source.forcedRefs.indexOf(description.number) >= 0).map(source => source.language);
+      if (!description.language || !forcedBy.length) return { description, samples };
+      const exact = forcedBy.some(lang => lang.toLowerCase() === description.language.toLowerCase());
+      return { description: { ...description, ...(exact ? { isForced: true } : { forcedBy }) }, samples };
+    });
+  }
+
+  add(type: string, bytes: Uint8Array, prefix: boolean): boolean | Mp4AudioTail {
     if (type === 'mvhd') {
       this.scale = parseMdhd(bytes, 0, bytes.length).timescale;
       return true;
     }
-    const track = readMp4Track(this.info, bytes, 0, bytes.length, prefix);
+    const track = readMp4Track(this.info, bytes, 0, bytes.length, prefix, this.audioTracks, this.sources);
     if (track === 'incomplete') return false;
-    if (track && this.remaining && this.tracks.length < MAX_TRACKS) this.addText(bytes, track);
+    if (track && 'audioIndex' in track) return track;
+    if (track && this.remaining && this.indexed.length < MAX_TRACKS) this.addText(bytes, track);
     return true;
   }
 
   private addText(bytes: Uint8Array, track: Mp4TextTrack): void {
     const { number, language, codec, table, timescale } = track;
-    if (this.tracks.some(t => t.description.number === number) || child(table, 'ctts').length) return;
+    if (this.indexed.some(t => t.description.number === number) || child(table, 'ctts').length) return;
     const edit = mediaEdit(bytes, this.scale, timescale);
     if (!edit) return;
     const samples = indexSamples(table, timescale, edit, this.remaining);
@@ -155,7 +172,8 @@ export class Mp4Movie {
     const label = this.trackName(track.label, 0, track.label.length).trim();
     const name = /^(?:SubtitleHandler|TextHandler)$/i.test(label) ? '' : label;
     this.remaining -= samples.length;
-    this.tracks.push({ samples, description: { number, language, name, mp4Codec: codec, isDefault: false, isForced: false } });
+    this.indexed.push({ samples, group: track.group,
+      description: { number, language, name, mp4Codec: codec, isDefault: false, isForced: track.isForced } });
   }
 }
 

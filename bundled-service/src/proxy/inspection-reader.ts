@@ -1,5 +1,6 @@
 import { isSafeInteger } from '../compat';
 import { Mp4Movie } from '../shared/mp4-subtitles';
+import { eachBox, extendedLanguage } from '../shared/mp4-info';
 import { EL, eachElement, readElement, readUint, vintLength } from '../shared/mkv-tracks';
 import { MAX_TEXT_BYTES, trackName } from './inspection-text';
 
@@ -200,14 +201,38 @@ export class InspectionReader {
       if (type !== 'mvhd' && type !== 'trak') return this.nextBox(end);
       // Large video sample tables precede subtitle tracks in many movies.
       // Read only the prefix needed for media info and jump to the next track.
-      const limit = Math.min(MAX_HEADER, end - this.position);
+      const content = this.position;
+      const limit = Math.min(MAX_HEADER, end - content);
       this.read(Math.min(MP4_TRACK_PREFIX, limit), function (this: InspectionReader) {
         const bytes = this.data.subarray(0, this.used);
-        if (!this.movie!.add(type, bytes, this.used < limit)) {
+        const result = this.movie!.add(type, bytes, this.used < limit);
+        if (!result) {
           this.data = new Uint8Array(limit);
           this.data.set(bytes);
           this.need = limit;
           return;
+        }
+        // elng may follow minf. Skip the sample table instead of copying it.
+        if (typeof result === 'object' && content + result.end <= end) {
+          const length = Math.min(MP4_TRACK_PREFIX, result.end - result.start);
+          const overlap = this.used - result.start;
+          if (overlap < length) {
+            this.position = Math.max(this.position, content + result.start);
+            this.read(length, function (this: InspectionReader) {
+              const audio = this.movie!.audioTracks;
+              eachBox(this.data, 0, length, (name, from, to, complete) => {
+                if (name !== 'elng' || !complete) return;
+                const language = extendedLanguage(this.data, from, to);
+                if (language) audio[result.audioIndex] = { ...audio[result.audioIndex], language };
+              });
+              this.nextBox(end);
+            });
+            if (overlap > 0) {
+              this.data.set(bytes.subarray(result.start));
+              this.used = overlap;
+            }
+            return;
+          }
         }
         this.nextBox(end);
       });

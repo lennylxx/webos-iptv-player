@@ -49,14 +49,21 @@ describe('openStreamProxy over Luna', () => {
     const off = observeStreamProxy(TOKEN, receive);
     const call = bridge.calls[1];
     expect(call.payload).toEqual({ token: TOKEN, subscribe: true });
-    const event = { returnValue: true, token: TOKEN, update: { tracks: [
-      { number: 2, name: 'Track 1', language: 'l1', isDefault: false, isForced: false, assHeader: '[Script Info]' },
-    ] } };
+    const event = { returnValue: true, token: TOKEN, update: {
+      audioTracks: [{ language: 'l1', isDefault: true }],
+      tracks: [
+        { number: 2, name: 'Track 1', language: 'l1', isDefault: false, isForced: true, mp4Codec: 'tx3g' },
+      ],
+    } };
     call.reply({ ...event, token: 'old' });
     call.reply(event);
+    const ass = { tracks: [
+      { number: 2, name: 'Track 1', language: 'l1', isDefault: false, isForced: false, assHeader: '[Script Info]' },
+    ] };
+    call.reply({ ...event, update: ass });
     off();
     call.reply(event);
-    expect(receive.mock.calls).toEqual([[event.update]]);
+    expect(receive.mock.calls).toEqual([[event.update], [ass]]);
   });
 
   it('opens a session with the URL and headers', async () => {

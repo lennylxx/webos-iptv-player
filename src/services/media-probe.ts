@@ -1,5 +1,6 @@
 import { parseMp4Info } from '../../shared/mp4-info';
 import { Mp4Movie, type Mp4SubtitleIndex } from '../../shared/mp4-subtitles';
+import type { EmbeddedAudioTrack } from '../../shared/inspection';
 import { parseMkvInfo } from '../../shared/mkv-info';
 import { extFromUrl, vodInspectionMode } from '../utils/url';
 import { getCachedCatalog, setCachedCatalog } from './idb-cache';
@@ -23,14 +24,17 @@ export const TAIL_BYTES = 2 * 1024 * 1024;
 export const PROBE_TIMEOUT = 15000;
 
 type Parser = (bytes: Uint8Array) => MediaInfo | null;
-export type ProbedMedia = MediaInfo & { mp4Tracks?: Mp4SubtitleIndex[] };
+export type ProbedMedia = MediaInfo & { mp4Tracks?: Mp4SubtitleIndex[]; audioTracks?: EmbeddedAudioTrack[] };
 
-function parseHeader(parser: Parser, bytes: Uint8Array): ProbedMedia | null {
+function parseHeader(parser: Parser, bytes: Uint8Array, partial: boolean): ProbedMedia | null {
   if (parser !== parseMp4Info) return parser(bytes);
   const movie = new Mp4Movie((data, start, end) => new TextDecoder().decode(
     data.subarray(start, Math.min(end, start + 512))).split('\0')[0]);
   const info = parseMp4Info(bytes, movie);
-  return info && movie.tracks.length ? { ...info, mp4Tracks: movie.tracks } : info;
+  if (!info) return null;
+  const tracks = movie.tracks;
+  return { ...info, ...(partial && tracks.length ? { mp4Tracks: tracks } : {}),
+    ...(movie.audioTracks.length ? { audioTracks: movie.audioTracks } : {}) };
 }
 
 function parserFor(url: string): Parser | null {
@@ -83,8 +87,8 @@ export async function probeMedia(url: string, cacheKey: string): Promise<ProbedM
   const parser = parserFor(url);
   if (!parser) { log.debug('unsupported container', extFromUrl(url) || '(none)', cacheKey); return null; }
 
-  // Older MP4 probe entries lack text sample tables.
-  if (parser === parseMp4Info) cacheKey += `|mp4-index|${contentHash([stableStreamUrl(url)])}`;
+  // Older MP4 probe entries lack audio languages and forced subtitle flags.
+  if (parser === parseMp4Info) cacheKey += `|mp4-index-v2|${contentHash([stableStreamUrl(url)])}`;
   const cached = await getCachedCatalog<ProbedMedia>(cacheKey);
   if (cached) { log.debug('cache hit', cacheKey); return cached.data; }
 
@@ -92,12 +96,12 @@ export async function probeMedia(url: string, cacheKey: string): Promise<ProbedM
     const front = await fetchRange(url, 0, FRONT_BYTES, true);
     if (!front) { log.warn('no usable range response', cacheKey); return null; }
     // A server ignoring Range can supply metadata but not individual samples.
-    let info = front.partial ? parseHeader(parser, front.bytes) : parser(front.bytes);
+    let info = parseHeader(parser, front.bytes, front.partial);
 
     if (!info && parser === parseMp4Info && front.total > front.bytes.length) {
       const start = Math.max(front.bytes.length, front.total - TAIL_BYTES);
       const tail = await fetchRange(url, start, TAIL_BYTES, false);
-      if (tail) info = parseHeader(parser, tail.bytes);
+      if (tail) info = parseHeader(parser, tail.bytes, tail.partial);
     }
 
     if (!info) { log.warn('unparseable header', extFromUrl(url), cacheKey); return null; }

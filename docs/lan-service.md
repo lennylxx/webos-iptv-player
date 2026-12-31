@@ -242,9 +242,14 @@ MKV ASS/SSA tracks include `assHeader` with the script and styles from
 the proxy session). Their timed text is the original Matroska dialogue
 packet. The app reconstructs the event times and draws the overlay.
 
-For MP4, M4V and MOV, `mp4Codec` identifies `tx3g` or `wvtt`. The inspector
+For MP4, M4V and MOV, `mp4Codec` identifies `tx3g` or `wvtt`. The same
+`audioTracks` and `isForced` fields as MKV carry audio languages, default
+candidates and whole-track subtitle flags. For same-group references with
+different language codes, `forcedBy` carries source languages for the app
+to compare using its ISO language tables. The inspector
 starts with 8 KiB per `trak`, skipping large audio/video tables once the
 metadata is known. It expands an incomplete prefix to at most 256 KiB.
+For an audio track it can skip `minf` and read up to 8 KiB after it for `elng`.
 It maps `stts`, `stsc`, `stsz` and `stco`/`co64` to absolute
 sample offsets and presentation times, including a single rate-one edit
 with an optional empty lead-in. It accepts up to 16 text tracks and 16,384

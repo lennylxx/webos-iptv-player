@@ -16,6 +16,36 @@ afterEach(() => {
 });
 
 describe('direct MP4 subtitles', () => {
+  it('retains complete audio language fields before a truncated sample table', async () => {
+    const { meta } = movie([tx3g('Alpha'), tx3g(''), tx3g('Bravo')], {
+      audio: [{ language: 'qaa', enabled: true }], textPadding: 1000,
+    });
+    const partial = meta.subarray(0, meta.indexOf('mp4a') + 6);
+    const fetch = vi.fn(async () => new Response(new Uint8Array(partial), { status: 206 }));
+    vi.stubGlobal('fetch', fetch);
+    const info = await probeMedia('http://host/a.mp4', 'a');
+    expect(info?.audioCodec).toBe('mp4a');
+    expect(info?.audioTracks).toEqual([{ language: 'qaa', isDefault: true }]);
+    expect(info?.mp4Tracks).toBeUndefined();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('carries extended audio language and forced track roles through the same probe', async () => {
+    const { meta } = movie([tx3g('Alpha'), tx3g(''), tx3g('Bravo')], {
+      role: 'forced-subtitle', language: 'qab', audio: [
+        { language: 'qaa', extended: 'qaa-AA' }, { language: 'qab', enabled: true },
+      ],
+    });
+    const fetch = vi.fn(async () => new Response(new Uint8Array(meta), { status: 206 }));
+    vi.stubGlobal('fetch', fetch);
+    const info = await probeMedia('http://host/a.mp4', 'a');
+    expect(info).toMatchObject({
+      audioTracks: [{ language: 'qaa-AA', isDefault: false }, { language: 'qab', isDefault: true }],
+      mp4Tracks: [{ description: { language: 'qab', isForced: true } }],
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('keeps video info but never caches a subtitle timeline from a truncated edit list', async () => {
     const { meta } = movie([tx3g('Alpha'), tx3g(''), tx3g('Bravo')], { editDuration: 3500, editsLast: true });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(meta.subarray(0, -1)), { status: 206 })));

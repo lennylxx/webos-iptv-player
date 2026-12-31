@@ -1,5 +1,5 @@
-import { hdrFromTransfer, type MediaInfo } from './media-info';
-import { EL, eachElement, readAscii, readUint } from './mkv-tracks';
+import { hdrFromTransfer, readAscii, type MediaInfo } from './media-info';
+import { EL, eachElement, readUint } from './mkv-tracks';
 
 // Pure MKV/WebM (EBML) header parser for VOD stream info. Reads the Tracks
 // element near the front of the Segment for codec, resolution, HDR transfer and

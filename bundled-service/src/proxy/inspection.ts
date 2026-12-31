@@ -1,8 +1,8 @@
 import { isSafeInteger } from '../compat';
-import type { InspectionCue, InspectionMode, InspectionUpdate, InspectionTrack } from '../shared/inspection';
+import type { EmbeddedAudioTrack, InspectionCue, InspectionMode, InspectionUpdate, InspectionTrack } from '../shared/inspection';
 import type { MediaInfo } from '../shared/media-info';
 import { parseMkvTracksInfo } from '../shared/mkv-info';
-import { EL, eachElement, parseTrack, type MkvAudioTrack, type MkvSubtitleTrack } from '../shared/mkv-tracks';
+import { EL, eachElement, parseTrack, type MkvSubtitleTrack } from '../shared/mkv-tracks';
 import { InspectionReader, type Block, type Sink } from './inspection-reader';
 import { MAX_TEXT_BYTES, SubtitleDecoder, trackName, trackText } from './inspection-text';
 import type { Mp4Movie } from '../shared/mp4-subtitles';
@@ -264,8 +264,9 @@ export class VodInspector implements Sink {
   movie(movie: Mp4Movie): void {
     if (this.stopped || this.samples) return;
     if (!movie.info.videoCodec) return;
-    this.emit({ info: movie.info, tracks: movie.tracks.map(track => track.description) });
-    const samples = new Mp4Samples(movie.tracks);
+    const tracks = movie.tracks;
+    this.emit({ info: movie.info, tracks: tracks.map(track => track.description), audioTracks: movie.audioTracks });
+    const samples = new Mp4Samples(tracks);
     if (samples.empty) return this.stop();
     this.samples = samples;
     for (const reader of this.readers) {
@@ -286,7 +287,7 @@ export class VodInspector implements Sink {
     }
     const tracks: InspectionTrack[] = [];
     let headerBudget = 64 * 1024;
-    const audioTracks: MkvAudioTrack[] = [];
+    const audioTracks: EmbeddedAudioTrack[] = [];
     eachElement(bytes, 0, bytes.length, (entry) => {
       if (entry.id !== EL.TrackEntry || entry.next > bytes.length) return;
       const track = parseTrack(bytes, entry, trackName, trackText);
