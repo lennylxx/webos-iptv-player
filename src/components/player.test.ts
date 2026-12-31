@@ -7140,6 +7140,90 @@ describe('Player VOD mode', () => {
     expect(probeMedia).toHaveBeenCalledWith(next.url, 'x1|media_probe|vod|11', expect.any(String));
   });
 
+  describe('Up next in a Watchlist whose unlock session ended', () => {
+    const queued = (id: string, title: string) => ({
+      url: `http://host:8080/movie/u/p/${id}.mp4`, title,
+      poster: '', accountId: 'x1', itemId: id, kind: 'vod' as const, subtitles: [],
+    });
+    const two = queued('11', 'Movie Two');
+    const three = queued('12', 'Movie Three');
+    let concealed: string[];
+    let video: HTMLVideoElement;
+
+    beforeEach(() => {
+      HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+      HTMLMediaElement.prototype.pause = vi.fn();
+      HTMLMediaElement.prototype.load = vi.fn();
+      concealed = [];
+      vi.spyOn(ParentalControlService, 'isConcealed').mockImplementation(({ target }) =>
+        target.kind === 'vod-item' && concealed.includes(target.itemId));
+      video = document.createElement('video');
+      Object.defineProperty(video, 'duration', { value: 1800, configurable: true });
+      container.appendChild(video);
+      player.init(video);
+    });
+    afterEach(() => {
+      player.stop();
+      vi.mocked(ParentalControlService.isConcealed).mockRestore();
+    });
+
+    it('passes over a concealed movie', () => {
+      player.playVod(req({ watchlistQueue: [two, three] }));
+      concealed = ['11'];
+      video.dispatchEvent(new Event('ended'));
+      expect(container.textContent).toContain('Movie Three');
+      expect(container.textContent).not.toContain('Movie Two');
+    });
+
+    it('goes back when every movie left is concealed', () => {
+      const r = req({ watchlistQueue: [two] });
+      player.playVod(r);
+      concealed = ['11'];
+      video.dispatchEvent(new Event('ended'));
+      expect(r.onBack).toHaveBeenCalledTimes(1);
+      expect(player.isVod()).toBe(false);
+      expect(container.textContent).not.toContain('Movie Two');
+    });
+
+    it.each(['OK', 'the last tick'])('never asks the PIN for a movie concealed before %s starts it', trigger => {
+      const authorize = vi.fn((_item, action: () => void) => { action(); return true; });
+      player = new Player(
+        container, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, authorize,
+      );
+      player.init(video);
+      player.playVod(req({ watchlistQueue: [two, three] }));
+      video.dispatchEvent(new Event('ended'));
+      authorize.mockClear();
+      concealed = ['11'];
+      if (trigger === 'OK') player.handleAction('select');
+      else vi.advanceTimersByTime(10_000);
+      expect(authorize).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('Movie Three');
+      expect(container.textContent).toContain('Starts in 10 seconds');
+    });
+
+    it('moves a running countdown on, then leaves once nothing is left', () => {
+      const r = req({ watchlistQueue: [two, three] });
+      player.playVod(r);
+      video.dispatchEvent(new Event('ended'));
+      vi.advanceTimersByTime(4000);
+      expect(container.textContent).toContain('Movie Two');
+      concealed = ['11'];
+      player.refreshUpNext();
+      expect(container.textContent).toContain('Movie Three');
+      expect(container.textContent).toContain('Starts in 10 seconds');
+      expect(container.textContent).not.toContain('Movie Two');
+      // The first countdown no longer ticks beside the new one.
+      vi.advanceTimersByTime(3000);
+      expect(container.textContent).toContain('Starts in 7 seconds');
+
+      concealed = ['11', '12'];
+      player.refreshUpNext();
+      expect(r.onBack).toHaveBeenCalledTimes(1);
+      expect(player.isVod()).toBe(false);
+    });
+  });
+
   it('leaves the player while a locked next item waits for the PIN', () => {
     HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
     HTMLMediaElement.prototype.pause = vi.fn();

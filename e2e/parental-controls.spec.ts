@@ -1909,10 +1909,11 @@ async function openMoviesWithHiddenCategory(page: Page): Promise<void> {
   await routeVodCatalog(page, [
     { category_id: '1', category_name: 'Cat A' },
     { category_id: '2', category_name: 'Cat B' },
-  ], () => [
+  ], category => [
     { name: 'Movie One', category_id: '1', container_extension: 'mp4', stream_id: 10 },
     { name: 'Movie Two', category_id: '2', container_extension: 'mp4', stream_id: 20 },
-  ]);
+    { name: 'Movie Three', category_id: '1', container_extension: 'mp4', stream_id: 30 },
+  ].filter(movie => !category || movie.category_id === category));
   await page.goto('/');
   await createPinFromSettings(page);
   const view = page.locator('#view-parental-controls');
@@ -2086,6 +2087,63 @@ test('an unlocked movie keeps its detail after the session expired, over a list 
   await remoteKey(page, 461);
   await expect(page.locator('#view-movies [data-rail-key="cat:1"] [data-item-id="10"]')).toBeVisible();
   await expect(page.locator('#view-movies')).not.toContainText('Cat B');
+});
+
+// Movie One plays from the Watchlist, unlocked, with Movie Two offered next.
+async function playToLockedUpNext(page: Page, queueThree: boolean): Promise<void> {
+  await page.addInitScript(three => {
+    localStorage.setItem('iptv_up_next_timing', JSON.stringify('180'));
+    const entry = (itemId: string, name: string, categoryId: string, addedAt: number) =>
+      ({ accountId: 'x1', kind: 'vod', itemId, name, poster: '', rating: '', categoryId, ext: 'mp4', addedAt });
+    localStorage.setItem('iptv_watchlist', JSON.stringify({
+      'x1|vod|10': entry('10', 'Movie One', '1', 2000),
+      'x1|vod|20': entry('20', 'Movie Two', '2', 1000),
+      ...(three ? { 'x1|vod|30': entry('30', 'Movie Three', '1', 500) } : {}),
+    }));
+  }, queueThree);
+  await openMoviesWithHiddenCategory(page);
+  await page.clock.install();
+  await unlockFromBar(page);
+  await expect(page.locator('#view-movies [data-watchlist-item="20"]')).toBeVisible();
+  await page.locator('#view-movies [data-watchlist-item="10"]').click();
+  await page.locator('#view-movies [data-action="play"]').click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  await dismissPlayerOsd(page);
+  await page.locator('#video-player').evaluate(el => {
+    Object.defineProperty(el, 'duration', { configurable: true, value: 5400 });
+    Object.defineProperty(el, 'currentTime', { configurable: true, value: 5230 });
+    el.dispatchEvent(new Event('timeupdate'));
+  });
+  await expect(page.locator('.up-next-prompt')).toContainText('Movie Two');
+}
+
+test('Up next changes to an allowed movie on expiry and keeps Cancel selected', async ({ page }) => {
+  await playToLockedUpNext(page, true);
+  const prompt = page.locator('.up-next-prompt');
+  const cancel = prompt.locator('[data-next-cancel]');
+  await page.keyboard.press('ArrowRight');
+  await expect(cancel).toHaveClass(/\bfocused\b/);
+  await page.clock.fastForward(5 * 60 * 1000 + 1);
+  await expect(prompt).toContainText('Movie Three');
+  await expect(prompt).not.toContainText('Movie Two');
+  await expect(cancel).toHaveClass(/\bfocused\b/);
+  await page.keyboard.press('Enter');
+  await expect(prompt).toHaveCount(0);
+  await expect(page.locator('#view-player')).toBeVisible();
+  await expect(page.locator('#player-osd')).not.toContainText('Movie Three');
+});
+
+test('Up next drops a locked Watchlist movie once the session expired', async ({ page }) => {
+  await playToLockedUpNext(page, false);
+  const prompt = page.locator('.up-next-prompt');
+  // Nothing plays on, so only the expiry itself can take the prompt down.
+  await page.clock.fastForward(5 * 60 * 1000 + 1);
+  await expect(prompt).toHaveCount(0);
+  await page.locator('#video-player').evaluate(el => el.dispatchEvent(new Event('ended')));
+  await expect(page.locator('#view-movies')).toBeVisible();
+  await expect(page.locator('#view-movies .catalog-layer-detail')).toContainText('Movie One');
+  await expect(page.locator('#view-player')).toBeHidden();
+  await expect(page.locator('body')).not.toContainText('Movie Two');
 });
 
 test('Movies reached from Search by its tab still has a list after the session expired', async ({ page }) => {

@@ -54,7 +54,9 @@ import {
   advanceSeriesResume,
   EpisodeSkip,
   finishVod,
+  nextQueuedItem,
   playbackQueue,
+  queuedItemConcealed,
   sameParentalItem,
   skippedEpisode,
   UpNextCountdown,
@@ -1902,6 +1904,10 @@ export class Player {
       this.startQueuedPlayback(next, authorized);
       return;
     }
+    this.startUpNextCountdown(authorized);
+  }
+
+  private startUpNextCountdown(authorized: boolean): void {
     this.upNext.start(
       authorized,
       () => this.osd.render(),
@@ -1911,6 +1917,23 @@ export class Player {
     show(this.container);
   }
 
+  // Locks changed: a title offered next may be concealed now.
+  refreshUpNext(): void {
+    if (!this.upNext.isRunning()) {
+      this.updateUpNextPrompt();
+      return;
+    }
+    if (!this.vod || !queuedItemConcealed(this.vod)) return;
+    const next = upNextPlayback(this.vod);
+    if (!next) {
+      this.cancelNextItem();
+      return;
+    }
+    this.upNext.clear();
+    this.vod = next;
+    this.startUpNextCountdown(false);
+  }
+
   private playNextItem(): void {
     if (this.upNextPromptVisible()) {
       this.onEnded();
@@ -1918,6 +1941,12 @@ export class Player {
     }
     const next = this.vod;
     if (!next || !this.upNext.isRunning()) return;
+    // The session can end before its timer says so; the PIN prompt would name
+    // the title.
+    if (queuedItemConcealed(next)) {
+      this.refreshUpNext();
+      return;
+    }
     this.startQueuedPlayback(next, this.upNext.authorized);
   }
 
@@ -3378,7 +3407,7 @@ export class Player {
     if (!el || !this.vod || this.upNextTiming === 'after' || this.upNextTiming === 'off') return;
     const remaining = Math.ceil(el.duration - el.currentTime);
     this.osd.setUpNextPrompt(!this.episodeSkip.isSettling() && !this.vodRetry.inOutage
-      && remaining > 0 && remaining <= Number(this.upNextTiming) ? remaining : 0, playbackQueue(this.vod)?.[0]);
+      && remaining > 0 && remaining <= Number(this.upNextTiming) ? remaining : 0, nextQueuedItem(this.vod));
   }
 
   /** Live-update the bar + labels in place (on timeupdate / after a seek). */

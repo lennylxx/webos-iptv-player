@@ -1504,6 +1504,8 @@ class App {
     // under the panel.
     if (this.historyDropdown?.isOpen) this.openHistoryDropdown();
     if (concealmentChanged) this.livePreview?.refresh();
+    // Last: with nothing left to play it leaves the player.
+    if (concealmentChanged) this.player.refreshUpNext();
   }
 
   // The phone remote acts through the same paths as the TV's own remote.

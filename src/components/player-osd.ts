@@ -211,6 +211,7 @@ function airedFraction(catchup: CatchupInfo): number {
 export class PlayerOsd {
   private visible = false;
   private promptSeconds = 0;
+  private promptNext: VodQueueItem | undefined;
   private upNextPrompt: HTMLElement | null = null;
   private promptScope: FocusScope | null = null;
   // The start of the program the live OSD shows; a timeshift that crosses
@@ -327,8 +328,10 @@ export class PlayerOsd {
   }
 
   setUpNextPrompt(seconds: number, next?: VodQueueItem): void {
-    if (seconds === this.promptSeconds) return;
+    if (!next) seconds = 0;
+    if (seconds === this.promptSeconds && (!seconds || next === this.promptNext)) return;
     this.promptSeconds = seconds;
+    this.promptNext = next;
     if (!seconds || !next) {
       if (this.promptScope) Focus.pop(this.promptScope);
       this.upNextPrompt?.remove();

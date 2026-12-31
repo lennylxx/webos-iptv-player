@@ -1,4 +1,5 @@
 import { CONFIG } from '../config';
+import { ParentalControlService, vodParentalRequest } from '../services/parental-control';
 import { StorageService } from '../services/storage-service';
 import type { ResumeEntry, VodPlayback, VodQueueItem } from '../types';
 import { extFromUrl } from '../utils/url';
@@ -62,14 +63,24 @@ export function playbackQueue(v: VodPlayback): VodQueueItem[] | undefined {
   return v.kind === 'episode' ? v.episodeQueue : v.watchlistQueue;
 }
 
+// The queue was built when playback started; the unlock session it saw may have
+// ended since. An episode stays: the PIN unlocked its whole series.
+export function queuedItemConcealed(item: VodQueueItem): boolean {
+  return item.kind === 'vod' && ParentalControlService.isConcealed(vodParentalRequest(item));
+}
+
+export function nextQueuedItem(v: VodPlayback): VodQueueItem | undefined {
+  return playbackQueue(v)?.find(item => !queuedItemConcealed(item));
+}
+
 // What plays after a finished title: a series' next episode, or a Watchlist's
-// next title, from the start.
+// next title that is not concealed, from the start.
 export function upNextPlayback(finished: VodPlayback): VodPlayback | null {
   const isEpisodeQueue = finished.kind === 'episode';
   const queue = playbackQueue(finished);
-  const next = queue?.[0];
-  if (!next) return null;
-  const remaining = queue.slice(1);
+  const next = nextQueuedItem(finished);
+  if (!queue || !next) return null;
+  const remaining = queue.slice(queue.indexOf(next) + 1);
   return {
     ...next,
     resumeSecs: 0,
