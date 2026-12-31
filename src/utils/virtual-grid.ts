@@ -127,8 +127,11 @@ export class VirtualGrid {
           : current + 1;
       case 'up':
         return current - columns < 0 ? current : current - columns;
-      case 'down':
-        return current + columns >= itemCount ? current : current + columns;
+      case 'down': {
+        // Above the empty end of a short last row, its last item is the one below.
+        const below = Math.min(current + columns, itemCount - 1);
+        return Math.floor(below / columns) === Math.floor(current / columns) ? current : below;
+      }
     }
   }
 }
