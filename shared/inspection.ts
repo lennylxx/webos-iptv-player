@@ -14,8 +14,20 @@ export interface ProxyOpenPayload {
   vod?: unknown;
 }
 
+export interface Tx3gStyle {
+  face: number;
+  size: number;
+  rgba: number;
+}
+
+export interface Tx3gRun extends Tx3gStyle {
+  from: number;
+  to: number;
+}
+
 export interface InspectionTrack {
   mp4Codec?: 'tx3g' | 'wvtt';
+  tx3gStyle?: Tx3gStyle;
   // Languages of same-group forc sources, normalized by the app's ISO tables.
   forcedBy?: string[];
   assHeader?: string;
@@ -28,6 +40,8 @@ export interface InspectionTrack {
 
 export interface InspectionCue {
   fallback?: boolean;
+  sttg?: string;
+  styles?: Tx3gRun[];
   track: number;
   offset: number;
   start: number;

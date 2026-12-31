@@ -1,7 +1,7 @@
 import { bufferFromBytes } from '../compat';
 import type { InspectionCue, InspectionTrack } from '../shared/inspection';
 import { u16at } from '../shared/mp4-info';
-import { MAX_MP4_SAMPLE_BYTES, sampleText, type Sample, type Mp4SubtitleIndex } from '../shared/mp4-subtitles';
+import { MAX_MP4_SAMPLE_BYTES, sampleCues, type Sample, type Mp4SubtitleIndex } from '../shared/mp4-subtitles';
 import { subtitleText } from './inspection-text';
 
 const MAX_PARTIAL = 4;
@@ -22,7 +22,7 @@ function decodeText(bytes: Uint8Array): string {
       }
     }
   }
-  return subtitleText(data, data.length, utf16 ? 'utf16le' : 'utf8').replace(/\r\n?/g, '\n');
+  return subtitleText(data, data.length, utf16 ? 'utf16le' : 'utf8');
 }
 
 interface PartialSample {
@@ -43,8 +43,7 @@ export class Mp4Samples {
   get pending(): boolean { return this.waiting.length > 0; }
 
   private decode(track: InspectionTrack, sample: Sample, data: Uint8Array, emit: (cue: InspectionCue) => void): void {
-    const text = sampleText(track.mp4Codec!, data, decodeText);
-    if (text.trim()) emit({ track: track.number, offset: sample.offset, start: sample.start, end: sample.end, text });
+    for (const cue of sampleCues(track, sample, data, decodeText)) emit(cue);
   }
 
   drain(budget: { cues: number }, emit: (cue: InspectionCue) => void): void {

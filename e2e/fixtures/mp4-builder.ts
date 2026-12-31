@@ -10,9 +10,14 @@ export function box(type: string, ...children: Buffer[]): Buffer {
   return Buffer.concat([words(body.length + 8), Buffer.from(type), body]);
 }
 
-export function tx3g(text: string): Buffer {
+export function styleRecord(from: number, to: number, face: number, size = 24, rgba = 0xffffffff): Buffer {
+  return Buffer.concat([words((from << 16) | to), Buffer.from([0, 1, face, size]), words(rgba)]);
+}
+
+export function tx3g(text: string, ...styles: Buffer[]): Buffer {
   const body = Buffer.from(text);
-  return Buffer.concat([Buffer.from([0, body.length]), body]);
+  const tail = styles.length ? box('styl', Buffer.from([0, styles.length]), ...styles) : Buffer.alloc(0);
+  return Buffer.concat([Buffer.from([body.length >> 8, body.length]), body, tail]);
 }
 
 function header(number: number, enabled: boolean, group: number): Buffer {
@@ -34,6 +39,7 @@ export function movie(samples: Buffer[], opts: {
   audio?: { language: string; enabled?: boolean; extended?: string; trailingAfter?: number }[];
   language?: string;
   displayFlags?: number;
+  defaultStyle?: Buffer;
   role?: string;
   group?: number;
   forcedRef?: number;
@@ -41,8 +47,9 @@ export function movie(samples: Buffer[], opts: {
 } = {}) {
   const codec = opts.codec ?? 'tx3g';
   const handler = (type: string) => box('hdlr', words(0, 0), Buffer.from(type), words(0, 0, 0), Buffer.from('Track 1'));
-  const description = (type: string, flags?: number) =>
-    box('stsd', words(0, 1), box(type, words(0, 1), ...(flags === undefined ? [] : [words(flags), Buffer.alloc(26)])));
+  const description = (type: string, flags?: number, style?: Buffer) =>
+    box('stsd', words(0, 1), box(type, words(0, 1),
+      ...(flags === undefined && !style ? [] : [words(flags ?? 0), Buffer.alloc(14), style ?? Buffer.alloc(12)])));
   const media = (kind: string, format: string) => box('trak', box('mdia', handler(kind), box('minf',
     box('stbl', description(format), box('free', Buffer.alloc(opts.padding ?? 0))))));
   const video = media('vide', 'avc1');
@@ -58,7 +65,7 @@ export function movie(samples: Buffer[], opts: {
   const moov = (offset: number) => box('moov', ...(opts.movieHeaderLast ? [] : [movieHeader]), video, ...audio,
     box('trak', header(opts.trackId ?? 7, true, opts.group ?? 0), ...(opts.editsLast ? [] : [edits]), box('mdia',
       mediaHeader(opts.language), handler('subt'), box('minf', box('stbl',
-        description(codec, opts.displayFlags),
+        description(codec, opts.displayFlags, opts.defaultStyle),
         ...(opts.textPadding ? [box('free', Buffer.alloc(opts.textPadding))] : []),
         box('stts', words(0, 2, 1, 1000, 2, 1500)),
         box('stsc', words(0, 2, 1, 2, 1, 2, 1, 1)),

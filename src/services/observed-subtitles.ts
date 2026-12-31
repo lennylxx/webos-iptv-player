@@ -2,10 +2,19 @@ import {
   MAX_INSPECTION_CUES, MAX_INSPECTION_TEXT, type InspectionCue, type InspectionTrack,
 } from '../../shared/inspection';
 import type { CueListener, ProgressiveCueSource } from './vod-subtitles';
+import { parseCueSettings, type VttCue } from '../utils/webvtt';
+import { escapeCueText, tx3gText } from './tx3g-styles';
 
-export function embeddedCueText(track: InspectionTrack, text: string): string {
-  return track.assHeader || track.mp4Codec === 'wvtt' ? text
-    : text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export function embeddedCue(track: InspectionTrack, cue: InspectionCue): VttCue {
+  const { start, end } = cue;
+  const text = track.mp4Codec === 'tx3g'
+    ? tx3gText(cue.text, track.tx3gStyle, cue.styles)
+    : cue.text.replace(/\r\n?/g, '\n');
+  if (track.mp4Codec === 'wvtt') {
+    const settings = cue.sttg && parseCueSettings(cue.sttg.trim().split(/\s+/));
+    return settings ? { start, end, text, settings } : { start, end, text };
+  }
+  return { start, end, text: track.assHeader || track.mp4Codec === 'tx3g' ? text : escapeCueText(text) };
 }
 
 export class ObservedTrack implements ProgressiveCueSource {
@@ -61,10 +70,10 @@ export class ObservedSubtitles {
     for (const cue of cues) {
       const source = this.tracks.find(item => item.track.number === cue.track);
       if (!source || source.loaded.some(item => item.offset === cue.offset)) continue;
-      const text = embeddedCueText(source.track, cue.text);
-      source.add({ ...cue, text });
+      const parsed = embeddedCue(source.track, cue);
+      source.add({ track: cue.track, offset: cue.offset, fallback: cue.fallback, ...parsed });
       this.history.push(source);
-      this.length += text.length;
+      this.length += parsed.text.length;
       while (this.history.length > MAX_INSPECTION_CUES || this.length > MAX_INSPECTION_TEXT) {
         const oldest = this.history.shift()!;
         this.length -= oldest.loaded[0].text.length;

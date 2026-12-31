@@ -52,7 +52,14 @@ describe('openStreamProxy over Luna', () => {
     const event = { returnValue: true, token: TOKEN, update: {
       audioTracks: [{ language: 'l1', isDefault: true }],
       tracks: [
-        { number: 2, name: 'Track 1', language: 'l1', isDefault: false, isForced: true, mp4Codec: 'tx3g' },
+        { number: 2, name: 'Track 1', language: 'l1', isDefault: false, isForced: true, mp4Codec: 'tx3g',
+          tx3gStyle: { face: 1, size: 24, rgba: 0xffffffff } },
+        { number: 3, name: 'Track 2', language: 'l2', isDefault: false, isForced: false, mp4Codec: 'wvtt' },
+      ],
+      cues: [
+        { track: 2, offset: 10, start: 0, end: 2, text: 'Alpha',
+          styles: [{ from: 0, to: 5, face: 2, size: 24, rgba: 0xffffff80 }] },
+        { track: 3, offset: 20, start: 0, end: 2, text: 'Bravo', sttg: 'line:20%' },
       ],
     } };
     call.reply({ ...event, token: 'old' });

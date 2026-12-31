@@ -84,18 +84,16 @@ export function parseWebVTT(text: string): ParsedVtt {
   return { mapLocal, cues };
 }
 
-// A finite number from a `N` / `N%` cue-setting value; null on empty/garbage
-// (Number('') is 0, so the empty guard matters).
-function num(s: string): number | null {
-  if (s === '') return null;
-  const n = Number(s);
-  return Number.isFinite(n) ? n : null;
+function percentage(value: string): number | null {
+  if (!/^\d+(?:\.\d+)?%$/.test(value)) return null;
+  const n = Number(value.slice(0, -1));
+  return n <= 100 ? n : null;
 }
 
 /** Parse the WebVTT cue-setting tokens (the `name:value` list after the end
  *  timestamp) into the VTTCue positioning props Blink honors. Unknown names and
  *  malformed values are dropped; returns undefined when nothing usable parsed. */
-function parseCueSettings(tokens: string[]): VttCueSettings | undefined {
+export function parseCueSettings(tokens: string[]): VttCueSettings | undefined {
   const s: VttCueSettings = {};
   let any = false;
   for (const tok of tokens) {
@@ -108,16 +106,18 @@ function parseCueSettings(tokens: string[]): VttCueSettings | undefined {
     } else if (name === 'line') {
       const [pos, align] = value.split(',');
       const pct = pos.endsWith('%');
-      const n = num(pct ? pos.slice(0, -1) : pos);
-      if (n !== null) { s.line = n; s.snapToLines = !pct; any = true; }
+      const n = pct ? percentage(pos) : /^-?\d+$/.test(pos) ? Number(pos) : null;
+      if (n !== null && Number.isFinite(n)) {
+        s.line = n; s.snapToLines = !pct; any = true;
+      }
       if (align === 'start' || align === 'center' || align === 'end') { s.lineAlign = align; any = true; }
     } else if (name === 'position') {
       const [pos, align] = value.split(',');
-      const n = pos.endsWith('%') ? num(pos.slice(0, -1)) : null;
+      const n = percentage(pos);
       if (n !== null) { s.position = n; any = true; }
       if (align === 'line-left' || align === 'center' || align === 'line-right') { s.positionAlign = align; any = true; }
     } else if (name === 'size') {
-      const n = value.endsWith('%') ? num(value.slice(0, -1)) : null;
+      const n = percentage(value);
       if (n !== null) { s.size = n; any = true; }
     } else if (name === 'align') {
       if (value === 'start' || value === 'center' || value === 'end' || value === 'left' || value === 'right') {
@@ -132,8 +132,8 @@ function parseCueSettings(tokens: string[]): VttCueSettings | undefined {
  *  each field maps to the same-named positioning property Blink renders. */
 export function applyCueSettings(cue: Partial<Record<keyof VttCueSettings, unknown>>, s: VttCueSettings): void {
   if (s.vertical !== undefined) cue.vertical = s.vertical;
-  if (s.line !== undefined) cue.line = s.line;
   if (s.snapToLines !== undefined) cue.snapToLines = s.snapToLines;
+  if (s.line !== undefined) cue.line = s.line;
   if (s.lineAlign !== undefined) cue.lineAlign = s.lineAlign;
   if (s.position !== undefined) cue.position = s.position;
   if (s.positionAlign !== undefined) cue.positionAlign = s.positionAlign;

@@ -6,6 +6,8 @@ import { t } from '../i18n';
 import { WebVttCueTrack } from './webvtt-cue-track';
 import type { VttCue } from '../utils/webvtt';
 import { MkvAssWindow, type EmbeddedAssRenderer } from './mkv-ass';
+import { Tx3gStyles } from './tx3g-styles';
+import type { InspectionTrack } from '../../shared/inspection';
 
 const log = createLogger('VodSubs');
 
@@ -13,6 +15,7 @@ export type CueListener = (added: VttCue[], removed?: VttCue) => void;
 
 /** Cues that arrive over time, such as a subtitle track read out of the video file. */
 export interface ProgressiveCueSource {
+  readonly track?: InspectionTrack;
   readonly assHeader?: string;
   /** Cues loaded so far, in no particular order. */
   readonly loaded: VttCue[];
@@ -49,6 +52,7 @@ export class VodSubtitles {
   private shownCues: Array<VTTCue | null> = [];
   private video: HTMLVideoElement | null = null;
   private cueTrack = new WebVttCueTrack();
+  private styles?: Tx3gStyles;
   private gen = 0;
   private _activeIndex = -1;
   // The progressive source being shown, and how its live cues stop.
@@ -101,6 +105,9 @@ export class VodSubtitles {
     this.shownCues = [];
     this.stopStreaming(continuing);
     this.cueTrack.disable();
+    this.styles?.clear();
+    this.styles = this.entries[entry.source ?? index].progressive?.track?.mp4Codec === 'tx3g'
+      ? new Tx3gStyles() : undefined;
     if (entry.progressive && !entry.cues) {
       this.stream(entry, entry.progressive, video, gen, continuing);
       return;
@@ -109,7 +116,7 @@ export class VodSubtitles {
       const cues = await this.load(entry);
       if (gen !== this.gen) return;
       this.cueTrack.attach(video, entry.name, entry.lang);
-      this.shownCues = cues.map(cue => this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings));
+      this.shownCues = cues.map(cue => this.addCue(cue));
       this.cueTrack.redraw();
       log.info('loaded', cues.length, 'cues', entry.source === undefined ? 'from sidecar' : 'for translation');
     } catch (e) {
@@ -154,13 +161,18 @@ export class VodSubtitles {
       if (gen !== this.gen) return;
       this.stopStreaming();
       this.cueTrack.clear();
-      this.shownCues = cues.map(cue => this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings));
+      this.shownCues = cues.map(cue => this.addCue(cue));
       this.cueTrack.redraw();
       log.info('loaded', cues.length, 'embedded cues');
     }, () => {
       // The source logged why; the cues loaded so far stay on screen.
       if (gen === this.gen) this.stopStreaming();
     });
+  }
+
+  private addCue(cue: VttCue): VTTCue | null {
+    this.styles?.add(cue.text);
+    return this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings);
   }
 
   private renderCues(source: ProgressiveCueSource, video: HTMLVideoElement): CueListener {
@@ -181,7 +193,7 @@ export class VodSubtitles {
             if (shown.startTime <= video.currentTime && video.currentTime < shown.endTime) redraw = true;
           }
         } else {
-          const added = this.cueTrack.addCue(cue.start, cue.end, cue.text, cue.settings);
+          const added = this.addCue(cue);
           if (added) rendered?.set(cue, added);
         }
       }
@@ -325,6 +337,8 @@ export class VodSubtitles {
     this.shownCues = [];
     this._activeIndex = -1;
     this.cueTrack.disable();
+    this.styles?.clear();
+    this.styles = undefined;
   }
 
   setOffset(seconds: number): void {

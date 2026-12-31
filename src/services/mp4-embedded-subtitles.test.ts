@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { movie, box, tx3g } from '../../e2e/fixtures/mp4-builder';
+import { movie, box, tx3g, styleRecord } from '../../e2e/fixtures/mp4-builder';
 import { probeMedia } from './media-probe';
 import { mp4SubtitleTracks } from './mp4-embedded-subtitles';
 import { SAVE_DELAY_MS } from './indexed-cue-cache';
@@ -119,9 +119,14 @@ describe('direct MP4 subtitles', () => {
   it.each(['tx3g', 'wvtt'])('shares the media probe, fetches only selected %s samples and reuses them on replay', async codec => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const packet = (s: string) => codec === 'tx3g' ? tx3g(s) : box('vttc', box('payl', Buffer.from(s)));
-    const first = packet('<i>Alpha</i>');
+    const first = codec === 'tx3g'
+      ? tx3g('A\u{1f600}<i>Alpha</i>', styleRecord(2, 5, 3, 36, 0xffff00ff))
+      : Buffer.concat([box('vttc', box('sttg', Buffer.from('line:20% align:start')), box('payl', Buffer.from('Charlie'))),
+          packet('<i>Alpha</i>')]);
     const last = packet('Bravo');
-    const { meta, mdat, start } = movie([first, tx3g(''), last], { codec });
+    const { meta, mdat, start } = movie([first, tx3g(''), last], {
+      codec, defaultStyle: codec === 'tx3g' ? styleRecord(0, 0, 4) : undefined,
+    });
     const file = Buffer.concat([meta, mdat]);
     const url = 'http://host/a.mp4';
     let data: string | null = null;
@@ -144,7 +149,17 @@ describe('direct MP4 subtitles', () => {
     track.focus(0);
     await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 4000);
     const lines = await track.done;
-    expect(lines.map(c => c.text)).toEqual([codec === 'tx3g' ? '&lt;i&gt;Alpha&lt;/i&gt;' : '<i>Alpha</i>', 'Bravo']);
+    if (codec === 'tx3g') {
+      expect(lines.map(c => c.text)).toEqual([
+        '<u>A\u{1f600}</u><c.tx-ffff00ff-150><b><i>&lt;i&gt;</i></b></c><u>Alpha&lt;/i&gt;</u>', '<u>Bravo</u>',
+      ]);
+    } else {
+      expect(lines).toEqual([
+        { start: 0, end: 1, text: 'Charlie', settings: { line: 20, snapToLines: false, align: 'start' } },
+        { start: 0, end: 1, text: '<i>Alpha</i>' },
+        { start: 2.5, end: 4, text: 'Bravo' },
+      ]);
+    }
     expect(ranges[1]).toBe(`bytes=${start}-${start + first.length - 1}`);
     expect(ranges.at(-1)).toBe(`bytes=${start + 4096}-${start + 4095 + last.length}`);
     track.stop();

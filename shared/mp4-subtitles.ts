@@ -1,5 +1,5 @@
-import type { EmbeddedAudioTrack, InspectionTrack } from './inspection';
-import { eachBox, emptyMp4Info, parseMdhd, readMp4Track, u16at, u32at, u64at,
+import type { EmbeddedAudioTrack, InspectionCue, InspectionTrack } from './inspection';
+import { eachBox, emptyMp4Info, parseMdhd, readMp4Track, tx3gStyle, u16at, u32at, u64at,
   type ForcedSource, type Mp4TextTrack, type Mp4AudioTail } from './mp4-info';
 
 const MAX_SAMPLES = 16384;
@@ -172,22 +172,48 @@ export class Mp4Movie {
     const label = this.trackName(track.label, 0, track.label.length).trim();
     const name = /^(?:SubtitleHandler|TextHandler)$/i.test(label) ? '' : label;
     this.remaining -= samples.length;
-    this.indexed.push({ samples, group: track.group,
-      description: { number, language, name, mp4Codec: codec, isDefault: false, isForced: track.isForced } });
+    const description: InspectionTrack = { number, language, name, mp4Codec: codec, isDefault: false, isForced: track.isForced };
+    if (track.tx3gStyle) description.tx3gStyle = track.tx3gStyle;
+    this.indexed.push({ samples, group: track.group, description });
   }
 }
 
-export function sampleText(codec: string, bytes: Uint8Array, decodeText: (data: Uint8Array) => string): string {
-  if (codec === 'tx3g') {
+export function sampleCues(
+  track: InspectionTrack, sample: Sample, bytes: Uint8Array, decodeText: (data: Uint8Array) => string,
+): InspectionCue[] {
+  const { offset, start, end } = sample;
+  if (track.mp4Codec === 'tx3g') {
     const size = u16at(bytes, 0);
-    return size && size + 2 <= bytes.length ? decodeText(bytes.subarray(2, 2 + size)) : '';
+    if (!size || size + 2 > bytes.length) return [];
+    const text = decodeText(bytes.subarray(2, 2 + size));
+    if (!text.trim()) return [];
+    const cue: InspectionCue = { track: track.number, offset, start, end, text };
+    eachBox(bytes, size + 2, bytes.length, (type, from, to, complete) => {
+      if (type !== 'styl' || !complete || cue.styles || from + 2 > to) return;
+      const count = u16at(bytes, from);
+      if (!count || count > 64 || from + 2 + count * 12 > to) return;
+      const runs = [];
+      for (let i = 0; i < count; i++) {
+        const pos = from + 2 + i * 12;
+        runs.push({ from: u16at(bytes, pos), to: u16at(bytes, pos + 2), ...tx3gStyle(bytes, pos) });
+      }
+      cue.styles = runs;
+    });
+    return [cue];
   }
-  const lines: string[] = [];
-  eachBox(bytes, 0, bytes.length, (type, start, end, complete) => {
-    if (complete && type === 'vttc') {
-      const payload = child(bytes.subarray(start, end), 'payl');
-      if (payload.length) lines.push(decodeText(payload));
-    }
+  const cues: InspectionCue[] = [];
+  eachBox(bytes, 0, bytes.length, (type, from, to, complete) => {
+    if (!complete || type !== 'vttc' || cues.length >= 32) return;
+    const box = bytes.subarray(from, to);
+    const payload = child(box, 'payl');
+    if (!payload.length) return;
+    const text = decodeText(payload);
+    if (!text.trim()) return;
+    // The payload position identifies simultaneous cues across overlapping reads.
+    const cue: InspectionCue = { track: track.number, offset: offset + from, start, end, text };
+    const settings = child(box, 'sttg');
+    if (settings.length && settings.length <= 512) cue.sttg = decodeText(settings);
+    cues.push(cue);
   });
-  return lines.join('\n');
+  return cues;
 }

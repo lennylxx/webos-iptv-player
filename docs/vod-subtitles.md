@@ -70,9 +70,17 @@ or a flag that only some samples are forced does not turn it on. Individual
 `frcd` samples are not extracted into a separate track. Automatic selection
 follows the audio language unless the viewer has chosen a track or **Off**.
 
-`tx3g` is displayed as plain UTF-8 or BOM-marked UTF-16 text without style
-records. `wvtt` keeps inline WebVTT markup and joins simultaneous payloads;
-per-cue positioning and regions are not reconstructed. Encrypted tracks,
+`tx3g` text is UTF-8 or BOM-marked UTF-16. The app escapes literal markup
+and converts the default style and `styl` character ranges to WebVTT bold,
+italic, underline and color spans. Font size scales relative to the file's
+default (70–200%); the TV font is retained. A track uses at most 128
+color/size rules, cleared on switching or hiding subtitles.
+
+Each `wvtt` sample can carry several simultaneous `vttc` boxes. Each becomes
+its own cue with inline WebVTT markup and `sttg` positioning (line, position,
+size, alignment and writing direction). Regions are not reconstructed.
+Both paths retain cue settings through sync changes and translation.
+Encrypted tracks,
 fragmented sample runs and complex edit lists are not handled by this path.
 If the index is at the end, earlier samples outside the retained prefix
 are available only if playback reads their bytes again.

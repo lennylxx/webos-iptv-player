@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { InspectionCue, InspectionUpdate } from '../shared/inspection';
 import { VodInspector } from './inspection';
-import { words, box, tx3g, movie } from '../../../e2e/fixtures/mp4-builder';
+import { words, box, tx3g, movie, styleRecord } from '../../../e2e/fixtures/mp4-builder';
 
 function inspect() {
   const cues: InspectionCue[] = [];
@@ -154,15 +154,30 @@ describe('MP4 subtitle inspection', () => {
     expect(cues).toMatchObject([{ offset: start, text: 'AB' }]);
   });
 
-  it('recovers a prefix on tail discovery and extracts only wvtt payloads, not identifiers or empty boxes', () => {
-    const payload = (s: string) => box('vttc', box('iden', Buffer.from('id')), box('payl', Buffer.from(s)));
-    const data = Buffer.concat([payload('<i>Alpha</i>'), payload('Bravo')]);
+  it('retains tx3g defaults and range overrides when a sample spans requests', () => {
+    const packet = tx3g('Alpha & Bravo', styleRecord(0, 5, 3, 36, 0xff0000ff));
+    const { meta, start } = movie([packet, tx3g(''), tx3g('B')], { defaultStyle: styleRecord(0, 0, 4) });
+    const { headers, read, cues } = inspect();
+    read(meta);
+    read(packet.subarray(0, 18), start);
+    read(packet.subarray(18), start + 18);
+    expect(headers[0].tracks?.[0].tx3gStyle).toEqual({ face: 4, size: 24, rgba: 0xffffffff });
+    expect(cues[0]).toMatchObject({ text: 'Alpha & Bravo', styles: [{ from: 0, to: 5, face: 3, size: 36, rgba: 0xff0000ff }] });
+  });
+
+  it('recovers simultaneous wvtt cues with independent settings, ignoring identifiers and empty boxes', () => {
+    const payload = (s: string, settings = '') => box('vttc', box('iden', Buffer.from('id')),
+      box('sttg', Buffer.from(settings)), box('payl', Buffer.from(s)));
+    const data = Buffer.concat([payload('<i>Alpha</i>', 'line:10%'), payload('Bravo', 'position:80%')]);
     const { meta, mdat } = movie([data, box('vtte'), payload('Charlie')], { codec: 'wvtt', tail: true });
     const { read, cues } = inspect();
     read(mdat);
     expect(cues).toEqual([]);
     read(meta, mdat.length);
-    expect(cues.map(c => c.text)).toEqual(['<i>Alpha</i>\nBravo', 'Charlie']);
+    expect(cues.map(c => [c.text, c.sttg])).toEqual([
+      ['<i>Alpha</i>', 'line:10%'], ['Bravo', 'position:80%'], ['Charlie', undefined],
+    ]);
+    expect(cues[0].offset).not.toBe(cues[1].offset);
   });
 
   it.each([{ count: 0xffffffff }, { codec: 'encs' }])('retains video info without exposing an invalid text index %j', opts => {

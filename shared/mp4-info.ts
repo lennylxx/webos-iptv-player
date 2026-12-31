@@ -1,6 +1,6 @@
 import { hdrFromTransfer, readAscii, type MediaInfo } from './media-info';
 import type { Mp4Movie } from './mp4-subtitles';
-import type { EmbeddedAudioTrack } from './inspection';
+import type { EmbeddedAudioTrack, Tx3gStyle } from './inspection';
 
 // Pure ISO-BMFF (MP4/MOV/M4V) header parser for VOD stream info. Walks the box
 // tree down to each track's sample description, reading only what the video
@@ -68,6 +68,7 @@ export function extendedLanguage(b: Uint8Array, start: number, end: number): str
 
 export interface Mp4TextTrack {
   number: number;
+  tx3gStyle?: Tx3gStyle;
   isForced: boolean;
   group: number;
   codec: 'tx3g' | 'wvtt';
@@ -75,6 +76,11 @@ export interface Mp4TextTrack {
   language: string;
   label: Uint8Array;
   table: Uint8Array;
+}
+
+// The sample entry and styl overrides use the same 12-byte StyleRecord.
+export function tx3gStyle(b: Uint8Array, at: number): Tx3gStyle {
+  return { face: b[at + 6] & 7, size: b[at + 7], rgba: u32at(b, at + 8) };
 }
 
 function languageCode(packed: number): string {
@@ -158,6 +164,7 @@ export function readMp4Track(
   let minfEnd = 0;
   let enabled = false;
   let forced = false;
+  let style: Tx3gStyle | undefined;
   let group = 0;
   const forcedRefs: number[] = [];
   let labelStart = 0;
@@ -220,6 +227,10 @@ export function readMp4Track(
               singleEntry = u32at(b, cs4 + 4) === 1 && size >= 16 && cs4 + 8 + size <= ce4;
               // The "some forced" flag alone does not make the whole track forced.
               if (singleEntry && codec === 'tx3g' && size >= 20 && (u32at(b, cs4 + 24) >>> 30) === 3) forced = true;
+              if (singleEntry && codec === 'tx3g' && size >= 46) {
+                const record = tx3gStyle(b, cs4 + 42);
+                if (record.face || record.size || record.rgba) style = record;
+              }
             } else if (t4 === 'stts') {
               timingComplete = whole;
               samples = countStttsSamples(b, cs4, ce4);
@@ -254,7 +265,7 @@ export function readMp4Track(
       }
     }
   } else if (subtitle && number && timescale && tableEnd && singleEntry && (codec === 'tx3g' || codec === 'wvtt')) {
-    return { number, codec, timescale, language, isForced: forced, group,
+    return { number, codec, timescale, language, isForced: forced, group, tx3gStyle: style,
       label: b.subarray(labelStart, labelEnd), table: b.subarray(tableStart, tableEnd) };
   }
   return null;

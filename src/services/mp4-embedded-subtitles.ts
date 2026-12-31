@@ -1,4 +1,4 @@
-import { MAX_MP4_SAMPLE_BYTES, sampleText, type Mp4SubtitleIndex } from '../../shared/mp4-subtitles';
+import { MAX_MP4_SAMPLE_BYTES, sampleCues, type Mp4SubtitleIndex } from '../../shared/mp4-subtitles';
 import type { InspectionTrack } from '../../shared/inspection';
 import { decodeSubtitleText } from '../utils/subtitle-decode';
 import { stableStreamUrl } from '../utils/channel-identity';
@@ -6,7 +6,7 @@ import type { VttCue } from '../utils/webvtt';
 import { IndexedTrackCues, RangeReader, type CuePoint } from './indexed-subtitles';
 import { idbCueStore, persistTracks, readSavedTracks, type CueStore } from './indexed-cue-cache';
 import { contentHash } from './llm/hash';
-import { embeddedCueText } from './observed-subtitles';
+import { embeddedCue } from './observed-subtitles';
 
 interface Mp4Point extends CuePoint { offset: number; size: number }
 
@@ -16,11 +16,11 @@ function decode(bytes: Uint8Array): string {
 }
 
 export class Mp4TrackCues extends IndexedTrackCues<Mp4Point, InspectionTrack> {
-  protected async readCue(point: Mp4Point): Promise<VttCue | null> {
+  protected async readCue(point: Mp4Point): Promise<VttCue[]> {
     const bytes = await this.reader.read(point.offset, point.size, this.abort.signal);
     if (bytes.length !== point.size) throw new Error('Incomplete MP4 subtitle sample');
-    const text = sampleText(this.track.mp4Codec!, bytes, decode).replace(/\r\n?/g, '\n');
-    return text.trim() ? { start: point.time, end: point.time + point.duration, text: embeddedCueText(this.track, text) } : null;
+    const sample = { ...point, start: point.time, end: point.time + point.duration };
+    return sampleCues(this.track, sample, bytes, decode).map(cue => embeddedCue(this.track, cue));
   }
 }
 
@@ -29,7 +29,7 @@ export async function mp4SubtitleTracks(
 ): Promise<Mp4TrackCues[]> {
   if (!index.length || signal.aborted) return [];
   const reader = new RangeReader(url);
-  const file = contentHash([stableStreamUrl(url), JSON.stringify(index)]);
+  const file = contentHash(['styled-v1', stableStreamUrl(url), JSON.stringify(index)]);
   const cacheKey = `mp4:${key}`;
   const saved = await readSavedTracks<Mp4Point>(store, cacheKey, file);
   if (signal.aborted) return [];

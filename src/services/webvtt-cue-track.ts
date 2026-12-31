@@ -130,8 +130,8 @@ export class WebVttCueTrack {
     const delta = seconds - this.offset;
     this.offset = seconds;
     if (!delta || !this.track?.cues) return;
-    for (let i = 0; i < this.track.cues.length; i++) {
-      const cue = this.track.cues[i] as VTTCue;
+    // The live list reorders as soon as one of two simultaneous cues moves.
+    for (const cue of Array.from(this.track.cues)) {
       cue.startTime += delta;
       cue.endTime += delta;
     }

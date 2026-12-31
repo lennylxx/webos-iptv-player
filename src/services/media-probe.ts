@@ -87,8 +87,8 @@ export async function probeMedia(url: string, cacheKey: string): Promise<ProbedM
   const parser = parserFor(url);
   if (!parser) { log.debug('unsupported container', extFromUrl(url) || '(none)', cacheKey); return null; }
 
-  // Older MP4 probe entries lack audio languages and forced subtitle flags.
-  if (parser === parseMp4Info) cacheKey += `|mp4-index-v2|${contentHash([stableStreamUrl(url)])}`;
+  // Older MP4 probe entries lack default timed text styles.
+  if (parser === parseMp4Info) cacheKey += `|mp4-index-v3|${contentHash([stableStreamUrl(url)])}`;
   const cached = await getCachedCatalog<ProbedMedia>(cacheKey);
   if (cached) { log.debug('cache hit', cacheKey); return cached.data; }
 

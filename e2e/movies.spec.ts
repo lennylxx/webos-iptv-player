@@ -1,7 +1,7 @@
 import { dismissPlayerOsd, test, expect, routeLiveManifest, routeFakeAi, neuterVideo, SAMPLE_M3U, enterTab, type Page, pressStepsAndReadPlayer, seedPointer, liveLoaded, startClock, runTimers, afterQueuedTasks, settled, CONFIG } from './helpers';
 import { seedXtream } from './fixtures/xtream';
 import { buildMkv } from '../src/test/mkv-builder';
-import { movie as buildMp4, tx3g } from './fixtures/mp4-builder';
+import { movie as buildMp4, tx3g, styleRecord, box } from './fixtures/mp4-builder';
 import { INSPECTION_PATH, type InspectionUpdate } from '../shared/inspection';
 
 const FOCUS_REPEAT_WINDOW_MS = CONFIG.NAVIGATION.FOCUS_REPEAT_WINDOW_MS;
@@ -1068,8 +1068,8 @@ test('direct MP4 automatically shows the forced track matching the file audio an
 
 test('direct MP4 shares the header probe and loads timed text on selection for translation', async ({ page }) => {
   const ai = await routeFakeAi(page, () => '[1] Bravo');
-  const first = tx3g('Alpha');
-  const { meta, mdat, start } = buildMp4([first, tx3g(''), tx3g('')]);
+  const first = tx3g('Alpha', styleRecord(0, 5, 7, 36, 0xffff00ff));
+  const { meta, mdat, start } = buildMp4([first, tx3g(''), tx3g('')], { defaultStyle: styleRecord(0, 0, 0) });
   const reads: string[] = [];
   page.on('request', request => {
     if (request.url().includes('/movie/') && request.resourceType() !== 'media') reads.push(request.headers().range);
@@ -1084,12 +1084,47 @@ test('direct MP4 shares the header probe and loads timed text on selection for t
   await track.click();
   const text = () => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
     (video.textTracks[0]?.cues?.[0] as VTTCue | undefined)?.text);
-  await expect.poll(text).toBe('Alpha');
+  await expect.poll(text).toBe('<c.tx-ffff00ff-150><b><i><u>Alpha</u></i></b></c>');
   await menu.getByText('Subtitles', { exact: true }).click();
   await menu.locator('[data-menu-action="__subs_translate__"]').click();
-  await expect.poll(text).toBe('Bravo');
+  await expect.poll(text).toBe('<c.tx-ffff00ff-150><b><i><u>Bravo</u></i></b></c>');
+  const style = () => page.evaluate(() => {
+    const el = Array.from(document.head.querySelectorAll('style')).find(s => s.textContent?.includes('tx-ffff00ff-150'));
+    if (!el) return null;
+    const rule = el.sheet!.cssRules[0] as CSSStyleRule;
+    return [rule.style.color, rule.style.fontSize];
+  });
+  expect(await style()).toEqual(['rgb(255, 255, 0)', '150%']);
   expect(ai.sent).toEqual(['[1] Alpha']);
   expect(reads).toEqual(['bytes=0-', `bytes=${start}-${start + first.length - 1}`]);
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.getByText('Off', { exact: true }).click();
+  expect(await style()).toBeNull();
+});
+
+test('MP4 sync moves simultaneous WebVTT cues together without applying tx3g classes', async ({ page }) => {
+  const line = (text: string, pos: number) => box('vttc', box('sttg', Buffer.from(`line:${pos}%`)), box('payl', Buffer.from(text)));
+  const sample = Buffer.concat([line('<c.tx-00000000-100>Alpha</c>', 10), line('Bravo', 80)]);
+  const { meta, mdat } = buildMp4([sample, box('vtte'), box('vtte')], { codec: 'wvtt' });
+  await startFakeVod(page, undefined, Buffer.concat([meta, mdat]));
+  await page.mouse.move(1900, 540);
+  const menu = page.locator('#player-menu');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.getByText('Track 1', { exact: true }).click();
+  const times = () => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
+    Array.from(video.textTracks[0]?.cues ?? [], item => {
+      const cue = item as VTTCue;
+      return [cue.line, cue.startTime, cue.endTime];
+    }).sort((a, b) => Number(a[0]) - Number(b[0])));
+  await expect.poll(times).toEqual([[10, 0, 1], [80, 0, 1]]);
+  expect(await page.evaluate(() => document.head.textContent?.includes('tx-00000000-100'))).toBe(false);
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.locator('[data-menu-action="__subs_offset__"]').click();
+  await expect(page.locator('#subtitle-offset')).toBeVisible();
+  for (const [key, steps, delta] of [['ArrowRight', 2, 0.5], ['ArrowLeft', 4, -0.5], ['Enter', 1, 0]] as const) {
+    for (let i = 0; i < steps; i++) await page.keyboard.press(key);
+    expect(await times()).toEqual([[10, delta, 1 + delta], [80, delta, 1 + delta]]);
+  }
 });
 
 test('selects and translates MP4 timed text without another media read', async ({ page }) => {
@@ -1100,7 +1135,7 @@ test('selects and translates MP4 timed text without another media read', async (
     ],
     cues: [
       { track: 3, offset: 100, start: 0, end: 3, text: 'Alpha & Charlie' },
-      { track: 4, offset: 200, start: 0, end: 3, text: '<i>Alpha</i>' },
+      { track: 4, offset: 200, start: 0, end: 3, text: '<i>Alpha</i>', sttg: 'line:20% position:30% size:45% align:start' },
     ],
   });
   const text = () => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
@@ -1118,6 +1153,10 @@ test('selects and translates MP4 timed text without another media read', async (
   await menu.getByText('Subtitles', { exact: true }).click();
   await menu.locator('[data-menu-action="__subs_translate__"]').click();
   await expect.poll(text).toBe('<i>Bravo</i>');
+  expect(await page.locator('#video-player').evaluate((video: HTMLVideoElement) => {
+    const { line, snapToLines, position, size, align } = video.textTracks[0].cues![0] as VTTCue;
+    return { line, snapToLines, position, size, align };
+  })).toEqual({ line: 20, snapToLines: false, position: 30, size: 45, align: 'start' });
   expect(ai.sent).toEqual(['[1] Alpha & Charlie', '[1] Alpha']);
   expect(reads).toEqual([]);
 });

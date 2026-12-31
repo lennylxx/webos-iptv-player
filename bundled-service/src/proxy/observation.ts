@@ -7,6 +7,11 @@ import { MAX_TEXT_BYTES } from './inspection-text';
 
 export type Subscriber = (update: InspectionUpdate | null) => void;
 
+function cueCost(cue: InspectionCue): number {
+  // Charge style records and positioning against the same replay budget as text.
+  return cue.text.length + (cue.sttg?.length ?? 0) + (cue.styles?.length ?? 0) * 32;
+}
+
 export class Observation {
   private inspector: VodInspector;
   private snapshot: InspectionUpdate = {};
@@ -52,11 +57,11 @@ export class Observation {
     for (const cue of update.cues || []) {
       if (cue.text.length > MAX_TEXT_BYTES || this.history.some(c => c.track === cue.track && c.offset === cue.offset)) continue;
       this.history.push(cue);
-      this.size += cue.text.length;
+      this.size += cueCost(cue);
       if (this.listener) this.pending.push(cue);
       while (this.history.length > MAX_INSPECTION_CUES || this.size > MAX_INSPECTION_TEXT) {
         const removed = this.history.shift()!;
-        this.size -= removed.text.length;
+        this.size -= cueCost(removed);
         if (this.pending[0] === removed) this.pending.shift();
       }
     }

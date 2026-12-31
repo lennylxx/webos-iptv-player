@@ -256,7 +256,10 @@ with an optional empty lead-in. It accepts up to 16 text tracks and 16,384
 samples in total. A reader retains up to 64 KiB of initial data until the
 index arrives. After discovery at most four incomplete samples of up to
 16 KiB each are assembled across overlapping or out-of-order responses.
-Each turn decodes up to 64 samples. Bursts queue up to 512 additional
+`tx3gStyle` carries the default face flags, size and RGBA color, and
+`styles` carries up to 64 overrides per sample. Each `wvtt` sample emits
+up to 32 independent cues with distinct payload offsets and up to 512
+bytes of `sttg` settings each. Each turn decodes up to 64 samples. Bursts queue up to 512 additional
 samples or 128 KiB of copied subtitle bytes, whichever comes first.
 
 Each session retains at most 512 cues and 128 Ki UTF-16 code units across

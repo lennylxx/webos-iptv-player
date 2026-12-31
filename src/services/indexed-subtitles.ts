@@ -111,7 +111,7 @@ export interface CuePoint { time: number; duration: number }
 
 /** One subtitle track's cues, read block by block around the playback position. */
 export abstract class IndexedTrackCues<P extends CuePoint, T extends InspectionTrack> implements ProgressiveCueSource {
-  private readonly cues: Array<VttCue | null | undefined>;
+  private readonly cues: Array<VttCue | VttCue[] | null | undefined>;
   private queue: number[] = [];
   private position = 0;
   private running = false;
@@ -135,14 +135,22 @@ export abstract class IndexedTrackCues<P extends CuePoint, T extends InspectionT
     protected readonly points: P[],
     restored: SavedCue[] = [],
   ) {
-    this.cues = new Array<VttCue | null | undefined>(points.length);
+    this.cues = new Array(points.length);
     this.remaining = points.length;
     for (const saved of restored) {
       const [index, start, end, text, settings] = saved as [number, number?, number?, string?, VttCue['settings']?];
-      if (!(index >= 0 && index < points.length) || this.cues[index] !== undefined) continue;
+      if (!(index >= 0 && index < points.length)) continue;
+      const previous = this.cues[index];
+      if (previous !== undefined && (this.track.mp4Codec !== 'wvtt' || !previous || saved.length === 1)) continue;
       if (saved.length === 1) this.cues[index] = null;
       else if (typeof start === 'number' && typeof end === 'number' && typeof text === 'string') {
-        this.cues[index] = { start, end, text, ...(settings ? { settings } : {}) };
+        const cue = { start, end, text, ...(settings ? { settings } : {}) };
+        if (previous) {
+          if (Array.isArray(previous)) previous.push(cue);
+          else this.cues[index] = [previous, cue];
+          continue;
+        }
+        this.cues[index] = cue;
       } else continue;
       this.remaining--;
     }
@@ -153,9 +161,11 @@ export abstract class IndexedTrackCues<P extends CuePoint, T extends InspectionT
   /** The index and the blocks read so far, to save. */
   snapshot(): SavedTrack<P> {
     const cues: SavedCue[] = [];
-    this.cues.forEach((cue, index) => {
-      if (cue === null) cues.push([index]);
-      else if (cue) cues.push(cue.settings ? [index, cue.start, cue.end, cue.text, cue.settings] : [index, cue.start, cue.end, cue.text]);
+    this.cues.forEach((sample, index) => {
+      if (sample === null) cues.push([index]);
+      else if (sample) for (const cue of Array.isArray(sample) ? sample : [sample]) {
+        cues.push(cue.settings ? [index, cue.start, cue.end, cue.text, cue.settings] : [index, cue.start, cue.end, cue.text]);
+      }
     });
     return { points: this.points, cues };
   }
@@ -168,7 +178,12 @@ export abstract class IndexedTrackCues<P extends CuePoint, T extends InspectionT
   get assHeader(): string | undefined { return this.track.assHeader; }
 
   get loaded(): VttCue[] {
-    return this.cues.filter((cue): cue is VttCue => !!cue);
+    const loaded: VttCue[] = [];
+    for (const sample of this.cues) {
+      if (Array.isArray(sample)) loaded.push(...sample);
+      else if (sample) loaded.push(sample);
+    }
+    return loaded;
   }
 
   subscribe(listener: (added: VttCue[]) => void): () => void {
@@ -279,14 +294,15 @@ export abstract class IndexedTrackCues<P extends CuePoint, T extends InspectionT
     }
   }
 
-  protected abstract readCue(point: P, index: number): Promise<VttCue | null>;
+  protected abstract readCue(point: P, index: number): Promise<VttCue | VttCue[] | null>;
 
-  private finish(index: number, cue: VttCue | null): void {
+  private finish(index: number, cue: VttCue | VttCue[] | null): void {
     if (this.cues[index] !== undefined) return;
-    this.cues[index] = cue;
+    const added = Array.isArray(cue) ? cue : cue ? [cue] : [];
+    this.cues[index] = added.length > 1 ? added : added[0] ?? null;
     this.remaining--;
     this.onSampleRead?.();
-    if (cue) this.listeners.forEach(listener => listener([cue]));
+    if (added.length) this.listeners.forEach(listener => listener(added));
     if (!this.remaining) {
       this.active = false;
       this.resolveDone(this.loaded);

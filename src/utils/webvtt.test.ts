@@ -97,6 +97,14 @@ describe('parseWebVTT cue settings', () => {
     expect(cue('line:-1').settings).toEqual({ line: -1, snapToLines: true });
   });
 
+  it('ignores nondecimal settings without overwriting valid positions', () => {
+    expect(cue('size:60% size:0x0%').settings).toEqual({ size: 60 });
+    expect(cue('size:1e-9% line:+1 position:0b10%').settings).toBeUndefined();
+    expect(cue('line:-2 line:1e2 position:25.5% size:60.5%').settings).toEqual({
+      line: -2, snapToLines: true, position: 25.5, size: 60.5,
+    });
+  });
+
   it('reads the line/position alignment sub-settings', () => {
     expect(cue('line:30%,end position:10%,line-left').settings).toEqual({
       line: 30, snapToLines: false, lineAlign: 'end',
@@ -111,6 +119,7 @@ describe('parseWebVTT cue settings', () => {
   it('ignores unknown names and malformed values', () => {
     // region (no REGION-block support), unknown key, bad enum, non-numeric size
     expect(cue('region:r1 foo:bar align:weird size:nan%').settings).toBeUndefined();
+    expect(cue('line:-1% position:150% size:-1% align:end').settings).toEqual({ align: 'end' });
   });
 });
 
