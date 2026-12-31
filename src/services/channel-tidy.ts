@@ -12,6 +12,8 @@ export interface TidyChannel {
   key: string;
   // The name the list shows now.
   name: string;
+  // The provider's name, where the viewer's differs.
+  sourceName?: string;
   // The effective group's label.
   group: string;
   tvgId: string;
@@ -247,6 +249,19 @@ function groupHasCountry(group: string, country: string): boolean {
   return tokens.indexOf(country.toLowerCase()) >= 0;
 }
 
+// A name cleaned up before lost tags that the provider's name still has.
+function withSourceTags(shown: NameParts, sourceName: string | undefined): NameParts {
+  if (!sourceName) return shown;
+  const source = nameParts(sourceName);
+  return {
+    ...shown,
+    country: shown.country || source.country,
+    quality: shown.quality === 1 ? source.quality : shown.quality,
+    backup: shown.backup || source.backup,
+    limited: shown.limited || source.limited,
+  };
+}
+
 // Which channel of a set of the same channel stays: the best quality, then a
 // main stream over a backup, then one always on, then the first in the list.
 function keeperOf(members: number[], parts: NameParts[]): number {
@@ -256,10 +271,10 @@ function keeperOf(members: number[], parts: NameParts[]): number {
   return best;
 }
 
-/** Of names of one channel, the index of the one to keep. */
-export function keeperIndex(names: readonly string[]): number {
-  const parts = names.map(nameParts);
-  return names.length ? keeperOf(names.map((_name, index) => index), parts) : -1;
+/** Of streams of one channel, the index of the one to keep. */
+export function keeperIndex(channels: readonly Pick<TidyChannel, 'name' | 'sourceName'>[]): number {
+  const parts = channels.map(({ name, sourceName }) => withSourceTags(nameParts(name), sourceName));
+  return channels.length ? keeperOf(channels.map((_channel, index) => index), parts) : -1;
 }
 
 // Feeds of one channel that differ only in quality ("Alpha.uk@HD", "Alpha.uk@SD").
@@ -316,15 +331,16 @@ export class NameOccupancy {
  */
 export function planTidy(channels: readonly TidyChannel[]): TidySuggestion[] {
   const parts = channels.map(channel => nameParts(channel.name));
+  const tagged = parts.map((part, index) => withSourceTags(part, channels[index].sourceName));
   const ids = channels.map(guideId);
-  const countryOf = (index: number): string => parts[index].country || ids[index].country;
+  const countryOf = (index: number): string => tagged[index].country || ids[index].country;
   const countries = new Set<string>();
   parts.forEach(part => { if (part.country) countries.add(part.country); });
 
   const hiddenBy = new Map<number, number>();
   const keepBest = (members: number[]): void => {
     if (members.length < 2) return;
-    const keeper = keeperOf(members, parts);
+    const keeper = keeperOf(members, tagged);
     for (const index of members) if (index !== keeper) hiddenBy.set(index, keeper);
   };
 
