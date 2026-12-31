@@ -185,9 +185,11 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
       }
       for (const ch of channels) bindLiveChannel(ch, account, postponed ? pending : undefined, matches);
     },
-    finish(): Promise<void> | undefined {
-      if (postponed || !original || !keys.pending || (!moves.size && (cachedAt === undefined || !pending.size))) return;
-      const accounts = keys.pending.accounts.map(item => item === original ? { ...item, checkedAt: cachedAt } : item);
+    // `checkedAt`: the timestamp the matched list is stored under, which spares
+    // the next start from matching it again.
+    finish(checkedAt = cachedAt): Promise<void> | undefined {
+      if (postponed || !original || !keys.pending || (!moves.size && !pending.size)) return;
+      const accounts = keys.pending.accounts.map(item => item === original ? { ...item, checkedAt } : item);
       const next = pending.size ? { pending: { accounts, keys: Array.from(pending) } } : {};
       if (!moves.size) {
         StorageService.saveLiveChannelKeys(next);
@@ -1244,7 +1246,7 @@ class PlaylistServiceImpl {
     const deferMigration = !!incompleteLiveSource || failedSourceIds.size > 0;
     if (!adopted) bindKeys?.bind(allChannels, deferMigration);
     if (bindKeys && !deferMigration) {
-      const migration = bindKeys.finish();
+      const migration = bindKeys.finish(refreshTimestamp);
       if (migration) {
         const generation = this.progressiveGeneration;
         try {

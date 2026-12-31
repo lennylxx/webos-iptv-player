@@ -517,6 +517,55 @@ it('uses the last confirmed list across refresh and restart without saving an ou
   expect(fresh.getByGroup('builtin:favorites')).toEqual([row]);
 });
 
+// The account's channel, a favorite under its old address, and a playlist beside it.
+function seedPlaylists(favorite: string, manual?: object): string {
+  const url = 'http://host/panel/live/a/old/101.ts';
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0],
+    ...(manual ? [{ id: 'm', name: 'Manual', url: 'http://host/list', ...manual }] : [])]));
+  localStorage.setItem('iptv_favorites', JSON.stringify([favorite || fnv1a(url)]));
+  return url;
+}
+
+// A start that reads the stored list, with how many channels it shows as it goes.
+async function startFromCache() {
+  await (await import('./idb-cache')).flushCacheWrites();
+  await (await import('./storage-service')).StorageService.flush();
+  const storage = await boot();
+  vi.stubGlobal('fetch', async () => { throw new TypeError('Failed to fetch'); });
+  const { PlaylistService } = await import('./playlist-service');
+  const shown: number[] = [];
+  await PlaylistService.load(undefined, { onChannels: () => { shown.push(PlaylistService.channels.length); } });
+  return { storage, shown, favorites: PlaylistService.getByGroup('builtin:favorites').map(ch => ch.name) };
+}
+
+it('shows a stored list as it is read once a refresh has matched the old keys', async () => {
+  // The channel of this favorite is gone, so its key waits on.
+  const url = seedPlaylists('11111111');
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
+    ? '[{"stream_id":101}]' : '#EXTM3U\n#EXTINF:-1,Alpha\n' + url));
+  await boot();
+  await (await import('./playlist-service')).PlaylistService.refresh();
+  const { storage, shown } = await startFromCache();
+  expect(storage.liveChannelKeys().pending?.keys).toEqual(['11111111']);
+  // The first chunk shows its rows at once, not when the whole list is read.
+  expect(shown).toEqual([0, 1]);
+});
+
+it.each(['is turned off', 'does not answer', 'lists the channel too'])('finds an old favorite at the next start while a manual playlist %s', async state => {
+  const url = seedPlaylists('', { enabled: state !== 'is turned off' });
+  vi.stubGlobal('fetch', async (request: string) => {
+    if (request.includes('player_api.php')) return new Response('[{"stream_id":101}]');
+    if (request.includes('get.php')) return new Response('#EXTM3U\n#EXTINF:-1,Alpha\n' + url);
+    if (state === 'does not answer') throw new TypeError('Failed to fetch');
+    return new Response('#EXTM3U\n#EXTINF:-1,Alpha\n' + url);
+  });
+  await boot();
+  await (await import('./playlist-service')).PlaylistService.refresh(undefined, { preserveOnFailure: true });
+  const { storage, favorites } = await startFromCache();
+  expect(storage.liveChannelKeys().pending?.keys).toEqual([fnv1a(url)]);
+  expect(favorites).toEqual(['Alpha']);
+});
+
 it('does not resume from a different format after clearing playback progress', async () => {
   const storage = await boot();
   const point = { channelKey: '11111111', position: 600, duration: 1800, updatedAt: 1000 };
