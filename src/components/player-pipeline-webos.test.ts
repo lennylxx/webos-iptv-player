@@ -249,6 +249,30 @@ describe('PlayerPipeline webOS stream MIME cache', () => {
       .toHaveBeenCalledWith('http://host/live', 'video/mp2t');
   });
 
+  it('caches a type per format that the end of the path names', async () => {
+    const cache = new Map<string, string>();
+    cacheMocks.getCachedStreamMime.mockImplementation(async (key: string) => cache.get(key) ?? null);
+    cacheMocks.setCachedStreamMime.mockImplementation(async (key: string, mime: string) => { cache.set(key, mime); });
+    const probe = vi.fn(async (url: string) => new Response('', {
+      headers: { 'content-type': url.endsWith('/ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl' },
+    }));
+    vi.stubGlobal('fetch', probe);
+    const { PlayerPipeline } = await import('./player-pipeline');
+    const pipeline = new PlayerPipeline(callbacks());
+    const video = videoElement();
+    pipeline.setVideoElement(video);
+    const types: Array<string | null | undefined> = [];
+    for (const path of ['ch1/m3u8', 'ch2/ts', 'ch3/m3u8', 'ch4/ts']) {
+      pipeline.load('http://host/play/' + path, null);
+      await vi.waitFor(() => expect(video.play).toHaveBeenCalledTimes(types.length + 1));
+      types.push(video.querySelector('source')?.getAttribute('type'));
+    }
+
+    const [hls, ts] = ['application/vnd.apple.mpegurl', 'video/mp2t'];
+    expect(types).toEqual([hls, ts, hls, ts]);
+    expect(cache.size).toBe(2);
+  });
+
   it('ignores a cache result after a newer load supersedes it', async () => {
     let resolveCache: ((mime: string | null) => void) | undefined;
     cacheMocks.getCachedStreamMime.mockReturnValue(

@@ -190,10 +190,11 @@ shows Reconnecting for about 2 s and then fails without a reload.
 
 The step that first played a channel is remembered for the app session,
 so the next tune starts there. The key is the stream route
-(`streamRouteKey`): the URL's origin, its first path segment, and its
-`output` or `output_format` query parameter. Channels on the same
-server route share it, so one channel's winner also starts its
-neighbors on that step. A channel that played on its first step
+(`streamRouteKey`): the URL's origin, its first path segment, and the
+format it names in an `output` or `output_format` query parameter or at
+the end of the path (`/play/ch1/m3u8`). Channels on the same server
+route share it, so one channel's winner also starts its neighbors on
+that step. A channel that played on its first step
 forgets it, and a `<video>` last resort is never remembered for a
 channel that needs headers: the next tune tries the steps that can send
 them first.
