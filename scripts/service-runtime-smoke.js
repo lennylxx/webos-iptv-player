@@ -455,6 +455,11 @@ function manifestFetchSmoke() {
       res.end();
       return;
     }
+    if (req.url === '/malformed') {
+      res.writeHead(302, { Location: 'http://[x/a.m3u8' });
+      res.end();
+      return;
+    }
     if (req.headers.referer !== 'http://host/r' || req.headers['user-agent'] !== 'Agent 1' ||
         req.headers.cookie !== 'c=1' || req.headers['x-split'] !== undefined ||
         req.headers.authorization !== 'Basic ' + new Buffer('u1:p1').toString('base64')) {
@@ -498,6 +503,12 @@ function manifestFetchSmoke() {
       return call('com.example.app', { url: 'file:///a' });
     }).then(function (rejected) {
       if (rejected.errorCode !== 'bad_url') throw new Error('fetchManifest accepted a file URL');
+      return call('com.example.app', { url: 'http://u1:100%@host/a' });
+    }).then(function (rejected) {
+      if (rejected.errorCode !== 'bad_url') throw new Error('fetchManifest accepted a malformed URL');
+      return call('com.example.app', { url: base + '/malformed' });
+    }).then(function (rejected) {
+      if (rejected.errorCode !== 'bad_url') throw new Error('fetchManifest followed a malformed redirect');
     });
   }).then(function () {
     origin.close();

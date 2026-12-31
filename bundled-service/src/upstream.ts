@@ -14,10 +14,20 @@ export const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
 // credentials never travel over https; they also never leave their origin.
 const CREDENTIAL_HEADERS = ['authorization', 'cookie'];
 
+// url.parse() throws on a stray `%` in the credentials, and on Node.js 20 also
+// on a host such as `[x`.
+function orNull<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
+
 export function httpUrl(input: unknown): nodeUrl.Url | null {
   if (typeof input !== 'string' || !input || /[\0-\x20\x7f]/.test(input)) return null;
-  const parsed = nodeUrl.parse(input);
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const parsed = orNull(() => nodeUrl.parse(input));
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return null;
   return parsed.hostname ? parsed : null;
 }
 
@@ -96,7 +106,7 @@ export function nextHop(
   auth: string,
 ): NextHop | HopFailure {
   if (redirects >= MAX_REDIRECTS) return 'too_many_redirects';
-  const next = httpUrl(nodeUrl.resolve(url.href || '', location));
+  const next = httpUrl(orNull(() => nodeUrl.resolve(url.href || '', location)));
   if (!next) return 'bad_url';
   const sameOrigin = origin(next) === origin(url);
   return {
