@@ -400,6 +400,23 @@ test.describe('EPG time zone', () => {
       selectedDay(page), page.locator('#epg-dates .epg-date-item:not(.selected)'));
   });
 
+  test('keeps the weekday of the selected day legible in every theme', async ({ page }) => {
+    await setup(page, 'feed');
+    await page.goto('/');
+    await liveLoaded(page);
+    await openEpg(page);
+    await page.addStyleTag({ content: '* { transition: none !important; }' });
+    const weekday = selectedDay(page).locator('.epg-date-weekday');
+    await expect(weekday).toHaveCSS('opacity', '1');
+    for (const { id } of THEMES) {
+      const [text, under] = await weekday.evaluate((el, theme) => {
+        document.documentElement.dataset.theme = theme;
+        return [getComputedStyle(el).color, getComputedStyle(el.parentElement!).backgroundColor];
+      }, id);
+      expect(contrast(normalizeHex(text)!, normalizeHex(under)!), `weekday contrast in ${id}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   test('switching device → feed re-snaps the selected day to today', async ({ page }) => {
     await setup(page, 'device');
     await page.goto('/');
