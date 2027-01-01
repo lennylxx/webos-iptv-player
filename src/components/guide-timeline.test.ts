@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import type { Programme } from '../types';
 import { setDisplayTz } from '../utils/time';
-import { GuideTimeline, type TimelineSource } from './epg-timeline';
+import { GuideTimeline, type TimelineSource } from './guide-timeline';
 
 const DAY = new Date(2024, 5, 15);
 const at = (h: number, m = 0) => new Date(DAY.getFullYear(), DAY.getMonth(), DAY.getDate(), h, m).getTime();

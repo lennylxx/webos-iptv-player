@@ -41,7 +41,7 @@ import { keyIndex, type GuideHost, type GuideLayoutView, type GuideState, type R
 import { CHANNEL_ROW_SIZE, ScheduleLayout } from './guide-schedule-layout';
 import { TimelineLayout } from './guide-timeline-layout';
 
-const log = createLogger('EpgGrid');
+const log = createLogger('Guide');
 // One empty list, so a pending search keeps the timeline's rows revision still.
 const NO_CHANNELS: VisibleChannel[] = [];
 
@@ -64,7 +64,7 @@ type GroupOption = { id: ChannelGroupId; label: string; count: number };
 const GROUP_ROW_SIZE = 44;
 const VIRTUAL_OVERSCAN = 8;
 
-export class EpgGrid {
+export class Guide {
   private container: HTMLElement;
   private readonly state: GuideState = {
     focusCol: 'channels',
@@ -88,7 +88,7 @@ export class EpgGrid {
   private activations = 0;
   private groupFocusIdx = 0;
   private searchQuery = '';
-  private resumePrompt = new CatchupResumePrompt('prompt.epg');
+  private resumePrompt = new CatchupResumePrompt('prompt.guide');
   private archiveLoading = new Set<string>();
   private readonly groupVirtualizer = new VirtualList({
     itemSize: GROUP_ROW_SIZE,
@@ -110,14 +110,14 @@ export class EpgGrid {
   private channelSearchResultQuery = '';
   private channelSearchGeneration = 0;
   private readonly channelSearch = new WorkerListSearch(
-    'epg-grid',
+    'guide',
     'names',
     (item: VisibleChannel) => [item.channel.name],
   );
   private scrollFrame: number | null = null;
   private readonly scrollGuard = new VirtualScrollGuard();
   // State keeps the Guide's position; the scopes hold its key and own the
-  // ring and its reveal. The group menu is pushed over the grid while open.
+  // ring and its reveal. The group menu is pushed over the main one while open.
   readonly focusScope: FocusScope;
   private readonly groupScope: FocusScope;
   private groupScopePushed = false;
@@ -136,15 +136,15 @@ export class EpgGrid {
     this.onRevealTabBar = onRevealTabBar;
     this.onManageReminders = onManageReminders;
     this.focusScope = Focus.register({
-      id: 'guide.grid',
+      id: 'view.guide',
       mode: () => this.layout,
       root: container,
       leaveFor: { up: 'tabbar' },
-      defaultKey: () => this.gridKey(),
+      defaultKey: () => this.focusKey(),
       positionRing: row => positionRowRing(row, CHANNEL_ROW_SIZE),
-      resolve: (key) => this.resolveGridKey(key),
+      resolve: (key) => this.resolveKey(key),
       has: (key) => this.schedule.hasRow(key),
-      reveal: (key) => this.revealGridKey(key),
+      reveal: (key) => this.revealKey(key),
       // A caret left in the search box keeps the arrow keys from whatever owns them.
       onRelease: () => this.blurSearchInput(),
     });
@@ -176,7 +176,7 @@ export class EpgGrid {
     this.bindEvents();
   }
 
-  // What the two layouts ask of the grid they share.
+  // What the two layouts ask of the Guide they share.
   private createHost(): GuideHost {
     return {
       container: this.container,
@@ -352,7 +352,7 @@ export class EpgGrid {
           'Worker search failed; using main-thread fallback',
           'event=search.worker.fallback.used',
           'scope=list',
-          'owner=epg-grid',
+          'owner=guide',
           error,
         );
       }
@@ -783,7 +783,7 @@ export class EpgGrid {
 
   // While the search box has the caret the ring stays on it; a programme
   // hovered meanwhile is only noted, and gets the ring when the caret leaves.
-  private gridKey(): string | null {
+  private focusKey(): string | null {
     if (this.searchInputFocused()) return 'filter:search';
     switch (this.state.focusCol) {
       case 'playlists': return `tab:${String(this.state.playlistFocusIdx)}`;
@@ -794,13 +794,13 @@ export class EpgGrid {
     }
   }
 
-  private resolveGridKey(key: string): HTMLElement | null {
+  private resolveKey(key: string): HTMLElement | null {
     const tab = keyIndex(key, 'tab:');
     const selector = tab >= 0 ? `#epg-playlists [data-playlist-index="${String(tab)}"]` : KEY_SELECTORS[key];
     return selector ? this.container.querySelector<HTMLElement>(selector) : this.view.resolve(key);
   }
 
-  private revealGridKey(key: string): boolean | null {
+  private revealKey(key: string): boolean | null {
     return this.view.reveal(key);
   }
 
@@ -857,7 +857,7 @@ export class EpgGrid {
   private syncFocus(): void {
     this.syncGroupScope();
     if (this.state.groupOpen) this.groupScope.track(`group:${String(this.groupFocusIdx)}`);
-    this.focusScope.track(this.gridKey());
+    this.focusScope.track(this.focusKey());
   }
 
   // Requests the ring where the state rests, now: a key may reveal it even
@@ -865,7 +865,7 @@ export class EpgGrid {
   // does not own the keys only follows the state, so no reveal waits in it.
   private paint(via: Via): void {
     const scope = this.state.groupOpen ? this.groupScope : this.focusScope;
-    const key = this.state.groupOpen ? `group:${String(this.groupFocusIdx)}` : this.gridKey();
+    const key = this.state.groupOpen ? `group:${String(this.groupFocusIdx)}` : this.focusKey();
     if (Focus.owner() !== scope) {
       scope.track(key);
       return;
@@ -1009,7 +1009,7 @@ export class EpgGrid {
             StorageService.clearCatchupProgress(chKey, catchupProgramme(prog));
             this.playProgramme(channelIndex, prog);
           },
-          onCancel: () => { /* leave EPG unchanged */ },
+          onCancel: () => { /* leave the guide unchanged */ },
         });
         return;
       }

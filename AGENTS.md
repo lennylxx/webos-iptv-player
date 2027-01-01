@@ -26,7 +26,7 @@ Procedural workflows live in `.agents/skills/` (open Agent Skills format;
   must pass; never change the esbuild `chrome53` target without reason.
 - Render with `morph()` + the `html` template — never `innerHTML =`.
   Interpolate untrusted M3U/XMLTV text only through `html`. The one
-  exception is the Timeline view (`epg-timeline-view.ts`): inside its
+  exception is the Timeline view (`guide-timeline-view.ts`): inside its
   `data-morph-preserve` surface it keeps pooled nodes and writes
   `Text.data`, classes, and transforms directly for TV performance. Its
   one-time DOM still comes from `html`, and untrusted text reaches it

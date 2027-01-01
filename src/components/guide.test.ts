@@ -127,9 +127,9 @@ vi.mock('../workers/app-worker-client', async () => {
 });
 
 import { formatTime } from '../utils/time';
-import { EpgGrid } from './epg-grid';
+import { Guide } from './guide';
 import { TimelineLayout } from './guide-timeline-layout';
-import { TimelineView } from './epg-timeline-view';
+import { TimelineView } from './guide-timeline-view';
 import { ChannelLogoLoader } from './channel-logo-loader';
 import { installCustomThemes } from '../services/theme-service';
 import { setLocale } from '../i18n';
@@ -158,10 +158,10 @@ function prog(h1: number, m1: number, h2: number, m2: number, title: string) {
 }
 
 let container: HTMLElement;
-type EpgGridArgs = ConstructorParameters<typeof EpgGrid>;
-let onSelect: Mock<EpgGridArgs[1]>;
-let onManageReminders: Mock<NonNullable<EpgGridArgs[3]>>;
-let grid: EpgGrid;
+type GuideArgs = ConstructorParameters<typeof Guide>;
+let onSelect: Mock<GuideArgs[1]>;
+let onManageReminders: Mock<NonNullable<GuideArgs[3]>>;
+let guide: Guide;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -197,10 +197,10 @@ beforeEach(() => {
   document.body.innerHTML = '';
   container = document.createElement('div');
   document.body.appendChild(container);
-  onSelect = vi.fn<EpgGridArgs[1]>();
-  onManageReminders = vi.fn<NonNullable<EpgGridArgs[3]>>();
-  grid = new EpgGrid(container, onSelect, undefined, onManageReminders);
-  Focus.setBase(() => grid.focusScope);
+  onSelect = vi.fn<GuideArgs[1]>();
+  onManageReminders = vi.fn<NonNullable<GuideArgs[3]>>();
+  guide = new Guide(container, onSelect, undefined, onManageReminders);
+  Focus.setBase(() => guide.focusScope);
 });
 
 afterEach(() => {
@@ -208,19 +208,19 @@ afterEach(() => {
   Focus.uninstall();
 });
 
-// The grid's Timeline, for what it keeps to itself.
-const timelineLayout = <T>(): T => (grid as unknown as { timeline: T }).timeline;
+// The guide's Timeline, for what it keeps to itself.
+const timelineLayout = <T>(): T => (guide as unknown as { timeline: T }).timeline;
 const channelItems = () => Array.from(container.querySelectorAll('.epg-channel-item'));
 const dateItems = () => Array.from(container.querySelectorAll('.epg-date-item'));
 
 describe('entry channel focus', () => {
   it('reuses the channel band at the selected virtual offset after the Guide rerenders', () => {
-    grid.render();
+    guide.render();
     Focus.flush();
     const band = container.querySelector<HTMLElement>('#epg-channels .row-focus-band');
     expect(band?.style.transform).toBe('translate3d(0px, 0px, 0px)');
-    grid.handleAction('down');
-    grid.render();
+    guide.handleAction('down');
+    guide.render();
     Focus.flush();
     const row = container.querySelector<HTMLElement>('.epg-channel-item.selected.focused')!;
     expect(row.dataset.channelIdx).toBe('1');
@@ -230,8 +230,8 @@ describe('entry channel focus', () => {
   });
 
   it('focuses the channel that was playing before the guide opened', () => {
-    grid.focusChannel(1);
-    grid.render();
+    guide.focusChannel(1);
+    guide.render();
     Focus.flush();
 
     expect(container.querySelector('.epg-channel-item.focused')
@@ -239,8 +239,8 @@ describe('entry channel focus', () => {
   });
 
   it('falls back to the first visible channel when the playing channel is missing', () => {
-    grid.focusChannel(99);
-    grid.render();
+    guide.focusChannel(99);
+    guide.render();
     Focus.flush();
 
     expect(container.querySelector('.epg-channel-item.focused')
@@ -252,8 +252,8 @@ describe('entry channel focus', () => {
       { name: 'Chan A', group: 'News', url: 'http://host/a?token=t1', playlistIds: ['p1'] },
       { name: 'Chan A', group: 'News', url: 'http://host/a?token=t2', playlistIds: ['p1'] },
     ];
-    grid.focusChannel(1);
-    grid.render();
+    guide.focusChannel(1);
+    guide.render();
     Focus.flush();
 
     const keys = channelItems().map(item => item.getAttribute('data-key'));
@@ -269,31 +269,31 @@ function clickData(attr: string, value: number): void {
     .dispatchEvent(new MouseEvent('click', { bubbles: true }));
 }
 
-describe('EpgGrid.render', () => {
-  beforeEach(() => grid.render());
+describe('Guide.render', () => {
+  beforeEach(() => guide.render());
 
   it('keeps the selected program when a delayed guide inserts earlier rows', () => {
-    grid.handleAction('right');
-    grid.handleAction('down');
+    guide.handleAction('right');
+    guide.handleAction('down');
     Focus.flush();
     expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Noon Show');
     state.programmes['Chan A'] = [prog(9, 0, 10, 0, 'Earlier'), ...state.programmes['Chan A']];
-    grid.render();
+    guide.render();
     Focus.flush();
     expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Noon Show');
   });
 
   it('keeps the selected calendar date through an empty channel and a longer archive', () => {
     state.programmes = { 'Chan A': [prog(-48, 0, -47, 0, 'Old'), prog(12, 0, 13, 0, 'Today')] };
-    grid.resetDay();
-    grid.render();
+    guide.resetDay();
+    guide.render();
     expect(dateItems()[2].classList.contains('selected')).toBe(true);
     state.programmes = {};
-    grid.focusChannel(1);
-    grid.render();
+    guide.focusChannel(1);
+    guide.render();
     expect(dateItems()).toHaveLength(0);
     state.programmes = { 'Chan B': [prog(-120, 0, -119, 0, 'Older'), prog(12, 0, 13, 0, 'Still today')] };
-    grid.render();
+    guide.render();
     expect(container.querySelector('.epg-date-item.today.selected')).not.toBeNull();
     expect(progItems()[0]?.textContent).toContain('Still today');
   });
@@ -323,7 +323,7 @@ describe('EpgGrid.render', () => {
 
   it('does not force focused-item layout on a render', () => {
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
-    grid.render();
+    guide.render();
     Focus.flush();
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
   });
@@ -338,7 +338,7 @@ describe('EpgGrid.render', () => {
     const description = 'word '.repeat(60).trim();
     const [first, ...rest] = state.programmes['Chan A'];
     state.programmes['Chan A'] = [{ ...first, description }, ...rest];
-    grid.render();
+    guide.render();
 
     expect(progItems()[0].querySelector('.epg-prog-desc')!.textContent).toBe(description);
   });
@@ -352,7 +352,7 @@ describe('EpgGrid.render', () => {
       ...programme,
       description: '',
     }));
-    grid.render();
+    guide.render();
 
     expect(container.querySelector<HTMLElement>(
       '#epg-programmes .epg-virtual-spacer',
@@ -371,7 +371,7 @@ describe('EpgGrid.render', () => {
         : original.call(this);
     };
     try {
-      grid.render();
+      guide.render();
       expect(container.querySelector<HTMLElement>(
         '#epg-programmes .epg-virtual-spacer',
       )?.style.height).toBe('324px');
@@ -394,12 +394,12 @@ describe('EpgGrid.render', () => {
       url: `http://host/${String(index)}`,
       playlistIds: [],
     }));
-    grid.focusChannel(0);
-    grid.render(true);
+    guide.focusChannel(0);
+    guide.render(true);
     const list = container.querySelector<HTMLElement>('.epg-channel-list')!;
     list.scrollTop = 2000;
 
-    grid.render();
+    guide.render();
 
     expect(list.scrollTop).toBe(2000);
   });
@@ -419,7 +419,7 @@ describe('EpgGrid.render', () => {
       })),
     };
 
-    grid.render();
+    guide.render();
 
     expect(channelItems().length).toBeLessThan(50);
     expect(progItems().length).toBeLessThan(40);
@@ -440,8 +440,8 @@ describe('EpgGrid.render', () => {
     playlistMock.getGroupCount = () => 1;
     playlistMock.groupsRevision++;
     try {
-      grid.render();
-      grid.handleAction('left');
+      guide.render();
+      guide.handleAction('left');
       expect(container.querySelectorAll('.epg-group-option').length).toBeLessThan(60);
       expect(container.querySelector('.epg-group-options-spacer')?.getAttribute('style'))
         .toBe('height:2200088px');
@@ -451,7 +451,7 @@ describe('EpgGrid.render', () => {
       Object.defineProperty(list, 'clientHeight', { value: 440 });
       const row = list.querySelector<HTMLElement>('[data-group-index="18"]')!;
       row.getBoundingClientRect = () => ({ top: 792 - list.scrollTop, bottom: 836 - list.scrollTop } as DOMRect);
-      for (let i = 0; i < 18; i++) grid.handleAction('down');
+      for (let i = 0; i < 18; i++) guide.handleAction('down');
       Focus.flush();
       expect(list.querySelector('[data-group-index="18"].focused')).not.toBeNull();
       expect(list.querySelector('[data-group-index="26"]')).not.toBeNull();
@@ -463,34 +463,34 @@ describe('EpgGrid.render', () => {
   });
 });
 
-describe('EpgGrid playlist replacement', () => {
+describe('Guide playlist replacement', () => {
   it('lets go of a playlist replaced while the guide is hidden, then lists the new one', () => {
-    grid.render();
+    guide.render();
     const replaced = state.channels[0];
     state.channels = [
       { name: 'Chan C', group: 'News', url: 'http://host/c', playlistIds: ['p1'] },
       { name: 'Chan D', group: 'Sports', url: 'http://host/d', playlistIds: ['p2'] },
     ];
 
-    grid.releaseStaleChannels();
+    guide.releaseStaleChannels();
 
-    expect(retains(grid, replaced)).toBe(false);
-    grid.render();
+    expect(retains(guide, replaced)).toBe(false);
+    guide.render();
     expect(channelItems().map(el => el.querySelector('.epg-ch-name')!.textContent)).toEqual(['Chan C', 'Chan D']);
   });
 
   it('keeps the lists it built while the playlist is unchanged', () => {
-    grid.render();
+    guide.render();
     const shown = state.channels[0];
 
-    grid.releaseStaleChannels();
+    guide.releaseStaleChannels();
 
-    expect(retains(grid, shown)).toBe(true);
+    expect(retains(guide, shown)).toBe(true);
   });
 });
 
-describe('EpgGrid mouse interaction', () => {
-  beforeEach(() => grid.render());
+describe('Guide mouse interaction', () => {
+  beforeEach(() => guide.render());
 
   it('selecting a different channel re-renders its (empty) guide', () => {
     clickData('data-channel-idx', 1);
@@ -521,7 +521,7 @@ describe('EpgGrid mouse interaction', () => {
       { name: 'Chan B', url: 'http://host/b' },
     ];
     storageMock.getCatchupProgressList.mockReturnValue([]);
-    grid.render();
+    guide.render();
     clickData('data-prog-idx', 0); // Morning 10:00-11:00, before noon
     expect(onSelect).toHaveBeenCalledTimes(1);
     const [idx, catchup] = onSelect.mock.calls[0];
@@ -535,7 +535,7 @@ describe('EpgGrid mouse interaction', () => {
     const [first, ...rest] = state.programmes['Chan A'];
     state.programmes['Chan A'] = [{ ...first, catchupId: 'p1' }, ...rest];
     storageMock.getCatchupProgressList.mockReturnValue([]);
-    grid.render();
+    guide.render();
     clickData('data-prog-idx', 0);
     expect(onSelect.mock.calls[0][1]).toMatchObject({ title: 'Morning', catchupId: 'p1' });
     expect(archiveMock.isAvailable).toHaveBeenCalledWith(
@@ -551,7 +551,7 @@ describe('EpgGrid mouse interaction', () => {
       channelKey: 'k', progStart: start, progEnd: start + 3_600_000, position: 600,
       duration: 3600, updatedAt: 1, completed: false,
     }]);
-    grid.render();
+    guide.render();
     expect(container.querySelector('[data-prog-idx="0"] .epg-catchup-badge')).toBeNull();
     expect(container.querySelector('[data-prog-idx="0"] .epg-catchup-progress')).toBeNull();
 
@@ -566,7 +566,7 @@ describe('EpgGrid mouse interaction', () => {
     // The archive days leave this program out.
     archiveMock.isAvailable.mockReturnValue(false);
     storageMock.getCatchupProgressList.mockReturnValue([]);
-    grid.render();
+    guide.render();
     expect(container.querySelector('[data-prog-idx="0"] .epg-replay-glyph')).toBeNull();
 
     clickData('data-prog-idx', 0);
@@ -582,25 +582,25 @@ describe('EpgGrid mouse interaction', () => {
   });
 });
 
-describe('EpgGrid.handleAction', () => {
-  beforeEach(() => grid.render());
+describe('Guide.handleAction', () => {
+  beforeEach(() => guide.render());
 
   it('sets the reminder on the displayed program when an earlier listing expires before OK', () => {
     state.programmes['Chan A'] = [
       prog(11, 0, 12, 0, 'Expired'), prog(13, 0, 14, 0, 'Selected'), prog(14, 0, 15, 0, 'Later'),
     ];
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('down');
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('down');
     state.programmes['Chan A'] = state.programmes['Chan A'].slice(1);
-    grid.handleAction('select');
+    guide.handleAction('select');
     expect(reminderMock.add).toHaveBeenCalledWith(expect.objectContaining({ title: 'Selected' }));
   });
 
   it.each(['key', 'click'])('does not activate a replacement when the focused program expires before %s', via => {
-    grid.handleAction('right');
+    guide.handleAction('right');
     state.programmes['Chan A'] = [prog(13, 0, 14, 0, 'Replacement')];
-    if (via === 'key') grid.handleAction('select');
+    if (via === 'key') guide.handleAction('select');
     else clickData('data-prog-idx', 0);
     expect(reminderMock.add).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
@@ -608,39 +608,39 @@ describe('EpgGrid.handleAction', () => {
   });
 
   it('does not set a reminder on tomorrow when the displayed day expires before OK', () => {
-    grid.handleAction('right');
+    guide.handleAction('right');
     state.programmes['Chan A'] = state.programmes['Chan A'].slice(-1);
-    grid.handleAction('select');
+    guide.handleAction('select');
     expect(reminderMock.add).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
   });
 
   it('select on the channels column plays the channel', () => {
-    grid.handleAction('select');
+    guide.handleAction('select');
     expect(onSelect).toHaveBeenCalledWith(0, undefined, { group: 'builtin:all', playlist: undefined });
   });
 
   it('right moves focus to the programs column', () => {
-    grid.handleAction('right');
+    guide.handleAction('right');
     expect(container.querySelector('.epg-programmes-pane')!.classList.contains('pane-focused')).toBe(true);
   });
 
   it('reaches reminder management after the last date with the D-pad', () => {
-    grid.handleAction('right'); // channels -> programmes
-    grid.handleAction('up'); // programmes -> dates
-    grid.handleAction('right'); // tomorrow
-    grid.handleAction('right'); // legend
+    guide.handleAction('right'); // channels -> programmes
+    guide.handleAction('up'); // programmes -> dates
+    guide.handleAction('right'); // tomorrow
+    guide.handleAction('right'); // legend
     expect(container.querySelector('.epg-reminder-entry.focused')).not.toBeNull();
 
-    grid.handleAction('select');
+    guide.handleAction('select');
     expect(onManageReminders).toHaveBeenCalledOnce();
   });
 
   it('moves programme focus inside the rendered window without a full render', () => {
-    grid.handleAction('right');
-    const render = vi.spyOn(grid, 'render');
+    guide.handleAction('right');
+    const render = vi.spyOn(guide, 'render');
 
-    grid.handleAction('down');
+    guide.handleAction('down');
 
     expect(render).not.toHaveBeenCalled();
     expect(container.querySelector('[data-prog-idx="1"]')?.classList.contains('focused')).toBe(true);
@@ -656,28 +656,28 @@ describe('EpgGrid.handleAction', () => {
       category: '',
       icon: '',
     }));
-    grid.render();
-    grid.handleAction('right');
-    const render = vi.spyOn(grid, 'render');
+    guide.render();
+    guide.handleAction('right');
+    const render = vi.spyOn(guide, 'render');
 
-    grid.handleAction('channel_down');
+    guide.handleAction('channel_down');
     expect(render).not.toHaveBeenCalled();
-    grid.handleAction('channel_down');
+    guide.handleAction('channel_down');
 
     expect(render).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-prog-idx="20"]')?.classList.contains('focused')).toBe(true);
   });
 
   it('down moves the channel selection', () => {
-    grid.handleAction('down');
+    guide.handleAction('down');
     expect(channelItems()[1].classList.contains('selected')).toBe(true);
   });
 
   it('shows a channel run through by the D-pad once the selection rests', () => {
     state.programmes['Chan B'] = [prog(12, 0, 13, 0, 'B Show')];
-    grid.render();
+    guide.render();
 
-    grid.handleAction('down');
+    guide.handleAction('down');
     expect(channelItems()[1].classList.contains('selected')).toBe(true);
     expect(channelItems()[0].classList.contains('selected')).toBe(false);
     expect(progItems()[0].textContent).toContain('Morning');
@@ -689,9 +689,9 @@ describe('EpgGrid.handleAction', () => {
 
   it('renders no pane for a channel left by Back before it rested', () => {
     container.classList.add('view');
-    const render = vi.spyOn(grid, 'render');
-    grid.handleAction('down');
-    grid.deactivateFilters();
+    const render = vi.spyOn(guide, 'render');
+    guide.handleAction('down');
+    guide.deactivateFilters();
     vi.advanceTimersByTime(150);
 
     expect(render).not.toHaveBeenCalled();
@@ -700,24 +700,24 @@ describe('EpgGrid.handleAction', () => {
   it('renders no hidden Guide when a channel rests, and shows that channel next', () => {
     state.programmes['Chan B'] = [prog(12, 0, 13, 0, 'B Show')];
     container.classList.add('view');
-    grid.render();
-    const render = vi.spyOn(grid, 'render');
-    grid.handleAction('down');
+    guide.render();
+    const render = vi.spyOn(guide, 'render');
+    guide.handleAction('down');
     container.classList.add('hidden');
     vi.advanceTimersByTime(150);
     expect(render).not.toHaveBeenCalled();
 
     container.classList.remove('hidden');
-    grid.render();
+    guide.render();
     expect(progItems()[0].textContent).toContain('B Show');
   });
 
   it('tunes a channel OK pressed before it rested without rendering its pane', () => {
     container.classList.add('view');
     onSelect.mockImplementation(() => container.classList.add('hidden'));
-    const render = vi.spyOn(grid, 'render');
-    grid.handleAction('down');
-    grid.handleAction('select');
+    const render = vi.spyOn(guide, 'render');
+    guide.handleAction('down');
+    guide.handleAction('select');
 
     expect(onSelect).toHaveBeenCalledWith(1, undefined, { group: 'builtin:all', playlist: undefined });
     expect(render).not.toHaveBeenCalled();
@@ -728,9 +728,9 @@ describe('EpgGrid.handleAction', () => {
   it('shows the channel a PIN prompt keeps the Guide on after a quick move and OK', () => {
     state.programmes['Chan B'] = [prog(12, 0, 13, 0, 'B Show')];
     container.classList.add('view');
-    grid.render();
-    grid.handleAction('down');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('down');
+    guide.handleAction('select');
 
     expect(onSelect).toHaveBeenCalledWith(1, undefined, { group: 'builtin:all', playlist: undefined });
     expect(progItems()).toHaveLength(1);
@@ -739,10 +739,10 @@ describe('EpgGrid.handleAction', () => {
 
   it('enters the programmes of the channel just moved to', () => {
     state.programmes['Chan B'] = [prog(12, 0, 13, 0, 'B Show')];
-    grid.render();
+    guide.render();
 
-    grid.handleAction('down');
-    grid.handleAction('right');
+    guide.handleAction('down');
+    guide.handleAction('right');
     Focus.flush();
 
     expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('B Show');
@@ -750,37 +750,37 @@ describe('EpgGrid.handleAction', () => {
 
   it('says in the legend what OK does where the ring rests', () => {
     const hint = () => container.querySelector('.epg-hints .key-ok')?.parentElement?.textContent?.trim() ?? '';
-    grid.render();
+    guide.render();
     expect(hint()).toContain('Watch now');
     expect(container.querySelector('.epg-hints')?.textContent).toContain('Back to now');
 
-    grid.handleAction('right'); // Morning, aired, no catch-up: OK tunes in live
+    guide.handleAction('right'); // Morning, aired, no catch-up: OK tunes in live
     expect(hint()).toContain('Watch live');
-    grid.handleAction('down');
-    grid.handleAction('down'); // Afternoon, upcoming
+    guide.handleAction('down');
+    guide.handleAction('down'); // Afternoon, upcoming
     expect(hint()).toContain('Set reminder');
   });
 
   it('follows the ring onto a hovered program, and keeps it after a render', () => {
     const hint = () => container.querySelector('.epg-hints .key-ok')?.parentElement?.textContent?.trim() ?? '';
-    grid.handleAction('right');
-    grid.handleAction('down');
-    grid.handleAction('down'); // Afternoon, upcoming
+    guide.handleAction('right');
+    guide.handleAction('down');
+    guide.handleAction('down'); // Afternoon, upcoming
     expect(hint()).toContain('Set reminder');
 
     container.querySelector<HTMLElement>('[data-prog-idx="1"]')!
       .dispatchEvent(new CustomEvent('nav:hover', { bubbles: true })); // Noon Show, airing
     expect(hint()).toContain('Watch now');
-    grid.render();
+    guide.render();
     expect(hint()).toContain('Watch now');
 
-    grid.handleAction('select');
+    guide.handleAction('select');
     expect(reminderMock.add).not.toHaveBeenCalled();
     expect(onSelect).toHaveBeenCalledWith(0, undefined, { group: 'builtin:all', playlist: undefined });
   });
 
   it('offers no OK in the legend while the search box has the caret, and OK once a click drops it', () => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     container.querySelector<HTMLElement>('[data-prog-idx="1"]')!
       .dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
     expect(container.querySelector('.epg-hints .key-ok')).toBeNull();
@@ -800,12 +800,12 @@ describe('EpgGrid.handleAction', () => {
     archiveMock.getCached.mockReturnValue(new Set());
     archiveMock.load.mockResolvedValue(new Set());
     archiveMock.isAvailable.mockReturnValue(false);
-    grid.render();
-    grid.handleAction('right'); // Morning, aired
+    guide.render();
+    guide.handleAction('right'); // Morning, aired
 
     expect(container.querySelector('.epg-hints .key-ok')).toBeNull();
     expect(container.querySelector('.epg-hints')?.textContent).toContain('Back to now');
-    grid.handleAction('select');
+    guide.handleAction('select');
     await Promise.resolve();
     expect(onSelect).not.toHaveBeenCalled();
     expect(toastMock).toHaveBeenCalledWith("This program isn't available for catch-up.");
@@ -813,23 +813,23 @@ describe('EpgGrid.handleAction', () => {
 
   it('offers catch-up in the legend for an aired program the archive holds', () => {
     state.channels[0] = { ...state.channels[0], catchupSource: 'http://host/c' };
-    grid.render();
-    grid.handleAction('right');
+    guide.render();
+    guide.handleAction('right');
     expect(container.querySelector('.epg-hints')?.textContent).toContain('Play catch-up');
   });
 
   it('goes back to a program on air since the day before', () => {
     vi.setSystemTime(new Date(Y, M, D + 1, 0, 15));
     state.programmes = { 'Chan A': [prog(23, 30, 24, 30, 'Overnight'), prog(24, 30, 25, 30, 'Upcoming')] };
-    grid.resetDay();
-    grid.render();
+    guide.resetDay();
+    guide.render();
     expect(container.querySelector('.epg-date-item.selected.today')).not.toBeNull();
-    grid.handleAction('red');
+    guide.handleAction('red');
     Focus.flush();
     expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Overnight');
     expect(container.querySelector('.epg-date-item.selected.today')).toBeNull();
     vi.setSystemTime(new Date(Y, M, D + 1, 0, 45));
-    grid.handleAction('red');
+    guide.handleAction('red');
     Focus.flush();
     expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Upcoming');
   });
@@ -837,9 +837,9 @@ describe('EpgGrid.handleAction', () => {
   it('stays on today for a program there that overlaps one from the day before', () => {
     vi.setSystemTime(new Date(Y, M, D + 1, 0, 15));
     state.programmes = { 'Chan A': [prog(22, 0, 27, 0, 'Block'), prog(24, 0, 25, 0, 'Part')] };
-    grid.resetDay();
-    grid.render();
-    grid.handleAction('red');
+    guide.resetDay();
+    guide.render();
+    guide.handleAction('red');
     Focus.flush();
     expect(container.querySelector('.epg-date-item.selected.today')).not.toBeNull();
     expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Part');
@@ -847,18 +847,18 @@ describe('EpgGrid.handleAction', () => {
 
   it('asks whether to watch the program on air live or start it over', async () => {
     state.channels[0] = { ...state.channels[0], catchupSource: 'http://host/catchup/{start}' };
-    grid.render();
-    grid.handleAction('red'); // Noon Show, airing
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('red'); // Noon Show, airing
+    guide.handleAction('select');
     expect(onSelect).not.toHaveBeenCalled();
     const buttons = () => Array.from(document.querySelectorAll('.catchup-resume-btn')).map(b => b.textContent?.trim());
     expect(document.querySelector('.catchup-resume-message')?.textContent).toBe('Noon Show');
     expect(buttons()).toEqual(['Watch live', 'Start over', 'Cancel']);
-    grid.handleAction('select'); // Watch live, focused first
+    guide.handleAction('select'); // Watch live, focused first
     expect(onSelect).toHaveBeenLastCalledWith(0, undefined, expect.anything());
-    grid.handleAction('select');
-    grid.handleAction('right');
-    grid.handleAction('select'); // Start Over
+    guide.handleAction('select');
+    guide.handleAction('right');
+    guide.handleAction('select'); // Start Over
     await vi.runAllTimersAsync();
     const [idx, catchup] = onSelect.mock.calls[1];
     expect(idx).toBe(0);
@@ -868,11 +868,11 @@ describe('EpgGrid.handleAction', () => {
 
   it('watches live, not the archive, when the program ends while it asks', () => {
     state.channels[0] = { ...state.channels[0], catchupSource: 'http://host/catchup/{start}' };
-    grid.render();
-    grid.handleAction('red');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('red');
+    guide.handleAction('select');
     vi.setSystemTime(new Date(Y, M, D, 12, 31));
-    grid.handleAction('select'); // Watch live
+    guide.handleAction('select'); // Watch live
     expect(onSelect).toHaveBeenCalledWith(0, undefined, expect.anything());
   });
 
@@ -883,15 +883,15 @@ describe('EpgGrid.handleAction', () => {
       channelKey: 'k', progStart: start, progEnd: start + 3_600_000, position: 600,
       duration: 3600, updatedAt: 1, completed: false,
     }]);
-    grid.render();
-    grid.handleAction('red');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('red');
+    guide.handleAction('select');
     const buttons = Array.from(document.querySelectorAll('.catchup-resume-btn')).map(b => b.textContent?.trim());
     expect(buttons).toEqual(['Watch live', 'Resume', 'Start over', 'Cancel']);
     // Ten minutes into the program on air, by the clock.
     expect(document.querySelector('.catchup-resume-message')?.textContent).toContain(formatTime(new Date(start + 600_000)));
-    grid.handleAction('right');
-    grid.handleAction('select'); // Resume
+    guide.handleAction('right');
+    guide.handleAction('select'); // Resume
     await vi.runAllTimersAsync();
     expect(onSelect.mock.calls[0][1]).toMatchObject({ title: 'Noon Show', resumeSecs: 600 });
   });
@@ -907,12 +907,12 @@ describe('EpgGrid.handleAction', () => {
       release = () => { loaded = true; resolve(new Set()); };
     }));
     archiveMock.isAvailable.mockImplementation(() => !loaded);
-    grid.render();
-    grid.handleAction('red');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('red');
+    guide.handleAction('select');
     expect(document.querySelector('.catchup-resume-prompt:not(.hidden)')).not.toBeNull();
-    grid.handleAction('right');
-    grid.handleAction('select'); // Start over, while the archive loads
+    guide.handleAction('right');
+    guide.handleAction('select'); // Start over, while the archive loads
     await vi.runAllTimersAsync();
     expect(onSelect).not.toHaveBeenCalled();
     release();
@@ -928,12 +928,12 @@ describe('EpgGrid.handleAction', () => {
     let release!: () => void;
     archiveMock.load.mockImplementation(() => new Promise(resolve => { release = () => resolve(new Set()); }));
     archiveMock.isAvailable.mockReturnValue(true);
-    grid.render();
-    grid.handleAction('red');
-    grid.handleAction('select');
-    grid.handleAction('right');
-    grid.handleAction('select'); // Start over, while the archive loads
-    grid.handleAction('up'); // Morning
+    guide.render();
+    guide.handleAction('red');
+    guide.handleAction('select');
+    guide.handleAction('right');
+    guide.handleAction('select'); // Start over, while the archive loads
+    guide.handleAction('up'); // Morning
     release();
     await vi.runAllTimersAsync();
     expect(onSelect).not.toHaveBeenCalled();
@@ -952,12 +952,12 @@ describe('EpgGrid.handleAction', () => {
     archiveMock.load.mockImplementation(async () => { loaded = true; return new Set(); });
     archiveMock.isAvailable.mockImplementation(() => !loaded);
     storageMock.clearCatchupProgress.mockClear();
-    grid.render();
-    grid.handleAction('red');
-    grid.handleAction('select');
-    grid.handleAction('right');
-    grid.handleAction('right');
-    grid.handleAction('select'); // Start over
+    guide.render();
+    guide.handleAction('red');
+    guide.handleAction('select');
+    guide.handleAction('right');
+    guide.handleAction('right');
+    guide.handleAction('select'); // Start over
     await vi.runAllTimersAsync();
     expect(storageMock.clearCatchupProgress).not.toHaveBeenCalled();
     expect(toastMock).toHaveBeenCalledWith("This program isn't available for catch-up.");
@@ -968,20 +968,20 @@ describe('EpgGrid.handleAction', () => {
       ...state.channels[0], catchupSource: 'http://host/catchup/{start}', catchupAccountId: 'x', catchupStreamId: '1',
     };
     archiveMock.load.mockRejectedValue(new Error('timeout'));
-    grid.render();
-    grid.handleAction('red');
-    grid.handleAction('select');
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('red');
+    guide.handleAction('select');
+    guide.handleAction('right');
+    guide.handleAction('select');
     await vi.runAllTimersAsync();
     expect(onSelect.mock.calls[0][1]).toMatchObject({ title: 'Noon Show' });
   });
 
   it('tunes the program on air live at once where the archive URL has no start', () => {
     state.channels[0] = { ...state.channels[0], catchupSource: 'http://host/c' };
-    grid.render();
-    grid.handleAction('red');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('red');
+    guide.handleAction('select');
     expect(onSelect).toHaveBeenCalledWith(0, undefined, expect.anything());
     expect(document.querySelector('.catchup-resume-prompt:not(.hidden)')).toBeNull();
   });
@@ -989,7 +989,7 @@ describe('EpgGrid.handleAction', () => {
   it('red goes back to today and the program airing now', () => {
     clickData('data-day-index', 1);
     expect(dateItems()[1].classList.contains('selected')).toBe(true);
-    grid.handleAction('red');
+    guide.handleAction('red');
     Focus.flush();
     expect(dateItems()[0].classList.contains('selected')).toBe(true);
     expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Noon Show');
@@ -1004,13 +1004,13 @@ describe('EpgGrid.handleAction', () => {
       category: '',
       icon: '',
     }];
-    grid.focusChannel(1);
-    grid.render();
+    guide.focusChannel(1);
+    guide.render();
     clickData('data-day-index', 0);
-    grid.handleAction('down');
+    guide.handleAction('down');
     expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Yesterday AM');
 
-    grid.handleAction('red');
+    guide.handleAction('red');
     Focus.flush();
     expect(dateItems()[1].classList.contains('selected')).toBe(true);
     expect(dateItems()[1].classList.contains('focused')).toBe(true);
@@ -1038,16 +1038,16 @@ describe('EpgGrid.handleAction', () => {
 
   it('leaves another day where it is on green', () => {
     clickData('data-day-index', 1);
-    grid.handleAction('green');
+    guide.handleAction('green');
     expect(dateItems()[1].classList.contains('selected')).toBe(true);
   });
 
   it('red leaves the search box for the program airing now', () => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     const input = container.querySelector<HTMLInputElement>('.epg-search-input')!;
     expect(document.activeElement).toBe(input);
 
-    grid.handleAction('red');
+    guide.handleAction('red');
     Focus.flush();
     expect(document.activeElement).not.toBe(input);
     expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Noon Show');
@@ -1056,10 +1056,10 @@ describe('EpgGrid.handleAction', () => {
 
   it('red closes the group menu and goes back to now', () => {
     Focus.install();
-    grid.handleAction('left');
+    guide.handleAction('left');
     expect(container.querySelector('.epg-group-menu')).not.toBeNull();
 
-    grid.handleAction('red');
+    guide.handleAction('red');
     Focus.flush();
     expect(container.querySelector('.epg-group-menu')).toBeNull();
     expect(container.querySelector('.epg-programme-item.focused')?.textContent).toContain('Noon Show');
@@ -1067,13 +1067,13 @@ describe('EpgGrid.handleAction', () => {
   });
 });
 
-describe('EpgGrid playlist tabs', () => {
+describe('Guide playlist tabs', () => {
   beforeEach(() => {
     state.playlistTabs = [
       { id: 'p1', name: 'Playlist 1' },
       { id: 'p2', name: 'Xtream 1' },
     ];
-    grid.render();
+    guide.render();
   });
 
   it('renders All and each configured source', () => {
@@ -1090,18 +1090,18 @@ describe('EpgGrid playlist tabs', () => {
       .toEqual(['Chan B']);
     expect(container.querySelector('[data-channel-idx="1"]')).not.toBeNull();
 
-    grid.handleAction('down');
-    grid.handleAction('down');
-    grid.handleAction('select');
+    guide.handleAction('down');
+    guide.handleAction('down');
+    guide.handleAction('select');
     expect(onSelect).toHaveBeenCalledWith(1, undefined, { group: 'builtin:all', playlist: 'p2' });
   });
 
   it('supports remote navigation and activation of source tabs', () => {
-    grid.handleAction('up');
-    grid.handleAction('up');
-    grid.handleAction('right');
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.handleAction('up');
+    guide.handleAction('up');
+    guide.handleAction('right');
+    guide.handleAction('right');
+    guide.handleAction('select');
 
     expect(container.querySelector<HTMLElement>('[data-playlist="p2"]')!
       .classList.contains('active')).toBe(true);
@@ -1110,8 +1110,8 @@ describe('EpgGrid playlist tabs', () => {
   });
 });
 
-describe('EpgGrid group and channel filters', () => {
-  beforeEach(() => grid.render());
+describe('Guide group and channel filters', () => {
+  beforeEach(() => guide.render());
 
   it('opens a source-aware group menu and filters with global channel indices', () => {
     container.querySelector<HTMLElement>('[data-epg-group-toggle]')!
@@ -1131,7 +1131,7 @@ describe('EpgGrid group and channel filters', () => {
 
   it('filters favorites while preserving global channel indices', () => {
     state.channels[1].favorite = true;
-    grid.render();
+    guide.render();
     container.querySelector<HTMLElement>('[data-epg-group-toggle]')!
       .dispatchEvent(new MouseEvent('click', { bubbles: true }));
     container.querySelector<HTMLElement>('[data-epg-group="builtin:favorites"]')!
@@ -1149,7 +1149,7 @@ describe('EpgGrid group and channel filters', () => {
       { id: 'p1', name: 'Playlist 1' },
       { id: 'p2', name: 'Xtream 1' },
     ];
-    grid.render();
+    guide.render();
     container.querySelector<HTMLElement>('[data-playlist="p1"]')!
       .dispatchEvent(new MouseEvent('click', { bubbles: true }));
     container.querySelector<HTMLElement>('[data-epg-group-toggle]')!
@@ -1166,7 +1166,7 @@ describe('EpgGrid group and channel filters', () => {
       { id: 'p1', name: 'Playlist 1' },
       { id: 'p2', name: 'Xtream 1' },
     ];
-    grid.render();
+    guide.render();
     container.querySelector<HTMLElement>('[data-playlist="p1"]')!
       .dispatchEvent(new MouseEvent('click', { bubbles: true }));
     container.querySelector<HTMLElement>('[data-epg-group-toggle]')!
@@ -1240,36 +1240,36 @@ describe('EpgGrid group and channel filters', () => {
   });
 
   it('opens groups with Left and selects a group with the remote', () => {
-    grid.handleAction('left');
-    expect(grid.isFilterOpen).toBe(true);
+    guide.handleAction('left');
+    expect(guide.isFilterOpen).toBe(true);
 
-    grid.handleAction('down');
-    grid.handleAction('down');
-    grid.handleAction('down');
-    grid.handleAction('select');
+    guide.handleAction('down');
+    guide.handleAction('down');
+    guide.handleAction('down');
+    guide.handleAction('select');
 
-    expect(grid.isFilterOpen).toBe(false);
+    expect(guide.isFilterOpen).toBe(false);
     expect(channelItems()).toHaveLength(1);
     expect(channelItems()[0].querySelector('.epg-ch-name')!.textContent).toBe('Chan B');
   });
 
   it('takes the keys and the only ring into the open group menu', () => {
-    grid.handleAction('left');
-    grid.handleAction('down');
+    guide.handleAction('left');
+    guide.handleAction('down');
 
     expect(Focus.owner()?.id).toBe('guide.groups');
     const option = container.querySelector('[data-group-index="1"]')!;
     expect(option.classList.contains('focused')).toBe(true);
     expect(container.querySelectorAll('.focused')).toHaveLength(1);
 
-    grid.handleAction('back');
-    expect(Focus.owner()?.id).toBe('guide.grid');
+    guide.handleAction('back');
+    expect(Focus.owner()?.id).toBe('view.guide');
     expect(container.querySelector('.epg-group-button')!.classList.contains('focused')).toBe(true);
     expect(container.querySelectorAll('.focused')).toHaveLength(1);
   });
 
   it('pops the group menu scope when the reminders bell is clicked', () => {
-    grid.handleAction('left');
+    guide.handleAction('left');
     expect(Focus.owner()?.id).toBe('guide.groups');
     const pop = vi.spyOn(Focus, 'pop');
 
@@ -1282,7 +1282,7 @@ describe('EpgGrid group and channel filters', () => {
 
   it('keeps the hover behind the open group menu from moving the Guide', () => {
     Focus.install();
-    grid.handleAction('left');
+    guide.handleAction('left');
     container.querySelector<HTMLElement>('[data-prog-idx="1"]')!
       .dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
     container.querySelector<HTMLElement>('[data-group-index="2"]')!
@@ -1291,13 +1291,13 @@ describe('EpgGrid group and channel filters', () => {
     expect(container.querySelector('[data-group-index="2"]')!.classList.contains('focused')).toBe(true);
     expect(container.querySelectorAll('.focused')).toHaveLength(1);
 
-    grid.handleAction('back');
+    guide.handleAction('back');
     expect(container.querySelector('.epg-group-button')!.classList.contains('focused')).toBe(true);
     expect(container.querySelector('[data-prog-idx="1"]')!.classList.contains('focused')).toBe(false);
   });
 
   it('keeps the only ring on the search box while it has the caret', () => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     const input = container.querySelector<HTMLInputElement>('.epg-search-input')!;
     container.querySelector<HTMLElement>('[data-prog-idx="1"]')!
       .dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
@@ -1313,13 +1313,13 @@ describe('EpgGrid group and channel filters', () => {
   });
 
   it('keeps Channel Up and Down from moving a programme hovered while typing', () => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     const input = container.querySelector<HTMLInputElement>('.epg-search-input')!;
     container.querySelector<HTMLElement>('[data-prog-idx="1"]')!
       .dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
-    grid.handleAction('channel_down');
-    grid.handleAction('channel_up');
-    grid.handleAction('channel_down');
+    guide.handleAction('channel_down');
+    guide.handleAction('channel_up');
+    guide.handleAction('channel_down');
 
     input.blur();
     Focus.flush();
@@ -1330,12 +1330,12 @@ describe('EpgGrid group and channel filters', () => {
     ['Back', { key: 'Escape' }],
     ['OK', { key: 'Enter' }],
   ])('reveals no programme hovered while typing when %s leaves the search box', (_name, init) => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     const input = container.querySelector<HTMLInputElement>('.epg-search-input')!;
     container.querySelector<HTMLElement>('[data-prog-idx="1"]')!
       .dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
-    const reveal = vi.spyOn(grid as unknown as { revealGridKey: (key: string) => boolean | null },
-      'revealGridKey');
+    const reveal = vi.spyOn(guide as unknown as { revealKey: (key: string) => boolean | null },
+      'revealKey');
 
     setInputMode('keys');
     input.dispatchEvent(new KeyboardEvent('keydown', { ...init, bubbles: true }));
@@ -1347,15 +1347,15 @@ describe('EpgGrid group and channel filters', () => {
   });
 
   it('reveals no programme hovered while typing when the Back button leaves the search box', () => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     const input = container.querySelector<HTMLInputElement>('.epg-search-input')!;
     container.querySelector<HTMLElement>('[data-prog-idx="1"]')!
       .dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
-    const reveal = vi.spyOn(grid as unknown as { revealGridKey: (key: string) => boolean | null },
-      'revealGridKey');
+    const reveal = vi.spyOn(guide as unknown as { revealKey: (key: string) => boolean | null },
+      'revealKey');
 
     setInputMode('keys');
-    grid.handleAction('back');
+    guide.handleAction('back');
     Focus.flush();
     setInputMode('pointer');
 
@@ -1367,7 +1367,7 @@ describe('EpgGrid group and channel filters', () => {
     const prompt = document.createElement('div');
     document.body.appendChild(prompt);
     const scope = Focus.register({ id: scopeId('test.prompt'), root: prompt, restrict: 'self-only' });
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     const input = container.querySelector<HTMLInputElement>('.epg-search-input')!;
     expect(document.activeElement).toBe(input);
 
@@ -1382,15 +1382,15 @@ describe('EpgGrid group and channel filters', () => {
     const tabBar = document.createElement('div');
     document.body.appendChild(tabBar);
     const tabScope = Focus.register({ id: scopeId('test.tabbar'), root: tabBar });
-    grid = new EpgGrid(container, onSelect, () => Focus.push(tabScope), onManageReminders);
-    Focus.setBase(() => grid.focusScope);
-    grid.render();
+    guide = new Guide(container, onSelect, () => Focus.push(tabScope), onManageReminders);
+    Focus.setBase(() => guide.focusScope);
+    guide.render();
     Focus.flush();
-    const reveal = vi.spyOn(grid as unknown as { revealGridKey: (key: string) => boolean | null },
-      'revealGridKey');
+    const reveal = vi.spyOn(guide as unknown as { revealKey: (key: string) => boolean | null },
+      'revealKey');
 
-    grid.handleAction('up');
-    grid.handleAction('up');
+    guide.handleAction('up');
+    guide.handleAction('up');
     expect(Focus.owner()?.id).toBe('test.tabbar');
     reveal.mockClear();
     Focus.pop(tabScope);
@@ -1400,10 +1400,10 @@ describe('EpgGrid group and channel filters', () => {
     expect(reveal).not.toHaveBeenCalled();
   });
 
-  it('hands the keys back to the grid when the filters deactivate', () => {
-    grid.handleAction('left');
-    grid.deactivateFilters();
-    expect(Focus.owner()?.id).toBe('guide.grid');
+  it('hands the keys back to the guide when the filters deactivate', () => {
+    guide.handleAction('left');
+    guide.deactivateFilters();
+    expect(Focus.owner()?.id).toBe('view.guide');
   });
 
   it('rebuilds cached group labels after a language change', () => {
@@ -1412,16 +1412,16 @@ describe('EpgGrid group and channel filters', () => {
     expect(container.querySelector('.epg-group-option-label')?.textContent).toBe('All');
 
     setLocale('zh-CN');
-    grid.render();
+    guide.render();
 
     expect(container.querySelector('.epg-group-option-label')?.textContent).toBe('全部');
   });
 
   it('focuses search with Yellow and exits to results with ArrowDown', async () => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     const input = container.querySelector<HTMLInputElement>('.epg-search-input')!;
     expect(document.activeElement).toBe(input);
-    expect(grid.isFilterOpen).toBe(true);
+    expect(guide.isFilterOpen).toBe(true);
 
     input.value = 'Chan B';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1432,29 +1432,29 @@ describe('EpgGrid group and channel filters', () => {
     }));
 
     expect(document.activeElement).not.toBe(input);
-    grid.handleAction('select');
+    guide.handleAction('select');
     expect(onSelect).toHaveBeenCalledWith(1, undefined, { group: 'builtin:all', playlist: undefined });
   });
 
-  it('deactivates an open filter before leaving the EPG view', () => {
-    grid.handleAction('yellow');
-    expect(grid.isFilterOpen).toBe(true);
+  it('deactivates an open filter before leaving the Guide', () => {
+    guide.handleAction('yellow');
+    expect(guide.isFilterOpen).toBe(true);
 
-    grid.deactivateFilters();
+    guide.deactivateFilters();
 
-    expect(grid.isFilterOpen).toBe(false);
+    expect(guide.isFilterOpen).toBe(false);
     expect(document.activeElement).not.toBe(
       container.querySelector<HTMLInputElement>('.epg-search-input'),
     );
   });
 });
 
-describe('EpgGrid morph lifecycle', () => {
+describe('Guide morph lifecycle', () => {
   it('preserves channel-item node identity across re-renders that only change focus', () => {
-    grid.render();
+    guide.render();
     const beforeA = container.querySelector<HTMLElement>('[data-channel-idx="0"]')!;
     const beforeB = container.querySelector<HTMLElement>('[data-channel-idx="1"]')!;
-    grid.handleAction('down');
+    guide.handleAction('down');
     expect(container.querySelector('[data-channel-idx="0"]')).toBe(beforeA);
     expect(container.querySelector('[data-channel-idx="1"]')).toBe(beforeB);
     // The new selection is reflected via class only.
@@ -1466,7 +1466,7 @@ describe('EpgGrid morph lifecycle', () => {
     document.body.appendChild(c);
     const spy = vi.spyOn(c, 'addEventListener');
     Focus.uninstall();
-    const g = new EpgGrid(c, vi.fn());
+    const g = new Guide(c, vi.fn());
     g.render();
     g.handleAction('down');
     g.handleAction('right');
@@ -1478,29 +1478,29 @@ describe('EpgGrid morph lifecycle', () => {
   });
 });
 
-describe('EpgGrid reminders', () => {
-  beforeEach(() => { reminderMock.has.mockReturnValue(false); grid.render(); });
+describe('Guide reminders', () => {
+  beforeEach(() => { reminderMock.has.mockReturnValue(false); guide.render(); });
 
   it('OK on a future program adds a reminder and does not tune', () => {
-    grid.handleAction('right');            // focusCol → programmes (Morning, past)
-    grid.handleAction('down'); grid.handleAction('down'); // → "Afternoon" (13:00, future)
-    grid.handleAction('select');
+    guide.handleAction('right');            // focusCol → programmes (Morning, past)
+    guide.handleAction('down'); guide.handleAction('down'); // → "Afternoon" (13:00, future)
+    guide.handleAction('select');
     expect(reminderMock.add).toHaveBeenCalledTimes(1);
     expect(onSelect).not.toHaveBeenCalled();
   });
 
   it('OK on a future program that already has a reminder removes it', () => {
     reminderMock.has.mockReturnValue(true);
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('down'); grid.handleAction('down');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('down'); guide.handleAction('down');
+    guide.handleAction('select');
     expect(reminderMock.remove).toHaveBeenCalledTimes(1);
   });
 
   it('renders a dim (unset) bell on every future program as an affordance', () => {
     reminderMock.has.mockReturnValue(false);
-    grid.render();
+    guide.render();
     expect(container.querySelector('#epg-programmes .epg-bell-glyph.unset')).not.toBeNull();
     expect(container.querySelector('#epg-programmes .epg-bell-glyph.set')).toBeNull();
   });
@@ -1512,7 +1512,7 @@ describe('EpgGrid reminders', () => {
     reminderMock.list.mockReturnValue([{ channelKey: channelKey(ch), playlistIds: ['b'],
       startMs: new Date(Y, M, D, 13, 0).getTime() }]);
     reminderMock.revision++;
-    grid.render();
+    guide.render();
     expect(container.querySelector('#epg-programmes .epg-bell-glyph.unset')).not.toBeNull();
   });
 
@@ -1526,8 +1526,8 @@ describe('EpgGrid reminders', () => {
     reminderMock.has.mockClear();
     reminderMock.list.mockReturnValue([{ channelKey: manual, startMs: new Date(Y, M, D, 13, 0).getTime() }]);
     reminderMock.revision++;
-    grid.render();
-    grid.render();
+    guide.render();
+    guide.render();
     expect(container.querySelector('[data-prog-idx="0"] .epg-bell-glyph.set')).not.toBeNull();
     expect(container.querySelector('[data-prog-idx="1"] .epg-bell-glyph.unset')).not.toBeNull();
     expect(reminderMock.list).toHaveBeenCalledOnce();
@@ -1535,15 +1535,15 @@ describe('EpgGrid reminders', () => {
 
     reminderMock.list.mockReturnValue([]);
     reminderMock.revision++;
-    grid.render();
+    guide.render();
     expect(container.querySelectorAll('#epg-programmes .epg-bell-glyph.unset')).toHaveLength(2);
     expect(reminderMock.list).toHaveBeenCalledTimes(2);
   });
 
   it('OK on a live program still tunes (no reminder)', () => {
-    grid.handleAction('right');
-    grid.handleAction('down'); // "Noon Show" (11:30-12:30, live at 12:00)
-    grid.handleAction('select');
+    guide.handleAction('right');
+    guide.handleAction('down'); // "Noon Show" (11:30-12:30, live at 12:00)
+    guide.handleAction('select');
     expect(onSelect).toHaveBeenCalled();
     expect(reminderMock.add).not.toHaveBeenCalled();
   });
@@ -1551,7 +1551,7 @@ describe('EpgGrid reminders', () => {
 
 // --- Catch-up resume/history integration tests ---
 
-describe('EpgGrid catch-up resume markers', () => {
+describe('Guide catch-up resume markers', () => {
   const catchupChannel = () => {
     state.channels = [
       { name: 'Chan A', url: 'http://host/a', catchupSource: 'http://host/catchup/{start}' },
@@ -1569,7 +1569,7 @@ describe('EpgGrid catch-up resume markers', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 1800, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
+    guide.render();
     const item = container.querySelector('[data-prog-idx="0"]');
     expect(item!.querySelector('.epg-catchup-badge')!.textContent).toContain('Resume');
     const bar = item!.querySelector<HTMLElement>('.epg-catchup-progress-fill');
@@ -1583,7 +1583,7 @@ describe('EpgGrid catch-up resume markers', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 3600, duration: 3600, updatedAt: 0, completed: true },
     ]);
-    grid.render();
+    guide.render();
     const item = container.querySelector('[data-prog-idx="0"]');
     expect(item!.querySelector('.epg-catchup-badge')!.textContent).toContain('Watched');
     expect(item!.querySelector('.epg-catchup-progress-fill')).toBeNull();
@@ -1595,17 +1595,17 @@ describe('EpgGrid catch-up resume markers', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 1800, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
+    guide.render();
     expect(container.querySelector('.epg-catchup-badge')).toBeNull();
   });
 
   it('shows the replay icon only on aired programs that can be replayed', () => {
-    grid.render();
+    guide.render();
     expect(container.querySelector('[data-prog-idx="0"] .epg-replay-glyph')).not.toBeNull();
     expect(container.querySelector('[data-prog-idx="2"] .epg-replay-glyph')).toBeNull();
 
     state.channels = [{ name: 'Chan A', url: 'http://host/a' }];
-    grid.render();
+    guide.render();
     expect(container.querySelector('[data-prog-idx="0"]')!.classList.contains('state-past')).toBe(true);
     expect(container.querySelector('.epg-replay-glyph')).toBeNull();
   });
@@ -1615,7 +1615,7 @@ describe('EpgGrid catch-up resume markers', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 1800, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
+    guide.render();
     const item = container.querySelector('[data-prog-idx="2"]'); // Afternoon (future)
     expect(item!.querySelector('.epg-catchup-badge')).toBeNull();
   });
@@ -1627,13 +1627,13 @@ describe('EpgGrid catch-up resume markers', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 1800000, title: 'Other', catchupId: 'p1', position: 1800, duration: 3600, updatedAt: 0, completed: true },
     ]);
-    grid.render();
+    guide.render();
     expect(container.querySelector('[data-prog-idx="0"] .epg-catchup-badge')).toBeNull();
 
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 1800000, title: 'Other', catchupId: 'p2', position: 1800, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
+    guide.render();
     expect(container.querySelector('[data-prog-idx="0"] .epg-catchup-badge')!.textContent).toContain('Resume');
   });
 
@@ -1648,20 +1648,20 @@ describe('EpgGrid catch-up resume markers', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, title: 'Morning', catchupId: 'p1', position: 1800, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
+    guide.render();
     expect(container.querySelector('[data-prog-idx="0"] .epg-catchup-progress-fill')).not.toBeNull();
     expect(container.querySelector('[data-prog-idx="1"] .epg-catchup-progress-fill')).not.toBeNull();
   });
 
   it('does not render a marker when no progress entry matches', () => {
     storageMock.getCatchupProgressList.mockReturnValue([]);
-    grid.render();
+    guide.render();
     expect(container.querySelector('.epg-catchup-badge')).toBeNull();
   });
 
   it('calls getCatchupProgressList once per render, not once per programme', () => {
     storageMock.getCatchupProgressList.mockReturnValue([]);
-    grid.render();
+    guide.render();
     expect(storageMock.getCatchupProgressList).toHaveBeenCalledTimes(1);
   });
 
@@ -1670,7 +1670,7 @@ describe('EpgGrid catch-up resume markers', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 9999, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
+    guide.render();
     const bar = container.querySelector<HTMLElement>('.epg-catchup-progress-fill');
     expect(bar!.style.width).toBe('100%');
   });
@@ -1680,7 +1680,7 @@ describe('EpgGrid catch-up resume markers', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 15, duration: 0, updatedAt: 0, completed: false },
     ]);
-    grid.render();
+    guide.render();
     const item = container.querySelector('[data-prog-idx="0"]');
     expect(item!.querySelector('.epg-catchup-badge')!.textContent).toContain('Resume');
     const bar = item!.querySelector('.epg-catchup-progress-fill');
@@ -1688,7 +1688,7 @@ describe('EpgGrid catch-up resume markers', () => {
   });
 });
 
-describe('EpgGrid catch-up selection behavior', () => {
+describe('Guide catch-up selection behavior', () => {
   const catchupChannel = () => {
     state.channels = [
       { name: 'Chan A', url: 'http://host/a', catchupSource: 'http://host/catchup/{start}' },
@@ -1706,9 +1706,9 @@ describe('EpgGrid catch-up selection behavior', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 300, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
-    grid.handleAction('right'); // focus programmes
-    grid.handleAction('select'); // Morning (past, partial)
+    guide.render();
+    guide.handleAction('right'); // focus programmes
+    guide.handleAction('select'); // Morning (past, partial)
     expect(onSelect).not.toHaveBeenCalled();
     expect(document.querySelector('.catchup-resume-prompt')).not.toBeNull();
   });
@@ -1718,11 +1718,11 @@ describe('EpgGrid catch-up selection behavior', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 300, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('select');
     // Simulate choosing Resume
-    grid.handleAction('select'); // Resume is default focus
+    guide.handleAction('select'); // Resume is default focus
     expect(onSelect).toHaveBeenCalledTimes(1);
     const [idx, catchup] = onSelect.mock.calls[0];
     expect(idx).toBe(0);
@@ -1734,12 +1734,12 @@ describe('EpgGrid catch-up selection behavior', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 300, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('select');
     // Navigate to Start Over (right from Resume)
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.handleAction('right');
+    guide.handleAction('select');
     expect(storageMock.clearCatchupProgress).toHaveBeenCalled();
     expect(onSelect).toHaveBeenCalledTimes(1);
     const [, catchup] = onSelect.mock.calls[0];
@@ -1752,9 +1752,9 @@ describe('EpgGrid catch-up selection behavior', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 1800000, title: 'Other', position: 300, duration: 1800, updatedAt: 0, completed: false },
     ]);
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('select'); // Morning
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('select'); // Morning
     expect(document.querySelector('.catchup-resume-prompt:not(.hidden)')).toBeNull();
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect.mock.calls[0][1]).toMatchObject({ title: 'Morning' });
@@ -1766,11 +1766,11 @@ describe('EpgGrid catch-up selection behavior', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 300, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('select');
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('select');
+    guide.handleAction('right');
+    guide.handleAction('select');
     expect(storageMock.clearCatchupProgress).toHaveBeenCalledWith(expect.any(String), { start: startMs, title: 'Morning' });
   });
 
@@ -1779,13 +1779,13 @@ describe('EpgGrid catch-up selection behavior', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 300, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('select');
     // Navigate to Cancel
-    grid.handleAction('right');
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.handleAction('right');
+    guide.handleAction('right');
+    guide.handleAction('select');
     expect(onSelect).not.toHaveBeenCalled();
   });
 
@@ -1794,15 +1794,15 @@ describe('EpgGrid catch-up selection behavior', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 300, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('select'); // opens prompt for Morning
-    grid.handleAction('down');
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('select'); // opens prompt for Morning
+    guide.handleAction('down');
     expect(document.querySelector('.catchup-resume-prompt:not(.hidden)')).not.toBeNull();
-    grid.handleAction('back');
+    guide.handleAction('back');
     expect(document.querySelector('.catchup-resume-prompt:not(.hidden)')).toBeNull();
     // Had Down moved to Noon Show, OK would play it instead of reopening Morning's prompt.
-    grid.handleAction('select');
+    guide.handleAction('select');
     expect(onSelect).not.toHaveBeenCalled();
     expect(document.querySelector('.catchup-resume-prompt:not(.hidden)')).not.toBeNull();
   });
@@ -1812,9 +1812,9 @@ describe('EpgGrid catch-up selection behavior', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 3600, duration: 3600, updatedAt: 0, completed: true },
     ]);
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('select');
     expect(onSelect).toHaveBeenCalledTimes(1);
     const [, catchup] = onSelect.mock.calls[0];
     expect(catchup).toBeDefined();
@@ -1825,9 +1825,9 @@ describe('EpgGrid catch-up selection behavior', () => {
 
   it('selecting an untouched past entry plays normally without prompt', () => {
     storageMock.getCatchupProgressList.mockReturnValue([]);
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('select'); // Morning, past, no progress
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('select'); // Morning, past, no progress
     expect(onSelect).toHaveBeenCalledTimes(1);
     const [, catchup] = onSelect.mock.calls[0];
     expect(catchup).toBeDefined();
@@ -1844,22 +1844,22 @@ describe('EpgGrid catch-up selection behavior', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 300, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('right');
+    guide.handleAction('select');
     expect(document.querySelector('.catchup-resume-message img')).toBeNull();
   });
 });
 
-describe('EpgGrid non-catchup channel selection', () => {
+describe('Guide non-catchup channel selection', () => {
   beforeEach(() => {
     // Channel without catchupSource
     state.channels = [{ name: 'Chan A', url: 'http://host/a' }];
     storageMock.getCatchupProgressList.mockReturnValue([]);
-    grid.render();
+    guide.render();
   });
 
-  describe('EpgGrid Xtream archive availability', () => {
+  describe('Guide Xtream archive availability', () => {
     it('does not play a program whose has_archive flag is false', async () => {
       state.channels = [{
         name: 'Chan A',
@@ -1871,9 +1871,9 @@ describe('EpgGrid non-catchup channel selection', () => {
       archiveMock.getCached.mockReturnValue(new Set());
       archiveMock.load.mockResolvedValue(new Set());
       archiveMock.isAvailable.mockReturnValue(false);
-      grid.render();
-      grid.handleAction('right');
-      grid.handleAction('select');
+      guide.render();
+      guide.handleAction('right');
+      guide.handleAction('select');
       await Promise.resolve();
 
       expect(onSelect).not.toHaveBeenCalled();
@@ -1881,7 +1881,7 @@ describe('EpgGrid non-catchup channel selection', () => {
     });
   });
 
-  describe('EpgGrid archive check of an aired program', () => {
+  describe('Guide archive check of an aired program', () => {
     let loaded!: (value: Set<number> | null) => void;
     beforeEach(() => {
       state.channels = [{
@@ -1899,13 +1899,13 @@ describe('EpgGrid non-catchup channel selection', () => {
         };
       }));
       container.classList.add('view');
-      grid.render();
-      grid.handleAction('right');
-      grid.handleAction('select'); // Morning, aired; its archive is still loading
+      guide.render();
+      guide.handleAction('right');
+      guide.handleAction('select'); // Morning, aired; its archive is still loading
     });
 
     it('plays nothing when the focus moved to another program during the check', async () => {
-      grid.handleAction('down'); // Noon Show
+      guide.handleAction('down'); // Noon Show
       loaded(null);
       await vi.advanceTimersByTimeAsync(0);
 
@@ -1934,8 +1934,8 @@ describe('EpgGrid non-catchup channel selection', () => {
   });
 
   it('selecting a past programme on a non-catchup channel passes no CatchupInfo', () => {
-    grid.handleAction('right'); // focus programmes
-    grid.handleAction('select'); // Morning (past)
+    guide.handleAction('right'); // focus programmes
+    guide.handleAction('select'); // Morning (past)
     expect(onSelect).toHaveBeenCalledTimes(1);
     const [idx, catchup] = onSelect.mock.calls[0];
     expect(idx).toBe(0);
@@ -1943,7 +1943,7 @@ describe('EpgGrid non-catchup channel selection', () => {
   });
 });
 
-describe('EpgGrid prompt visibility query', () => {
+describe('Guide prompt visibility query', () => {
   beforeEach(() => {
     state.channels = [
       { name: 'Chan A', url: 'http://host/a', catchupSource: 'http://host/catchup/{start}' },
@@ -1952,50 +1952,50 @@ describe('EpgGrid prompt visibility query', () => {
     storageMock.getCatchupProgressList.mockReturnValue([
       { channelKey: 'ck1', progStart: startMs, progEnd: startMs + 3600000, position: 300, duration: 3600, updatedAt: 0, completed: false },
     ]);
-    grid.render();
+    guide.render();
   });
 
   it('isPromptVisible returns false when prompt is not open', () => {
-    expect(grid.isPromptVisible).toBe(false);
+    expect(guide.isPromptVisible).toBe(false);
   });
 
   it('isPromptVisible returns true when catch-up prompt is open', () => {
-    grid.handleAction('right');
-    grid.handleAction('select'); // opens prompt
-    expect(grid.isPromptVisible).toBe(true);
+    guide.handleAction('right');
+    guide.handleAction('select'); // opens prompt
+    expect(guide.isPromptVisible).toBe(true);
   });
 
   it('isPromptVisible returns false after prompt is dismissed', () => {
-    grid.handleAction('right');
-    grid.handleAction('select'); // opens prompt
-    grid.handleAction('back'); // cancel prompt
-    expect(grid.isPromptVisible).toBe(false);
+    guide.handleAction('right');
+    guide.handleAction('select'); // opens prompt
+    guide.handleAction('back'); // cancel prompt
+    expect(guide.isPromptVisible).toBe(false);
   });
 
   it('back action while prompt is visible cancels prompt, does not leave EPG', () => {
-    grid.handleAction('right');
-    grid.handleAction('select'); // opens prompt
-    grid.handleAction('back');
-    expect(grid.isPromptVisible).toBe(false);
+    guide.handleAction('right');
+    guide.handleAction('select'); // opens prompt
+    guide.handleAction('back');
+    expect(guide.isPromptVisible).toBe(false);
     expect(onSelect).not.toHaveBeenCalled();
   });
 
   it('dismissPrompt hides the prompt if it is open', () => {
-    grid.handleAction('right');
-    grid.handleAction('select'); // opens prompt
-    expect(grid.isPromptVisible).toBe(true);
-    grid.dismissPrompt();
-    expect(grid.isPromptVisible).toBe(false);
+    guide.handleAction('right');
+    guide.handleAction('select'); // opens prompt
+    expect(guide.isPromptVisible).toBe(true);
+    guide.dismissPrompt();
+    expect(guide.isPromptVisible).toBe(false);
   });
 });
 
-describe('EpgGrid click pointer activation', () => {
+describe('Guide click pointer activation', () => {
   beforeEach(() => {
     state.channels = [
       { name: 'Chan A', url: 'http://host/a', catchupSource: 'http://host/catchup/{start}' },
     ];
     storageMock.getCatchupProgressList.mockReturnValue([]);
-    grid.render();
+    guide.render();
   });
 
   it('click on a programme activates it', () => {
@@ -2014,7 +2014,7 @@ describe('EpgGrid click pointer activation', () => {
     document.body.appendChild(c);
     const spy = vi.spyOn(c, 'addEventListener');
     Focus.uninstall();
-    new EpgGrid(c, vi.fn());
+    new Guide(c, vi.fn());
     const clicks = spy.mock.calls.filter(([t]) => t === 'click').length;
     expect(clicks).toBe(1);
     spy.mockRestore();
@@ -2022,7 +2022,7 @@ describe('EpgGrid click pointer activation', () => {
 
   it('hover still updates focus without full render', () => {
     const item1 = container.querySelector<HTMLElement>('[data-prog-idx="1"]')!;
-    const render = vi.spyOn(grid, 'render');
+    const render = vi.spyOn(guide, 'render');
     item1.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
     expect(item1.classList.contains('focused')).toBe(true);
     expect(render).not.toHaveBeenCalled();
@@ -2055,7 +2055,7 @@ describe('EpgGrid click pointer activation', () => {
       toJSON: () => ({}),
     });
 
-    grid.render();
+    guide.render();
     expect(measure).not.toHaveBeenCalled();
     vi.advanceTimersToNextFrame();
     expect(measure).not.toHaveBeenCalled();
@@ -2064,7 +2064,7 @@ describe('EpgGrid click pointer activation', () => {
   });
 });
 
-describe('EpgGrid timeline layout', () => {
+describe('Guide timeline layout', () => {
   const elementRect = Element.prototype.getBoundingClientRect;
   const rect = (width: number, height: number): DOMRect => ({
     x: 0, y: 0, width, height, top: 0, left: 0, right: width, bottom: height, toJSON: () => ({}),
@@ -2082,7 +2082,7 @@ describe('EpgGrid timeline layout', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       return this.classList.contains('epg-tl-surface') ? rect(1920, 744) : elementRect.call(this);
     });
-    grid.render(true);
+    guide.render(true);
     Focus.flush();
   });
 
@@ -2090,14 +2090,14 @@ describe('EpgGrid timeline layout', () => {
     const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(true);
     onTestFinished(() => { preload.mockRestore(); });
     state.channels = [{ ...state.channels[0], logo: 'http://host/a.png' }];
-    grid.render();
+    guide.render();
     for (const listener of reminderMock.listeners) listener();
-    grid.leaveView();
+    guide.leaveView();
     container.classList.add('view', 'hidden');
     await vi.advanceTimersByTimeAsync(50);
     expect(container.querySelector('.channel-logo')).toBeNull();
     container.classList.remove('hidden');
-    grid.render();
+    guide.render();
     await vi.advanceTimersByTimeAsync(50);
     expect(container.querySelector('.channel-logo')?.getAttribute('src')).toBe('http://host/a.png');
   });
@@ -2111,17 +2111,17 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('moves between programs and channels with the D-pad', () => {
-    grid.handleAction('right');
+    guide.handleAction('right');
     expect(detail()).toContain('Afternoon');
 
-    grid.handleAction('down');
+    guide.handleAction('down');
     expect(focusedChannel()).toBe('Chan B');
     expect(detail()).toContain('No information');
     expect(container.querySelectorAll('.focused')).toHaveLength(1);
   });
 
   it('hands the keys to the group filter above the first channel', () => {
-    grid.handleAction('up');
+    guide.handleAction('up');
     Focus.flush();
 
     expect(container.querySelector('.epg-group-button.focused')).not.toBeNull();
@@ -2129,18 +2129,18 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('plays the channel for the program airing now', () => {
-    grid.handleAction('select');
+    guide.handleAction('select');
 
     expect(onSelect).toHaveBeenCalledWith(0, undefined, { group: 'builtin:all', playlist: undefined });
   });
 
   it('red leaves the search box for the program airing now', () => {
-    grid.handleAction('right');
-    grid.handleAction('yellow');
+    guide.handleAction('right');
+    guide.handleAction('yellow');
     const input = container.querySelector<HTMLInputElement>('.epg-search-input')!;
     expect(document.activeElement).toBe(input);
 
-    grid.handleAction('red');
+    guide.handleAction('red');
     Focus.flush();
     expect(document.activeElement).not.toBe(input);
     expect(detail()).toContain('Noon Show');
@@ -2150,12 +2150,12 @@ describe('EpgGrid timeline layout', () => {
 
   it('red closes the group menu and goes back to now', () => {
     Focus.install();
-    grid.handleAction('right');
-    grid.handleAction('up');
-    grid.handleAction('select');
+    guide.handleAction('right');
+    guide.handleAction('up');
+    guide.handleAction('select');
     expect(container.querySelector('.epg-group-menu')).not.toBeNull();
 
-    grid.handleAction('red');
+    guide.handleAction('red');
     Focus.flush();
     expect(container.querySelector('.epg-group-menu')).toBeNull();
     expect(detail()).toContain('Noon Show');
@@ -2173,11 +2173,11 @@ describe('EpgGrid timeline layout', () => {
     archiveMock.getCached.mockReturnValue(new Set());
     archiveMock.load.mockResolvedValue(new Set());
     archiveMock.isAvailable.mockReturnValue(false);
-    grid.render();
-    grid.handleAction('left'); // Morning, aired
+    guide.render();
+    guide.handleAction('left'); // Morning, aired
     expect(detail()).toContain('Morning');
     expect(container.querySelector('.epg-tl-detail .epg-tl-hint')).toBeNull();
-    grid.handleAction('select');
+    guide.handleAction('select');
     await Promise.resolve();
     expect(onSelect).not.toHaveBeenCalled();
     expect(toastMock).toHaveBeenCalledWith("This program isn't available for catch-up.");
@@ -2186,8 +2186,8 @@ describe('EpgGrid timeline layout', () => {
   it('offers a way back to now once the page left it', () => {
     expect(container.querySelector('.epg-now-pill')).toBeNull();
 
-    grid.handleAction('right');
-    grid.handleAction('right');
+    guide.handleAction('right');
+    guide.handleAction('right');
     expect(detail()).toContain('Tomorrow AM');
     const pill = container.querySelector<HTMLElement>('.epg-now-pill.is-earlier');
     expect(pill?.textContent).toContain('Back to now');
@@ -2206,41 +2206,41 @@ describe('EpgGrid timeline layout', () => {
     bindChannelKey(shared, 'xc:x:101');
     reminderMock.list.mockReturnValue([{ channelKey: manual, startMs: new Date(Y, M, D, 13, 0).getTime() }]);
     reminderMock.revision++;
-    grid.render();
-    grid.handleAction('right');
+    guide.render();
+    guide.handleAction('right');
     expect(container.querySelector('.epg-tl-detail .epg-bell-glyph.set')).not.toBeNull();
     expect(container.querySelector('.epg-tl-detail .epg-tl-hint')?.textContent).toContain('Remove reminder');
   });
 
   it('tells what OK does to the focused program, and only while the timeline has the keys', () => {
-    grid.handleAction('right');
+    guide.handleAction('right');
     const hint = () => container.querySelector('.epg-tl-detail .epg-tl-hint')?.textContent ?? '';
     expect(container.querySelector('.epg-tl-detail .epg-bell-glyph.unset')).not.toBeNull();
     expect(hint()).toContain('Set reminder');
 
     reminderMock.list.mockReturnValue([{ channelKey: channelKey(state.channels[0]), startMs: new Date(Y, M, D, 13, 0).getTime() }]);
     reminderMock.revision++;
-    grid.render();
+    guide.render();
     expect(container.querySelector('.epg-tl-detail .epg-bell-glyph.set')).not.toBeNull();
     expect(hint()).toContain('Remove reminder');
 
-    grid.handleAction('left');
+    guide.handleAction('left');
     expect(container.querySelector('.epg-tl-detail .epg-bell-glyph')).toBeNull();
     expect(hint()).toContain('Watch now');
 
-    grid.handleAction('down'); // Chan B has no programs; OK still tunes it in
+    guide.handleAction('down'); // Chan B has no programs; OK still tunes it in
     expect(hint()).toContain('Watch live');
-    grid.handleAction('up');
+    guide.handleAction('up');
 
-    grid.handleAction('right');
-    grid.handleAction('up');
+    guide.handleAction('right');
+    guide.handleAction('up');
     expect(container.querySelector('.epg-tl-detail .epg-tl-hint')).toBeNull();
   });
 
   it('tells that OK replays an aired program with catch-up', () => {
     state.channels = [{ ...state.channels[0], catchupSource: 'http://host/c' }];
-    grid.render();
-    grid.handleAction('left');
+    guide.render();
+    guide.handleAction('left');
     expect(detail()).toContain('Morning');
     expect(container.querySelector('.epg-tl-detail .epg-tl-hint')?.textContent).toContain('Play catch-up');
   });
@@ -2252,14 +2252,14 @@ describe('EpgGrid timeline layout', () => {
       return this.querySelector('.epg-tl-desc') ? 168 : 104;
     });
     const timeline = timelineLayout<{ timeline: { visibleRows(): number } }>().timeline;
-    grid.render();
+    guide.render();
     expect(timeline.visibleRows()).toBe(7);
 
-    grid.handleAction('down'); // Chan B has no programs, so no description
+    guide.handleAction('down'); // Chan B has no programs, so no description
     expect(focusedChannel()).toBe('Chan B');
     expect(timeline.visibleRows()).toBe(8);
 
-    grid.handleAction('up');
+    guide.handleAction('up');
     expect(timeline.visibleRows()).toBe(7);
   });
 
@@ -2278,20 +2278,20 @@ describe('EpgGrid timeline layout', () => {
     surface().dispatchEvent(new CustomEvent(type, { bubbles: true, cancelable: true, detail }));
   const spyDraw = () => {
     const draw = vi.spyOn(TimelineView.prototype, 'draw').mockReturnValue(false);
-    grid.render();
+    guide.render();
     draw.mockClear();
     return draw;
   };
 
   it('plays a channel with no guide live on OK', () => {
-    grid.handleAction('down');
-    grid.handleAction('select');
+    guide.handleAction('down');
+    guide.handleAction('select');
 
     expect(onSelect).toHaveBeenCalledWith(1, undefined, { group: 'builtin:all', playlist: undefined });
   });
 
   it('tunes the channel clicked in the channel column, not its focused program', () => {
-    grid.handleAction('right');
+    guide.handleAction('right');
     expect(detail()).toContain('Afternoon');
 
     surface().dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 200, clientY: 90 }));
@@ -2320,16 +2320,16 @@ describe('EpgGrid timeline layout', () => {
 
   it('opens on the playing channel among the searched ones, else on the first match', async () => {
     storageMock.getGuideLayout.mockReturnValue('schedule');
-    grid.render();
+    guide.render();
     await typeQuery('Chan');
     storageMock.getGuideLayout.mockReturnValue('timeline');
-    grid.focusChannel(1);
-    grid.render(true);
+    guide.focusChannel(1);
+    guide.render(true);
     expect(focusedChannel()).toBe('Chan B');
 
     await typeQuery('Chan A');
-    grid.focusChannel(1);
-    grid.render(true);
+    guide.focusChannel(1);
+    guide.render(true);
     expect(focusedChannel()).toBe('Chan A');
     expect(rowCount()).toBe(1);
   });
@@ -2342,7 +2342,7 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('filters the timeline rows by channel name while the caret stays in the box', async () => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     await typeQuery('Chan B');
 
     expect(rowCount()).toBe(1);
@@ -2352,8 +2352,8 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it.each(['Enter', 'ArrowDown'])('leaves the search box with %s on the first match airing now', async (key) => {
-    grid.handleAction('down');
-    grid.handleAction('yellow');
+    guide.handleAction('down');
+    guide.handleAction('yellow');
     await typeQuery('Chan');
     expect(focusedChannel()).toBe('Chan B');
 
@@ -2366,7 +2366,7 @@ describe('EpgGrid timeline layout', () => {
 
   it('repaints once per keystroke and once per result, hit-testing the new rows', async () => {
     const draw = spyDraw();
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     await typeQuery('Chan B');
     vi.advanceTimersToNextFrame();
     expect(draw).toHaveBeenCalledTimes(2);
@@ -2376,7 +2376,7 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('opens the search box with Yellow from the timeline', () => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     Focus.flush();
 
     expect(document.activeElement).toBe(searchInput());
@@ -2384,7 +2384,7 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('keeps the caret and shows the empty state when nothing matches', async () => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     searchInput().value = 'zz';
     searchInput().dispatchEvent(new Event('input', { bubbles: true }));
     Focus.flush();
@@ -2399,8 +2399,8 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('restores every row on clearing the query, keeping the selected channel', async () => {
-    grid.handleAction('down');
-    grid.handleAction('yellow');
+    guide.handleAction('down');
+    guide.handleAction('yellow');
     await typeQuery('Chan B');
     await typeQuery('');
 
@@ -2412,30 +2412,30 @@ describe('EpgGrid timeline layout', () => {
 
   it('walks the toolbar: the tabs above the filters, then search and the reminders beside them', () => {
     state.playlistTabs = [{ id: 'p1', name: 'Playlist 1' }, { id: 'p2', name: 'Playlist 2' }];
-    grid.handleAction('up');
+    guide.handleAction('up');
     Focus.flush();
     ringOn('.epg-group-button');
 
-    grid.handleAction('up');
+    guide.handleAction('up');
     Focus.flush();
     ringOn('.playlist-tab');
-    grid.handleAction('right');
-    grid.handleAction('right');
-    grid.handleAction('right');
+    guide.handleAction('right');
+    guide.handleAction('right');
+    guide.handleAction('right');
     Focus.flush();
     ringOn('.playlist-tab[data-playlist="p2"]');
-    grid.handleAction('down');
+    guide.handleAction('down');
     Focus.flush();
     ringOn('.epg-group-button');
 
-    grid.handleAction('right');
+    guide.handleAction('right');
     Focus.flush();
     ringOn('.epg-search-wrap');
-    grid.handleAction('right');
+    guide.handleAction('right');
     Focus.flush();
     ringOn('.epg-reminder-entry');
-    grid.handleAction('left');
-    grid.handleAction('select');
+    guide.handleAction('left');
+    guide.handleAction('select');
     Focus.flush();
     expect(document.activeElement).toBe(searchInput());
     ringOn('.epg-search-wrap');
@@ -2445,8 +2445,8 @@ describe('EpgGrid timeline layout', () => {
     const count = () => container.querySelector('.epg-tl-count')?.textContent?.trim();
     expect(count()).toBe('2 channels');
 
-    grid.handleAction('up');
-    grid.handleAction('select');
+    guide.handleAction('up');
+    guide.handleAction('select');
     Array.from(container.querySelectorAll<HTMLElement>('[data-epg-group]'))
       .find(option => option.textContent?.includes('Sports'))!
       .dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -2456,12 +2456,12 @@ describe('EpgGrid timeline layout', () => {
 
   it('hands the keys to the group filter when no channel is left', () => {
     state.channels = [];
-    grid.render();
+    guide.render();
     Focus.flush();
 
     expect(container.querySelector('.epg-group-button.focused')).not.toBeNull();
     expect(container.querySelectorAll('.focused')).toHaveLength(1);
-    grid.handleAction('down');
+    guide.handleAction('down');
     Focus.flush();
     expect(container.querySelector('.epg-group-button.focused')).not.toBeNull();
   });
@@ -2483,7 +2483,7 @@ describe('EpgGrid timeline layout', () => {
   it('rechecks expired archive data on the next minute without a focus move', () => {
     catchupRows(1);
     archiveMock.getCached.mockReturnValue(new Set());
-    grid.render();
+    guide.render();
     vi.advanceTimersByTime(200);
     expect(archiveMock.load).not.toHaveBeenCalled();
     archiveMock.getCached.mockReturnValue(undefined);
@@ -2493,12 +2493,12 @@ describe('EpgGrid timeline layout', () => {
 
   it('asks for the archive of the row the focus rests on, not every row passed', () => {
     catchupRows(4);
-    grid.render();
+    guide.render();
     vi.advanceTimersByTime(150);
     archiveMock.load.mockClear();
 
     for (let i = 0; i < 3; i++) {
-      grid.handleAction('down');
+      guide.handleAction('down');
       vi.advanceTimersByTime(50);
     }
     expect(archiveMock.load).not.toHaveBeenCalled();
@@ -2512,7 +2512,7 @@ describe('EpgGrid timeline layout', () => {
     const loads = catchupRows(2);
     const draw = spyDraw();
     vi.advanceTimersByTime(150);
-    grid.handleAction('down');
+    guide.handleAction('down');
     vi.advanceTimersByTime(150);
     expect(loads).toHaveLength(2);
     vi.advanceTimersToNextFrame();
@@ -2542,7 +2542,7 @@ describe('EpgGrid timeline layout', () => {
 
   it('steps one row for a wheel over the details, leaving the group menu to scroll', () => {
     state.channels = [0, 1, 2, 3, 4, 5].map(i => ({ name: `ch${String(i + 1)}`, url: `http://host/${String(i + 1)}` }));
-    grid.render();
+    guide.render();
     vi.advanceTimersByTime(1000);
     const wheel = (el: Element) => el.dispatchEvent(new CustomEvent('nav:wheel', {
       bubbles: true, cancelable: true, detail: { step: true, deltaY: 100 },
@@ -2551,9 +2551,9 @@ describe('EpgGrid timeline layout', () => {
     expect(wheel(container.querySelector('.epg-tl-detail')!)).toBe(false);
     expect(focusedChannel()).toBe('ch2');
 
-    grid.handleAction('up');
-    grid.handleAction('up');
-    grid.handleAction('select');
+    guide.handleAction('up');
+    guide.handleAction('up');
+    guide.handleAction('select');
     expect(wheel(container.querySelector('.epg-group-options')!)).toBe(true);
   });
 
@@ -2567,8 +2567,8 @@ describe('EpgGrid timeline layout', () => {
       set: () => true,
     }) as CanvasRenderingContext2D);
     reminderMock.revision++;
-    grid.render();
-    grid.handleAction('right');
+    guide.render();
+    guide.handleAction('right');
 
     expect(detail()).toContain('P1');
     expect(container.querySelector('.epg-tl-detail .epg-bell-glyph.set')).not.toBeNull();
@@ -2586,7 +2586,7 @@ describe('EpgGrid timeline layout', () => {
     expect(held.timelineFrame).not.toBeNull();
 
     storageMock.getGuideLayout.mockReturnValue('schedule');
-    grid.render();
+    guide.render();
 
     expect(held.timelineDrawnHost).toBeNull();
     expect(detach).toHaveBeenCalled();
@@ -2596,7 +2596,7 @@ describe('EpgGrid timeline layout', () => {
 
   it('hands the ring to the channels once the schedule layout replaces it', () => {
     storageMock.getGuideLayout.mockReturnValue('schedule');
-    grid.render();
+    guide.render();
     Focus.flush();
 
     expect(container.querySelector('.epg-channel-item.focused')?.getAttribute('data-channel-idx')).toBe('0');
@@ -2606,11 +2606,11 @@ describe('EpgGrid timeline layout', () => {
   it('draws again and keeps the minute moving once the timeline comes back', () => {
     const draw = spyDraw();
     storageMock.getGuideLayout.mockReturnValue('schedule');
-    grid.render();
+    guide.render();
     expect(draw).not.toHaveBeenCalled();
 
     storageMock.getGuideLayout.mockReturnValue('timeline');
-    grid.render();
+    guide.render();
     expect(draw).toHaveBeenCalledTimes(1);
 
     vi.advanceTimersByTime(61_000);
@@ -2618,12 +2618,12 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('red from the toolbar brings the ring down to the program airing now', () => {
-    grid.handleAction('right');
-    grid.handleAction('up');
+    guide.handleAction('right');
+    guide.handleAction('up');
     Focus.flush();
     expect(container.querySelector('.epg-group-button.focused')).not.toBeNull();
 
-    grid.handleAction('red');
+    guide.handleAction('red');
     Focus.flush();
 
     expect(detail()).toContain('Noon Show');
@@ -2644,25 +2644,25 @@ describe('EpgGrid timeline layout', () => {
   it('keeps the timeline while the group menu moves, drawing it again only at a new size', () => {
     const draw = spyDraw();
     const style = vi.spyOn(TimelineView.prototype, 'setStyle');
-    grid.handleAction('up');
-    grid.handleAction('select');
-    grid.handleAction('down');
+    guide.handleAction('up');
+    guide.handleAction('select');
+    guide.handleAction('down');
     expect(draw).not.toHaveBeenCalled();
     expect(style).not.toHaveBeenCalled();
 
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
-    grid.handleAction('down');
+    guide.handleAction('down');
     expect(draw).toHaveBeenCalledOnce();
   });
 
   it('reads the timeline font again when a custom theme changes under the same id', () => {
     const style = vi.spyOn(TimelineView.prototype, 'setStyle');
-    grid.render();
+    guide.render();
     style.mockClear();
-    grid.render();
+    guide.render();
     expect(style).not.toHaveBeenCalled();
     installCustomThemes();
-    grid.render();
+    guide.render();
     expect(style).toHaveBeenCalledOnce();
   });
 
@@ -2695,13 +2695,13 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('red leaves the search box after the pointer moved the timeline under its caret', () => {
-    grid.handleAction('yellow');
+    guide.handleAction('yellow');
     const input = searchInput();
     expect(document.activeElement).toBe(input);
     fire('nav:pointermove', { clientX: 1100, clientY: 90 });
     expect(detail()).toContain('Afternoon');
 
-    grid.handleAction('red');
+    guide.handleAction('red');
     Focus.flush();
 
     expect(document.activeElement).not.toBe(input);
@@ -2711,7 +2711,7 @@ describe('EpgGrid timeline layout', () => {
 
   it('drops the way back to now once the clock walks into the page', () => {
     timelineLayout<{ timeline: { edgeStep(axis: 'x', direction: number): boolean } }>().timeline.edgeStep('x', 1);
-    grid.render();
+    guide.render();
     expect(container.querySelector('.epg-tl-now-slot .epg-now-pill.is-earlier')).not.toBeNull();
 
     // Past 12:30, the start of the 12:30-15:30 page.
@@ -2725,16 +2725,16 @@ describe('EpgGrid timeline layout', () => {
     if (vi.isMockFunction(draw)) draw.mockRestore();
     // A layout switch lets go of the host an earlier stand-in drew into.
     storageMock.getGuideLayout.mockReturnValue('schedule');
-    grid.render();
+    guide.render();
     storageMock.getGuideLayout.mockReturnValue('timeline');
-    grid.render();
+    guide.render();
     const names = () => Array.from(container.querySelectorAll<HTMLElement>('.tl-row'))
       .filter(row => row.style.visibility !== 'hidden')
       .map(row => `${row.querySelector('.tl-num')?.textContent ?? ''} ${row.querySelector('.tl-name')?.textContent ?? ''}`);
     expect(names()).toEqual(['1 Chan A', '2 Chan B']);
 
-    grid.handleAction('up');
-    grid.handleAction('select');
+    guide.handleAction('up');
+    guide.handleAction('select');
     const sports = Array.from(container.querySelectorAll<HTMLElement>('[data-epg-group]'))
       .find(option => option.textContent?.includes('Sports'))!;
     sports.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -2799,14 +2799,14 @@ describe('EpgGrid timeline layout', () => {
     });
     const { animate, restore } = stubAnimate();
     try {
-      grid.render();
-      for (let i = 0; i < 5; i++) grid.handleAction('down');
+      guide.render();
+      for (let i = 0; i < 5; i++) guide.handleAction('down');
       const timeline = timelineLayout<{ timeline: { scrollGoal: number } }>().timeline;
       expect(timeline.scrollGoal).toBe(0);
       const from = translateOf(ring().style.transform);
       animate.mockClear();
 
-      grid.handleAction('down'); // ch7's description grows the details over its row
+      guide.handleAction('down'); // ch7's description grows the details over its row
       expect(timeline.scrollGoal).toBeGreaterThan(0);
       expect(animate).toHaveBeenCalledOnce();
       const [frames] = animate.mock.calls[0];
@@ -2822,11 +2822,11 @@ describe('EpgGrid timeline layout', () => {
   it('does not fly the ring in from where it was when the Guide opens again', () => {
     const { animate, restore } = stubAnimate();
     try {
-      grid.handleAction('right');
+      guide.handleAction('right');
       expect(animate).toHaveBeenCalledOnce();
 
-      grid.focusChannel(0);
-      grid.render(true);
+      guide.focusChannel(0);
+      guide.render(true);
 
       expect(detail()).toContain('Noon Show');
       expect(animate).toHaveBeenCalledOnce();
@@ -2838,7 +2838,7 @@ describe('EpgGrid timeline layout', () => {
   it('changes a ring size more than twice over at once, sliding only its place', () => {
     const { animate, restore } = stubAnimate();
     try {
-      grid.handleAction('down'); // Chan B has no programs: its ring spans the page
+      guide.handleAction('down'); // Chan B has no programs: its ring spans the page
       const [frames] = animate.mock.calls[0];
       expect(String(frames[0].transform)).not.toContain('scale');
       expect(translateOf(frames[1].transform)).toEqual(translateOf(ring().style.transform));
@@ -2851,10 +2851,10 @@ describe('EpgGrid timeline layout', () => {
     const { animate, runs, restore } = stubAnimate();
     try {
       const noon = translateOf(ring().style.transform)[0];
-      grid.handleAction('right');
+      guide.handleAction('right');
       const afternoon = translateOf(ring().style.transform)[0];
       runs[0].currentTime = 80;
-      grid.handleAction('left');
+      guide.handleAction('left');
 
       expect(animate).toHaveBeenCalledTimes(2);
       const x = translateOf(animate.mock.calls[1][0][0].transform)[0];
@@ -2873,9 +2873,9 @@ describe('EpgGrid timeline layout', () => {
     const draw = TimelineView.prototype.draw;
     if (vi.isMockFunction(draw)) draw.mockRestore();
     storageMock.getGuideLayout.mockReturnValue('schedule');
-    grid.render();
+    guide.render();
     storageMock.getGuideLayout.mockReturnValue('timeline');
-    grid.render();
+    guide.render();
 
     expect(container.querySelector('.tl-row .tl-name .lock-badge.is-locked')).not.toBeNull();
     expect(container.querySelector('.epg-tl-detail .lock-badge')).toBeNull();
@@ -2889,7 +2889,7 @@ describe('EpgGrid timeline layout', () => {
     try {
       const ring = container.querySelector<HTMLElement>('.epg-tl-focus')!;
       const before = ring.style.width;
-      grid.handleAction('right');
+      guide.handleAction('right');
 
       expect(ring.style.width).not.toBe(before);
       expect(animate).toHaveBeenCalledOnce();
@@ -2943,7 +2943,7 @@ describe('EpgGrid timeline layout', () => {
 
   it('scrolls the rows while the pointer rests at their foot, the ring following it', () => {
     state.channels = Array.from({ length: 20 }, (_, i) => ({ name: `ch${String(i + 1)}`, url: `http://host/${String(i + 1)}` }));
-    grid.render();
+    guide.render();
     const rest = edgeScrolling();
     rest(1000, 400);
     rest(1000, 730);
@@ -2958,7 +2958,7 @@ describe('EpgGrid timeline layout', () => {
 
   it('scrolls tall rows under the pointer for the wheel, keeping the focus there through a jitter', () => {
     state.channels = Array.from({ length: 20 }, (_, i) => ({ name: `ch${String(i + 1)}`, url: `http://host/${String(i + 1)}` }));
-    grid.render();
+    guide.render();
     setInputMode('pointer');
     vi.advanceTimersByTime(1000);
     const timeline = timelineOf();
@@ -2979,7 +2979,7 @@ describe('EpgGrid timeline layout', () => {
     state.channels = Array.from({ length: count }, (_, i) => ({ name: `ch${String(i + 1)}`, url: `http://host/${String(i + 1)}` }));
     state.programmes = Object.fromEntries(state.channels.map((channel, i) => [channel.name,
       [10, 11, 12, 13, 14, 15].map(h => ({ ...prog(h, 0, h + 1, 0, `P${String(h)}`), description: withDescription(i) ? 'd' : '' }))]));
-    grid.render();
+    guide.render();
   };
   // The focused row's place in the rows' view, from the ring.
   const ringTop = () => parseFloat(/translate\([^,]+, ([-\d.]+)px\)/.exec(ring().style.transform)?.[1] ?? 'NaN');
@@ -3007,7 +3007,7 @@ describe('EpgGrid timeline layout', () => {
       return this.querySelector('.epg-tl-desc') ? 168 : 104;
     });
     onTestFinished(() => height.mockRestore());
-    grid.render();
+    guide.render();
     const rest = edgeScrolling();
     // ch1's description makes the details 168 tall: the rows end at 576.
     rest(1000, 300);
@@ -3029,9 +3029,9 @@ describe('EpgGrid timeline layout', () => {
     const draw = TimelineView.prototype.draw;
     if (vi.isMockFunction(draw)) draw.mockRestore();
     storageMock.getGuideLayout.mockReturnValue('schedule');
-    grid.render();
+    guide.render();
     storageMock.getGuideLayout.mockReturnValue('timeline');
-    grid.render();
+    guide.render();
     expect(container.querySelector('.tl-row .lock-badge')).toBeNull();
 
     lockState.mockReturnValue('locked');
@@ -3071,7 +3071,7 @@ describe('EpgGrid timeline layout', () => {
 
   it('steps rows at about two a second at first and never more than eight', () => {
     state.channels = Array.from({ length: 200 }, (_, i) => ({ name: `ch${String(i + 1)}`, url: `http://host/${String(i + 1)}` }));
-    grid.render();
+    guide.render();
     const rest = edgeScrolling();
     const rows = () => timelineOf().scrollGoal / 80;
     rest(1000, 400);
@@ -3102,12 +3102,12 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('leaves the archive lookup alone on a key that moves nothing', () => {
-    grid.handleAction('left'); // Morning, the first program
+    guide.handleAction('left'); // Morning, the first program
     vi.advanceTimersByTime(1000);
     const schedule = vi.spyOn(TimelineLayout.prototype as unknown as { scheduleArchiveLoad: () => void }, 'scheduleArchiveLoad');
     onTestFinished(() => schedule.mockRestore());
 
-    grid.handleAction('left');
+    guide.handleAction('left');
 
     expect(detail()).toContain('Morning');
     expect(schedule).not.toHaveBeenCalled();
@@ -3129,7 +3129,7 @@ describe('EpgGrid timeline layout', () => {
     expect(what()).toContain('Noon Show description');
     expect(detail()).not.toContain('Chan A');
 
-    grid.handleAction('down'); // Chan B has no programs
+    guide.handleAction('down'); // Chan B has no programs
     expect(when()).toBe('');
     expect(what()).toContain('No information');
     expect(detail()).not.toContain('Chan B');
@@ -3147,16 +3147,16 @@ describe('EpgGrid timeline layout', () => {
     state.channels = Array.from({ length: 30 }, (_, i) => ({
       name: `ch${String(i + 1)}`, group: i < 5 ? 'News' : 'Sports', url: `http://host/${String(i + 1)}`,
     }));
-    grid.render();
+    guide.render();
     const source = (timelineOf() as unknown as { source: { row(index: number): unknown } }).source;
     const row = vi.spyOn(source, 'row');
     zeros.length = 0;
 
     vi.advanceTimersByTime(60000);
     reminderMock.revision++;
-    grid.render();
+    guide.render();
     epgMock.guideRevision++;
-    grid.render();
+    guide.render();
     expect(zeros).toEqual([]);
     expect(row.mock.calls.every(([index]) => index < 12)).toBe(true);
 
@@ -3174,7 +3174,7 @@ describe('EpgGrid timeline layout', () => {
     }) as CanvasRenderingContext2D);
     onTestFinished(() => { measure.mockRestore(); });
     state.channels = state.channels.slice();
-    grid.render();
+    guide.render();
 
     expect(container.style.getPropertyValue('--tl-name-left')).toBe('192px');
     expect(container.querySelector<HTMLElement>('.epg-tl-when')!.style.paddingLeft).toBe('');
@@ -3183,26 +3183,26 @@ describe('EpgGrid timeline layout', () => {
   it('offers to watch live from an aired programme without catch-up or a row without programs', () => {
     const hint = () => container.querySelector('.epg-tl-detail .epg-tl-hint')?.textContent?.trim() ?? '';
     expect(hint()).toContain('Watch now'); // Noon Show, airing
-    grid.handleAction('left'); // Morning, aired
+    guide.handleAction('left'); // Morning, aired
     expect(hint()).toContain('Watch live');
-    grid.handleAction('down'); // Chan B has no programs
+    guide.handleAction('down'); // Chan B has no programs
     expect(hint()).toContain('Watch live');
   });
 
   it('asks before starting the program on air over from the timeline', async () => {
     state.channels = [{ ...state.channels[0], catchupSource: 'http://host/catchup/{start}' }];
-    grid.render();
-    grid.handleAction('select'); // Noon Show, airing
-    grid.handleAction('right');
-    grid.handleAction('select');
+    guide.render();
+    guide.handleAction('select'); // Noon Show, airing
+    guide.handleAction('right');
+    guide.handleAction('select');
     await vi.advanceTimersByTimeAsync(0);
     expect(onSelect).toHaveBeenCalledWith(0, expect.objectContaining({ title: 'Noon Show' }), expect.anything());
   });
 
   it('marks a replayable aired programme by its time', () => {
     state.channels = [{ ...state.channels[0], catchupSource: 'http://host/c' }];
-    grid.render();
-    grid.handleAction('left'); // Morning, aired
+    guide.render();
+    guide.handleAction('left'); // Morning, aired
     expect(container.querySelector('.epg-tl-detail .epg-tl-when .epg-replay-glyph')).not.toBeNull();
   });
 
@@ -3232,7 +3232,7 @@ describe('EpgGrid timeline layout', () => {
   });
 });
 
-describe('EpgGrid program translation', () => {
+describe('Guide program translation', () => {
   const sentTitles = () => translatePrograms.mock.calls.map(call => call[0].map(item => item.title));
 
   let ready: ReturnType<typeof vi.spyOn>;
@@ -3242,8 +3242,8 @@ describe('EpgGrid program translation', () => {
     resetProgramTranslationForTests();
     vi.restoreAllMocks();
     Focus.uninstall();
-    grid = new EpgGrid(container, onSelect, undefined, onManageReminders);
-    Focus.setBase(() => grid.focusScope);
+    guide = new Guide(container, onSelect, undefined, onManageReminders);
+    Focus.setBase(() => guide.focusScope);
     storageMock.getGuideLayout.mockReturnValue('schedule');
     ready = vi.spyOn(LlmService, 'isReady').mockReturnValue(true);
     storageMock.getLlmConfig.mockReturnValue({ enabled: true, baseUrl: 'http://host/v1', model: 'm1' });
@@ -3258,9 +3258,9 @@ describe('EpgGrid program translation', () => {
   });
 
   it('sends only the timeline\'s cells once the Guide turns from the schedule to the timeline', async () => {
-    grid.render();
+    guide.render();
     storageMock.getGuideLayout.mockReturnValue('timeline');
-    grid.render(true);
+    guide.render(true);
     await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
     // The timeline opens on now, so the schedule's earlier Morning is not among its cells.
     expect(sentTitles()).toEqual([['Noon Show', 'Afternoon']]);

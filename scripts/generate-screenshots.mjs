@@ -1123,7 +1123,7 @@ try {
     // Green turns translation on for every program in view; only 16:00,
     // 17:15, and 18:00 come back changed, so only they are labeled.
     await gotoChannels(page, base);
-    await remote(page, KEY.RED); // open EPG
+    await remote(page, KEY.RED); // open the Guide
     await page.locator('#view-epg').waitFor({ state: 'visible' });
     await page.locator('.live-badge').first().waitFor({ state: 'visible', timeout: 10_000 });
     await page.locator('.epg-catchup-badge').first().waitFor({ state: 'visible', timeout: 10_000 });
@@ -1149,7 +1149,7 @@ try {
   {
     const { context, page } = await newPage({ catchup: true });
     await gotoChannels(page, base);
-    await remote(page, KEY.RED); // open EPG
+    await remote(page, KEY.RED); // open the Guide
     await page.locator('#view-epg').waitFor({ state: 'visible' });
     await page.locator('.epg-catchup-badge').first().waitFor({ state: 'visible', timeout: 10_000 });
     await remote(page, 39); // RIGHT → focus the programmes column

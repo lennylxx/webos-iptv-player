@@ -449,7 +449,7 @@ describe('KeyHandler', () => {
         lines.push(args.map(String).join(' '));
       });
 
-      // Search boxes, the list editor and the EPG grid all stop propagation.
+      // Search boxes, the list editor and the Guide all stop propagation.
       const swallower = document.createElement('div');
       document.body.appendChild(swallower);
       swallower.addEventListener('keydown', (e) => { e.stopPropagation(); });

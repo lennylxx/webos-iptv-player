@@ -1,7 +1,7 @@
 import { displayTzRevision, formatTime } from '../utils/time';
 import { html, inShownView, raw, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
-import { CELL_GAP, CELLS_X, type Cell, type GuideTimeline, type TimelineRow } from './epg-timeline';
+import { CELL_GAP, CELLS_X, type Cell, type GuideTimeline, type TimelineRow } from './guide-timeline';
 import { BELL_PATH, REPLAY_PATH } from './icons';
 import { graphemeEnds } from '../utils/graphemes';
 import { lockBadge } from './parental-badge';

@@ -40,13 +40,13 @@ export interface RingProgramme {
   programme: Programme | null;
 }
 
-/** One way to lay the Guide out. The grid sends what happens to the one it shows. */
+/** One way to lay the Guide out. Guide sends what happens to the one it shows. */
 export interface GuideLayoutView {
   render(frame: GuideFrame): void;
   /** The other layout takes over. */
   release(): void;
   leaveView(): void;
-  /** Around every key, those the grid answers itself included. */
+  /** Around every key, those Guide answers itself included. */
   beforeKey(action: Action): void;
   afterKey(): void;
   /** A key left to the layout. */
@@ -72,7 +72,7 @@ export interface GuideLayoutView {
   archiveLoaded(channel: Channel): void;
 }
 
-/** What the layouts ask of the grid. */
+/** What the layouts ask of Guide. */
 export interface GuideHost {
   readonly container: HTMLElement;
   readonly state: GuideState;

@@ -28,7 +28,7 @@ import { serviceBase } from './services/service-http';
 import { ChannelList } from './components/channel-list';
 import { Player } from './components/player';
 import { LivePreview } from './components/live-preview';
-import { EpgGrid } from './components/epg-grid';
+import { Guide } from './components/guide';
 import { Settings, type SaveAction } from './components/settings';
 import { Sidebar } from './components/sidebar';
 import { PlayerMenu } from './components/player-menu';
@@ -93,7 +93,7 @@ class App {
   private channelList!: ChannelList;
   private player!: Player;
   private livePreview!: LivePreview;
-  private epgGrid!: EpgGrid;
+  private guide!: Guide;
   private settings!: Settings;
   private parentalControls!: ParentalControls;
   private parentalPinPrompt = new ParentalPinPrompt();
@@ -233,7 +233,7 @@ class App {
         action();
       },
     ), section => this.menu.show(section));
-    this.epgGrid = new EpgGrid(
+    this.guide = new Guide(
       this.views.epg,
       (idx, catchup, scope) => this.playChannel(idx, catchup, scope),
       () => this.leaveUp(),
@@ -242,7 +242,7 @@ class App {
     this.reminderManager = new ReminderManager(this.views.reminders, () => {
       if (this.reminderManagerOrigin === 'epg') {
         this.showView('epg');
-        this.epgGrid.focusReminderEntry();
+        this.guide.focusReminderEntry();
       } else {
         this.showView('settings');
         this.settings.focusReminderEntry();
@@ -661,7 +661,7 @@ class App {
     }
 
     this.applyDisplayTz();
-    if (mode !== 'upload') this.epgGrid.resetDay();
+    if (mode !== 'upload') this.guide.resetDay();
 
     const actionsAtStart = this.userActions;
     this.search.beginChannelLoad();
@@ -708,7 +708,7 @@ class App {
       }
       dockTabs();
       this.channelList.setLoading(true);
-      this.epgGrid.setLoading(true);
+      this.guide.setLoading(true);
       if (mode === 'live') this.showView('channels');
       this.channelList.render();
       this.tabBar.setLoadProgress(loadFraction);
@@ -716,7 +716,7 @@ class App {
       const renderArrivals = (): void => {
         arrivalTimer = null;
         if (this.isCurrentView('channels')) this.channelList.render();
-        else if (this.isCurrentView('epg')) this.epgGrid.render(mode === 'upload');
+        else if (this.isCurrentView('epg')) this.guide.render(mode === 'upload');
       };
       // The first channels replace the loading message without waiting,
       // and take focus unless the user has already moved it.
@@ -805,7 +805,7 @@ class App {
       }
       dockTabs();
       this.channelList.setLoading(false);
-      this.epgGrid.setLoading(false);
+      this.guide.setLoading(false);
       if (!showFirstChannels()) renderArrivals();
       this.sidebar.refresh(mode === 'upload');
 
@@ -853,7 +853,7 @@ class App {
         this.scheduleLiveGuide();
         this.tabBar.endLoadProgress();
         this.channelList.setLoading(false);
-        this.epgGrid.setLoading(false);
+        this.guide.setLoading(false);
         // A Search opened during the load searched only what had arrived,
         // and shows that more may come until this reruns it.
         void this.search.refreshChannels();
@@ -926,8 +926,8 @@ class App {
     applyAnimationMode(StorageService.getAnimationMode());
     this.player.closeSubtitleSearch(); // never let the subtitle overlay linger across a view change
     this.player.closeSubtitleOffset(); // never let the subtitle-sync overlay linger across a view change
-    this.epgGrid.dismissPrompt(); // never let the catch-up prompt linger across a view change
-    if (name !== 'epg') this.epgGrid.leaveView();
+    this.guide.dismissPrompt(); // never let the catch-up prompt linger across a view change
+    if (name !== 'epg') this.guide.leaveView();
     if (name !== 'channels') this.channelList.leaveView();
     if (name !== 'search') this.search.releaseTranslation();
     this.search.dismissPrompt();
@@ -954,7 +954,7 @@ class App {
     }
 
     // The docked tab bar shows on the section views and hides on the full-screen
-    // player / EPG, which render edge-to-edge.
+    // player, which renders edge-to-edge.
     const section = sectionForView(name);
     this.tabBar.setShown(section !== null);
     this.syncSearchSession(name);
@@ -1037,7 +1037,7 @@ class App {
       return;
     }
     this.player.stop();
-    if (section === 'epg') { this.openEpg(); return; }
+    if (section === 'epg') { this.openGuide(); return; }
     if (section === 'movies') {
       this.showView('movies');
       const account = this.activeXtreamAccount();
@@ -1135,7 +1135,7 @@ class App {
     this.showView(rv);
     // Search can set reminders and the guide can learn its time zone while
     // hidden; the guide repaints only what changed.
-    if (rv === 'epg') this.epgGrid.render();
+    if (rv === 'epg') this.guide.render();
     if (reopen) this[reopen].leaveDeepLink();
     const account = this.activeXtreamAccount();
     log.debug(
@@ -1169,12 +1169,12 @@ class App {
     this.viewBeforeSearch = null;
   }
 
-  // Show the guide and refresh its data in the background (shared by the EPG
+  // Show the guide and refresh its data in the background (shared by the Guide
   // tab and the red-key shortcut).
-  private openEpg(): void {
-    this.epgGrid.focusChannel(this.player.getCurrentIndex());
+  private openGuide(): void {
+    this.guide.focusChannel(this.player.getCurrentIndex());
     this.showView('epg');
-    this.epgGrid.render(true);
+    this.guide.render(true);
     const renderEpg = () => this.refreshEpgDependentViews();
     EpgService.refresh(renderEpg).then(renderEpg);
   }
@@ -1183,8 +1183,8 @@ class App {
     this.applyDisplayTz();
     this.channelList.render();
     // A Guide opened before its programs arrived shows none until redrawn.
-    if (this.isCurrentView('epg')) this.epgGrid.render();
-    else this.epgGrid.releaseStaleChannels();
+    if (this.isCurrentView('epg')) this.guide.render();
+    else this.guide.releaseStaleChannels();
     this.livePreview.refresh();
     this.player.refreshOsd();
     this.scheduleLiveGuide();
@@ -1454,7 +1454,7 @@ class App {
   }
 
   private restoreUploadSelection(previous: readonly Channel[]): void {
-    this.epgGrid.restoreChannelAfterReload(previous);
+    this.guide.restoreChannelAfterReload(previous);
     if (this.isCurrentView('channels')) this.channelList.renderAfterReload(previous);
   }
 
@@ -1472,7 +1472,7 @@ class App {
     ProgramGenres.scopeChanged();
     const current = this.viewStack[this.viewStack.length - 1];
     if (current === 'channels' && !previous) this.channelList.render();
-    else if (current === 'epg') this.epgGrid.render(uploadChanged);
+    else if (current === 'epg') this.guide.render(uploadChanged);
     else if (current === 'settings' && concealmentChanged) this.settings.refreshCollectionCounts();
     // The search box can be open over another view, or a result's detail over
     // Search, with Search still live behind it.
@@ -1726,7 +1726,7 @@ class App {
   private initFocusScopes(): void {
     const current = () => this.viewStack[this.viewStack.length - 1];
     const views: Record<ViewName, FocusScope> = {
-      epg: this.epgGrid.focusScope,
+      epg: this.guide.focusScope,
       channels: this.channelList.focusScope,
       settings: this.settings.focusScope,
       'parental-controls': this.parentalControls.focusScope,
@@ -1794,11 +1794,11 @@ class App {
       this.menu.hide();
       this.player.stop();
       this.leaveSearchBoxFor('epg');
-      this.openEpg();
+      this.openGuide();
       return;
     }
     if (action === 'blue' && currentView !== 'settings' && !editingChannels) {
-      if (currentView === 'epg') this.epgGrid.deactivateFilters();
+      if (currentView === 'epg') this.guide.deactivateFilters();
       this.sidebar.hide();
       this.menu.hide();
       this.player.stop();
@@ -1841,11 +1841,11 @@ class App {
       if (currentView === 'series') { this.series.handleAction('back'); return; }
       if (currentView === 'search') { this.search.handleAction('back'); return; }
       if (currentView === 'epg') {
-        if (this.epgGrid.isFilterOpen) {
-          this.epgGrid.handleAction('back');
+        if (this.guide.isFilterOpen) {
+          this.guide.handleAction('back');
           return;
         }
-        this.epgGrid.deactivateFilters();
+        this.guide.deactivateFilters();
         this.tabBar.setActive('live');
         this.channelList.render();
         this.showView('channels', false, true);
@@ -1936,7 +1936,7 @@ class App {
         }
         break;
       case 'epg':
-        this.epgGrid.handleAction(action, event);
+        this.guide.handleAction(action, event);
         break;
       case 'settings':
         if (action === 'back') {
@@ -2094,7 +2094,7 @@ class App {
       this.search.invalidateCatalog();
       this.companion?.listsChanged();
       this.applyDisplayTz();
-      this.epgGrid.resetDay();
+      this.guide.resetDay();
       // A running load schedules both once its channels are all in.
       if (!this.loadingData) {
         this.epgRefresher.schedule();

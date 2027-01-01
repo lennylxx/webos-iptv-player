@@ -890,7 +890,7 @@ test('a hover under the account menu stays out of the Guide while its group menu
   await expect(owner).toHaveAttribute('data-focus-scope', 'guide.groups');
   await page.keyboard.press('Escape');
   await expect(page.locator('.epg-group-menu')).toHaveCount(0);
-  await expect(owner).toHaveAttribute('data-focus-scope', 'guide.grid:schedule');
+  await expect(owner).toHaveAttribute('data-focus-scope', 'view.guide:schedule');
   await expect(page.locator('[data-epg-group-toggle]')).toHaveClass(/\bfocused\b/);
   await expect(cell).not.toHaveClass(/\bfocused\b/);
   await expect(page.locator('.focused:visible')).toHaveCount(1);

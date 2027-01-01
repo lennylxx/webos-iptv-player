@@ -6,7 +6,7 @@ import { openTab, REPLAY_START, REPLAY_TITLE, RESUME_PROMPT, type Screen } from 
 export const guideScreens: Screen[] = [
   {
     name: 'Guide',
-    scope: 'guide.grid:schedule',
+    scope: 'view.guide:schedule',
     root: '#view-epg',
     // The guide lights its own rows: no [data-focusable] there.
     focusables: '[data-hover-target], .epg-search-wrap, [data-epg-reminders]',
@@ -25,7 +25,7 @@ export const guideScreens: Screen[] = [
   },
   {
     name: 'Guide timeline',
-    scope: 'guide.grid:timeline',
+    scope: 'view.guide:timeline',
     root: '#view-epg',
     // The timeline paints its own cells and one ring over the focused one.
     focusables: '[data-hover-target]:not(.epg-tl-surface), .epg-search-wrap, [data-epg-reminders], .tl-cell',
@@ -79,7 +79,7 @@ export const guideScreens: Screen[] = [
   {
     ...RESUME_PROMPT,
     name: 'Guide resume prompt',
-    scope: 'prompt.epg',
+    scope: 'prompt.guide',
     async open(page) {
       await openTab(page, 'epg');
       const programme = page.locator(`#epg-programmes .epg-programme-item[data-key="${REPLAY_START}"]`);

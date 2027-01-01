@@ -15,8 +15,8 @@ import {
   type Rect,
   type TimelineMove,
   type TimelineSource,
-} from './epg-timeline';
-import { TimelineView } from './epg-timeline-view';
+} from './guide-timeline';
+import { TimelineView } from './guide-timeline-view';
 import { CONFIG } from '../config';
 import { bellIcon, CHEVRON_LEFT_ICON, CHEVRON_RIGHT_ICON, REPLAY_ICON } from './icons';
 import { okHint } from './key-hints';
@@ -129,7 +129,7 @@ export class TimelineLayout implements GuideLayoutView {
 
   private get active(): boolean { return this.host.layout() === 'timeline'; }
 
-  // What only the Timeline listens for; the grid passes on clicks and hovers.
+  // What only the Timeline listens for; Guide passes on clicks and hovers.
   bindEvents(): void {
     // The timeline is one hover target, so it hit-tests every move.
     this.container.addEventListener('nav:pointermove', (e: Event) => {

@@ -366,7 +366,7 @@ test.describe('EPG time zone', () => {
     }, tzMode);
   }
 
-  async function openEpg(page: Page): Promise<void> {
+  async function openGuide(page: Page): Promise<void> {
     await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 403, bubbles: true })));
     await expect(page.locator('#view-epg')).toBeVisible();
     await page.locator('#epg-dates .epg-date-item').first().waitFor();
@@ -379,7 +379,7 @@ test.describe('EPG time zone', () => {
     await setup(page, 'feed');
     await page.goto('/');
     await liveLoaded(page);
-    await openEpg(page);
+    await openGuide(page);
 
     // Today in the feed zone is Sun 03/10 — highlighted and selected.
     await expect(todayDay(page)).toHaveText(/Sun\s+03\/10/);
@@ -394,7 +394,7 @@ test.describe('EPG time zone', () => {
     await setup(page, 'feed');
     await page.goto('/');
     await liveLoaded(page);
-    await openEpg(page);
+    await openGuide(page);
     await expect(page.locator('#epg-dates .epg-date-item')).toHaveCount(2);
     await expectSelectionVisibleInEveryTheme(page,
       selectedDay(page), page.locator('#epg-dates .epg-date-item:not(.selected)'));
@@ -404,7 +404,7 @@ test.describe('EPG time zone', () => {
     await setup(page, 'feed');
     await page.goto('/');
     await liveLoaded(page);
-    await openEpg(page);
+    await openGuide(page);
     await page.addStyleTag({ content: '* { transition: none !important; }' });
     const weekday = selectedDay(page).locator('.epg-date-weekday');
     await expect(weekday).toHaveCSS('opacity', '1');
@@ -422,7 +422,7 @@ test.describe('EPG time zone', () => {
     await page.goto('/');
     await liveLoaded(page);
 
-    await openEpg(page);
+    await openGuide(page);
     await expect(selectedDay(page)).toHaveText(/Sat\s+03\/09/); // device-local today
 
     // Back to channels, open settings, switch to Feed, save.
@@ -434,7 +434,7 @@ test.describe('EPG time zone', () => {
     await page.locator('#save-settings').click();
     await liveLoaded(page);
 
-    await openEpg(page);
+    await openGuide(page);
     // Selection must follow "today" into the new timezone, not stick on 03/09.
     await expect(selectedDay(page)).toHaveText(/Sun\s+03\/10/);
   });

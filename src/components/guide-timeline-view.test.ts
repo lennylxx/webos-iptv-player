@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { Programme } from '../types';
-import { GuideTimeline, type CellMarks, type TimelineRow, type TimelineSource } from './epg-timeline';
-import { TimelineView } from './epg-timeline-view';
+import { GuideTimeline, type CellMarks, type TimelineRow, type TimelineSource } from './guide-timeline';
+import { TimelineView } from './guide-timeline-view';
 import { ChannelLogoLoader } from './channel-logo-loader';
 
 const DAY = new Date(2024, 5, 15);

@@ -86,7 +86,7 @@ test('plays an archived Xtream program through the provider timeshift endpoint',
 
   const archiveRequest = page.waitForRequest(request =>
     request.url().includes('action=get_simple_data_table'));
-  await key(page, 403); // RED opens the EPG
+  await key(page, 403); // RED opens the Guide
   await expect(page.locator('#view-epg')).toBeVisible();
   await expect(page.locator('#epg-programmes [data-prog-idx="0"]')).toContainText('Earlier Show');
   await archiveRequest;

@@ -34,13 +34,13 @@ async function enterCatchup(page: Page): Promise<void> {
 
 export const guideFuzzSurfaces: Record<string, Surface> = {
   'guide': {
-    scope: 'guide.grid:schedule',
+    scope: 'view.guide:schedule',
     shows: '#view-epg .epg-programme-item',
     from: TAB_BAR, needs: [], avoid: [],
     enter: async (page) => { await enterGuide(page, '#view-epg .epg-programme-item'); },
   },
   'guide-timeline': {
-    scope: 'guide.grid:timeline',
+    scope: 'view.guide:timeline',
     shows: '#view-epg .epg-tl',
     from: TAB_BAR, needs: [], avoid: [],
     async seed(page) {
@@ -63,7 +63,7 @@ export const guideFuzzSurfaces: Record<string, Surface> = {
     },
   },
   'catchup': {
-    scope: 'prompt.epg',
+    scope: 'prompt.guide',
     shows: '.catchup-resume-prompt:not(.hidden)',
     from: TAB_BAR, needs: ['catchup'], enter: enterCatchup,
     // Start over clears the progress the prompt needs.

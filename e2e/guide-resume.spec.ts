@@ -60,7 +60,7 @@ async function setup(page: Page, seed?: Seed): Promise<void> {
   }, { url: CH_URL, s: seed ?? null });
 }
 
-async function openEpg(page: Page): Promise<void> {
+async function openGuide(page: Page): Promise<void> {
   await page.goto('/');
   await liveLoaded(page);
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 403, bubbles: true })));
@@ -88,7 +88,7 @@ const watched: Seed = { startMs: PAST_START, endMs: PAST_END, position: 3600, du
 test.describe('EPG catch-up resume markers', () => {
   test('a partial entry shows a Resume badge and a half-filled progress bar', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
 
     const item = page.locator('#epg-programmes [data-prog-idx="0"]');
     await expect(item).toContainText('Earlier Show');
@@ -101,7 +101,7 @@ test.describe('EPG catch-up resume markers', () => {
 
   test('a completed entry shows a Watched badge and no progress bar', async ({ page }) => {
     await setup(page, watched);
-    await openEpg(page);
+    await openGuide(page);
 
     const item = page.locator('#epg-programmes [data-prog-idx="0"]');
     const badge = item.locator('.epg-catchup-badge');
@@ -112,7 +112,7 @@ test.describe('EPG catch-up resume markers', () => {
 
   test('no marker renders when there is no stored progress', async ({ page }) => {
     await setup(page); // no seed
-    await openEpg(page);
+    await openGuide(page);
     await expect(page.locator('.epg-catchup-badge')).toHaveCount(0);
   });
 });
@@ -120,7 +120,7 @@ test.describe('EPG catch-up resume markers', () => {
 test.describe('EPG catch-up resume prompt', () => {
   test('selecting a partial program opens the prompt at the stored position', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
     await focusPastProgramme(page);
 
     const prompt = page.locator('.catchup-resume-prompt');
@@ -133,7 +133,7 @@ test.describe('EPG catch-up resume prompt', () => {
 
   test('Resume plays the program and dismisses the prompt', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
     await focusPastProgramme(page);
     await expect(page.locator('.catchup-resume-prompt')).toBeVisible();
 
@@ -144,7 +144,7 @@ test.describe('EPG catch-up resume prompt', () => {
 
   test('Start Over clears the stored entry and plays from the beginning', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
     await focusPastProgramme(page);
     await expect(page.locator('.catchup-resume-prompt')).toBeVisible();
 
@@ -160,7 +160,7 @@ test.describe('EPG catch-up resume prompt', () => {
     const onAir = Date.parse('2024-03-09T11:00:00Z');
     await setup(page, { startMs: onAir, endMs: onAir + 7200_000, position: 1132, duration: 7200, completed: false });
     await page.addInitScript(() => localStorage.setItem('iptv_locale', JSON.stringify('zh-CN')));
-    await openEpg(page);
+    await openGuide(page);
     await key(page, 39);
     await key(page, 40); // the program on air
     await key(page, 13);
@@ -180,7 +180,7 @@ test.describe('EPG catch-up resume prompt', () => {
 
   test('Cancel keeps the EPG open and does not start playback', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
     await focusPastProgramme(page);
     await expect(page.locator('.catchup-resume-prompt')).toBeVisible();
 
@@ -196,7 +196,7 @@ test.describe('EPG catch-up resume prompt', () => {
   // and a click on Resume plays it — the click-driven activation path.
   test('a pointer click on the program opens the prompt, and clicking Resume plays it', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
 
     await page.locator('#epg-programmes [data-prog-idx="0"]').click();
     await expect(page.locator('.catchup-resume-prompt')).toBeVisible();
@@ -237,7 +237,7 @@ test('a partial program opened from Search shows its resume prompt with the ring
 async function startFakeCatchup(page: Page): Promise<void> {
   await setup(page);
   await neuterVideo(page);
-  await openEpg(page);
+  await openGuide(page);
   await focusPastProgramme(page);
   await expect(page.locator('#view-player')).toBeVisible();
   await page.locator('#video-player').evaluate((video: HTMLVideoElement) => {
