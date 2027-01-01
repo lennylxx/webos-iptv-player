@@ -1280,7 +1280,7 @@ export class ChannelList {
       this.playingCatchupStart === item.progress.progStart;
     return html`
       <div class="channel-item recent-item recent-catchup ${isPlaying ? 'playing' : ''}"
-           data-key="recent:catchup:${channelKey(item.channel)}:${item.progress.progStart}"
+           data-key="recent:catchup:${item.progress.channelKey}:${item.progress.progStart}"
            data-focusable data-recent-index="${index}" data-channel-index="${item.channelIndex}"
            data-list-position="${index}">
         <div class="channel-number">${item.channelIndex + 1}</div>

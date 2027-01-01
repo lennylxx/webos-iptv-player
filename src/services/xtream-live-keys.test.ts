@@ -5,6 +5,7 @@ import type { Channel } from '../types';
 import type { AspectRatio } from './aspect-ratio';
 import { fnv1a } from '../utils/channel-identity';
 import { initialLiveKeys, originalKeys } from './xtream-live-keys';
+import { clearCachedPlaylist } from './idb-cache';
 import { clearAllUserData, loadUserRecords } from './idb-user-data';
 
 const accounts = ['a', 'b'].map(id => ({
@@ -14,6 +15,8 @@ const accounts = ['a', 'b'].map(id => ({
 const old = fnv1a('http://host/panel/live/b/old/101.ts?profile=hd');
 
 async function boot() {
+  // A delayed write from the previous instance must not replace the next test's cache.
+  await (await import('./idb-cache')).flushCacheWrites();
   vi.resetModules();
   const { StorageService } = await import('./storage-service');
   await StorageService.init();
@@ -22,6 +25,8 @@ async function boot() {
 
 afterEach(async () => {
   vi.unstubAllGlobals();
+  await (await import('./idb-cache')).flushCacheWrites();
+  await clearCachedPlaylist();
   await clearAllUserData();
   localStorage.clear();
 });
@@ -566,6 +571,10 @@ it('moves preferences and removes the old records instead of retaining aliases',
 type Storage = Awaited<ReturnType<typeof boot>>;
 const own = 'xc:x:101';
 const legacy = '11111111';
+const lookup = {
+  oldKeysOf: (key: string) => key === own ? [legacy] : [],
+  recordKeyOf: (key: string) => key === legacy ? own : key,
+};
 const program = { start: Date.now() - 3600_000, title: 'Program 1' };
 
 function saveRecords(storage: Storage, key: string, n: number, aspect: AspectRatio): void {
@@ -594,13 +603,12 @@ const saved = (n: number, aspect: AspectRatio) => ({ audio: `Track ${n}`, subtit
   quality: { height: 100 * n, bandwidth: 1000 }, resume: 100 * n, places: [100 * n], place: 100 * n });
 
 it.each([true, false])('reads a record under its old key, writes only the own one and clears both (IndexedDB: %s)', async available => {
-  const lookup = (key: string) => key === own ? [legacy] : [];
   const start = async () => {
     vi.resetModules();
     if (!available) vi.spyOn(await import('./idb-database'), 'openPersistenceDb').mockResolvedValue(null);
     const { StorageService: storage } = await import('./storage-service');
     await storage.init();
-    storage.setOldKeysLookup(lookup);
+    storage.setLiveRecordLookup(lookup);
     return storage;
   };
   onTestFinished(() => { vi.restoreAllMocks(); });
@@ -616,10 +624,10 @@ it.each([true, false])('reads a record under its old key, writes only the own on
   expect(storage.getAllCatchupProgress().map(entry => entry.channelKey)).toEqual([own]);
   // The old entries stay for a playlist that shares the key, also once it is watched again.
   storage.touchRecentlyWatchedLive(own, 2);
-  storage.setOldKeysLookup(() => []);
+  storage.setLiveRecordLookup({ oldKeysOf: () => [], recordKeyOf: key => key });
   expect(storage.getRecentlyWatchedLive().map(entry => entry.channelKey)).toEqual([own, legacy]);
   expect(storage.getAllCatchupProgress().map(entry => entry.channelKey)).toEqual([own, legacy]);
-  storage.setOldKeysLookup(lookup);
+  storage.setLiveRecordLookup(lookup);
 
   storage.setSubtitleOffset(own, 0);
   storage.setAspectRatio(own, 'auto');
@@ -635,7 +643,7 @@ it.each([true, false])('reads a record under its old key, writes only the own on
 
 it('drops a place under the old key too when the program starts over', async () => {
   const storage = await boot();
-  storage.setOldKeysLookup(key => key === own ? [legacy] : []);
+  storage.setLiveRecordLookup(lookup);
   saveRecords(storage, legacy, 1, 'zoom');
   storage.setCatchupProgress({ channelKey: own, progStart: program.start, progEnd: program.start + 1800_000,
     title: program.title, position: 0, duration: 1800, updatedAt: 2, completed: false }, 7);
@@ -645,7 +653,7 @@ it('drops a place under the old key too when the program starts over', async () 
 
 it('keeps a place under the old key when a later one is past the shorter archive of its own', async () => {
   const storage = await boot();
-  storage.setOldKeysLookup(key => key === own ? [legacy] : []);
+  storage.setLiveRecordLookup(lookup);
   const stop = Date.now() - 25 * 3600_000;
   const place = { progStart: stop - 3600_000, progEnd: stop, position: 600, duration: 3600, updatedAt: 1, completed: false };
   storage.setCatchupProgress({ ...place, channelKey: legacy }, 7);
@@ -654,23 +662,156 @@ it('keeps a place under the old key when a later one is past the shorter archive
   await storage.flush();
 });
 
-it('leaves the records of another row with the same address alone', async () => {
+it.each(['visible', 'locked', 'hidden group'])('leaves a separate row its records (%s)', async state => {
   const url = 'http://host/panel/live/a/old/101.ts';
   // One playlist shares the account's row, the other names its own user agent and so has a row of its own.
   localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0],
     { id: 'm1', name: 'Manual 1', url: 'http://host/list1' }, { id: 'm2', name: 'Manual 2', url: 'http://host/list2' }]));
   vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
-    ? '[{"stream_id":101}]' : '#EXTM3U\n#EXTINF:-1,' + (request.includes('list2') ? 'Bravo\n#EXTVLCOPT:http-user-agent=X\n' : 'Alpha\n') + url));
+    ? '[{"stream_id":101}]' : '#EXTM3U\n#EXTINF:-1 ' + (request.includes('list2')
+      ? 'group-title="G2",Bravo\n#EXTVLCOPT:http-user-agent=X\n' : 'group-title="G1",Alpha\n') + url));
   const storage = await boot();
   const { PlaylistService } = await import('./playlist-service');
   const { RecentlyWatchedService } = await import('./recently-watched');
-  storage.setOldKeysLookup(item => PlaylistService.oldKeysOf(item));
+  storage.setLiveRecordLookup(PlaylistService);
   await PlaylistService.refresh();
   storage.touchRecentlyWatchedLive(fnv1a(url), 1);
   storage.touchRecentlyWatchedLive('xc:a:101', 2);
   expect(PlaylistService.channels.map(ch => ch.name)).toEqual(['Alpha', 'Bravo']);
   expect(RecentlyWatchedService.getItems('m2').map(item => item.channel.name)).toEqual(['Bravo']);
+  storage.setAspectRatio(fnv1a(url), 'zoom');
+  if (state === 'locked') {
+    const { ParentalControlService: parental } = await import('./parental-control');
+    storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a', 'live|m1'],
+      concealMode: 'hide-locked', pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' } });
+    parental.reload();
+  } else if (state === 'hidden group') {
+    (await import('./channel-customization')).ChannelCustomizationService.toggleGroupHidden('G2');
+  }
+  PlaylistService.applyCustomization();
+  if (state !== 'visible') expect(PlaylistService.channels.map(ch => ch.name)).toEqual(['Alpha']);
+  expect(RecentlyWatchedService.getItems().map(item => item.channel.name))
+    .toEqual(state === 'visible' ? ['Alpha', 'Bravo'] : ['Alpha']);
+  expect.soft(storage.getAspectRatio('xc:a:101')).toBe('auto');
+  storage.setAspectRatio('xc:a:101', 'auto');
+  expect(storage.getAspectRatio(fnv1a(url))).toBe('zoom');
   await storage.flush();
+});
+
+const disabled = { id: 'm', name: 'Manual', url: 'http://host/list', enabled: false };
+const liveUrl = 'http://host/panel/live/a/old/101.ts';
+const stable = 'xc:a:101';
+
+async function loadRecords() {
+  const storage = await boot();
+  const { PlaylistService: list } = await import('./playlist-service');
+  storage.setLiveRecordLookup(list);
+  await list.refresh();
+  return { storage, list };
+}
+
+it.each(['account', 'token'])('does not borrow or clear an ambiguous direct address (%s)', async state => {
+  const foreign = 'http://host/panel/live/b/old/999.ts';
+  const urls = state === 'account' ? [foreign] : ['http://edge/a?token=1', 'http://edge/a?token=2'];
+  const key = fnv1a(state === 'account' ? foreign : 'http://edge/a');
+  localStorage.setItem('iptv_playlists', JSON.stringify([...accounts, disabled]));
+  localStorage.setItem('iptv_aspect_ratios', JSON.stringify({ [key]: 'zoom' }));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
+    ? JSON.stringify(urls.map((direct_source, i) => ({ stream_id: 101 + i, direct_source })))
+    : '#EXTM3U\n' + urls.map((url, i) => '#EXTINF:-1,Channel ' + i + '\n' + url).join('\n')));
+  const { storage, list } = await loadRecords();
+  const { channelKey } = await import('../utils/channel-identity');
+  expect(list.channels.map(channelKey)).toEqual(urls.map((_, i) => 'xc:a:' + (101 + i)));
+  for (const ch of list.channels) expect.soft(storage.getAspectRatio(channelKey(ch))).toBe('auto');
+  saveRecords(storage, key, 1, 'zoom');
+  const { RecentlyWatchedService } = await import('./recently-watched');
+  expect.soft(RecentlyWatchedService.getItems()).toEqual([]);
+  expect.soft(storage.getCatchupProgress(key, program.start)?.position).toBe(100);
+  const { buildCompanionState } = await import('./companion/companion-state');
+  expect.soft(buildCompanionState({
+    section: () => null, playing: () => null, audioTracks: () => [], subtitleTracks: () => [],
+    hasCatalog: () => false, aiReady: () => false,
+  }).recent).toEqual([]);
+  storage.setAspectRatio(stable, 'auto');
+  await storage.flush();
+  expect((await boot()).getAspectRatio(key)).toBe('zoom');
+});
+
+async function formatRecords() {
+  const ts = fnv1a(liveUrl);
+  const hls = fnv1a(liveUrl.replace('.ts', '.m3u8'));
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0], disabled]));
+  localStorage.setItem('iptv_favorites', JSON.stringify([ts, hls]));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
+    ? '[{"stream_id":101,"tv_archive":1,"tv_archive_duration":7}]'
+    : '#EXTM3U\n#EXTINF:-1 catchup="default" catchup-days="7" catchup-source="http://host/replay",Alpha\n' + liveUrl));
+  const { storage } = await loadRecords();
+  saveRecords(storage, ts, 1, 'zoom');
+  saveRecords(storage, hls, 2, '4x3');
+  await storage.flush();
+  return { storage, ts, hls };
+}
+
+it('lists the newer TS or HLS history once even before the first watch under the new key', async () => {
+  const { storage, hls } = await formatRecords();
+  const { RecentlyWatchedService } = await import('./recently-watched');
+  expect(RecentlyWatchedService.getItems().map(item => item.updatedAt)).toEqual([2, 2]);
+  expect(storage.getRecentlyWatchedLive().map(item => item.channelKey)).toEqual([hls]);
+  expect(storage.getAllCatchupProgress().map(item => item.channelKey)).toEqual([hls]);
+});
+
+it('uses the latest progress among old keys before and after migration', async () => {
+  const { storage, ts, hls } = await formatRecords();
+  const before = readRecords(storage, stable);
+  await storage.migrateLiveChannels(new Map([[ts, stable], [hls, stable]]), {});
+  for (const record of [readRecords(storage, stable), before]) {
+    expect(record).toMatchObject({ resume: 200, place: 200, places: [200] });
+  }
+});
+
+it('keeps a different program at the same time when completing or restarting a program', async () => {
+  const { storage } = await formatRecords();
+  const other = { channelKey: stable, progStart: program.start, progEnd: program.start + 1800_000,
+    title: 'Program 2', catchupId: 'p2', duration: 1800, updatedAt: 3 };
+  storage.setCatchupProgress({ ...other, position: 1800, completed: true }, 7);
+  const { RecentlyWatchedService } = await import('./recently-watched');
+  expect.soft(RecentlyWatchedService.getItems().filter(item => item.kind === 'catchup')
+    .map(item => item.progress.title)).toEqual([program.title]);
+  expect.soft(storage.getCatchupProgressList(stable).map(item => item.title)).toContain(program.title);
+  storage.setCatchupProgress({ ...other, position: 0, completed: false }, 7);
+  await storage.flush();
+  expect(storage.getAllCatchupProgress().map(item => item.title)).toEqual([program.title]);
+});
+
+it.each(['disabled', 'offline'])('keeps a reset while a refresh drops the playing channel (manual source %s)', async state => {
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0], { ...disabled, enabled: state === 'offline' }]));
+  localStorage.setItem('iptv_aspect_ratios', JSON.stringify({ [fnv1a(liveUrl)]: 'zoom' }));
+  let id = 101;
+  vi.stubGlobal('fetch', async (request: string) => {
+    if (request === disabled.url) throw new Error('Offline');
+    return new Response(request.includes('player_api.php')
+      ? JSON.stringify([{ stream_id: id }]) : '#EXTM3U\n#EXTINF:-1,Channel ' + id + '\n' + liveUrl.replace('101', String(id)));
+  });
+  const { storage, list } = await loadRecords();
+  expect(storage.getAspectRatio(stable)).toBe('zoom');
+  id = 102;
+  await list.refresh(undefined, { preserveOnFailure: true });
+  expect(list.channels.map(ch => ch.name)).toEqual(['Channel 102']);
+  storage.setAspectRatio(stable, 'auto');
+  id = 101;
+  await list.refresh(undefined, { preserveOnFailure: true });
+  expect(list.channels.map(ch => ch.name)).toEqual(['Channel 101']);
+  expect(storage.getAspectRatio(stable)).toBe('auto');
+  await storage.flush();
+});
+
+it('ignores malformed history keys without losing good entries', async () => {
+  const valid = { channelKey: stable, updatedAt: 1 };
+  localStorage.setItem('iptv_recently_watched_live', JSON.stringify([valid, { channelKey: 42, updatedAt: 2 }]));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  storage.setLiveRecordLookup(PlaylistService);
+  expect(storage.getRecentlyWatchedLive()).toEqual([valid]);
 });
 
 it('resets a channel that plays on after its lock hid it again', async () => {
@@ -686,7 +827,7 @@ it('resets a channel that plays on after its lock hid it again', async () => {
     pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' }, itemRules: { 'live-channel|xc%3Aa%3A101': 'protect' } });
   parental.reload();
   const { PlaylistService } = await import('./playlist-service');
-  storage.setOldKeysLookup(item => PlaylistService.oldKeysOf(item));
+  storage.setLiveRecordLookup(PlaylistService);
   await PlaylistService.refresh();
   expect(PlaylistService.channels).toEqual([]);
   expect(storage.getAspectRatio('xc:a:101')).toBe('zoom');
@@ -712,7 +853,7 @@ it.each(['is turned off', 'does not answer', 'lists the channel too'])('keeps a 
   const storage = await boot();
   const { PlaylistService } = await import('./playlist-service');
   const { RecentlyWatchedService } = await import('./recently-watched');
-  storage.setOldKeysLookup(item => PlaylistService.oldKeysOf(item));
+  storage.setLiveRecordLookup(PlaylistService);
   await PlaylistService.load();
   expect(PlaylistService.oldKeysOf('xc:a:101')).toEqual([key]);
   expect(storage.getAspectRatio('xc:a:101')).toBe('zoom');

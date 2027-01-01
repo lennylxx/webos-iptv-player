@@ -25,8 +25,8 @@ export function guardedChannel(channel: Channel): boolean {
 }
 
 /** The first channel with this key, found by key rather than by a walk of the list. */
-export function firstChannel(key: string): Channel | null {
-  const index = PlaylistService.indicesOfKey(key)[0];
+export function firstChannel(key: string, scope?: 'history'): Channel | null {
+  const index = PlaylistService.indicesOfKey(key, scope)[0];
   return index === undefined ? null : PlaylistService.getByIndex(index);
 }
 

@@ -38,7 +38,7 @@ import { createLogger } from '../utils/logger';
 import { isWebOS } from '../utils/platform';
 import { autoAccountInfo, noteConnectionLimit, requestXtreamConnectionLimits } from './connection-limits';
 import { StorageService } from './storage-service';
-import { addressStreamId, bindLiveChannel, originalKeys } from './xtream-live-keys';
+import { addressStreamId, bindLiveChannel, originalKeys, ownedByOtherAccount } from './xtream-live-keys';
 import { releaseHeldRecord } from './held-records';
 import { LiveChannel, plainChannel } from './live-channel-block';
 import { ChannelCustomizationService, groupKeyOf } from './channel-customization';
@@ -140,12 +140,16 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
   const original = keys.pending?.accounts.find(entry => entry.id === account.id);
   const pending = new Set(original && (cachedAt === undefined || cachedAt !== original.checkedAt) ? keys.pending?.keys : []);
   const moves = new Map<string, string>();
+  // Only confirmed matches can share preferences. The extra URL fallback
+  // used by locks must never authorize a reset.
+  const recordKeys = new Map<string, string[]>();
   const collecting = pending.size > 0;
   const readOnly = collecting && (!StorageService.canMigrateLiveChannels() || StorageService.getPlaylists().some(
     source => source.source !== 'xtream' && !isSourceEnabled(source)));
   let postponed = readOnly;
   return {
     accountId: account.id,
+    recordKeys,
     collecting,
     defer: sources.length > 1 || collecting,
     bind(channels: Channel[], incomplete = false) {
@@ -184,7 +188,16 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
           pending.delete(old);
         });
       }
-      for (const ch of channels) bindLiveChannel(ch, account, postponed ? pending : undefined, matches);
+      matches.forEach((old, key) => recordKeys.set(key, old));
+      for (const ch of channels) {
+        const key = bindLiveChannel(ch, account, postponed ? pending : undefined, matches);
+        if (!key || ch.playlistIds.length < 2 || ch.directExactOnly) continue;
+        if (keys.pending && ownedByOtherAccount(ch.url, account.id, keys.pending.accounts)) continue;
+        // A manual playlist merged into this row keeps its URL key even after migration.
+        const old = channelUrlKey(ch);
+        const others = recordKeys.get(key) ?? [];
+        if (!others.includes(old)) recordKeys.set(key, others.concat(old));
+      }
     },
     finish(): Promise<void> | undefined {
       if (postponed || !original || !keys.pending || (!moves.size && (cachedAt === undefined || !pending.size))) return;
@@ -389,12 +402,14 @@ class PlaylistServiceImpl {
   private derivedGroupsSize = -1;
   // Channels sharing a key (one URL with other headers or DRM), in order.
   private channelsByKey: Map<string, Channel[]> | null = null;
+  private recordKeys = new Map<string, string[]>();
+  private sourceSignature = '';
   private indexedChannels: Channel[] | null = null;
   private indexedChannelCount = -1;
   private includeHidden = false;
   private failedSourceIds = new Set<string>();
   private incompleteLiveSource: string | null = null;
-  private confirmedSources = '';
+  private confirmedCatalog = false;
   private liveCategoryNotices: LiveCategoryNotice[] = [];
   private refreshTimestamp: number | null = null;
   // A load showing channels as they arrive; null once it ends.
@@ -524,7 +539,9 @@ class PlaylistServiceImpl {
     this.loadedOnce = true;
     this.listPartial = false;
     this.incompleteLiveSource = null;
-    this.confirmedSources = '';
+    this.sourceSignature = '';
+    this.confirmedCatalog = false;
+    this.recordKeys.clear();
     this.failedSourceIds.clear();
     this.refreshTimestamp = null;
     this.progressive = null;
@@ -709,7 +726,9 @@ class PlaylistServiceImpl {
       if (signal.aborted) return this.channels;
     }
     this.allChannels = final;
-    this.confirmedSources = this.incompleteLiveSource ? '' : JSON.stringify(StorageService.getLoadedPlaylists());
+    this.recordKeys = bindKeys?.recordKeys ?? new Map();
+    this.sourceSignature = JSON.stringify(StorageService.getLoadedPlaylists());
+    this.confirmedCatalog = !this.incompleteLiveSource;
     this.epgSources = sourcesStillEnabled
       ? cached.epgSources
       : epgSourcesOf(cached.epgSources, enabledIds);
@@ -772,7 +791,7 @@ class PlaylistServiceImpl {
     const { base, signal } = options;
     const bindKeys = liveKeyBinder(playlists);
     const signature = JSON.stringify(playlists);
-    const canKeep = bindKeys && signature === this.confirmedSources && this.allChannels.length > 0;
+    const canKeep = bindKeys && signature === this.sourceSignature && this.confirmedCatalog && this.allChannels.length > 0;
     const sources = base
       ? playlists.filter(pl => !base.sourceIds.includes(pl.id))
       : playlists;
@@ -1261,9 +1280,24 @@ class PlaylistServiceImpl {
         }
       }
     }
+    if (bindKeys && this.recordKeys.size && signature === this.sourceSignature) {
+      // The player keeps its channel when it drops out of a background refresh.
+      // Keep a pending reset possible only while neither key was reassigned.
+      const pending = new Set(StorageService.liveChannelKeys().pending?.keys);
+      if (pending.size) {
+        const { first } = channelIdentityIndex(allChannels);
+        this.recordKeys.forEach((_, key) => {
+          if (first.has(key)) return;
+          const old = this.oldKeysOf(key).filter(item => pending.has(item) && !first.has(item));
+          if (old.length) bindKeys.recordKeys.set(key, old);
+        });
+      }
+    }
+    this.sourceSignature = signature;
+    this.recordKeys = bindKeys?.recordKeys ?? new Map();
     this.allChannels = allChannels;
     // A failed sibling postpones key migration, not confirmation of the Live catalog.
-    this.confirmedSources = !incompleteLiveSource && (!failedPlaylists || options.preserveOnFailure) ? signature : '';
+    this.confirmedCatalog = !incompleteLiveSource && (!failedPlaylists || !!options.preserveOnFailure);
     this.incompleteLiveSource = incompleteLiveSource;
     // A newer load still streaming keeps the list partial.
     if (!this.progressive) this.listPartial = false;
@@ -1409,6 +1443,7 @@ class PlaylistServiceImpl {
   }
 
   private clearProgressive(): void {
+    this.recordKeys.clear();
     this.allChannels = [];
     this.unconcealedChannels = [];
     this.channels = this.unconcealedChannels;
@@ -1802,38 +1837,35 @@ class PlaylistServiceImpl {
   }
 
   /** The indexes of every channel carrying this per-stream key. */
-  indicesOfKey(key: string): number[] {
+  indicesOfKey(key: string, scope?: 'history'): number[] {
+    this.ensureDerivedIndexes();
+    // A broad URL match can enforce a lock but cannot identify a watched channel.
+    const primary = scope === 'history' ? this.recordKeyOf(key) : key;
     const indices: number[] = [];
-    for (const channel of this.keyIndex().get(key) ?? []) {
+    for (const channel of this.keyIndex().get(primary) ?? []) {
+      if (scope === 'history' && channelKey(channel) !== primary) continue;
       const index = this.indexOf(channel);
       if (index >= 0) indices.push(index);
     }
     return indices;
   }
 
-  /** The other keys the channel with this Xtream key answers to: old ones still
-   *  waiting to move, and that of a manual playlist that lists it too. */
+  // Count every row, including hidden groups and channels concealed by a lock.
   oldKeysOf(key: string): readonly string[] {
-    if (!key.startsWith('xc:')) return [];
-    const keys = new Set<string>();
-    for (const channel of this.rowsOfKey(key)) {
-      for (const old of alternateChannelKeys(channel, key)) {
-        // Another row with this address, such as one with its own headers, has its own records.
-        if (!this.rowsOfKey(old).some(row => channelKey(row) === old)) keys.add(old);
-      }
-    }
-    return Array.from(keys);
+    const keys = this.recordKeys.get(key);
+    if (!keys) return [];
+    const { first, duplicates } = channelIdentityIndex(this.allChannels);
+    return keys.filter(old => {
+      const index = first.get(old);
+      return index === undefined || (duplicates.get(old) ?? [index])
+        .every(i => channelKey(this.allChannels[i]) === key);
+    });
   }
 
-  // Concealed rows too, as a channel can play on after its lock returns.
-  private rowsOfKey(key: string): Channel[] {
-    this.ensureDerivedIndexes();
-    const rows = this.unconcealedChannels;
-    const shown = this.keyIndex().get(key);
-    if (shown || rows === this.channels) return shown ?? [];
-    const { first, duplicates } = channelIdentityIndex(rows);
-    const at = first.get(key);
-    return at === undefined ? [] : (duplicates.get(key) ?? [at]).map(index => rows[index]);
+  recordKeyOf(key: string): string {
+    if (!this.recordKeys.size || key.startsWith('xc:')) return key;
+    const primary = channelIdentityIndex(this.allChannels).primary.get(key);
+    return primary && this.oldKeysOf(primary).includes(key) ? primary : key;
   }
 
   /** `exactStream` (a channelExactStreamIdentity) picks the entry among

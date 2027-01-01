@@ -71,11 +71,11 @@ export function guardedPlaying(summary: PlayingSummary): boolean {
   return !!summary.vod && ParentalControlService.enabled && ParentalControlService.protects(vodParentalRequest(summary.vod));
 }
 
-function channelsFor(keys: string[], limit: number): CompanionChannelRow[] {
+function channelsFor(keys: string[], limit: number, scope?: 'history'): CompanionChannelRow[] {
   const rows: CompanionChannelRow[] = [];
   for (const key of keys) {
     if (rows.length >= limit) break;
-    const channel = firstChannel(key);
+    const channel = firstChannel(key, scope);
     if (!channel || guardedChannel(channel)) continue;
     rows.push(channelRow(channel));
   }
@@ -127,7 +127,7 @@ export function buildCompanionState(source: CompanionStateSource): CompanionStat
     playing,
     audio: summary ? source.audioTracks().map(track) : [],
     subtitles: summary ? source.subtitleTracks().map(track) : [],
-    recent: channelsFor(StorageService.getRecentlyWatchedLive().map(entry => entry.channelKey), RECENT_LIMIT),
+    recent: channelsFor(StorageService.getRecentlyWatchedLive().map(entry => entry.channelKey), RECENT_LIMIT, 'history'),
     favorites: channelsFor(StorageService.getFavorites(), FAVORITE_LIMIT),
     catalog: source.hasCatalog(),
     ai: source.aiReady(),

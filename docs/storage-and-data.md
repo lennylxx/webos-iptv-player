@@ -157,13 +157,15 @@ is available again.
 An inactive account can migrate later. A failed or disabled manual source
 defers migration without suspending known locks or pruning pending reminders.
 Ambiguous matches and manual playlist records stay put.
-Until its records move, a channel's track, subtitle, picture and quality
-choices, its catch-up places and its resume point are read under its old
-keys where its own key has none, and Recently Watched lists it once. New
-values go to its own key alone; a reset or clear also reaches the old
-keys, including the one it shares with a manual playlist that lists it
-too. Another row with the same address, such as one with its own headers,
-keeps its records to itself.
+Until its records move, a channel can read missing track, subtitle, picture
+and quality choices from old keys that belong to it alone. This includes
+the URL key of a manual playlist merged into the same row. A separate row
+with its own headers keeps its records even when hidden or locked.
+New values go to the channel's own key. A reset also clears its old keys,
+even if a refresh temporarily drops the channel. Recently Watched groups
+old entries for the same channel or program. The newest old resume point
+wins if the channel has none of its own. Programs starting together can
+keep separate progress when their titles and catch-up IDs differ.
 Favorites merge, protection wins over an allow rule, reminders deduplicate
 by start time, and the newest playback progress wins.
 

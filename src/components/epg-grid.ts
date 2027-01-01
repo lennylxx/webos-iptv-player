@@ -2,7 +2,6 @@ import type {
   Action,
   NumberEvent,
   CatchupInfo,
-  CatchupProgressEntry,
   Channel,
   ChannelGroupId,
   ChannelScope,
@@ -17,7 +16,7 @@ import { playlistTabAfterReload } from '../utils/playlist';
 import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
 import { StorageService } from '../services/storage-service';
-import { catchupProgramme, findCatchupProgress, isSameCatchupProgramme } from '../utils/catchup-progress';
+import { catchupProgramme, findCatchupProgress } from '../utils/catchup-progress';
 import { themeRevision } from '../services/theme-service';
 import { ReminderService } from '../services/reminder-service';
 import { XtreamArchiveService } from '../services/xtream-archive';
@@ -845,16 +844,7 @@ export class EpgGrid {
 
     // Load catch-up progress once per render for the current channel.
     const channelHasCatchup = !!channel && hasCatchup(channel);
-    let progressMap: Map<number, CatchupProgressEntry> | undefined;
-    if (channelHasCatchup && channel) {
-      const chKey = channelKey(channel);
-      const entries = StorageService.getCatchupProgressList(chKey);
-      progressMap = new Map(entries.map(e => [e.progStart, e]));
-    }
-    const progressOf = (p: Programme): CatchupProgressEntry | undefined => {
-      const entry = progressMap?.get(p.start.getTime());
-      return entry && isSameCatchupProgramme(entry, catchupProgramme(p)) ? entry : undefined;
-    };
+    const entries = channelHasCatchup && channel ? StorageService.getCatchupProgressList(channelKey(channel)) : [];
 
     morph(this.container, html`
       <div class="epg-view" data-key="epg-schedule">
@@ -936,7 +926,7 @@ export class EpgGrid {
                     const catchupAvailable = state === 'past' && channel
                       ? XtreamArchiveService.isAvailable(channel, startMs, now, p.catchupId)
                       : false;
-                    const progress = catchupAvailable && channelHasCatchup ? progressOf(p) : undefined;
+                    const progress = catchupAvailable ? findCatchupProgress(entries, catchupProgramme(p)) : undefined;
                     const view = programView(liveSource(channel), p);
                     return html`
                       <div class="epg-programme-item

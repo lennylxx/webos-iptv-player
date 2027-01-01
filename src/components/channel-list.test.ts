@@ -773,14 +773,16 @@ describe('ChannelList.render', () => {
         completed: false,
       },
     };
-    recentMock.items = [live, catchup];
+    const other = { ...catchup, progress: { ...catchup.progress, channelKey: 'old', title: 'Program Beta' } };
+    recentMock.items = [live, catchup, other];
 
     list.render();
     const spacer = container.querySelector('.channel-list-spacer');
     hover(container.querySelector<HTMLElement>('[data-group="builtin:recently-watched"]')!);
     list.handleAction('select');
 
-    expect(channelItems()).toHaveLength(2);
+    expect(channelItems()).toHaveLength(3);
+    expect(channelItems()[1].dataset.key).not.toBe(channelItems()[2].dataset.key);
     expect(channelItems()[0]).not.toBe(spacer);
     expect(channelItems()[0].querySelector('.recent-kind-badge')?.textContent).toBe('LIVE');
     expect(channelItems()[1].querySelector('.recent-kind-badge')?.textContent).toBe('CATCH-UP');
