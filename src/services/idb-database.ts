@@ -142,6 +142,9 @@ export function openPersistenceDb(): Promise<IDBDatabase | null> {
         'event=persistence.db.open.blocked',
         'operation=open',
       );
+      // It goes on once the other connection closes, when a retry may own the database.
+      req.onsuccess = () => { req.result.close(); };
+      req.onerror = null;
       dbPromise = null;
       resolve(null);
     };
