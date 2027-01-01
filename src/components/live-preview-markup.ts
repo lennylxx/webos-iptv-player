@@ -4,6 +4,7 @@ import { EpgService } from '../services/epg-service';
 import type { Channel, LivePlaybackSnapshot, Programme } from '../types';
 import { html, raw, type Safe } from '../utils/dom';
 import { addDisplayDays, displayDayKey, formatDayLabel, formatTime } from '../utils/time';
+import { PLAY_ICON } from './icons';
 import { liveBadge } from './live-badge';
 import { liveSource, programTitle, programView } from './program-translation';
 
@@ -56,6 +57,10 @@ export function guidePreviewSlot(playing: boolean, content: Safe): Safe {
   return html`
       <div class="epg-preview-slot ${playing ? '' : 'is-idle'}" data-key="epg-preview"
            ${raw(playing ? 'data-hover-target' : '')} aria-label="${t('preview.fullScreen')}">${content}</div>`;
+}
+
+export function guidePreviewIdle(content: Safe = html`${raw(PLAY_ICON)}`): Safe {
+  return html`<div class="epg-preview-idle" data-key="idle">${content}</div>`;
 }
 
 export function livePreviewProgress(program: Programme, now: Date): Safe {

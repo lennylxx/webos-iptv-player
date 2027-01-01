@@ -49,10 +49,10 @@ export const guideFuzzSurfaces: Record<string, Surface> = {
     enter: async (page) => { await enterGuide(page, '#view-epg .epg-tl'); },
   },
   'guide-preview': {
-    scope: 'view.guide:schedule',
+    scope: { schedule: 'view.guide:schedule', timeline: 'view.guide:timeline' },
     shows: '#view-epg .epg-preview-slot',
     from: TAB_BAR, needs: [], avoid: [],
-    variants: ['schedule'],
+    variants: ['schedule', 'timeline'],
     async seed(page) {
       await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
     },

@@ -3501,7 +3501,162 @@ describe('the Live preview window', () => {
     });
   });
 
-  it.each(['schedule'] as const)('keeps the browsed channel through two hidden reloads in %s', layout => {
+  describe('in the Timeline', () => {
+    beforeEach(() => {
+      storageMock.getGuideLayout.mockReturnValue('timeline');
+      guide.render(true);
+      Focus.flush();
+    });
+
+    it('looks up a missing detail logo only once per detail refresh', () => {
+      epgMock.getChannelIcon.mockClear();
+      guide.handleAction('right');
+      expect(epgMock.getChannelIcon).toHaveBeenCalledOnce();
+    });
+
+    it('reuses the guide icon when a burst settles and looks again only on failure', async () => {
+      const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(false);
+      onTestFinished(() => { preload.mockRestore(); });
+      guide.handleAction('down');
+      epgMock.getChannelIcon.mockClear();
+      epgMock.getChannelIcon.mockReturnValueOnce('http://host/guide.png');
+      guide.handleAction('up');
+      expect(preload).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(CONFIG.CHANNEL_LOGO_SETTLE_MS + 20);
+      expect(preload).toHaveBeenCalledWith('http://host/guide.png');
+      expect(epgMock.getChannelIcon).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a complete initial after both the playlist and guide logos fail', async () => {
+      const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockResolvedValue(false);
+      onTestFinished(() => { preload.mockRestore(); });
+      state.channels[0].name = '\u{20000} Channel';
+      state.channels[0].logo = 'http://host/playlist.png';
+      epgMock.getChannelIcon.mockReturnValueOnce('http://host/guide.png');
+      guide.render();
+      await vi.advanceTimersByTimeAsync(300);
+      const logo = container.querySelector<HTMLElement>('.epg-info-logo')!;
+      expect(preload).toHaveBeenCalledWith('http://host/playlist.png');
+      expect(preload).toHaveBeenCalledWith('http://host/guide.png');
+      expect(logo.childElementCount).toBe(0);
+      expect(logo.dataset.initial).toBe('\u{20000}');
+      state.channels[0].name = '';
+      guide.render();
+      expect(logo.dataset.initial).toBe('');
+    });
+
+    it('follows the browsed channel logo, not the playing channel, and discards late images', async () => {
+      let finish!: (ok: boolean) => void;
+      const pending = new Promise<boolean>(resolve => { finish = resolve; });
+      const preload = vi.spyOn(ChannelLogoLoader.prototype, 'preload').mockReturnValue(pending);
+      onTestFinished(() => { preload.mockRestore(); });
+      state.channels[0].logo = 'http://host/a.png';
+      state.channels[1].name = 'Bravo';
+      guide.showPreview(playing());
+      guide.render();
+      const logo = container.querySelector<HTMLElement>('.epg-info-logo')!;
+      expect(logo.dataset.logoSrc).toBe('http://host/a.png');
+      guide.handleAction('down');
+      finish(true);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(logo.dataset.initial).toBe('B');
+      expect(logo.childElementCount).toBe(0);
+      expect(text('.epg-preview-channel')).toBe('Chan A');
+      guide.handleAction('up');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(logo.querySelector('img')?.getAttribute('src')).toBe('http://host/a.png');
+      guide.handleAction('down');
+      expect(logo.childElementCount).toBe(0);
+    });
+
+    it('keeps the full legend in the footer as the focus moves', () => {
+      expect(container.querySelectorAll('.epg-tl-detail')).toHaveLength(1);
+      expect(text('.epg-tl-toolbar .epg-tl-info .epg-info-title')).toBe('Noon Show');
+      guide.handleAction('down');
+      expect(container.querySelectorAll('.epg-info-footer .epg-legend-item')).toHaveLength(3);
+      expect(container.querySelector('.epg-reminder-entry')).not.toBeNull();
+    });
+
+    it('says once what OK does while empty: in the window for a channel, else in the details', () => {
+      expect(text('.epg-preview-idle')).toContain('Watch now');
+      expect(text('.epg-tl-info .epg-tl-hint')).toBe('');
+      guide.handleAction('right');
+      expect(text('.epg-preview-idle')).toBe('');
+      expect(container.querySelector('.epg-preview-idle svg')).not.toBeNull();
+      expect(text('.epg-tl-info .epg-tl-hint')).toContain('Set reminder');
+    });
+
+    it('switches the OK hint at the real start of an overlapping program', () => {
+      const next = prog(12, 0, 13, 0, 'Next');
+      next.start.setSeconds(15);
+      state.programmes['Chan A'] = [prog(11, 30, 12, 1, 'First'), next];
+      epgMock.guideRevision++;
+      guide.render(true);
+      guide.showPreview(playing());
+      guide.handleAction('right');
+      expect(text('.epg-info-title')).toBe('Next');
+      expect(text('.epg-tl-hint')).toContain('Set reminder');
+      vi.advanceTimersByTime(15000);
+      expect(text('.epg-tl-hint')).toContain('Full screen');
+      expect(text('.epg-info-sub')).toContain('60 min left');
+    });
+
+    it('ticks the focused detail and cells between clock minutes while another channel plays', () => {
+      const item = prog(11, 59, 12, 1, 'Short');
+      item.stop.setSeconds(30);
+      state.programmes['Chan B'] = [item];
+      guide.showPreview(playing());
+      guide.handleAction('down');
+      expect(text('.epg-info-sub')).toContain('2 min left');
+      vi.advanceTimersByTime(30100);
+      expect(text('.epg-info-sub')).toContain('1 min left');
+      const cell = container.querySelector('[data-logo-row="1"] .tl-cell')!;
+      expect(cell.classList.contains('is-live')).toBe(true);
+      vi.advanceTimersByTime(60000);
+      expect(text('.epg-tl-hint')).toContain('Watch live');
+      expect(cell.classList.contains('is-aired')).toBe(true);
+    });
+
+    it('captions the picture and marks its channel in the rows', () => {
+      guide.showPreview(playing());
+      guide.render();
+      expect(text('.epg-preview-channel')).toBe('Chan A');
+      expect(text('.epg-preview-program')).toBe('Noon Show');
+      expect(text('.epg-tl-hint')).toContain('Full screen');
+      vi.advanceTimersByTime(50);
+      expect(Array.from(container.querySelectorAll('.tl-row.is-playing .tl-name')).map(el => el.textContent))
+        .toEqual(['Chan A']);
+      guide.showPreview(null);
+      vi.advanceTimersByTime(50);
+      expect(container.querySelector('.tl-row.is-playing')).toBeNull();
+    });
+
+    it('is right of both the filters and the reminder entry', () => {
+      guide.showPreview(playing());
+      guide.handleAction('up');
+      expect(ring()).toEqual(['epg-preview-slot']);
+      guide.handleAction('left');
+      expect(ring()).toEqual(['epg-legend-item']);
+      guide.handleAction('right');
+      expect(ring()).toEqual(['epg-preview-slot']);
+      guide.handleAction('left');
+      guide.handleAction('up');
+      expect(ring()).toEqual(['epg-search-wrap']);
+      guide.handleAction('right');
+      guide.handleAction('down');
+      expect(ring()).toEqual(['epg-tl-focus']);
+      guide.handleAction('up');
+      guide.handleAction('select');
+      expect(onExpand).toHaveBeenCalledOnce();
+    });
+
+    it('sends the keys to the filters while empty', () => {
+      guide.handleAction('up');
+      expect(ring()).toEqual(['epg-filter-control']);
+    });
+  });
+
+  it.each(['schedule', 'timeline'] as const)('keeps the browsed channel through two hidden reloads in %s', layout => {
     storageMock.getGuideLayout.mockReturnValue(layout);
     container.classList.add('view');
     const [a, b] = state.channels;

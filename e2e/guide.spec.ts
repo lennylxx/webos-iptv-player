@@ -1427,6 +1427,13 @@ test('the timeline puts the playlist tabs above its filters, where the schedule 
   await expect(page.locator('.epg-tl-surface')).toBeVisible();
   const timeline = await boxes();
 
+  // Preview off: the legend still ends the toolbar, level with the filters.
+  const legend = page.locator('.epg-tl-toolbar > .epg-legend');
+  await expect(legend.locator('.epg-legend-item')).toHaveCount(3);
+  const bounds = (await legend.boundingBox())!;
+  expect(bounds.x + bounds.width).toBe(page.viewportSize()!.width);
+  expect(Math.abs(bounds.y + bounds.height / 2 - timeline.group.y - timeline.group.height / 2)).toBeLessThan(1);
+  await expect(page.locator('.epg-info-footer')).toHaveCount(0);
   expect(timeline.tabs.y + timeline.tabs.height).toBeLessThanOrEqual(timeline.group.y);
   for (const key of ['tabs', 'group', 'search'] as const) {
     for (const side of ['x', 'y', 'width', 'height'] as const) {
@@ -1472,6 +1479,52 @@ test('the timeline toolbar scrolls many playlist tabs at the largest text size',
     return box.x >= strip.x - 1 && box.x + box.width <= strip.x + strip.width + 1;
   }).toBe(true);
   await expect(page.locator('.focused')).toHaveCount(1);
+});
+
+test('the preview timeline places filters directly after a short playlist strip', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
+  await openGuideWithPlaylists(page, 2, 'timeline');
+  const tabs = page.locator('#epg-playlists .playlist-tab');
+  await expect(tabs).toHaveCount(3);
+  const last = (await tabs.last().boundingBox())!;
+  const filters = (await page.locator('.epg-tl-filters').boundingBox())!;
+  const controls = (await page.locator('.epg-tl-controls').boundingBox())!;
+  expect(filters.x - last.x - last.width).toBeCloseTo(28, 0);
+  expect(filters.width).toBe(560);
+  expect(filters.x + filters.width).toBeLessThan(controls.x + controls.width);
+});
+
+test('the preview timeline scrolls and selects playlists without moving the filters', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
+  await openGuideWithPlaylists(page, 10, 'timeline', '150');
+  const tabs = page.locator('#epg-playlists');
+  const filters = page.locator('.epg-tl-filters');
+  await expect(tabs.locator('.playlist-tab')).toHaveCount(11);
+  const fixed = (await filters.boundingBox())!;
+  const strip = (await tabs.boundingBox())!;
+  expect(fixed.width).toBe(560);
+  expect(strip.x + strip.width).toBeLessThan(fixed.x);
+  expect(Math.abs(strip.y + strip.height / 2 - fixed.y - fixed.height / 2)).toBeLessThan(1);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowUp');
+  const first = tabs.locator('.playlist-tab').first();
+  const last = tabs.locator('.playlist-tab').last();
+  await expect(first).toHaveClass(/focused/);
+  for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowRight');
+  await expect(last).toHaveClass(/focused/);
+  await expect.poll(async () => (await last.boundingBox())!.x + (await last.boundingBox())!.width)
+    .toBeLessThanOrEqual(strip.x + strip.width + 1);
+  await page.keyboard.press('Enter');
+  await expect(last).toHaveClass(/active/);
+  await expect(page.locator('.tl-name').filter({ hasText: 'Channel 9' }).first()).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(filters.locator('.epg-group-button')).toHaveClass(/focused/);
+  for (let i = 0; i < 11; i++) await page.keyboard.press('ArrowLeft');
+  await expect(first).toHaveClass(/focused/);
+  await expect.poll(() => tabs.evaluate(el => el.scrollLeft)).toBeLessThan(1);
+  await page.keyboard.press('Enter');
+  await expect(first).toHaveClass(/active/);
+  expect(await filters.boundingBox()).toEqual(fixed);
 });
 
 test('the timeline pages and scrolls while the pointer rests at its edges, and stops when it leaves', async ({ page }) => {

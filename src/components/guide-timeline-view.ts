@@ -47,6 +47,7 @@ export interface TimelineTitles {
 export interface TimelineTextStyle {
   fontFamily: string;
   emptyLabel: string;
+  preview?: boolean;
 }
 
 interface CellNode {
@@ -150,7 +151,7 @@ function textOf(parent: Element): Text {
 }
 
 function boundKey(label: TimelineRow): string {
-  return `${label.number}|${label.name}|${label.lock ?? ''}`;
+  return `${label.number}|${label.name}|${label.lock ?? ''}|${label.playing ? 'playing' : ''}`;
 }
 
 function setText(node: Text, value: string): void {
@@ -334,7 +335,8 @@ export class TimelineView {
     if (key !== this.numKey) {
       this.numKey = key;
       const digits = String(Math.max(1, this.tl.maxNumber())).length;
-      const width = Math.max(CH_NUM_W, Math.ceil(this.width(this.fonts.num, '0'.repeat(digits))) + CH_NUM_SLACK);
+      const markerSpace = this.style?.preview ? 16 : 0;
+      const width = Math.max(CH_NUM_W, Math.ceil(this.width(this.fonts.num, '0'.repeat(digits))) + CH_NUM_SLACK + markerSpace);
       if (width !== this.numW) {
         this.numW = width;
         this.nameW = this.nameWidth();
@@ -395,7 +397,7 @@ export class TimelineView {
   private applyStyle(n: Nodes): void {
     const style = this.style!;
     const fs = this.tl.fontScale;
-    const key = `${fs}|${this.tl.rowHeight}|${style.fontFamily}|${style.emptyLabel}`;
+    const key = `${fs}|${this.tl.rowHeight}|${style.fontFamily}|${style.emptyLabel}|${!!style.preview}`;
     if (key === this.styleKey) return;
     this.styleKey = key;
     const scale = this.tl.scaleFactor;
@@ -502,6 +504,7 @@ export class TimelineView {
     node.el.style.top = `${index * this.rowH}px`;
     node.el.dataset.logoRow = String(index);
     node.bound = boundKey(label);
+    node.el.classList.toggle('is-playing', !!label.playing);
     setText(node.numText, String(label.number));
     this.setLock(node, label.lock);
     setText(node.nameText, this.fit(this.fonts.name, label.name, this.nameW - (label.lock ? this.lockW : 0)));

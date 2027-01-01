@@ -75,6 +75,10 @@ export interface GuideLayoutView {
   takesTranslateKey(): boolean;
   updateHints(): void;
   translationsChanged(): void;
+  /** What the window shows changed, or how far along it is. */
+  paintPreview(): void;
+  /** Another channel plays in the window, or none does. */
+  playingChanged(): void;
   /** The hours it shows, which the archive is asked for. */
   archiveWindow(): { from: number; to: number };
   archiveLoaded(channel: Channel): void;

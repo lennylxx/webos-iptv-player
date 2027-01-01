@@ -614,6 +614,34 @@ test('player sidebar tabs scroll without switching playlists and stop when the p
   expect(await ownerScope(page)).toBe(scope);
 });
 
+test('Guide preview playlist tabs edge-scroll both ways independently of the filters', async ({ page }) => {
+  await seedPlaylists(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_live_preview', 'true');
+    localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline'));
+  });
+  await startClock(page);
+  await page.goto('/');
+  await liveLoaded(page);
+  await enterTab(page, 'epg');
+  const tabs = page.locator('#epg-playlists');
+  await expect(tabs.locator('.playlist-tab')).toHaveCount(25);
+  await expectEdgeTrack(tabs);
+  const filters = page.locator('.epg-tl-filters');
+  const fixed = await filters.boundingBox();
+  await pointAt(page, tabs, 'center');
+  await expectScrolling(tabs, 'right', (await enterEdgeAndDwell(page, tabs, 'right')).from);
+  await expect.poll(() => left(tabs)).toBeGreaterThan(300);
+  await pointAt(page, tabs, 'center');
+  const turned = await expectStopped(page, tabs);
+  await enterEdgeAndDwell(page, tabs, 'left');
+  await expectScrolling(tabs, 'left', turned);
+  await pointAt(page, tabs, 'center');
+  await expectStopped(page, tabs);
+  await expect(tabs.locator('.playlist-tab.active')).toHaveText('All');
+  expect(await filters.boundingBox()).toEqual(fixed);
+});
+
 test('Guide dates scroll to their end and back without selecting a day', async ({ page }) => {
   await startClock(page);
   const today = new Date(NOW);

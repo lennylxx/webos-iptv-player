@@ -146,8 +146,7 @@ export class LivePreview {
     scope: ChannelScope | null = null,
     mode: 'preview' | 'expand-current' | 'fullscreen' = 'preview',
   ): void {
-    if ((this.options.getCurrentView() === 'epg' && StorageService.getGuideLayout() !== 'schedule')
-        || !StorageService.getLivePreview() || catchup || mode === 'fullscreen') {
+    if (!StorageService.getLivePreview() || catchup || mode === 'fullscreen') {
       this.options.playFullscreen(index, catchup, scope);
       return;
     }
@@ -171,7 +170,6 @@ export class LivePreview {
 
   /** On the way to the Guide: whether live playback goes on in its window. */
   keepForGuide(): boolean {
-    if (StorageService.getGuideLayout() !== 'schedule') return false;
     if (!StorageService.getLivePreview()
         || !this.options.player.getLivePlaybackSnapshot()) return false;
     this.options.player.enterLivePreview();
@@ -273,7 +271,7 @@ export class LivePreview {
       player.stop();
       return;
     }
-    const shouldShow = (currentView === 'channels' || (currentView === 'epg' && StorageService.getGuideLayout() === 'schedule'))
+    const shouldShow = (currentView === 'channels' || currentView === 'epg')
       && StorageService.getLivePreview() && !!state;
     if (shouldShow && state && !this.isChannelAvailable(state.channel)) {
       player.stop();

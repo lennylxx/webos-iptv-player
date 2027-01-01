@@ -909,8 +909,9 @@
   flex-shrink: 0;
   align-items: center;
   gap: 16px;
-  margin-left: auto;
 }
+
+.epg-tl-title > .epg-tl-hint { margin-left: auto; }
 
 .epg-tl-hint .edit-hint {
   font-size: 20px;
@@ -1354,6 +1355,11 @@ html:not(.keyboard-nav) .preview-list-hints .edit-action:hover {
   cursor: pointer;
 }
 
+.epg-preview-slot.is-idle {
+  background: var(--bg-tertiary);
+  cursor: default;
+}
+
 /* Outside the picture, which would cover a border. */
 .epg-preview-slot.focused {
   box-shadow: 0 0 0 3px var(--focus-ring), 0 0 0 6px var(--focus-glow), 0 0 20px var(--focus-glow);
@@ -1374,3 +1380,285 @@ html:not(.keyboard-nav) .preview-list-hints .edit-action:hover {
 .epg-preview-slot .live-preview-message { border-radius: inherit; }
 
 .epg-preview-side .epg-preview-slot { height: 297px; }
+
+.epg-preview-idle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--text-muted);
+}
+
+.epg-preview-idle svg {
+  width: 56px;
+  height: 56px;
+}
+
+.epg-preview-idle .edit-hint {
+  font-size: 22px;
+  color: var(--text-primary);
+}
+
+/* On the picture itself, so its colors don't follow the theme. */
+.epg-preview-caption {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 44px 18px 12px;
+  color: #fff;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0));
+  border-radius: 0 0 var(--radius) var(--radius);
+  pointer-events: none;
+}
+
+.epg-preview-channel,
+.epg-preview-program {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.epg-preview-channel {
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.epg-preview-program {
+  margin-top: 2px;
+  font-size: 20px;
+}
+
+.epg-info-channel {
+  overflow: hidden;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.epg-info-heading {
+  display: flex;
+  align-items: center;
+}
+
+.epg-info-logo {
+  --logo-size: var(--epg-info-logo-size);
+  margin-right: var(--epg-info-logo-gap);
+}
+
+.epg-info-logo:empty {
+  background: var(--bg-tertiary);
+  border-radius: var(--radius);
+  color: var(--accent);
+  font-size: 30px;
+  font-weight: 600;
+}
+
+.epg-info-logo:empty::before { content: attr(data-initial); }
+
+.epg-info-names {
+  flex: 1;
+  min-width: 0;
+}
+
+.epg-info-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 36px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+
+.epg-info-none { color: var(--text-muted); }
+
+.epg-info-when {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.epg-info-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 var(--epg-info-logo-size);
+  min-width: 0;
+  margin-right: 8px;
+}
+
+.epg-info-status .live-badge {
+  flex-shrink: 0;
+  letter-spacing: normal;
+}
+
+.epg-info-when svg {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+}
+
+.epg-info-sub {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+}
+
+/* The fixed band leaves seven and a half rows at the default text size. */
+.epg-tl-toolbar.has-preview {
+  z-index: auto;
+  align-items: stretch;
+  height: 331px;
+  box-sizing: border-box;
+  --epg-preview-width: 568px;
+  --epg-info-logo-size: 76px;
+  --epg-info-logo-gap: 20px;
+  --epg-info-gutter: 80px;
+}
+
+.has-preview .epg-tl-controls {
+  position: absolute;
+  top: 0;
+  left: var(--epg-info-gutter);
+  right: calc(var(--epg-preview-width) + 32px);
+  width: auto;
+  height: 64px;
+  flex-direction: row;
+  align-items: center;
+  border-right: 0;
+  border-bottom: 1px solid var(--border);
+  z-index: 4;
+}
+
+.has-preview .epg-playlist-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+  margin-right: 28px;
+  border: 0;
+}
+
+.has-preview .epg-tl-filters {
+  flex: 0 0 560px;
+  padding: 0;
+}
+
+.epg-preview-host {
+  flex-shrink: 0;
+  width: var(--epg-preview-width);
+  box-sizing: border-box;
+  padding: 12px;
+  box-shadow: inset 1px 0 var(--border);
+}
+
+.epg-preview-host .epg-preview-slot {
+  width: 544px;
+  height: 306px;
+}
+
+.epg-tl-detail.epg-tl-info {
+  position: relative;
+  z-index: auto;
+  flex: 1;
+  min-width: 0;
+  display: block;
+  padding: 76px 32px 0 var(--epg-info-gutter);
+  background: none;
+  border: 0;
+}
+
+.epg-info-footer {
+  position: absolute;
+  bottom: 0;
+  left: var(--epg-info-gutter);
+  right: 32px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+}
+
+.epg-tl-info .epg-tl-desc {
+  margin-top: 8px;
+  font-size: 22px;
+  line-height: 1.25;
+}
+
+.epg-info-footer .epg-tl-hint,
+.epg-info-footer [data-epg-translate] {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.epg-info-footer [data-epg-translate] .edit-key {
+  flex-shrink: 0;
+}
+
+.epg-info-footer [data-epg-translate] > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.epg-info-footer .epg-legend {
+  padding-right: 0;
+  white-space: nowrap;
+}
+
+.epg-tl-info .live-preview-progress {
+  margin-top: 8px;
+  margin-left: calc(var(--epg-info-logo-size) + var(--epg-info-logo-gap));
+}
+
+html[data-text-size="110"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="120"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="130"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="140"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="150"] .epg-tl-info .epg-tl-desc { -webkit-line-clamp: 1; }
+
+html[data-text-size="130"] .epg-tl-info,
+html[data-text-size="140"] .epg-tl-info,
+html[data-text-size="150"] .epg-tl-info {
+  padding-top: 68px;
+}
+
+html[data-text-size="130"] .epg-info-title,
+html[data-text-size="140"] .epg-info-title,
+html[data-text-size="150"] .epg-info-title {
+  font-size: 30px;
+  margin-top: 0;
+}
+
+html[data-text-size="130"] .epg-info-when,
+html[data-text-size="140"] .epg-info-when,
+html[data-text-size="150"] .epg-info-when {
+  margin-top: 4px;
+  font-size: 20px;
+}
+
+html[data-text-size="130"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="140"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="150"] .epg-tl-info .epg-tl-desc {
+  font-size: 18px;
+  margin-top: 4px;
+}
+
+.tl-row.is-playing .tl-name { color: var(--accent); }
+
+.tl-row.is-playing::before {
+  content: '';
+  position: absolute;
+  top: calc(50% - 7px);
+  left: 16px;
+  border-top: 7px solid transparent;
+  border-bottom: 7px solid transparent;
+  border-left: 10px solid var(--accent);
+}

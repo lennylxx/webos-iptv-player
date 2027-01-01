@@ -324,9 +324,9 @@ export class Guide {
       this.render(resized && this.state.focusCol === 'programmes');
       return;
     }
-    this.schedule.paintPreview();
+    this.view.paintPreview();
     this.showPreviewTranslations();
-    if (changed) this.schedule.playingChanged();
+    if (changed) this.view.playingChanged();
   }
 
   private isPlaying(channel: Channel | undefined): boolean {
@@ -601,7 +601,7 @@ export class Guide {
     }
     this.groupFocusIdx = Math.max(0, Math.min(this.groupFocusIdx, groups.length - 1));
     this.layout = StorageService.getGuideLayout();
-    this.state.previewShown = this.layout === 'schedule' && StorageService.getLivePreview();
+    this.state.previewShown = StorageService.getLivePreview();
     if (this.state.focusCol === 'preview' && !previewPlays(this.state)) {
       this.state.focusCol = this.layout === 'timeline' ? 'timeline' : 'channels';
     }

@@ -1,4 +1,4 @@
-import type { Action, Programme } from '../types';
+import type { Action, Channel, Programme } from '../types';
 import { html, inShownView, raw, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { PlaylistService } from '../services/playlist-service';
@@ -17,6 +17,7 @@ import {
   type TimelineSource,
 } from './guide-timeline';
 import { TimelineView } from './guide-timeline-view';
+import { ChannelLogoLoader } from './channel-logo-loader';
 import { CONFIG } from '../config';
 import { bellIcon, CHEVRON_LEFT_ICON, CHEVRON_RIGHT_ICON, REPLAY_ICON } from './icons';
 import { okHint } from './key-hints';
@@ -27,7 +28,15 @@ import { liveBadge } from './live-badge';
 import { Focus } from '../navigation/focus-scope';
 import { InputMode } from '../navigation/input-mode';
 import { recheckEdgeScroll, setEdgeScroller, type EdgeAxis, type EdgeScroller, type EdgeStep } from '../navigation/edge-scroll';
-import { PANE_SETTLE_MS, type GuideFrame, type GuideHost, type GuideLayoutView, type GuideState, type RingProgramme, type VisibleChannel } from './guide-layout';
+import {
+  guidePreviewIdle,
+  guidePreviewSlot,
+  livePreviewOverlay,
+  livePreviewProgress,
+  livePrograms,
+  minutesLeft,
+} from './live-preview-markup';
+import { PANE_SETTLE_MS, previewPlays, type GuideFrame, type GuideHost, type GuideLayoutView, type GuideState, type RingProgramme, type VisibleChannel } from './guide-layout';
 
 const RING_MS = 160;
 
@@ -68,6 +77,7 @@ export class TimelineLayout implements GuideLayoutView {
   private readonly state: GuideState;
   private readonly timeline: GuideTimeline;
   private readonly timelineView: TimelineView;
+  private readonly detailLogos = new ChannelLogoLoader();
   private timelineReady = false;
   private timelineRowsRef: VisibleChannel[] | null = null;
   private timelineRowsRev = 0;
@@ -145,7 +155,7 @@ export class TimelineLayout implements GuideLayoutView {
     this.container.addEventListener('nav:wheel', (e: Event) => {
       const target = e.target as HTMLElement;
       // The rows and their details only; the toolbar above keeps the wheel as in the schedule layout.
-      if (!this.active || !target.closest?.('.epg-tl, .epg-tl-detail')) return;
+      if (!this.active || !target.closest?.('.epg-tl, .epg-tl-detail:not(.epg-tl-info)')) return;
       e.preventDefault();
       const { deltaY, clientX, clientY } = (e as CustomEvent<{ deltaY?: number; clientX?: number; clientY?: number }>).detail ?? {};
       const owner = Focus.owner();
@@ -224,8 +234,98 @@ export class TimelineLayout implements GuideLayoutView {
     this.refreshTimelineDetail();
   }
 
+  paintPreview(): void {
+    const host = this.container.querySelector<HTMLElement>('.epg-preview-host');
+    if (host) morph(host, this.previewMarkup());
+  }
+
+  playingChanged(): void {
+    this.refreshTimelineDetail();
+    // The rows mark the channel that plays.
+    this.requestTimelineFrame();
+  }
+
+  // Says over the picture what the schedule says around it.
+  private previewMarkup(): Safe {
+    const { playing } = this.state;
+    if (!playing) {
+      const ok = this.idleOkLabel();
+      return guidePreviewSlot(false, ok ? guidePreviewIdle(okHint(ok)) : guidePreviewIdle());
+    }
+    const { program } = livePrograms(playing.channel);
+    return guidePreviewSlot(true, html`
+      ${livePreviewOverlay(playing, false)}
+      <div class="epg-preview-caption" data-key="caption">
+        <div class="epg-preview-channel">${playing.channel.name}</div>
+        ${program ? html`<div class="epg-preview-program">${
+          programView(liveSource(playing.channel), program).title}</div>` : ''}
+      </div>`);
+  }
+
+  // What OK plays in the empty window; null where OK does something else.
+  private idleOkLabel(): string | null {
+    if (this.state.focusCol !== 'timeline' || this.host.searchInputFocused()) return null;
+    const channel = this.timelineRows()[this.timeline.row]?.channel;
+    if (!channel) return null;
+    const p = this.timeline.focusedProgramme();
+    if (!p) return t('epg.watchLive');
+    const now = Date.now();
+    return p.start.getTime() <= now && now < p.stop.getTime() ? this.host.programmeOkLabel(channel, p) : null;
+  }
+
+  // The focused program beside the window, in place of the details under the rows.
+  private infoMarkup(channel: Channel, p: Programme | null, keys: boolean): Safe {
+    const now = Date.now();
+    const start = p?.start.getTime() ?? 0;
+    const stop = p?.stop.getTime() ?? 0;
+    const live = !!p && start <= now && now < stop;
+    // The empty window already says it.
+    const ok = !keys || (!this.state.playing && this.idleOkLabel()) ? null
+      : p ? this.host.programmeOkLabel(channel, p)
+      : t(this.host.isPlaying(channel) ? 'preview.fullScreen' : 'epg.watchLive');
+    const translate = keys && this.host.canToggleTranslation()
+      ? translateHint('epg-hint-translate', { 'data-epg-translate': '' }) : '';
+    const view = p ? programView(liveSource(channel), p) : null;
+    const day = p ? formatDayLabel(p.start) : null;
+    const initial = channel.name.codePointAt(0);
+    return html`
+      <div class="epg-info-heading" data-key="heading">
+        <div class="epg-info-logo channel-logo-wrap" data-morph-preserve aria-hidden="true"
+             data-initial="${initial === undefined ? '' : String.fromCodePoint(initial)}"
+             data-logo-src="${channel.logo || ''}"></div>
+        <div class="epg-info-names">
+          <div class="epg-info-channel">${channel.name}</div>
+          <div class="epg-info-title ${view ? '' : 'epg-info-none'}">
+            <span class="epg-tl-title-text">${view ? view.title : t('epg.noInfo')}</span>
+            ${view ? programTitleLabel(view) : ''}
+          </div>
+        </div>
+      </div>
+      ${p && view && day ? html`
+        <div class="epg-info-when" data-key="when">
+          <span class="epg-info-status">${live ? liveBadge()
+            : start > now ? raw(bellIcon(this.host.hasReminder(channel, start)))
+            : XtreamArchiveService.isAvailable(channel, start, now, p.catchupId) ? raw(REPLAY_ICON) : ''}</span>
+          <span>${formatTime(p.start)} – ${formatTime(p.stop)}</span>
+          <span class="epg-info-sub">${live ? minutesLeft(p, new Date(now))
+            : html`${day.weekday} ${day.date} · ${formatDuration(stop - start)}`}</span>
+        </div>
+        ${live ? livePreviewProgress(p, new Date(now)) : ''}
+        ${programDescription('epg-tl-desc', view)}` : ''}
+      ${this.infoFooter(ok ? okHint(ok) : '', translate)}`;
+  }
+
+  private infoFooter(ok: Safe | '', translate: Safe | ''): Safe {
+    return html`
+      <div class="epg-info-footer" data-key="footer">
+        ${ok || translate ? html`<div class="epg-tl-hint" data-key="hint">${ok}${translate}</div>` : ''}
+        ${this.host.legend()}
+      </div>`;
+  }
+
   translationsChanged(): void {
     this.refreshTimelineDetail();
+    this.paintPreview();
     // The cells write their titles again for the new revision.
     this.requestTimelineFrame();
   }
@@ -258,6 +358,7 @@ export class TimelineLayout implements GuideLayoutView {
   }
 
   leaveView(): void {
+    this.detailLogos.cancel();
     this.cancelTimelineFrame();
     this.timelineView.cancelLogos();
     this.timelineDrawnStamp = '';
@@ -281,7 +382,7 @@ export class TimelineLayout implements GuideLayoutView {
       rowCount: () => this.timelineRows().length,
       row: (index) => {
         const item = this.timelineRows()[index];
-        return { number: item.globalIndex + 1, name: item.channel.name, lock: channelLockState(item.channel) };
+        return { number: item.globalIndex + 1, name: item.channel.name, lock: channelLockState(item.channel), playing: this.host.isPlaying(item.channel) };
       },
       programmes: (index, from, to) => {
         const item = this.timelineRows()[index];
@@ -329,6 +430,7 @@ export class TimelineLayout implements GuideLayoutView {
 
   // The schedule layout drops the timeline's nodes; holding them would keep them alive.
   release(): void {
+    this.detailLogos.cancel();
     this.cancelArchiveLoad();
     this.cancelTimelineFrame();
     if (this.timelineTick !== null) {
@@ -347,7 +449,7 @@ export class TimelineLayout implements GuideLayoutView {
   // the locale, or the theme (which may set the font, even under one id) changes.
   private applyTimelineStyle(): void {
     const root = document.documentElement.dataset;
-    const key = `${root.textSize ?? ''}|${getLocale()}|${root.theme ?? ''}|${themeRevision()}`;
+    const key = `${root.textSize ?? ''}|${getLocale()}|${root.theme ?? ''}|${themeRevision()}|${this.state.previewShown}`;
     if (key === this.timelineStyleKey) return;
     this.timelineStyleKey = key;
     const scale = getComputedStyle(document.documentElement).getPropertyValue('--font-scale').trim();
@@ -355,6 +457,7 @@ export class TimelineLayout implements GuideLayoutView {
     this.timelineView.setStyle({
       fontFamily: getComputedStyle(this.container).fontFamily || 'sans-serif',
       emptyLabel: t('epg.noInfo'),
+      preview: this.state.previewShown,
     });
   }
 
@@ -388,7 +491,7 @@ export class TimelineLayout implements GuideLayoutView {
 
     morph(this.container, html`
       <div class="epg-view epg-view--timeline" data-key="epg-timeline">
-        <div class="epg-tl-toolbar">
+        <div class="epg-tl-toolbar ${this.state.previewShown ? 'has-preview' : ''}">
           <div class="epg-tl-controls">
             ${frame.playlistTabs}
             <div class="epg-filter-bar epg-tl-filters">
@@ -396,7 +499,9 @@ export class TimelineLayout implements GuideLayoutView {
               ${frame.searchBox}
             </div>
           </div>
-          ${this.host.legend()}
+          ${this.state.previewShown ? html`
+            <div class="epg-tl-detail epg-tl-info" data-key="tl-info">${this.detailMarkup()}</div>
+            <div class="epg-preview-host" data-key="preview-host">${this.previewMarkup()}</div>` : this.host.legend()}
         </div>
         <div class="epg-tl">
           <div class="epg-tl-surface" data-key="tl-surface" data-hover-target data-edge-scroll data-morph-preserve></div>
@@ -409,11 +514,13 @@ export class TimelineLayout implements GuideLayoutView {
             t(this.state.loadingChannels ? 'app.loadingChannels' : 'channel.empty')
           }</div>`}
         </div>
-        <div class="epg-tl-detail" style="${this.detailFrozen === null ? '' : `height: ${this.detailFrozen}px`}">${
-          this.detailMarkup()}</div>
+        ${this.state.previewShown ? '' : html`
+          <div class="epg-tl-detail" style="${this.detailFrozen === null ? '' : `height: ${this.detailFrozen}px`}">${
+            this.detailMarkup()}</div>`}
       </div>
     `);
 
+    this.loadDetailLogo();
     const height = this.container.querySelector<HTMLElement>('.epg-tl')?.clientHeight ?? 0;
     if (height > 0) this.timelineHeight = height;
     this.coverRulerLabels();
@@ -442,15 +549,37 @@ export class TimelineLayout implements GuideLayoutView {
   // The details cover the rows' foot; the rows keep their box.
   private fitTimelineToDetail(): void {
     const detail = this.container.querySelector<HTMLElement>('.epg-tl-detail');
-    this.timelineDetailHeight = detail?.offsetHeight ?? 0;
+    // Beside the window they cover no rows.
+    this.timelineDetailHeight = this.state.previewShown ? 0 : detail?.offsetHeight ?? 0;
     this.timeline.setHeight(this.timelineViewHeight());
     this.placeTimelineFocus();
+  }
+
+  private paintDetail(detail: HTMLElement): void {
+    morph(detail, this.detailMarkup());
+    this.loadDetailLogo();
+    // An empty window says what OK does on the focused program.
+    if (!this.state.playing) this.paintPreview();
+  }
+
+  private loadDetailLogo(): void {
+    if (!this.state.previewShown || !inShownView(this.container)) return;
+    const slot = this.container.querySelector<HTMLElement>('.epg-info-logo');
+    const row = this.timeline.row;
+    let icon: string | undefined;
+    this.detailLogos.load(slot ? [slot] : [], row, (_, failed) => {
+      // A deferred load asks again when scrolling settles.
+      if (icon !== undefined && !failed.has(icon)) return icon;
+      const channel = this.timelineRows()[row]?.channel;
+      icon = channel ? EpgService.getChannelIcon(channel, failed) : '';
+      return icon;
+    });
   }
 
   private refreshTimelineDetail(): void {
     const detail = this.container.querySelector<HTMLElement>('.epg-tl-detail');
     if (!detail) return;
-    morph(detail, this.detailMarkup());
+    this.paintDetail(detail);
     const before = this.timeline.paintKey();
     this.fitTimelineToDetail();
     if (this.timeline.paintKey() !== before) this.requestTimelineFrame();
@@ -540,6 +669,7 @@ export class TimelineLayout implements GuideLayoutView {
     const keys = this.state.focusCol === 'timeline' && !this.host.searchInputFocused();
     const p = this.timeline.focusedProgramme();
     // The details show the ring's cell, which the cells on screen already translate.
+    if (this.state.previewShown) return item ? this.infoMarkup(item.channel, p, keys) : this.infoFooter('', '');
     if (!item) return html``;
     const when = (content: Safe | string) => html`
       <div class="epg-tl-when">${content}</div>`;
@@ -599,14 +729,44 @@ export class TimelineLayout implements GuideLayoutView {
     this.timelineDrawnHost = host;
     this.timelineDrawnStamp = this.timelineStamp();
     if (animating) this.requestTimelineFrame();
-    else this.showTimelineTranslations();
-    this.scheduleTimelineTick(now);
+    else {
+      this.showTimelineTranslations();
+      this.scheduleTimelineTick(now);
+    }
   }
 
-  // The now line and the airing states move once a minute while the timeline shows.
+  // Between clock minutes only a visible cell boundary or the detail's countdown matters.
   private scheduleTimelineTick(now: number): void {
     if (this.timelineTick !== null) clearTimeout(this.timelineTick);
-    this.timelineTick = setTimeout(() => this.tickTimeline(), 60000 - (now % 60000) + 50);
+    const minute = 60000 - now % 60000;
+    let delay = minute;
+    if (this.state.previewShown && inShownView(this.container)) {
+      const [first, last] = this.timelineView.visibleRows();
+      for (let i = first; i <= last; i++) {
+        for (const cell of this.timeline.cellsOf(i)) {
+          if (cell.start > now) delay = Math.min(delay, cell.start - now);
+          if (cell.stop > now) delay = Math.min(delay, cell.stop - now);
+        }
+      }
+      const p = this.focusedProgramme();
+      if (p && p.stop.getTime() > now) {
+        // Overlapping cells are clipped, but OK follows the original airtime.
+        const start = p.start.getTime() - now;
+        const detailDelay = start > 0 ? start : (p.stop.getTime() - now) % 60000 || 60000;
+        if (detailDelay < delay) {
+          this.timelineTick = setTimeout(() => {
+            this.timelineTick = null;
+            if (inShownView(this.container)) this.refreshTimelineDetail();
+            this.scheduleTimelineTick(Date.now());
+          }, detailDelay);
+          return;
+        }
+      }
+    }
+    this.timelineTick = setTimeout(() => {
+      if (delay < minute) this.marksChanged();
+      this.tickTimeline();
+    }, delay + 50);
   }
 
   private requestTimelineFrame(): void {
@@ -630,9 +790,10 @@ export class TimelineLayout implements GuideLayoutView {
     if (ring) this.writeRing(ring);
     this.placeNowPill();
     const detail = this.container.querySelector<HTMLElement>('.epg-tl-detail');
-    if (detail) morph(detail, this.detailMarkup());
+    if (detail) this.paintDetail(detail);
     const key = `${this.timeline.row}|${this.timeline.windowStartMs}`;
     if (key !== this.timelineDrawnKey || this.timeline.isAnimating()) this.drawTimeline();
+    else if (this.state.previewShown) this.scheduleTimelineTick(Date.now());
     const before = this.timeline.paintKey();
     this.fitTimelineToDetail();
     if (this.timeline.paintKey() !== before) this.requestTimelineFrame();
@@ -822,7 +983,7 @@ export class TimelineLayout implements GuideLayoutView {
 
   private freezeDetail(): void {
     const detail = this.container.querySelector<HTMLElement>('.epg-tl-detail');
-    if (!detail || this.detailFrozen !== null) return;
+    if (!detail || this.state.previewShown || this.detailFrozen !== null) return;
     this.detailFrozen = detail.offsetHeight;
     detail.style.height = `${this.detailFrozen}px`;
   }
@@ -891,7 +1052,12 @@ export class TimelineLayout implements GuideLayoutView {
       const result: MoveResult = this.timeline.move(dir, animate);
       if (result === 'none') return;
       if (result === 'leave-up') {
-        this.state.focusCol = 'filters';
+        // An idle window takes no keys.
+        this.state.focusCol = previewPlays(this.state) ? 'preview' : 'filters';
+        if (this.state.previewShown && this.state.focusCol === 'filters' && PlaylistService.playlistTabs.length > 1) {
+          this.state.focusCol = 'playlists';
+          this.state.playlistFocusIdx = PlaylistService.playlistTabs.findIndex(tab => tab.id === this.state.selectedPlaylist) + 1;
+        }
         this.state.filterFocus = 'group';
         this.host.render();
         return;
@@ -902,10 +1068,15 @@ export class TimelineLayout implements GuideLayoutView {
     const tabs = PlaylistService.playlistTabs;
     const showTabs = tabs.length > 1;
     const tabIds = ['', ...tabs.map(tab => tab.id)];
-    // The tabs row sits above the filters, as in the schedule layout.
+    // With a preview the tabs share a row with the filters.
+    const inline = this.state.previewShown;
     switch (action) {
       case 'up':
-        if (this.state.focusCol === 'filters' && showTabs) {
+        if (inline && this.state.focusCol === 'legend') {
+          this.state.focusCol = 'filters';
+          this.state.filterFocus = 'search';
+          this.host.render();
+        } else if (!inline && this.state.focusCol === 'filters' && showTabs) {
           this.state.playlistFocusIdx = Math.max(0, tabIds.indexOf(this.state.selectedPlaylist));
           this.state.focusCol = 'playlists';
           this.host.render();
@@ -914,7 +1085,10 @@ export class TimelineLayout implements GuideLayoutView {
         }
         break;
       case 'down':
-        if (this.state.focusCol === 'playlists') {
+        if (inline && this.state.focusCol === 'filters' && this.state.filterFocus === 'search') {
+          this.state.focusCol = 'legend';
+          this.host.render();
+        } else if (!inline && this.state.focusCol === 'playlists') {
           this.state.focusCol = 'filters';
           this.state.filterFocus = 'group';
           this.host.render();
@@ -928,6 +1102,12 @@ export class TimelineLayout implements GuideLayoutView {
           if (this.state.playlistFocusIdx > 0) this.state.playlistFocusIdx--;
         } else if (this.state.focusCol === 'filters') {
           if (this.state.filterFocus === 'search') this.state.filterFocus = 'group';
+          else if (inline && showTabs) {
+            this.state.focusCol = 'playlists';
+            this.state.playlistFocusIdx = tabIds.length - 1;
+          }
+        } else if (this.state.focusCol === 'preview') {
+          this.state.focusCol = 'legend';
         } else if (this.state.focusCol === 'legend') {
           this.state.focusCol = 'filters';
           this.state.filterFocus = 'search';
@@ -937,9 +1117,15 @@ export class TimelineLayout implements GuideLayoutView {
       case 'right':
         if (this.state.focusCol === 'playlists') {
           if (this.state.playlistFocusIdx < tabIds.length - 1) this.state.playlistFocusIdx++;
+          else if (inline) {
+            this.state.focusCol = 'filters';
+            this.state.filterFocus = 'group';
+          }
         } else if (this.state.focusCol === 'filters') {
           if (this.state.filterFocus === 'group') this.state.filterFocus = 'search';
-          else this.state.focusCol = 'legend';
+          else this.state.focusCol = previewPlays(this.state) ? 'preview' : 'legend';
+        } else if (this.state.focusCol === 'legend' && previewPlays(this.state)) {
+          this.state.focusCol = 'preview';
         }
         this.host.render();
         break;
@@ -952,6 +1138,8 @@ export class TimelineLayout implements GuideLayoutView {
           else this.host.openGroupMenu();
         } else if (this.state.focusCol === 'legend') {
           this.host.manageReminders();
+        } else if (this.state.focusCol === 'preview') {
+          this.host.expandPreview();
         }
         break;
     }

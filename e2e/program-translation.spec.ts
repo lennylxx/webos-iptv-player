@@ -231,6 +231,40 @@ test('the Guide offers no translation without AI features', async ({ page }) => 
   expect(sent).toEqual([]);
 });
 
+test('the preview timeline keeps the reminder legend visible beside a long translation hint', async ({ page }) => {
+  await setup(page, { layout: 'timeline' });
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_live_preview', 'true');
+    localStorage.setItem('iptv_text_size', JSON.stringify('150'));
+    localStorage.setItem('iptv_locale', JSON.stringify('de'));
+  });
+  await page.goto('/');
+  await liveLoaded(page);
+  await key(page, RED);
+  await expect(page.locator('.epg-info-title')).toContainText('Program 12');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  const footer = page.locator('.epg-info-footer');
+  await expect(footer.locator('.epg-tl-hint')).toContainText('Erinnerung entfernen');
+  const translate = footer.locator('[data-epg-translate]');
+  await expect(translate).toBeVisible();
+  await expect(translate).toHaveText('Sendungsinfos mit KI übersetzen');
+  await expect(page.locator('html')).toHaveAttribute('data-text-size', '150');
+  const bounds = await footer.evaluate(el => {
+    const rect = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
+    return {
+      overflow: rect('.epg-legend').right - el.getBoundingClientRect().right,
+      overlap: rect('[data-epg-translate]').right - rect('.epg-legend').left,
+      label: rect('[data-epg-translate] > span:last-child').width,
+    };
+  });
+  expect(bounds.overflow).toBeLessThanOrEqual(1);
+  expect(bounds.overlap).toBeLessThanOrEqual(1);
+  expect(bounds.label).toBeGreaterThan(0);
+  await translate.click();
+  await expect(translate).toHaveText('Original anzeigen');
+});
+
 test('the timeline translates the cells it shows in one request, unmarked, and its details say so', async ({ page }) => {
   const sent = await setup(page, { layout: 'timeline' });
   await page.goto('/');

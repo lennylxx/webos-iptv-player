@@ -85,6 +85,30 @@ export const guideScreens: Screen[] = [
     open: openPreview,
   },
   {
+    name: 'Guide timeline with a preview',
+    scope: 'view.guide:timeline',
+    root: '#view-epg',
+    focusables: '[data-hover-target]:not(.epg-tl-surface), .epg-search-wrap, [data-epg-reminders], .tl-cell',
+    cells: '.tl-cell',
+    cellRow: '.tl-name',
+    ring: '.epg-tl-focus',
+    surface: '.epg-tl-surface',
+    columns: [['menu', '.epg-group-menu'], ['filters', '.epg-tl-controls'], ['preview', '.epg-preview-slot'],
+      ['reminders', '.epg-legend'], ['timeline', '.epg-tl']],
+    tags: [],
+    cross: [
+      { from: 'filters', direction: 'right', to: 'preview', why: 'Right of the search box is the window' },
+      { from: 'preview', direction: 'left', to: 'reminders', why: 'Left returns to the detail footer' },
+      { from: 'reminders', direction: 'right', to: 'preview', why: 'Right returns to the window' },
+      { from: 'reminders', direction: 'left', to: 'filters', why: 'Search is the nearest control to the left' },
+    ],
+    async seed(page) {
+      await page.addInitScript(() => localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline')));
+      await seedPreview(page);
+    },
+    open: openPreview,
+  },
+  {
     name: 'Guide group list',
     scope: 'guide.groups',
     root: '#view-epg .epg-group-menu',

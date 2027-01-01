@@ -985,8 +985,12 @@ async function expectInGuide(page: Page): Promise<void> {
   }, SLOT)).toBeLessThan(1);
 }
 
-for (const layout of ['schedule'] as const) {
+for (const layout of ['schedule', 'timeline'] as const) {
   const expectIdle = async (page: Page) => {
+    if (layout === 'timeline') {
+      await expect(page.locator(`${SLOT}.is-idle`)).toBeVisible();
+      return;
+    }
     await expect(page.locator('.epg-preview-side')).toHaveCount(0);
     await expect(page.locator('#epg-programmes')).toBeVisible();
     expect(await page.locator('#epg-programmes').evaluate(el =>
@@ -1109,6 +1113,13 @@ for (const layout of ['schedule'] as const) {
       await expectInGuide(page);
       const slot = page.locator(SLOT);
       const before = await slot.boundingBox();
+      if (layout === 'timeline') {
+        await expect(page.locator('.tl-row.is-playing')).toHaveCount(1);
+        expect(await page.locator('.tl-row.is-playing').evaluate(row => {
+          const marker = getComputedStyle(row, '::before');
+          return [marker.left, marker.borderLeftWidth, marker.borderTopWidth, marker.borderBottomWidth];
+        })).toEqual(['16px', '10px', '7px', '7px']);
+      }
       await slot.hover();
       await expect(slot).toHaveAttribute('data-ring-hover', '');
       expect(await slot.evaluate(el => {
@@ -1229,4 +1240,47 @@ test('the Guide has no window and stops playback while the setting is off', asyn
   await expect(page.locator('#view-epg')).toBeVisible();
   await expect(page.locator(SLOT)).toHaveCount(0);
   expect((await snapshot(page)).source).toBe('');
+});
+
+test('the Timeline keeps the legend under the details and the picture on the right', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline'));
+    localStorage.setItem('iptv_text_size', JSON.stringify('150'));
+  });
+  await setup(page, { enabled: true, epg: GUIDE_EPG, playlist: CHANNELS.replace(',ch1', ',' + 'Channel '.repeat(40)) });
+  await enterTab(page, 'epg');
+  const toolbar = page.locator('.epg-tl-toolbar');
+  await expect(toolbar.locator('.epg-info-footer .epg-legend-item')).toHaveCount(3);
+  expect(await toolbar.evaluate(el => {
+    const name = el.querySelector('.epg-info-channel')!;
+    const rect = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
+    const legend = rect('.epg-legend');
+    const slot = rect('.epg-preview-slot');
+    const logo = rect('.epg-info-logo');
+    return name.clientWidth > 0 && name.scrollWidth > name.clientWidth
+      && getComputedStyle(name).textOverflow === 'ellipsis'
+      && logo.left === 80 && logo.width === 76 && logo.height === 76
+      && rect('.epg-info-title').left === logo.right + 20 && rect('.epg-info-channel').left === logo.right + 20
+      && rect('.epg-info-status + span').left === rect('.epg-info-title').left
+      && Math.abs(rect('.live-badge').left + rect('.live-badge').width / 2 - logo.left - logo.width / 2) < 1
+      && rect('.live-preview-progress').left === rect('.epg-info-title').left
+      && rect('.live-preview-progress').right === rect('.epg-info-title').right
+      && rect('.epg-tl-desc').left === logo.left
+      && rect('.epg-info-footer').left === logo.left && rect('.epg-tl-controls').left === logo.left
+      && rect('.epg-tl-filters').left === rect('.epg-tl-controls').left
+      && legend.top >= rect('.epg-tl-desc').bottom && legend.right === rect('.epg-info-footer').right
+      && slot.width === 544 && slot.height === 306 && slot.left > legend.right && slot.right === window.innerWidth - 12;
+  })).toBe(true);
+});
+
+test('the Timeline still shows seven and a half rows beside the window', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline')));
+  await setup(page, { enabled: true, epg: GUIDE_EPG });
+  await enterTab(page, 'epg');
+  const rows = await page.evaluate(() => {
+    const view = document.querySelector('.epg-tl')!.getBoundingClientRect();
+    const ruler = document.querySelector('.epg-tl-count')!.getBoundingClientRect().height;
+    return (view.height - ruler) / document.querySelector('.tl-row')!.getBoundingClientRect().height;
+  });
+  expect(rows).toBeGreaterThanOrEqual(7.5);
 });
