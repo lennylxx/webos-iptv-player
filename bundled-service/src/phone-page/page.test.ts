@@ -1036,6 +1036,10 @@ describe('phone remote tabs', () => {
           intervals.push({ run, ms });
           return setInterval(run, ms);
         }) as typeof window.setInterval;
+        // Settle swipes synchronously unless a test opts into animation.
+        window.matchMedia = ((query: string) => ({
+          matches: query === '(prefers-reduced-motion: reduce)',
+        })) as typeof window.matchMedia;
         prepare(window);
       },
     });
