@@ -1,6 +1,5 @@
 import { CONFIG } from '../config';
 import { t } from '../i18n';
-import { EpgService } from '../services/epg-service';
 import { PlaylistService } from '../services/playlist-service';
 import { StorageService } from '../services/storage-service';
 import type {
@@ -10,13 +9,11 @@ import type {
   ChannelScope,
   LivePlaybackSnapshot,
   PlaylistEntry,
-  Programme,
 } from '../types';
 import { channelExactStreamIdentity, channelKey } from '../utils/channel';
-import { html, raw, show, hide, type Safe } from '../utils/dom';
+import { html, raw, show, hide } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { isSourceEnabled } from '../utils/playlist';
-import { addDisplayDays, displayDayKey, formatDayLabel, formatTime } from '../utils/time';
 import type { ChannelList } from './channel-list';
 import {
   favoriteIcon,
@@ -24,8 +21,16 @@ import {
   VOLUME_ICON,
   VOLUME_MUTED_ICON,
 } from './icons';
-import { liveBadge } from './live-badge';
-import { liveSource, ProgramTranslation, programTitle, programView } from './program-translation';
+import {
+  fitUpcoming,
+  livePreviewDetails,
+  livePreviewHeading,
+  livePreviewOverlay,
+  livePrograms,
+  shownPrograms,
+  type LivePrograms,
+} from './live-preview-markup';
+import { liveSource, ProgramTranslation } from './program-translation';
 import type { Player } from './player';
 import { PlayerPresentation } from './player-presentation';
 import { showToast } from './toast';
@@ -61,8 +66,8 @@ export class LivePreview {
   private channelKey = '';
   private channelAvailable = true;
   private retainedUpload: Channel | null = null;
-  // What airs now, then next, as the last render showed them.
-  private shownPrograms: Array<Programme | null> = [];
+  // What airs now, then next, as of the last render.
+  private programs: LivePrograms = { program: null, upcoming: [] };
 
   constructor(
     private readonly container: HTMLElement,
@@ -268,7 +273,7 @@ export class LivePreview {
     this.state = state;
     if (!state) {
       this.control = null;
-      this.shownPrograms = [];
+      this.programs = { program: null, upcoming: [] };
       this.options.channelList.showPreviewTranslations([]);
       hide(this.container);
       this.stopRefreshTimer();
@@ -395,68 +400,23 @@ export class LivePreview {
     if (restoreListFocus) this.options.channelList.restoreFocus();
   }
 
-  private programTimeRange(program: Programme): string {
-    return `${formatTime(program.start)}\u2013${formatTime(program.stop)}`;
-  }
-
-  private renderUpcoming(upcoming: Programme[], now: Date, channel: Channel): Safe {
-    let previousDay = displayDayKey(now);
-    const tomorrow = displayDayKey(addDisplayDays(now, 1));
-    return html`${upcoming.map(item => {
-      const day = displayDayKey(item.start);
-      const showDay = day !== previousDay;
-      previousDay = day;
-      const label = formatDayLabel(item.start);
-      return html`
-        ${showDay ? html`
-          <div class="live-preview-day-separator" data-key="day:${day}">
-            <span>${day === tomorrow ? t('common.tomorrow') : label.weekday}, ${label.date}</span>
-          </div>` : ''}
-        <div class="live-preview-program"
-             data-key="program:${item.start.getTime()}:${item.stop.getTime()}">
-          <time>${this.programTimeRange(item)}</time><span>${programTitle(programView(liveSource(channel), item))}</span>
-        </div>`;
-    })}`;
-  }
-
   private render(): void {
     const state = this.state;
     if (!state) return;
     const now = new Date();
-    const epgId = EpgService.findChannelId(state.channel, true);
-    const program = epgId ? EpgService.getNowPlaying(epgId) : null;
-    const upcoming = epgId
-      ? EpgService.getUpcoming(epgId, CONFIG.PLAYER.LIVE_PREVIEW_UPCOMING_COUNT)
-          .filter(item => item.stop.getTime() > item.start.getTime())
-      : [];
-    const length = program ? program.stop.getTime() - program.start.getTime() : 0;
-    const fraction = program && length > 0
-      ? Math.max(0, Math.min(1, (now.getTime() - program.start.getTime()) / length)) : 0;
-    const remaining = program
-      ? Math.max(0, Math.ceil((program.stop.getTime() - now.getTime()) / 60000)) : 0;
+    const programs = livePrograms(state.channel);
+    this.programs = programs;
     const favorite = this.options.isFavorite(state.channel);
     const muteLabel = t(state.muted ? 'preview.unmute' : 'preview.mute');
-    const source = liveSource(state.channel);
-    this.shownPrograms = [program, ...upcoming];
-    const title = program ? programTitle(programView(source, program)) : '';
-    const message = state.status === 'loading' ? t('common.loading')
-      : state.status === 'buffering' ? t('preview.connecting')
-      : state.status === 'error' ? state.failure ?? t('player.streamError') : '';
     morph(this.container, html`
-      <div class="live-preview-heading" data-key="preview-heading">
-        <span class="live-preview-channel">${state.channel.name}</span>
+      ${livePreviewHeading(state.channel, now, html`
         <button class="live-preview-favorite ${this.control === 'favorite' ? 'focused' : ''}"
                 data-key="preview-favorite" data-focusable data-preview-action="favorite"
                 aria-label="${t('player.toggleFavorite')}" aria-pressed="${String(favorite)}">
           ${raw(favoriteIcon(favorite))}
-        </button>
-        <time class="live-preview-clock" datetime="${formatTime(now)}">${formatTime(now)}</time>
-      </div>
+        </button>`)}
       <div class="live-preview-slot" data-key="preview-slot" aria-label="${t('preview.fullScreen')}">
-        ${message ? '' : liveBadge('live-preview-badge', 'preview-badge')}
-        ${message ? html`
-          <div class="live-preview-message"
-               data-key="preview-message">${message}</div>` : ''}
+        ${livePreviewOverlay(state)}
         <div class="live-preview-controls" data-key="preview-controls" data-nav-container>
           <button class="live-preview-button ${this.control === 'mute' ? 'focused' : ''}"
                   data-key="preview-mute" data-focusable data-preview-action="mute"
@@ -477,23 +437,7 @@ export class LivePreview {
             }</span></span>
           </div>` : ''}
       </div>
-      <div class="live-preview-details" data-key="preview-details">
-        ${program ? html`<h2 class="live-preview-title">${title}</h2>` : ''}
-        ${program && length > 0 ? html`
-          <div class="live-preview-schedule">
-            <time class="live-preview-time-range">${this.programTimeRange(program)}</time>
-            <span class="live-preview-remaining">${t('preview.timeLeft', { minutes: remaining })}</span>
-          </div>
-          <div class="live-preview-progress" role="progressbar" aria-label="${program.title}"
-               aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(fraction * 100)}">
-            <div style="width:${fraction * 100}%"></div>
-          </div>` : ''}
-        ${upcoming.length ? html`
-          <div class="live-preview-upcoming">
-            <h3>${t('player.upNext')}</h3>
-            ${this.renderUpcoming(upcoming, now, state.channel)}
-          </div>` : program ? html`<p class="live-preview-empty">${t('preview.noUpcoming')}</p>` : ''}
-      </div>
+      ${livePreviewDetails(state.channel, programs, now)}
     `);
     this.fitPrograms();
     this.gatherTranslations();
@@ -505,53 +449,11 @@ export class LivePreview {
     const state = this.state;
     if (!state) return;
     const source = liveSource(state.channel);
-    const [program, ...upcoming] = this.shownPrograms;
-    const rows = this.container.querySelectorAll<HTMLElement>('.live-preview-upcoming .live-preview-program');
-    const shown = [program, ...upcoming.filter((_, i) => rows[i] && rows[i].style.display !== 'none')];
-    this.options.channelList.showPreviewTranslations(shown
-      .filter((text): text is Programme => !!text && !!text.title.trim())
-      .map(text => ({ source, text })));
+    this.options.channelList.showPreviewTranslations(
+      shownPrograms(this.container, this.programs).map(text => ({ source, text })));
   }
 
   private fitPrograms(): void {
-    const details = this.container.querySelector<HTMLElement>('.live-preview-details');
-    const upcoming = this.container.querySelector<HTMLElement>('.live-preview-upcoming');
-    if (!details || !upcoming) return;
-    const bounds = details.getBoundingClientRect();
-    if (bounds.height <= 0) return;
-    let visible = 0;
-    let lastVisible: HTMLElement | null = null;
-    const rows = Array.from(upcoming.querySelectorAll<HTMLElement>('.live-preview-program'));
-    const separators = Array.from(
-      upcoming.querySelectorAll<HTMLElement>('.live-preview-day-separator'),
-    );
-    upcoming.style.display = '';
-    for (const row of rows) {
-      row.classList.remove('last-visible');
-      row.style.display = '';
-    }
-    for (const separator of separators) separator.style.display = '';
-    for (const row of rows) {
-      if (row.getBoundingClientRect().bottom > bounds.bottom) row.style.display = 'none';
-      else {
-        visible++;
-        lastVisible = row;
-      }
-    }
-    lastVisible?.classList.add('last-visible');
-    for (const separator of separators) {
-      let sibling = separator.nextElementSibling;
-      let hasVisibleProgram = false;
-      while (sibling && !sibling.classList.contains('live-preview-day-separator')) {
-        if (sibling.classList.contains('live-preview-program')
-            && (sibling as HTMLElement).style.display !== 'none') {
-          hasVisibleProgram = true;
-          break;
-        }
-        sibling = sibling.nextElementSibling;
-      }
-      if (!hasVisibleProgram) separator.style.display = 'none';
-    }
-    if (!visible) upcoming.style.display = 'none';
+    fitUpcoming(this.container);
   }
 }
