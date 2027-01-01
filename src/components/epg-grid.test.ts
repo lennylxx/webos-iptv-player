@@ -128,6 +128,7 @@ vi.mock('../workers/app-worker-client', async () => {
 
 import { formatTime } from '../utils/time';
 import { EpgGrid } from './epg-grid';
+import { TimelineLayout } from './guide-timeline-layout';
 import { TimelineView } from './epg-timeline-view';
 import { ChannelLogoLoader } from './channel-logo-loader';
 import { installCustomThemes } from '../services/theme-service';
@@ -207,6 +208,8 @@ afterEach(() => {
   Focus.uninstall();
 });
 
+// The grid's Timeline, for what it keeps to itself.
+const timelineLayout = <T>(): T => (grid as unknown as { timeline: T }).timeline;
 const channelItems = () => Array.from(container.querySelectorAll('.epg-channel-item'));
 const dateItems = () => Array.from(container.querySelectorAll('.epg-date-item'));
 
@@ -2069,7 +2072,7 @@ describe('EpgGrid timeline layout', () => {
   const detail = () => container.querySelector('.epg-tl-detail')?.textContent?.replace(/\s+/g, ' ') ?? '';
   // The focused row's channel: the details name the programme, not the channel.
   const focusedChannel = () => {
-    const g = grid as unknown as { timelineRows(): { channel: { name: string } }[]; timeline: { row: number } };
+    const g = timelineLayout<{ timelineRows(): { channel: { name: string } }[]; timeline: { row: number } }>();
     return g.timelineRows()[g.timeline.row]?.channel.name ?? '';
   };
 
@@ -2248,7 +2251,7 @@ describe('EpgGrid timeline layout', () => {
       if (!this.classList.contains('epg-tl-detail')) return 0;
       return this.querySelector('.epg-tl-desc') ? 168 : 104;
     });
-    const timeline = (grid as unknown as { timeline: { visibleRows(): number } }).timeline;
+    const timeline = timelineLayout<{ timeline: { visibleRows(): number } }>().timeline;
     grid.render();
     expect(timeline.visibleRows()).toBe(7);
 
@@ -2309,7 +2312,7 @@ describe('EpgGrid timeline layout', () => {
     searchInput().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
     Focus.flush();
   };
-  const rowCount = () => (grid as unknown as { timelineRows: () => unknown[] }).timelineRows().length;
+  const rowCount = () => timelineLayout<{ timelineRows: () => unknown[] }>().timelineRows().length;
   const ringOn = (selector: string) => {
     expect(container.querySelector(`${selector}.focused`)).not.toBeNull();
     expect(container.querySelectorAll('.focused')).toHaveLength(1);
@@ -2574,9 +2577,9 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('lets go of the timeline once the schedule layout replaces it', () => {
-    const held = grid as unknown as {
+    const held = timelineLayout<{
       timelineDrawnHost: unknown; timelineFrame: unknown; timelineTick: unknown; requestTimelineFrame(): void;
-    };
+    }>();
     const detach = vi.spyOn(TimelineView.prototype, 'detach');
     held.requestTimelineFrame();
     expect(held.timelineDrawnHost).not.toBeNull();
@@ -2589,6 +2592,15 @@ describe('EpgGrid timeline layout', () => {
     expect(detach).toHaveBeenCalled();
     expect(held.timelineFrame).toBeNull();
     expect(held.timelineTick).toBeNull();
+  });
+
+  it('hands the ring to the channels once the schedule layout replaces it', () => {
+    storageMock.getGuideLayout.mockReturnValue('schedule');
+    grid.render();
+    Focus.flush();
+
+    expect(container.querySelector('.epg-channel-item.focused')?.getAttribute('data-channel-idx')).toBe('0');
+    expect(container.querySelectorAll('.focused')).toHaveLength(1);
   });
 
   it('draws again and keeps the minute moving once the timeline comes back', () => {
@@ -2698,7 +2710,7 @@ describe('EpgGrid timeline layout', () => {
   });
 
   it('drops the way back to now once the clock walks into the page', () => {
-    (grid as unknown as { timeline: { edgeStep(axis: 'x', direction: number): boolean } }).timeline.edgeStep('x', 1);
+    timelineLayout<{ timeline: { edgeStep(axis: 'x', direction: number): boolean } }>().timeline.edgeStep('x', 1);
     grid.render();
     expect(container.querySelector('.epg-tl-now-slot .epg-now-pill.is-earlier')).not.toBeNull();
 
@@ -2789,7 +2801,7 @@ describe('EpgGrid timeline layout', () => {
     try {
       grid.render();
       for (let i = 0; i < 5; i++) grid.handleAction('down');
-      const timeline = (grid as unknown as { timeline: { scrollGoal: number } }).timeline;
+      const timeline = timelineLayout<{ timeline: { scrollGoal: number } }>().timeline;
       expect(timeline.scrollGoal).toBe(0);
       const from = translateOf(ring().style.transform);
       animate.mockClear();
@@ -2910,9 +2922,9 @@ describe('EpgGrid timeline layout', () => {
       surface().dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y, screenX: screen, screenY: screen }));
     };
   };
-  const timelineOf = () => (grid as unknown as {
+  const timelineOf = () => timelineLayout<{
     timeline: { windowStartMs: number; scrollGoal: number; row: number };
-  }).timeline;
+  }>().timeline;
 
   it('pages forward while the pointer rests at the right edge of the cells, until it moves away', () => {
     const rest = edgeScrolling();
@@ -3092,7 +3104,7 @@ describe('EpgGrid timeline layout', () => {
   it('leaves the archive lookup alone on a key that moves nothing', () => {
     grid.handleAction('left'); // Morning, the first program
     vi.advanceTimersByTime(1000);
-    const schedule = vi.spyOn(EpgGrid.prototype as unknown as { scheduleArchiveLoad: () => void }, 'scheduleArchiveLoad');
+    const schedule = vi.spyOn(TimelineLayout.prototype as unknown as { scheduleArchiveLoad: () => void }, 'scheduleArchiveLoad');
     onTestFinished(() => schedule.mockRestore());
 
     grid.handleAction('left');
