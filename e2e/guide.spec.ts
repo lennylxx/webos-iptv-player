@@ -1,6 +1,7 @@
 import {
   dismissPlayerOsd,
   liveLoaded,
+  neuterVideo,
   test,
   expect,
   enterTab,
@@ -8,6 +9,7 @@ import {
   type Page,
   routeLiveManifest,
   routePlaylist,
+  scrollAndRender,
   seedPlaylist,
   expectSelectionVisibleInEveryTheme,
   pinClock,
@@ -667,6 +669,36 @@ test.describe('Guide pointer and keys', () => {
     await page.keyboard.press('ArrowDown');
     expect(await top()).toBe(secondTop);
     expect(await band.evaluate(el => getComputedStyle(el).transitionProperty)).toBe('none');
+  });
+
+  test('opening and stopping the preview keeps a scrolled schedule on the same program', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
+    await routeLiveManifest(page);
+    await neuterVideo(page);
+    await openGuide(page, () => 'word '.repeat(29));
+    const list = page.locator('#epg-programmes');
+    const anchor = () => list.evaluate(el => {
+      const top = el.getBoundingClientRect().top;
+      const row = Array.from(el.querySelectorAll<HTMLElement>('[data-prog-idx]'))
+        .find(item => item.getBoundingClientRect().bottom > top)!;
+      return { index: row.dataset.progIdx, y: row.getBoundingClientRect().top - top };
+    });
+    await programmesSettled(page);
+    await scrollAndRender(list, 1900);
+    await programmesSettled(page);
+    const before = await anchor();
+    expect(Number(before.index)).toBeGreaterThan(10);
+    const side = page.locator('.epg-preview-side');
+    for (const playing of [true, false]) {
+      if (playing) await page.keyboard.press('Enter');
+      else await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 413, bubbles: true })));
+      await expect(side).toHaveCount(playing ? 1 : 0);
+      await programmesSettled(page);
+      const after = await anchor();
+      expect(after.index).toBe(before.index);
+      expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+      await expect(page.locator('.epg-channel-item.focused')).toHaveCount(1);
+    }
   });
 
   test('a long programme description clamps to two lines', async ({ page }) => {

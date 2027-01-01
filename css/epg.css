@@ -552,6 +552,7 @@
 }
 
 .epg-programme-item {
+  --programme-divider: rgba(42, 42, 62, 0.5);
   position: absolute;
   left: 0;
   right: 0;
@@ -561,7 +562,23 @@
   gap: 20px;
   padding: 15px 20px 15px 16px;
   cursor: pointer;
-  border-bottom: 1px solid rgba(42, 42, 62, 0.5);
+  border-bottom: 1px solid var(--programme-divider);
+}
+
+.epg-preview-row.has-picture .epg-programme-item {
+  border-bottom-color: transparent;
+}
+
+/* The row's own pseudo-elements carry the state rail and playback marker. */
+.epg-preview-row.has-picture .epg-prog-body::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  right: 16px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--programme-divider) calc(100% - 80px), transparent);
+  pointer-events: none;
 }
 
 .epg-programme-item::before {
@@ -1306,3 +1323,54 @@ html:not(.keyboard-nav) .preview-list-hints .edit-action:hover {
   color: var(--text-secondary);
   white-space: nowrap;
 }
+
+/* Live preview: the guide keeps a window for the picture. The video plays
+   above the page at z-index 1, so the clear window goes above it to take the
+   pointer, and the surface around it stays below. */
+.epg-preview-row {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.epg-preview-row .epg-programmes-pane { min-width: 0; }
+
+.epg-preview-side {
+  flex: 0 0 560px;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px;
+  background: var(--bg-primary);
+  border-left: 1px solid var(--border);
+}
+
+.epg-preview-slot {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+/* Outside the picture, which would cover a border. */
+.epg-preview-slot.focused {
+  box-shadow: 0 0 0 3px var(--focus-ring), 0 0 0 6px var(--focus-glow), 0 0 20px var(--focus-glow);
+}
+
+#view-epg[data-ring-owner] .epg-preview-slot[data-ring-hover]:not(.is-idle):not(.focused)::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  bottom: -2px;
+  left: -2px;
+  border: 2px solid var(--accent);
+  border-radius: calc(var(--radius) + 2px);
+  pointer-events: none;
+}
+
+.epg-preview-slot .live-preview-message { border-radius: inherit; }
+
+.epg-preview-side .epg-preview-slot { height: 297px; }

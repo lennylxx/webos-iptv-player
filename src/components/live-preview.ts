@@ -1,5 +1,6 @@
 import { CONFIG } from '../config';
 import { t } from '../i18n';
+import { liveParentalRequest, ParentalControlService } from '../services/parental-control';
 import { PlaylistService } from '../services/playlist-service';
 import { StorageService } from '../services/storage-service';
 import type {
@@ -15,6 +16,7 @@ import { html, raw, show, hide } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { isSourceEnabled } from '../utils/playlist';
 import type { ChannelList } from './channel-list';
+import type { Guide } from './guide';
 import {
   favoriteIcon,
   FULLSCREEN_ICON,
@@ -41,9 +43,13 @@ export interface LivePreviewOptions {
   channelView: HTMLElement;
   player: Player;
   channelList: ChannelList;
+  // The Guide draws its own window for the picture.
+  guide: Pick<Guide, 'previewSlot' | 'showPreview'>;
   getCurrentView: () => PreviewHostView;
   showChannels: (preserveFocus: boolean) => void;
   showPlayer: () => void;
+  // Shows the Guide again where the player covered it; false when it didn't.
+  returnToGuide: () => boolean;
   playFullscreen: (
     index: number,
     catchup?: CatchupInfo,
@@ -59,6 +65,7 @@ type PreviewControl = 'favorite' | 'mute' | 'fullscreen';
 
 export class LivePreview {
   private state: LivePlaybackSnapshot | null = null;
+  private inGuide = false;
   private control: PreviewControl | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly presentation: PlayerPresentation;
@@ -75,7 +82,7 @@ export class LivePreview {
   ) {
     this.presentation = new PlayerPresentation(
       () => options.player.getVideoElement(),
-      () => this.slot,
+      () => (this.inGuide ? options.guide.previewSlot : this.slot),
       rect => options.player.setVideoDisplay(rect),
       () => options.player.getAspectRatio(),
     );
@@ -114,7 +121,7 @@ export class LivePreview {
     });
   }
 
-  get isShowing(): boolean { return this.state !== null; }
+  get isShowing(): boolean { return this.state !== null || this.inGuide; }
 
   private get focused(): boolean { return this.control !== null; }
 
@@ -129,7 +136,7 @@ export class LivePreview {
 
   beforeViewChange(view: PreviewHostView): void {
     const { player } = this.options;
-    if (view !== 'channels' && view !== 'player' && player.isInLivePreview()) player.stop();
+    if (view !== 'channels' && view !== 'epg' && view !== 'player' && player.isInLivePreview()) player.stop();
     if (view === 'player') player.exitLivePreview();
   }
 
@@ -139,7 +146,8 @@ export class LivePreview {
     scope: ChannelScope | null = null,
     mode: 'preview' | 'expand-current' | 'fullscreen' = 'preview',
   ): void {
-    if (!StorageService.getLivePreview() || catchup || mode === 'fullscreen') {
+    if ((this.options.getCurrentView() === 'epg' && StorageService.getGuideLayout() !== 'schedule')
+        || !StorageService.getLivePreview() || catchup || mode === 'fullscreen') {
       this.options.playFullscreen(index, catchup, scope);
       return;
     }
@@ -157,8 +165,17 @@ export class LivePreview {
     if (!isCurrent) {
       this.options.player.play(index, undefined, scope);
     }
-    this.options.channelList.render(false);
+    if (this.options.getCurrentView() !== 'epg') this.options.channelList.render(false);
     this.refresh();
+  }
+
+  /** On the way to the Guide: whether live playback goes on in its window. */
+  keepForGuide(): boolean {
+    if (StorageService.getGuideLayout() !== 'schedule') return false;
+    if (!StorageService.getLivePreview()
+        || !this.options.player.getLivePlaybackSnapshot()) return false;
+    this.options.player.enterLivePreview();
+    return true;
   }
 
   focusControls(): boolean {
@@ -192,6 +209,13 @@ export class LivePreview {
     if (!this.isShowing && !this.options.player.isInLivePreview()) return;
     this.leaveControls(false);
     this.options.player.stop();
+  }
+
+  /** Back from the full screen to the Guide it was opened over. */
+  returnToGuide(): boolean {
+    if (!StorageService.getLivePreview()
+        || !this.options.player.getLivePlaybackSnapshot()) return false;
+    return this.options.returnToGuide();
   }
 
   returnFromFullscreen(restoreListFocus: boolean): boolean {
@@ -249,14 +273,27 @@ export class LivePreview {
       player.stop();
       return;
     }
-    const shouldShow = currentView === 'channels' && StorageService.getLivePreview() && !!state;
+    const shouldShow = (currentView === 'channels' || (currentView === 'epg' && StorageService.getGuideLayout() === 'schedule'))
+      && StorageService.getLivePreview() && !!state;
     if (shouldShow && state && !this.isChannelAvailable(state.channel)) {
       player.stop();
       showToast(t('preview.sourceUnavailable'));
       return;
     }
+    // A relock that hides the channel from every list leaves no window on it.
+    if (shouldShow && state && ParentalControlService.isConcealed(liveParentalRequest(state.channel))) {
+      player.stop();
+      return;
+    }
     const wasShowing = this.isShowing;
-    channelView.classList.toggle('has-live-preview', shouldShow);
+    const inGuide = shouldShow && currentView === 'epg';
+    channelView.classList.toggle('has-live-preview', shouldShow && !inGuide);
+    if (inGuide && state) {
+      this.showInGuide(state);
+      return;
+    }
+    this.inGuide = false;
+    if (currentView === 'epg') this.options.guide.showPreview(null);
     if (shouldShow && state) this.show(state);
     else this.hidePreview(currentView, state, wasShowing);
   }
@@ -281,12 +318,24 @@ export class LivePreview {
     }
     show(this.container);
     this.render();
-    if (this.timer === null && !document.hidden) {
-      this.timer = setTimeout(() => {
-        this.timer = null;
-        this.refresh();
-      }, CONFIG.PLAYER.LIVE_PREVIEW_REFRESH_MS - Date.now() % CONFIG.PLAYER.LIVE_PREVIEW_REFRESH_MS);
-    }
+    this.startRefreshTimer(this.programs);
+  }
+
+  private startRefreshTimer({ program, upcoming }: LivePrograms): void {
+    this.stopRefreshTimer();
+    if (document.hidden) return;
+    // The clock and remaining minutes can tick at different seconds.
+    const now = Date.now();
+    const minute = CONFIG.PLAYER.LIVE_PREVIEW_REFRESH_MS;
+    let delay = minute - now % minute;
+    const remaining = program ? program.stop.getTime() - now : 0;
+    if (remaining > 0) delay = Math.min(delay, remaining % minute || minute);
+    const next = upcoming.length ? upcoming[0].start.getTime() - now : 0;
+    if (next > 0) delay = Math.min(delay, next);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.refresh();
+    }, delay);
   }
 
   suspend(): void {
@@ -347,7 +396,7 @@ export class LivePreview {
     this.render();
   }
 
-  private expand(): void {
+  expand(): void {
     if (!this.isShowing || this.options.channelList.isEditing
         || this.options.expansionBlocked()) return;
     this.options.blurTabBar();
@@ -377,6 +426,19 @@ export class LivePreview {
     this.options.player.enterLivePreview();
     this.applyState(state);
     this.presentation.showPreview();
+  }
+
+  private showInGuide(state: LivePlaybackSnapshot): void {
+    this.options.player.enterLivePreview();
+    if (!this.inGuide) {
+      this.options.channelList.setPreviewFocused(false);
+      this.applyState(null);
+      this.inGuide = true;
+    }
+    this.options.guide.showPreview(state);
+    this.startRefreshTimer(livePrograms(state.channel));
+    // A Guide just opened draws its window only after this; App refreshes again then.
+    if (this.options.guide.previewSlot) this.presentation.showPreview();
   }
 
   private hidePreview(

@@ -75,6 +75,37 @@ test('skips short EPG on covered channels and loads only the focused non-archive
   expect(server.actions()).not.toContain('get_simple_data_table');
 });
 
+test('renews the short guide of the channel in the Guide\'s window while the keys browse another', async ({ page }) => {
+  const server = await startServer('full');
+  await startClock(page);
+  await holdVideoReady(page);
+  await seedAccount(page, server);
+  await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
+  const respond = (title: string) => server.respondOnce('get_short_epg', 200, JSON.stringify({ epg_listings: [{
+    stream_id: 102, title, start_timestamp: 1709982000, stop_timestamp: 1709989200,
+  }] }));
+  await page.goto('/');
+  await expect(page.locator('.channel-main .channel-item').first().locator('.channel-now')).toHaveText('Live Show');
+  respond('Second Show');
+  await key(page, 403);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  const title = page.locator('.epg-preview-side .live-preview-title');
+  await expect(title).toHaveText('Second Show');
+
+  await page.keyboard.press('ArrowUp');
+  respond('Renewed Show');
+  await page.clock.fastForward(CONFIG.XTREAM.SHORT_EPG_TTL_MS + CONFIG.XTREAM.EPG_SETTLE_MS);
+  await expect(title).toHaveText('Renewed Show');
+  await page.keyboard.press('ArrowDown');
+  const current = page.locator('#epg-programmes .state-live');
+  await expect(current).toContainText('Renewed Show');
+  respond('Latest Show');
+  await page.clock.fastForward(CONFIG.XTREAM.SHORT_EPG_TTL_MS + CONFIG.XTREAM.EPG_SETTLE_MS);
+  await expect(title).toHaveText('Latest Show');
+  await expect(current).toContainText('Latest Show');
+});
+
 test('renews a delayed short guide at response expiry while staying on the player', async ({ page }) => {
   const server = await startServer({ profile: 'full', epg: { xmltv: false } });
   await startClock(page);

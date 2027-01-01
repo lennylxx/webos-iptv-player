@@ -235,9 +235,10 @@ class App {
     ), section => this.menu.show(section));
     this.guide = new Guide(
       this.views.epg,
-      (idx, catchup, scope) => this.playChannel(idx, catchup, scope),
+      (idx, catchup, scope) => this.livePreview.selectChannel(idx, catchup, scope, 'expand-current'),
       () => this.leaveUp(),
       () => this.openReminderManager('epg'),
+      () => this.livePreview.expand(),
     );
     this.reminderManager = new ReminderManager(this.views.reminders, () => {
       if (this.reminderManagerOrigin === 'epg') {
@@ -274,9 +275,11 @@ class App {
       channelView: this.views.channels,
       player: this.player,
       channelList: this.channelList,
+      guide: this.guide,
       getCurrentView: () => this.viewStack[this.viewStack.length - 1],
       showChannels: preserveFocus => this.showView('channels', preserveFocus),
       showPlayer: () => this.showView('player'),
+      returnToGuide: () => this.returnToGuide(),
       playFullscreen: (index, catchup, scope) => this.playChannel(index, catchup, scope),
       blurTabBar: () => this.tabBar.blur(),
       expansionBlocked: () => this.reminderPrompt.visible,
@@ -595,6 +598,10 @@ class App {
 
   // Commits a background refresh's channels, then reloads the guide for them.
   private async applyPlaylistRefresh(superseded: () => boolean): Promise<boolean> {
+    if (superseded()) return false;
+    // Stopping a removed stream can synchronously redraw the Guide on the new list.
+    this.guide.restoreChannelAfterReload();
+    if (this.isCurrentView('epg')) this.guide.render();
     this.player.syncCurrentIndex();
     if (superseded()) return false;
     await ChannelHealthService.initialize();
@@ -790,7 +797,7 @@ class App {
       }
       if (superseded()) return;
       this.tabBar.setLoadProgress(1);
-      if (previousChannels) this.restoreUploadSelection(previousChannels);
+      if (previousChannels) this.restoreChannelSelection(previousChannels);
       this.player.syncCurrentIndex(mode === 'upload' ? 'upload' : 'refresh');
       await ChannelHealthService.initialize();
       if (superseded()) return;
@@ -1036,7 +1043,7 @@ class App {
       }
       return;
     }
-    this.player.stop();
+    if (section !== 'epg' || !this.livePreview.keepForGuide()) this.player.stop();
     if (section === 'epg') { this.openGuide(); return; }
     if (section === 'movies') {
       this.showView('movies');
@@ -1173,10 +1180,24 @@ class App {
   // tab and the red-key shortcut).
   private openGuide(): void {
     this.guide.focusChannel(this.player.getCurrentIndex());
-    this.showView('epg');
-    this.guide.render(true);
+    this.showGuide();
     const renderEpg = () => this.refreshEpgDependentViews();
     EpgService.refresh(renderEpg).then(renderEpg);
+  }
+
+  private showGuide(): void {
+    this.showView('epg');
+    this.guide.render(true);
+    // Only now does the Guide have a window for the picture.
+    this.livePreview.refresh();
+  }
+
+  private returnToGuide(): boolean {
+    if (this.viewStack.indexOf('epg') < 0) return false;
+    this.player.enterLivePreview();
+    this.guide.followChannel(this.player.getCurrentIndex());
+    this.showGuide();
+    return true;
   }
 
   private refreshEpgDependentViews(): void {
@@ -1196,7 +1217,8 @@ class App {
   private scheduleLiveGuide(delay: number = CONFIG.XTREAM.EPG_SETTLE_MS): void {
     if (this.guideTimer !== null) clearTimeout(this.guideTimer);
     this.guideTimer = null;
-    if (document.hidden || (!this.isCurrentView('channels') && !this.isCurrentView('player'))) {
+    if (document.hidden || (!this.isCurrentView('channels') && !this.isCurrentView('player')
+      && !(this.isCurrentView('epg') && StorageService.getLivePreview()))) {
       XtreamEpg.release('live');
       XtreamEpg.release('osd');
       return;
@@ -1232,8 +1254,12 @@ class App {
       if (this.isCurrentView('channels')) {
         if (this.channelList.focusedChannel() === channel) this.channelList.render(false);
         if (this.player.getCurrentChannel() === channel) this.livePreview.refresh();
-      } else if (this.isCurrentView('player') && this.player.getCurrentChannel() === channel) {
-        this.player.refreshOsd();
+      } else if (this.player.getCurrentChannel() === channel) {
+        if (this.isCurrentView('player')) this.player.refreshOsd();
+        else if (this.isCurrentView('epg')) {
+          this.guide.programmesChanged();
+          this.livePreview.refresh();
+        }
       }
     });
     return next;
@@ -1453,7 +1479,7 @@ class App {
     }
   }
 
-  private restoreUploadSelection(previous: readonly Channel[]): void {
+  private restoreChannelSelection(previous: readonly Channel[]): void {
     this.guide.restoreChannelAfterReload(previous);
     if (this.isCurrentView('channels')) this.channelList.renderAfterReload(previous);
   }
@@ -1461,11 +1487,11 @@ class App {
   // Rebuild every surface that drops concealed content. Lists re-derive from the
   // filtered channels and catalogs; stored favorites/history are never touched.
   private onParentalLocksChanged(concealmentChanged: boolean, uploadChanged: boolean): void {
-    // Relocking can remove earlier rows before the upload itself starts loading.
-    const previous = concealmentChanged && uploadChanged ? PlaylistService.channels : null;
+    // Relocking can remove rows before the selected channel, even without an upload.
+    const previous = concealmentChanged ? PlaylistService.channels : null;
     if (concealmentChanged) {
       PlaylistService.applyCustomization();
-      if (previous) this.restoreUploadSelection(previous);
+      if (previous) this.restoreChannelSelection(previous);
       this.player.syncCurrentIndex(uploadChanged ? 'upload' : 'refresh');
       this.search.invalidateCatalog();
     }
@@ -1767,6 +1793,8 @@ class App {
     }
     if (action === 'number') hideNumberEntry();
 
+    // Stop is for the picture under the tab bar, which has no use for it.
+    if (action === 'stop' && owner?.id === 'tabbar' && this.livePreview.handleAction(action)) return;
     // The scope that owns the keys (by tier, then latest push) takes them first.
     if (owner?.handle(action, event)) return;
     if (currentView === 'player' && this.player.handleOsdKey(action)) return;
@@ -1792,7 +1820,7 @@ class App {
     if (action === 'red' && currentView !== 'epg' && !editingChannels) {
       this.sidebar.hide();
       this.menu.hide();
-      this.player.stop();
+      if (!this.livePreview.keepForGuide()) this.player.stop();
       this.leaveSearchBoxFor('epg');
       this.openGuide();
       return;
@@ -1832,7 +1860,7 @@ class App {
     if (action === 'back') {
       if (currentView === 'player') {
         if (!this.player.cancelScrub() && !this.player.hideOsdForBack()
-            && !this.livePreview.returnFromFullscreen(true)) {
+            && !this.livePreview.returnToGuide() && !this.livePreview.returnFromFullscreen(true)) {
           this.player.handleAction('back');
         }
         return;
@@ -1936,6 +1964,7 @@ class App {
         }
         break;
       case 'epg':
+        if (this.livePreview.handleAction(action)) break;
         this.guide.handleAction(action, event);
         break;
       case 'settings':

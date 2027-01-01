@@ -25,7 +25,15 @@ import { VirtualList } from '../utils/virtual-list';
 import { hasCatchup } from '../utils/catchup-url';
 import { liveBadge } from './live-badge';
 import { rowFocusLayer } from '../navigation/row-focus-band';
-import { keyIndex, PANE_SETTLE_MS, type GuideFrame, type GuideHost, type GuideLayoutView, type GuideState, type RingProgramme } from './guide-layout';
+import {
+  fitUpcoming,
+  guidePreviewSlot,
+  livePreviewDetails,
+  livePreviewHeading,
+  livePreviewOverlay,
+  livePrograms,
+} from './live-preview-markup';
+import { keyIndex, PANE_SETTLE_MS, previewPlays, type GuideFrame, type GuideHost, type GuideLayoutView, type GuideState, type RingProgramme } from './guide-layout';
 
 export const CHANNEL_ROW_SIZE = 72;
 const CHANNEL_FOCUS_LAYER = rowFocusLayer('epg-channel-focus-band');
@@ -62,6 +70,7 @@ export class ScheduleLayout implements GuideLayoutView {
   });
   private programmeSource: Programme[] | null = null;
   private programmeSizeKey = '';
+  private besideWindow = false;
   private programmeCount = 0;
   private measuredProgrammes = new Set<number>();
   private programmeMeasureFrame: number | null = null;
@@ -71,6 +80,7 @@ export class ScheduleLayout implements GuideLayoutView {
   // the channel it shows until the selection settles.
   private paneChannelIdx = -1;
   private paneTimer: ReturnType<typeof setTimeout> | null = null;
+  private programmeTimer: ReturnType<typeof setTimeout> | null = null;
   private programmesCache: {
     index: number;
     epgId: string;
@@ -92,6 +102,8 @@ export class ScheduleLayout implements GuideLayoutView {
   // Its rows are gone or hidden, so their logos and translations are not wanted
   // any more; the Timeline asks for those of its own cells.
   release(): void {
+    if (this.programmeTimer !== null) clearTimeout(this.programmeTimer);
+    this.programmeTimer = null;
     ProgramTranslation.release(this);
     this.logos.cancel();
   }
@@ -214,6 +226,9 @@ export class ScheduleLayout implements GuideLayoutView {
           }
         } else if (this.state.focusCol === 'dates') {
           this.host.revealTabBar();
+        } else if (this.state.focusCol === 'preview') {
+          this.state.focusCol = 'legend';
+          this.host.render();
         }
         break;
 
@@ -229,6 +244,9 @@ export class ScheduleLayout implements GuideLayoutView {
           if (selectedVisibleIdx >= 0 && selectedVisibleIdx < visibleChannels.length - 1) {
             this.moveChannel(visibleChannels[selectedVisibleIdx + 1].globalIndex);
           }
+        } else if (this.state.focusCol === 'legend' && previewPlays(this.state)) {
+          this.state.focusCol = 'preview';
+          this.host.render();
         } else if ((this.state.focusCol === 'dates' || this.state.focusCol === 'legend') && progCount) {
           this.state.focusCol = 'programmes';
           this.focusProg = 0;
@@ -267,6 +285,11 @@ export class ScheduleLayout implements GuideLayoutView {
         } else if (this.state.focusCol === 'programmes') {
           this.state.focusCol = 'channels';
           this.host.render();
+        } else if (this.state.focusCol === 'preview') {
+          this.state.focusCol = progCount ? 'programmes' : visibleChannels.length ? 'channels' : 'filters';
+          if (!visibleChannels.length) this.state.filterFocus = 'search';
+          this.focusProg = Math.max(0, Math.min(this.focusProg, progCount - 1));
+          this.host.render();
         }
         break;
 
@@ -280,11 +303,17 @@ export class ScheduleLayout implements GuideLayoutView {
           if (this.state.filterFocus === 'group') {
             this.state.filterFocus = 'search';
             this.host.render();
+          } else if (!visibleChannels.length && previewPlays(this.state)) {
+            this.state.focusCol = 'preview';
+            this.host.render();
           }
-        } else if (this.state.focusCol === 'channels') {
-          if (!progCount) break;
+        } else if (this.state.focusCol === 'channels' && progCount) {
           this.state.focusCol = 'programmes';
           this.focusProg = 0;
+          this.host.render();
+        } else if (this.state.focusCol === 'channels' || this.state.focusCol === 'programmes') {
+          if (!previewPlays(this.state)) break;
+          this.state.focusCol = 'preview';
           this.host.render();
         } else if (this.state.focusCol === 'dates') {
           const total = this.getDateOptions().length;
@@ -344,6 +373,8 @@ export class ScheduleLayout implements GuideLayoutView {
           this.host.render();
         } else if (this.state.focusCol === 'legend') {
           this.host.manageReminders();
+        } else if (this.state.focusCol === 'preview') {
+          this.host.expandPreview();
         }
         break;
 
@@ -435,6 +466,37 @@ export class ScheduleLayout implements GuideLayoutView {
     if (hints) morph(hints, this.hintsMarkup());
   }
 
+  paintPreview(): void {
+    const side = this.container.querySelector<HTMLElement>('.epg-preview-side');
+    if (!side) return;
+    morph(side, this.previewSideMarkup());
+    fitUpcoming(side);
+  }
+
+  playingChanged(): void {
+    this.updateHints();
+  }
+
+  private besidePreview(pane: Safe): Safe {
+    if (!this.state.previewShown) return pane;
+    return html`
+      <div class="epg-preview-row ${this.state.playing ? 'has-picture' : ''}" data-key="epg-preview-row">
+        ${pane}
+        ${this.state.playing ? html`<div class="epg-preview-side" data-key="epg-preview-side">${this.previewSideMarkup()}</div>` : ''}
+      </div>`;
+  }
+
+  // As Live shows it beside its channels.
+  private previewSideMarkup(): Safe {
+    const { playing } = this.state;
+    if (!playing) return html``;
+    const now = new Date();
+    return html`
+      ${livePreviewHeading(playing.channel, now)}
+      ${guidePreviewSlot(true, livePreviewOverlay(playing))}
+      ${livePreviewDetails(playing.channel, livePrograms(playing.channel), now)}`;
+  }
+
   translationsChanged(): void {
     // A translation or its label may take another line, so rows measure again.
     this.measuredProgrammes.clear();
@@ -502,7 +564,13 @@ export class ScheduleLayout implements GuideLayoutView {
         }
       }
     }
-    if (!programmes.length && this.state.focusCol === 'programmes') this.state.focusCol = 'channels';
+    if ((!programmes.length && this.state.focusCol === 'programmes')
+        || (!this.dateCount && this.state.focusCol === 'dates')) this.state.focusCol = 'channels';
+    if (!visibleChannels.length && this.state.focusCol === 'channels'
+        && !this.state.channelSearchPending && !this.state.loadingChannels) {
+      this.state.focusCol = 'filters';
+      this.state.filterFocus = 'group';
+    }
     this.programmeCount = programmes.length;
     const epgId = channel ? EpgService.findChannelId(channel, true) : null;
     const programmeSource = epgId ? EpgService.getProgrammes(epgId) : null;
@@ -517,6 +585,7 @@ export class ScheduleLayout implements GuideLayoutView {
       programmes[0]?.start.getTime() ?? '',
       programmes[programmes.length - 1]?.start.getTime() ?? '',
     ].join(':');
+    const besideWindow = previewPlays(this.state);
     if (programmeSizeKey !== this.programmeSizeKey) {
       this.programmeSizeKey = programmeSizeKey;
       this.measuredProgrammes.clear();
@@ -524,7 +593,11 @@ export class ScheduleLayout implements GuideLayoutView {
         programme.description
           ? PROGRAMME_WITH_DESCRIPTION_ESTIMATE
           : PROGRAMME_ROW_ESTIMATE));
+    } else if (besideWindow !== this.besideWindow) {
+      // Keep the old heights as estimates until the narrower or wider rows are measured.
+      this.measuredProgrammes.clear();
     }
+    this.besideWindow = besideWindow;
     this.host.loadArchiveAvailability(channel);
     const previousChannelList = this.container.querySelector<HTMLElement>('.epg-channel-list');
     const previousProgrammeList = this.container.querySelector<HTMLElement>('.epg-programmes-pane');
@@ -539,8 +612,14 @@ export class ScheduleLayout implements GuideLayoutView {
     const selectedVisibleIdx = visibleChannels.findIndex(
       item => item.globalIndex === this.state.selectedChannelIdx,
     );
-    if (placeFocus && this.state.focusCol === 'channels') {
-      this.channelVirtualizer.ensureVisible(selectedVisibleIdx, channelViewport);
+    if (this.state.focusCol === 'channels' && selectedVisibleIdx >= 0) {
+      // Follow a reordered row only if the viewer hadn't scrolled it away.
+      const old = previousChannelList?.querySelector<HTMLElement>('.epg-channel-item.selected');
+      const position = Number(old?.dataset.channelPos);
+      const top = position * CHANNEL_ROW_SIZE - this.channelVirtualizer.scrollOffset;
+      if (placeFocus || (position !== selectedVisibleIdx && top >= 0 && top < channelViewport)) {
+        this.channelVirtualizer.ensureVisible(selectedVisibleIdx, channelViewport);
+      }
     }
     if (placeFocus && this.state.focusCol === 'programmes') {
       this.programmeVirtualizer.ensureVisible(this.focusProg, programmeViewport);
@@ -552,6 +631,7 @@ export class ScheduleLayout implements GuideLayoutView {
     this.mountedChannels = channelRange;
     const programmeRange = this.programmeVirtualizer.getRange(programmes.length, programmeViewport);
     this.mountedProgrammes = programmeRange;
+    this.scheduleProgrammeChange(programmes);
     this.showScheduleTranslations(channel, programmes, programmeViewport);
     // Load catch-up progress once per render for the current channel.
     const channelHasCatchup = !!channel && hasCatchup(channel);
@@ -626,9 +706,9 @@ export class ScheduleLayout implements GuideLayoutView {
                   `;
                 })}
               </div>
-              ${frame.legend}
+              ${this.host.legend()}
             </div>
-            <div class="epg-programmes-pane ${this.state.focusCol === 'programmes' ? 'pane-focused' : ''}" id="epg-programmes">
+            ${this.besidePreview(html`<div class="epg-programmes-pane ${this.state.focusCol === 'programmes' ? 'pane-focused' : ''}" id="epg-programmes">
               ${programmes.length === 0
                 ? html`<div class="epg-no-data">${t('epg.noData')}</div>`
                 : html`
@@ -677,7 +757,7 @@ export class ScheduleLayout implements GuideLayoutView {
                   </div>
                 `
               }
-            </div>
+            </div>`)}
             <div class="edit-hints epg-hints">${this.hintsMarkup()}</div>
           </div>
         </div>
@@ -685,6 +765,8 @@ export class ScheduleLayout implements GuideLayoutView {
     `);
 
     this.scheduleProgrammeRowMeasurement();
+    const side = this.container.querySelector<HTMLElement>('.epg-preview-side');
+    if (side) fitUpcoming(side);
 
     const channelList = this.container.querySelector<HTMLElement>('.epg-channel-list');
     const programmeList = this.container.querySelector<HTMLElement>('.epg-programmes-pane');
@@ -710,6 +792,25 @@ export class ScheduleLayout implements GuideLayoutView {
     }
     if (channelList) this.loadScheduleLogos(channelList);
     this.host.syncFocus();
+  }
+
+  private scheduleProgrammeChange(programmes: Programme[]): void {
+    if (this.programmeTimer !== null) clearTimeout(this.programmeTimer);
+    this.programmeTimer = null;
+    if (!this.state.previewShown || !inShownView(this.container)) return;
+    const now = Date.now();
+    let next = Infinity;
+    for (let i = this.mountedProgrammes.start; i < this.mountedProgrammes.end; i++) {
+      const { start, stop } = programmes[i];
+      if (start.getTime() > now) next = Math.min(next, start.getTime());
+      if (stop.getTime() > now) next = Math.min(next, stop.getTime());
+    }
+    // A distant day can exceed the browser's signed 32-bit timer range.
+    if (next - now > 0x7fffffff) return;
+    this.programmeTimer = setTimeout(() => {
+      this.programmeTimer = null;
+      if (inShownView(this.container)) this.host.render();
+    }, next - now);
   }
 
   private getDateOptions(): Date[] {
@@ -845,7 +946,9 @@ export class ScheduleLayout implements GuideLayoutView {
       this.programmeMeasureFrame = requestAnimationFrame(() => {
         this.programmeMeasureFrame = null;
         if (generation !== this.programmeMeasureGeneration) return;
-        if (this.measureProgrammeRows()) this.applyProgrammeRowOffsets();
+        // The DOM already wraps at the new width, but the offsets still describe the old rows.
+        const first = this.programmeVirtualizer.getVisibleRange(this.programmeCount).start;
+        if (this.measureProgrammeRows()) this.applyProgrammeRowOffsets(first);
       });
     });
   }
@@ -868,13 +971,13 @@ export class ScheduleLayout implements GuideLayoutView {
 
   /** Re-place the rendered rows after a measurement instead of rendering again:
    *  the rows themselves are unchanged, only their offsets moved. */
-  private applyProgrammeRowOffsets(): void {
+  private applyProgrammeRowOffsets(first: number): void {
     const spacer = this.container.querySelector<HTMLElement>(
       '#epg-programmes .epg-virtual-spacer',
     );
     if (!spacer) return;
     const list = this.container.querySelector<HTMLElement>('.epg-programmes-pane');
-    const anchor = this.programmeAnchor(list);
+    const anchor = this.programmeAnchor(list, first);
     const anchorTop = anchor ? anchor.getBoundingClientRect().top : 0;
     const rows = this.container.querySelectorAll<HTMLElement>('.epg-programme-item');
     spacer.style.height = `${this.programmeVirtualizer.getTotalSize(this.programmeCount)}px`;
@@ -884,8 +987,7 @@ export class ScheduleLayout implements GuideLayoutView {
       row.style.top = `${this.programmeVirtualizer.getItemOffset(index)}px`;
     });
     if (!anchor || !list) return;
-    // Rows above the focused one changed size: scroll with it, so a
-    // programme a key just revealed stays where it was shown.
+    // Follow the anchor when rows above it change height.
     const delta = Math.round(anchor.getBoundingClientRect().top - anchorTop);
     if (!delta) return;
     this.host.scrollGuard.syncOffset(list, 'vertical', list.scrollTop + delta);
@@ -893,9 +995,13 @@ export class ScheduleLayout implements GuideLayoutView {
     this.host.render();
   }
 
-  // The focused programme, while any of it shows in the list.
-  private programmeAnchor(list: HTMLElement | null): HTMLElement | null {
-    if (!list || this.state.focusCol !== 'programmes') return null;
+  // Without a focused programme, preserve the top row as the preview comes and goes.
+  private programmeAnchor(list: HTMLElement | null, first: number): HTMLElement | null {
+    if (!list) return null;
+    if (this.state.focusCol !== 'programmes') {
+      if (!this.state.previewShown || !list.scrollTop) return null;
+      return list.querySelector<HTMLElement>(`[data-prog-idx="${String(first)}"]`);
+    }
     const row = this.container.querySelector<HTMLElement>(
       `#epg-programmes [data-prog-idx="${String(this.focusProg)}"]`,
     );
@@ -940,7 +1046,11 @@ export class ScheduleLayout implements GuideLayoutView {
 
   private okHintLabel(): string | null {
     if (this.host.searchInputFocused()) return null;
-    if (this.state.focusCol === 'channels') return this.state.selectedChannelIdx >= 0 ? t('reminder.watchNow') : null;
+    if (this.state.focusCol === 'preview') return t('preview.fullScreen');
+    if (this.state.focusCol === 'channels') {
+      if (this.state.selectedChannelIdx < 0) return null;
+      return t(this.host.isPlaying(PlaylistService.channels[this.state.selectedChannelIdx]) ? 'preview.fullScreen' : 'reminder.watchNow');
+    }
     if (this.state.focusCol !== 'programmes') return null;
     const prog = this.getCurrentProgrammes()[this.focusProg];
     const channel = PlaylistService.channels[this.state.selectedChannelIdx];

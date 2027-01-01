@@ -6,11 +6,12 @@ import type {
   ChannelGroupId,
   ChannelScope,
   GuideLayout,
+  LivePlaybackSnapshot,
   PlaylistTab,
   Programme,
 } from '../types';
 import { html, inShownView, raw, type Safe } from '../utils/dom';
-import { channelKey, groupDisplayLabel, reminderChannelKey } from '../utils/channel';
+import { channelExactStreamIdentity, channelKey, channelStreamIdentity, groupDisplayLabel, reminderChannelKey } from '../utils/channel';
 import { playlistTabAfterReload } from '../utils/playlist';
 import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
@@ -34,10 +35,11 @@ import { isIndexRetryPending } from '../workers/index-retry';
 import { createLogger } from '../utils/logger';
 import { catchupNeedsId, hasCatchup } from '../utils/catchup-url';
 import { canStartOver, startOverCatchup } from '../services/start-over';
+import { livePrograms, shownPrograms } from './live-preview-markup';
 import { Focus, Tier, type FocusScope, type Via } from '../navigation/focus-scope';
 import { positionRowRing } from '../navigation/row-focus-band';
 import { InputMode } from '../navigation/input-mode';
-import { keyIndex, type GuideHost, type GuideLayoutView, type GuideState, type RingProgramme, type VisibleChannel } from './guide-layout';
+import { keyIndex, previewPlays, type GuideHost, type GuideLayoutView, type GuideState, type RingProgramme, type VisibleChannel } from './guide-layout';
 import { CHANNEL_ROW_SIZE, ScheduleLayout } from './guide-schedule-layout';
 import { TimelineLayout } from './guide-timeline-layout';
 
@@ -50,6 +52,7 @@ const KEY_SELECTORS: Record<string, string> = {
   'filter:group': '.epg-group-button',
   'filter:search': '.epg-search-wrap',
   legend: '.epg-reminder-entry',
+  preview: '.epg-preview-slot',
 };
 
 // Only an Xtream account's archive answers "unavailable", as in Search: on
@@ -75,6 +78,8 @@ export class Guide {
     groupOpen: false,
     channelSearchPending: false,
     loadingChannels: false,
+    previewShown: false,
+    playing: null,
   };
   private readonly host: GuideHost;
   private readonly schedule: ScheduleLayout;
@@ -82,6 +87,7 @@ export class Guide {
   private onChannelSelect: (index: number, catchup?: CatchupInfo, scope?: ChannelScope) => void;
   private onRevealTabBar?: () => void;
   private onManageReminders?: () => void;
+  private onExpandPreview?: () => void;
   private renderedTabs: readonly PlaylistTab[] = [];
   private selectedGroup: ChannelGroupId = 'builtin:all';
   // Counts programs activated, so a start over waiting for its archive gives way to a later one.
@@ -101,6 +107,8 @@ export class Guide {
   private groupOptionsRevision = -1;
   private groupOptionsLocale: SupportedLocale | null = null;
   private visibleChannelRoot: Channel[] | null = null;
+  // A single channel object can retain an entire live channel block.
+  private coveredSelection: { key: string; stream: string; exact: string; group: string } | null = null;
   private visibleChannelGroup: ChannelGroupId = 'builtin:all';
   private visibleChannelPlaylist = '';
   private visibleChannelRevision = -1;
@@ -123,6 +131,9 @@ export class Guide {
   private groupScopePushed = false;
   private layout: GuideLayout = 'schedule';
   private get view(): GuideLayoutView { return this.layout === 'timeline' ? this.timeline : this.schedule; }
+  private playingKey = '';
+  // Owns the translations of what the window's channel airs.
+  private readonly previewTexts = {};
   private reminderKeys: { revision: number; groups: number; keys: Set<string> } | null = null;
 
   constructor(
@@ -130,11 +141,13 @@ export class Guide {
     onChannelSelect: (index: number, catchup?: CatchupInfo, scope?: ChannelScope) => void,
     onRevealTabBar?: () => void,
     onManageReminders?: () => void,
+    onExpandPreview?: () => void,
   ) {
     this.container = container;
     this.onChannelSelect = onChannelSelect;
     this.onRevealTabBar = onRevealTabBar;
     this.onManageReminders = onManageReminders;
+    this.onExpandPreview = onExpandPreview;
     this.focusScope = Focus.register({
       id: 'view.guide',
       mode: () => this.layout,
@@ -172,6 +185,7 @@ export class Guide {
     ProgramTranslation.subscribe(() => {
       if (!inShownView(this.container)) return;
       this.view.translationsChanged();
+      this.showPreviewTranslations();
     });
     this.bindEvents();
   }
@@ -199,6 +213,9 @@ export class Guide {
       selectPlaylist: (id) => this.selectPlaylist(id),
       revealTabBar: () => this.onRevealTabBar?.(),
       manageReminders: () => this.onManageReminders?.(),
+      legend: () => this.legendMarkup(),
+      expandPreview: () => this.onExpandPreview?.(),
+      isPlaying: (channel) => this.isPlaying(channel),
       playChannelLive: () => this.playChannelLive(),
       activateFocusedProgramme: () => this.activateFocusedProgramme(),
       hasReminder: (channel, startMs) => this.hasReminder(channel, startMs),
@@ -224,8 +241,17 @@ export class Guide {
     this.timeline.reset();
   }
 
-  restoreChannelAfterReload(previous: readonly Channel[]): void {
-    if (this.visibleChannelRoot !== previous) return;
+  /** Selects the same channel again in a list that replaced `previous`, by
+   *  default the one the guide last showed. */
+  restoreChannelAfterReload(previous: readonly Channel[] | null = this.visibleChannelRoot): void {
+    const saved = this.coveredSelection;
+    if (saved) {
+      this.state.selectedChannelIdx = PlaylistService.resolveChannelKey(
+        saved.key, saved.stream, ch => ch.group === saved.group, saved.exact,
+      )?.channelIndex ?? -1;
+      return;
+    }
+    if (!previous || this.visibleChannelRoot !== previous) return;
     // Settle a pending D-pad move on the selected channel, not the old pane.
     this.schedule.releasePane();
     const selected = previous[this.state.selectedChannelIdx];
@@ -233,6 +259,7 @@ export class Guide {
   }
 
   focusChannel(channelIndex: number): void {
+    this.coveredSelection = null;
     this.schedule.releasePane();
     const visible = this.getVisibleChannels();
     this.state.selectedChannelIdx = visible.some(item => item.globalIndex === channelIndex)
@@ -243,6 +270,80 @@ export class Guide {
     this.state.groupOpen = false;
     this.timeline.reset();
     this.syncGroupScope();
+  }
+
+  /** Back from the full screen: the guide as it was, unless the channel was changed there. */
+  followChannel(channelIndex: number): void {
+    const channel = PlaylistService.channels[channelIndex];
+    if (!channel || channelExactStreamIdentity(channel) === this.playingKey) return;
+    // A URL refresh can rotate the token without changing channels.
+    if (this.state.playing && PlaylistService.indexAfterReload(this.state.playing.channel) === channelIndex) return;
+    if (this.state.selectedPlaylist && !channel.playlistIds.includes(this.state.selectedPlaylist)) {
+      this.state.selectedPlaylist = '';
+    }
+    if (this.selectedGroup !== 'builtin:all'
+        && !PlaylistService.getByGroup(this.selectedGroup, this.state.selectedPlaylist || undefined).includes(channel)) {
+      this.selectedGroup = 'builtin:all';
+    }
+    if (this.searchQuery.trim() && !rankByName([channel], this.searchQuery.trim()).length) {
+      this.searchQuery = '';
+      const input = this.container.querySelector<HTMLInputElement>('.epg-search-input');
+      if (input) input.value = '';
+      this.channelSearchGeneration++;
+      this.channelSearchResults = null;
+      this.channelSearchResultSource = null;
+      this.channelSearchResultQuery = '';
+      this.channelSearch.release();
+      this.state.channelSearchPending = false;
+    }
+    this.focusChannel(channelIndex);
+    // A widened filter rebuilds its search asynchronously.
+    if (this.state.channelSearchPending) this.state.selectedChannelIdx = channelIndex;
+  }
+
+  programmesChanged(): void {
+    this.timeline.marksChanged();
+    this.render();
+  }
+
+  /** Where the picture goes; null while the guide has no window. */
+  get previewSlot(): HTMLElement | null {
+    return this.state.previewShown ? this.container.querySelector<HTMLElement>('.epg-preview-slot') : null;
+  }
+
+  /** What the window plays, or null for nothing. */
+  showPreview(playing: LivePlaybackSnapshot | null): void {
+    const key = playing ? channelExactStreamIdentity(playing.channel) : '';
+    const resized = this.layout === 'schedule' && !!this.state.playing !== !!playing;
+    const changed = key !== this.playingKey;
+    this.state.playing = playing;
+    this.playingKey = key;
+    if (changed) this.timeline.marksChanged();
+    if (!this.state.previewShown || !inShownView(this.container)) return;
+    if (resized || (!playing && this.state.focusCol === 'preview')) {
+      this.render(resized && this.state.focusCol === 'programmes');
+      return;
+    }
+    this.schedule.paintPreview();
+    this.showPreviewTranslations();
+    if (changed) this.schedule.playingChanged();
+  }
+
+  private isPlaying(channel: Channel | undefined): boolean {
+    return this.state.previewShown && !!channel && !!this.playingKey
+      && channelExactStreamIdentity(channel) === this.playingKey;
+  }
+
+  private showPreviewTranslations(): void {
+    const { playing } = this.state;
+    if (!this.state.previewShown || !playing || !inShownView(this.container)) {
+      ProgramTranslation.release(this.previewTexts);
+      return;
+    }
+    if (!ProgramTranslation.active) return;
+    const source = liveSource(playing.channel);
+    ProgramTranslation.show(this.previewTexts,
+      shownPrograms(this.container, livePrograms(playing.channel)).map(text => ({ source, text })));
   }
 
   focusReminderEntry(): void {
@@ -477,6 +578,7 @@ export class Guide {
   // Only opening the Guide places the lists on the focus; after that the
   // scopes reveal it on input, so a background refresh never scrolls.
   render(placeFocus = false): void {
+    if (this.coveredSelection && inShownView(this.container)) this.coveredSelection = null;
     const tabs = PlaylistService.playlistTabs;
     if (this.state.selectedPlaylist && !tabs.some(tab => tab.id === this.state.selectedPlaylist)) {
       this.state.selectedPlaylist = '';
@@ -499,6 +601,10 @@ export class Guide {
     }
     this.groupFocusIdx = Math.max(0, Math.min(this.groupFocusIdx, groups.length - 1));
     this.layout = StorageService.getGuideLayout();
+    this.state.previewShown = this.layout === 'schedule' && StorageService.getLivePreview();
+    if (this.state.focusCol === 'preview' && !previewPlays(this.state)) {
+      this.state.focusCol = this.layout === 'timeline' ? 'timeline' : 'channels';
+    }
     const visibleChannels = this.getVisibleChannels();
     // A pending search has no rows yet, not necessarily no matching channel.
     if (!this.state.channelSearchPending && !visibleChannels.some(item => item.globalIndex === this.state.selectedChannelIdx)) {
@@ -520,12 +626,12 @@ export class Guide {
       playlistTabs: showTabs ? this.playlistTabsMarkup(tabs) : '',
       groupControl: this.groupControlMarkup(groups, groupRange),
       searchBox: this.searchBoxMarkup(),
-      legend: this.legendMarkup(),
       syncGroupList: () => {
         const list = groupList();
         if (previousGroupList && list) this.scrollGuard.syncOffset(list, 'vertical', this.groupVirtualizer.scrollOffset);
       },
     });
+    this.showPreviewTranslations();
   }
 
   // A page of cells asks about every future programme; one read of the list serves them all.
@@ -662,6 +768,10 @@ export class Guide {
         this.onManageReminders?.();
         return;
       }
+      if (!this.state.groupOpen && target.closest('.epg-preview-slot')) {
+        if (this.state.playing) this.onExpandPreview?.();
+        return;
+      }
       const groupToggle = target.closest('[data-epg-group-toggle]');
       if (groupToggle) {
         if (this.state.groupOpen) {
@@ -789,6 +899,7 @@ export class Guide {
       case 'playlists': return `tab:${String(this.state.playlistFocusIdx)}`;
       case 'filters': return `filter:${this.state.filterFocus}`;
       case 'legend': return 'legend';
+      case 'preview': return 'preview';
       case 'timeline': return this.timeline.key();
       default: return this.schedule.key();
     }
@@ -951,7 +1062,8 @@ export class Guide {
     const startMs = prog.start.getTime();
     // A program on air its archive can start over asks which. An Xtream
     // account's archive loads meanwhile, and Start over and Resume wait for it.
-    if (!isPast && channel && canStartOver(channel, prog)) {
+    // OK on the channel in the window fills the screen, whose bar starts over too.
+    if (!isPast && channel && !this.isPlaying(channel) && canStartOver(channel, prog)) {
       const chKey = channelKey(channel);
       const loaded: Promise<unknown> = archiveDecides(channel, prog)
         ? XtreamArchiveService.load(channel).catch(() => null)
@@ -1071,8 +1183,17 @@ export class Guide {
   }
 
   leaveView(): void {
+    // More than one reload can occur while the player covers the Guide.
+    const selected = this.visibleChannelRoot?.[this.state.selectedChannelIdx];
+    if (selected && this.state.previewShown && !this.coveredSelection && inShownView(this.container)) {
+      this.coveredSelection = {
+        key: channelKey(selected), stream: channelStreamIdentity(selected),
+        exact: channelExactStreamIdentity(selected), group: selected.group,
+      };
+    }
     this.schedule.leaveView();
     this.timeline.leaveView();
+    ProgramTranslation.release(this.previewTexts);
   }
 
   // An archive still loading counts as holding the programme, as OK does.
@@ -1080,9 +1201,9 @@ export class Guide {
     const now = Date.now();
     const start = prog.start.getTime();
     if (start > now) return t(this.hasReminder(channel, start) ? 'epg.removeReminder' : 'search.setReminder');
-    if (prog.stop.getTime() > now) return t('reminder.watchNow');
+    if (prog.stop.getTime() > now) return t(this.isPlaying(channel) ? 'preview.fullScreen' : 'reminder.watchNow');
     if (XtreamArchiveService.isAvailable(channel, start, now, prog.catchupId)) return t('epg.playCatchup');
-    return archiveDecides(channel, prog) ? null : t('epg.watchLive');
+    return archiveDecides(channel, prog) ? null : t(this.isPlaying(channel) ? 'preview.fullScreen' : 'epg.watchLive');
   }
 
   private updateHints(): void {

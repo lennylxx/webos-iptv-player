@@ -2,7 +2,7 @@ import { CONFIG } from '../config';
 import { t } from '../i18n';
 import { EpgService } from '../services/epg-service';
 import type { Channel, LivePlaybackSnapshot, Programme } from '../types';
-import { html, type Safe } from '../utils/dom';
+import { html, raw, type Safe } from '../utils/dom';
 import { addDisplayDays, displayDayKey, formatDayLabel, formatTime } from '../utils/time';
 import { liveBadge } from './live-badge';
 import { liveSource, programTitle, programView } from './program-translation';
@@ -49,6 +49,13 @@ export function livePreviewHeading(channel: Channel, now: Date, controls: Safe |
         ${controls}
         <time class="live-preview-clock" datetime="${formatTime(now)}">${formatTime(now)}</time>
       </div>`;
+}
+
+/** The Guide's window for the picture, which shows through it: only what stands over it has a background. */
+export function guidePreviewSlot(playing: boolean, content: Safe): Safe {
+  return html`
+      <div class="epg-preview-slot ${playing ? '' : 'is-idle'}" data-key="epg-preview"
+           ${raw(playing ? 'data-hover-target' : '')} aria-label="${t('preview.fullScreen')}">${content}</div>`;
 }
 
 export function livePreviewProgress(program: Programme, now: Date): Safe {

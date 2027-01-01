@@ -396,7 +396,7 @@ export class TimelineLayout implements GuideLayoutView {
               ${frame.searchBox}
             </div>
           </div>
-          ${frame.legend}
+          ${this.host.legend()}
         </div>
         <div class="epg-tl">
           <div class="epg-tl-surface" data-key="tl-surface" data-hover-target data-edge-scroll data-morph-preserve></div>

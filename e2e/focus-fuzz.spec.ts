@@ -408,7 +408,7 @@ async function probe(page: Page, input: string, pointer: { x: number; y: number 
           lit: lit.some((el) => el.contains(f) || f.contains(el)) || tlRingLit,
           inModal: !!owner && modal && owner.contains(f),
           inTabBar: !!f.closest('.tab-bar'),
-          cssHover: !!f.closest('#epg-channels, #epg-dates, #view-epg .epg-filter-control') || (tlSurface && !tlCellUnder),
+          cssHover: !!f.closest('#epg-channels, #epg-dates, #view-epg .epg-filter-control, #view-epg .epg-preview-slot') || (tlSurface && !tlCellUnder),
           behindMenu: !!document.querySelector('#view-epg .epg-group-button[aria-expanded="true"]')
             || [...document.querySelectorAll('.dropdown.open .dropdown-menu, .channel-view > .group-picker, .channel-view .edit-epg-menu')]
               .filter((menu) => api.visible(menu))

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi, type Mock } from 'vitest';
-import type { CatchupProgressEntry, GuideLayout } from '../types';
+import type { CatchupProgressEntry, GuideLayout, LivePlaybackSnapshot } from '../types';
 
 const { state, playlistMock, epgMock, archiveMock } = vi.hoisted(() => {
   const state = {
@@ -32,11 +32,24 @@ const { state, playlistMock, epgMock, archiveMock } = vi.hoisted(() => {
       indexOf(channel: unknown) {
         return state.channels.indexOf(channel);
       },
+      indexAfterReload(previous: LivePlaybackSnapshot['channel']) {
+        const exact = state.channels.findIndex(ch => ch.url === previous.url);
+        return exact >= 0 ? exact : state.channels.findIndex(ch => channelKey(ch) === channelKey(previous));
+      },
+      resolveChannelKey(key: string, _stream: string, _prefer: unknown, exact: string) {
+        const matches = state.channels.filter(ch => channelKey(ch) === key);
+        const channel = matches.find(ch => channelExactStreamIdentity(ch) === exact) ?? matches[0];
+        return channel ? { channel, channelIndex: state.channels.indexOf(channel) } : null;
+      },
     },
     epgMock: {
       getChannelIcon: vi.fn(() => ''),
       get programmes() { return state.programmes; },
       getProgrammes: (id: string) => state.programmes[id] ?? null,
+      getNowPlaying: (id: string) => (state.programmes[id] ?? [])
+        .find(p => p.start.getTime() <= Date.now() && p.stop.getTime() > Date.now()) ?? null,
+      getUpcoming: (id: string, count: number) => (state.programmes[id] ?? [])
+        .filter(p => p.start.getTime() > Date.now()).slice(0, count),
       getProgrammeStartRange() {
         const starts = Object.values(state.programmes).flatMap(list => list.length
           ? [list[0].start.getTime(), list[list.length - 1].start.getTime()]
@@ -92,6 +105,7 @@ const { storageMock } = vi.hoisted(() => ({
     getCatchupProgressList: vi.fn((): CatchupProgressEntry[] => []),
     clearCatchupProgress: vi.fn(),
     getGuideLayout: vi.fn((): GuideLayout => 'schedule'),
+    getLivePreview: vi.fn(() => false),
     getLlmConfig: vi.fn((): { enabled: boolean; baseUrl?: string; model?: string } => ({ enabled: false })),
     getCustomThemes: vi.fn(() => []),
     getTheme: vi.fn(() => 'midnight'),
@@ -136,7 +150,7 @@ import { setLocale } from '../i18n';
 import { Focus } from '../navigation/focus-scope';
 import { setInputMode } from '../navigation/input-mode';
 import { CONFIG } from '../config';
-import { bindChannelKey, channelKey } from '../utils/channel';
+import { bindChannelKey, channelExactStreamIdentity, channelKey } from '../utils/channel';
 import { ParentalControlService } from '../services/parental-control';
 import { installEdgeScroll } from '../navigation/edge-scroll';
 import { LlmService } from '../services/llm/llm-service';
@@ -161,6 +175,7 @@ let container: HTMLElement;
 type GuideArgs = ConstructorParameters<typeof Guide>;
 let onSelect: Mock<GuideArgs[1]>;
 let onManageReminders: Mock<NonNullable<GuideArgs[3]>>;
+let onExpand: Mock<NonNullable<GuideArgs[4]>>;
 let guide: Guide;
 
 beforeEach(() => {
@@ -199,7 +214,8 @@ beforeEach(() => {
   document.body.appendChild(container);
   onSelect = vi.fn<GuideArgs[1]>();
   onManageReminders = vi.fn<NonNullable<GuideArgs[3]>>();
-  guide = new Guide(container, onSelect, undefined, onManageReminders);
+  onExpand = vi.fn<NonNullable<GuideArgs[4]>>();
+  guide = new Guide(container, onSelect, undefined, onManageReminders, onExpand);
   Focus.setBase(() => guide.focusScope);
 });
 
@@ -402,6 +418,18 @@ describe('Guide.render', () => {
     guide.render();
 
     expect(list.scrollTop).toBe(2000);
+  });
+
+  it('keeps a visible channel in view after a large reorder', () => {
+    guide.render(true);
+    Focus.flush();
+    state.channels = [...Array.from({ length: 100 }, (_, i) => ({
+      ...state.channels[0], url: 'http://host/extra' + i, name: 'Extra ' + i,
+    })), ...state.channels];
+    guide.restoreChannelAfterReload();
+    guide.render();
+    Focus.flush();
+    expect(container.querySelector('.epg-channel-item.focused')?.textContent).toContain('Chan A');
   });
 
   it('renders bounded windows for 50,000 channels and programs', () => {
@@ -3264,5 +3292,306 @@ describe('Guide program translation', () => {
     await vi.advanceTimersByTimeAsync(TRANSLATION_DWELL_MS);
     // The timeline opens on now, so the schedule's earlier Morning is not among its cells.
     expect(sentTitles()).toEqual([['Noon Show', 'Afternoon']]);
+  });
+});
+
+describe('the Live preview window', () => {
+  const playing = (index = 0, status: LivePlaybackSnapshot['status'] = 'playing'): LivePlaybackSnapshot =>
+    ({ channel: state.channels[index], status, muted: false, failure: null });
+  const text = (selector: string) => container.querySelector(selector)?.textContent.replace(/\s+/g, ' ').trim() ?? '';
+  const ring = () => {
+    Focus.flush();
+    return Array.from(container.querySelectorAll('.focused')).map(el => el.className.split(' ')[0]);
+  };
+
+  beforeEach(() => {
+    storageMock.getLivePreview.mockReturnValue(true);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  });
+  afterEach(() => {
+    storageMock.getLivePreview.mockReturnValue(false);
+    storageMock.getGuideLayout.mockReturnValue('schedule');
+  });
+
+  it.each(['schedule', 'timeline'] as const)('has no window in the %s while the setting is off', (layout) => {
+    storageMock.getLivePreview.mockReturnValue(false);
+    storageMock.getGuideLayout.mockReturnValue(layout);
+    guide.showPreview(playing());
+    guide.render(true);
+    expect(guide.previewSlot).toBeNull();
+    expect(container.querySelector('.epg-preview-slot, .epg-tl-info, .epg-info-logo')).toBeNull();
+  });
+
+  describe('in the Channel schedule', () => {
+    beforeEach(() => {
+      guide.render(true);
+      Focus.flush();
+    });
+
+    it('says what its channel airs, whichever channel the keys rest on', () => {
+      expect(text('.epg-preview-side')).toBe('');
+      guide.showPreview(playing());
+      guide.handleAction('down');
+      expect(text('.epg-preview-side .live-preview-channel')).toBe('Chan A');
+      expect(text('.epg-preview-side .live-preview-title')).toBe('Noon Show');
+      expect(text('.epg-preview-side .live-preview-remaining')).toBe('30 min left');
+      expect(text('.epg-preview-side .live-preview-upcoming')).toContain('Afternoon');
+      expect(text('.epg-preview-side .live-preview-upcoming')).not.toContain('Morning');
+    });
+
+    it('keeps its node while the keys move and the channel changes', () => {
+      guide.showPreview(playing());
+      const slot = guide.previewSlot;
+      guide.handleAction('down');
+      expect(container.querySelector('.live-preview-badge')).not.toBeNull();
+      guide.showPreview(playing(1, 'loading'));
+      expect(guide.previewSlot).toBe(slot);
+      expect(container.querySelector('.live-preview-badge')).toBeNull();
+      expect(text('.live-preview-message')).toBe('Loading…');
+    });
+
+    it('is right of the programs and under the reminder entry', () => {
+      guide.showPreview(playing());
+      guide.handleAction('right');
+      guide.handleAction('right');
+      expect(ring()).toEqual(['epg-preview-slot']);
+      expect(text('.epg-hints')).toContain('Full screen');
+      guide.handleAction('up');
+      expect(ring()).toEqual(['epg-legend-item']);
+      guide.handleAction('down');
+      expect(ring()).toEqual(['epg-preview-slot']);
+      guide.handleAction('left');
+      expect(ring()).toEqual(['epg-programme-item']);
+    });
+
+    it('leaves the schedule full width while idle and keeps the scroller through playback', () => {
+      const pane = container.querySelector('#epg-programmes');
+      guide.handleAction('right');
+      guide.handleAction('right');
+      expect(ring()).toEqual(['epg-programme-item']);
+      expect(guide.previewSlot).toBeNull();
+      guide.showPreview(playing(0, 'loading'));
+      expect(guide.previewSlot).not.toBeNull();
+      expect(container.querySelector('#epg-programmes')).toBe(pane);
+      guide.showPreview(null);
+      expect(container.querySelector('.epg-preview-side')).toBeNull();
+      expect(container.querySelector('#epg-programmes')).toBe(pane);
+      expect(ring()).toEqual(['epg-programme-item']);
+    });
+
+    it('fills the screen on OK or a click', () => {
+      guide.showPreview(playing());
+      guide.handleAction('right');
+      guide.handleAction('right');
+      guide.handleAction('select');
+      expect(onExpand).toHaveBeenCalledOnce();
+      guide.previewSlot!.click();
+      expect(onExpand).toHaveBeenCalledTimes(2);
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it('gives the keys back when its channel stops', () => {
+      guide.showPreview(playing());
+      guide.handleAction('right');
+      guide.handleAction('right');
+      guide.showPreview(null);
+      expect(ring()).toEqual(['epg-channel-item']);
+    });
+
+    it('gives the keys to the filters when its channel stops and the group lists none', () => {
+      guide.showPreview(playing());
+      guide.handleAction('right');
+      guide.handleAction('right');
+      state.channels = [];
+      guide.showPreview(null);
+      expect(ring()).toEqual(['epg-filter-control']);
+    });
+
+    it('sends Left from the reminder entry past the dates when the guide has none', () => {
+      state.programmes = {};
+      guide.showPreview(playing());
+      guide.focusReminderEntry();
+      guide.handleAction('left');
+      expect(ring()).toEqual(['epg-channel-item']);
+    });
+
+    it('sends only the upcoming programs that fit to the translator', () => {
+      const show = vi.spyOn(ProgramTranslation, 'show');
+      const active = vi.spyOn(ProgramTranslation, 'active', 'get').mockReturnValue(true);
+      onTestFinished(() => { show.mockRestore(); active.mockRestore(); });
+      const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        const index = Array.from(container.querySelectorAll('.live-preview-program')).indexOf(this);
+        return { height: 100, bottom: index < 0 ? 100 : 80 + index * 40 } as DOMRect;
+      });
+      onTestFinished(() => bounds.mockRestore());
+      guide.showPreview(playing());
+      const sent = show.mock.calls.filter(([owner]) => owner === (guide as unknown as { previewTexts: object }).previewTexts);
+      expect(sent[sent.length - 1][1].map(item => item.text?.title)).toEqual(['Noon Show', 'Afternoon']);
+    });
+
+    it('reaches the playing window from an empty group and returns to Search', () => {
+      guide.showPreview(playing());
+      guide.handleAction('left');
+      guide.handleAction('down');
+      guide.handleAction('select');
+      expect(channelItems()).toHaveLength(0);
+      guide.handleAction('right');
+      guide.handleAction('right');
+      expect(ring()).toEqual(['epg-preview-slot']);
+      guide.handleAction('left');
+      expect(ring()).toEqual(['epg-search-wrap']);
+      guide.showPreview(null);
+      guide.handleAction('right');
+      expect(ring()).toEqual(['epg-search-wrap']);
+    });
+
+    it('labels an unreplayable past program on the playing channel Full screen', () => {
+      guide.showPreview(playing());
+      guide.handleAction('right');
+      expect(text('.epg-hints')).toContain('Full screen');
+      guide.handleAction('select');
+      expect(onSelect).toHaveBeenCalledWith(0, undefined, expect.anything());
+    });
+
+    it('updates the browsed schedule and OK hint at mid-minute boundaries without input', () => {
+      const item = prog(12, 0, 12, 0, 'Short');
+      item.start.setSeconds(10);
+      item.stop.setSeconds(30);
+      state.programmes['Chan B'] = [item];
+      guide.showPreview(playing());
+      guide.handleAction('down');
+      guide.handleAction('right');
+      expect(text('.epg-hints')).toContain('Set reminder');
+      vi.advanceTimersByTime(10000);
+      expect(text('.epg-programme-item.state-live')).toContain('Short');
+      expect(text('.epg-hints')).toContain('Watch now');
+      vi.advanceTimersByTime(20000);
+      expect(text('.epg-programme-item.state-past')).toContain('Short');
+      expect(text('.epg-hints')).toContain('Watch live');
+    });
+
+    it('labels OK on its channel Full screen', () => {
+      expect(text('.epg-hints')).toContain('Watch now');
+      guide.showPreview(playing());
+      expect(text('.epg-hints')).toContain('Full screen');
+      guide.handleAction('down');
+      expect(text('.epg-hints')).toContain('Watch now');
+    });
+
+    it('asks Start over only on a channel it does not play', () => {
+      Object.assign(state.channels[0], { catchup: 'default', catchupSource: 'http://host/a?utc={utc}', catchupDays: 7 });
+      guide.render();
+      guide.handleAction('right');
+      guide.handleAction('down');
+      guide.handleAction('select');
+      expect(guide.isPromptVisible).toBe(true);
+      guide.dismissPrompt();
+
+      guide.showPreview(playing());
+      guide.handleAction('select');
+      expect(guide.isPromptVisible).toBe(false);
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(0, undefined, expect.anything());
+    });
+
+    it('keeps Yellow for search', () => {
+      guide.showPreview(playing());
+      guide.handleAction('yellow');
+      expect(document.activeElement?.className).toContain('epg-search-input');
+      expect(onExpand).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each(['schedule'] as const)('keeps the browsed channel through two hidden reloads in %s', layout => {
+    storageMock.getGuideLayout.mockReturnValue(layout);
+    container.classList.add('view');
+    const [a, b] = state.channels;
+    const c = { ...b, name: 'Chan C', url: 'http://host/c' };
+    guide.showPreview(playing());
+    guide.render(true);
+    guide.handleAction('down');
+    guide.leaveView();
+    container.classList.add('hidden');
+    guide.render(); // A queued scroll frame can finish after leaving.
+    state.channels = [c, a, { ...b }];
+    guide.restoreChannelAfterReload();
+    guide.releaseStaleChannels();
+    expect(retains(guide, b)).toBe(false);
+
+    const previous = state.channels;
+    state.channels = [a, previous[2]];
+    guide.restoreChannelAfterReload(previous);
+    guide.followChannel(0);
+    container.classList.remove('hidden');
+    guide.render(true);
+    guide.handleAction('select');
+    expect(onSelect).toHaveBeenCalledWith(1, undefined, expect.anything());
+  });
+
+  it('keeps the browsed row when only the playing token rotated', () => {
+    state.channels[0].url += '?token=t1';
+    guide.showPreview(playing());
+    guide.render(true);
+    guide.handleAction('down');
+    state.channels = [{ ...state.channels[0], url: 'http://host/a?token=t2' }, state.channels[1]];
+    guide.restoreChannelAfterReload();
+    guide.followChannel(0);
+    guide.render(true);
+    expect(container.querySelector('.selected.epg-channel-item')?.textContent).toContain('Chan B');
+  });
+
+  it('follows a full-screen change outside the group, retaining a matching search', async () => {
+    guide.showPreview(playing());
+    guide.render(true);
+    guide.handleAction('left');
+    container.querySelector<HTMLElement>('[data-epg-group="source:News"]')!.click();
+    const input = container.querySelector<HTMLInputElement>('.epg-search-input')!;
+    input.value = 'Chan';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(1);
+    guide.followChannel(1);
+    guide.render(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(container.querySelector('.selected.epg-channel-item')?.textContent).toContain('Chan B');
+    expect(input.value).toBe('Chan');
+  });
+
+  it('clears an excluding search when following a full-screen channel change', async () => {
+    state.channels[0].name = 'Alpha';
+    state.channels[1].name = 'Bravo';
+    guide.showPreview(playing());
+    guide.render(true);
+    const input = container.querySelector<HTMLInputElement>('.epg-search-input')!;
+    input.value = 'Alpha';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(1);
+    guide.followChannel(1);
+    guide.render(true);
+    expect(container.querySelector('.selected.epg-channel-item')?.textContent).toContain('Bravo');
+    expect(input.value).toBe('');
+    expect(input.dataset.searchQuery).toBe('');
+  });
+
+  it('stays on the channel browsed while the window filled the screen', () => {
+    guide.showPreview(playing());
+    guide.render(true);
+    guide.handleAction('down');
+    guide.followChannel(0);
+    guide.render(true);
+    Focus.flush();
+    expect(container.querySelector('.epg-channel-item.focused')?.getAttribute('data-channel-idx')).toBe('1');
+  });
+
+  it('comes back from the full screen to where the keys were, or to a channel changed there', () => {
+    guide.showPreview(playing());
+    guide.render(true);
+    guide.handleAction('right');
+    guide.handleAction('down');
+    guide.followChannel(0);
+    guide.render(true);
+    expect(ring()).toEqual(['epg-programme-item']);
+    guide.followChannel(1);
+    guide.render(true);
+    Focus.flush();
+    expect(container.querySelector('.epg-channel-item.focused')?.getAttribute('data-channel-idx')).toBe('1');
   });
 });

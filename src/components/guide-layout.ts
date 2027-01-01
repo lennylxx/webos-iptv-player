@@ -1,10 +1,10 @@
-import type { Action, Channel, GuideLayout, Programme } from '../types';
+import type { Action, Channel, GuideLayout, LivePlaybackSnapshot, Programme } from '../types';
 import type { FocusScope, Via } from '../navigation/focus-scope';
 import type { Safe } from '../utils/dom';
 import type { VirtualList } from '../utils/virtual-list';
 import type { VirtualScrollGuard } from '../utils/virtual-scroll';
 
-export type FocusCol = 'playlists' | 'filters' | 'channels' | 'dates' | 'legend' | 'programmes' | 'timeline';
+export type FocusCol = 'playlists' | 'filters' | 'channels' | 'dates' | 'legend' | 'programmes' | 'timeline' | 'preview';
 export type FilterFocus = 'group' | 'search';
 export type VisibleChannel = { channel: Channel; globalIndex: number };
 
@@ -22,6 +22,15 @@ export interface GuideState {
   groupOpen: boolean;
   channelSearchPending: boolean;
   loadingChannels: boolean;
+  // The Live preview setting as of the last render: the guide keeps a window
+  // for the picture, which LivePreview fills.
+  previewShown: boolean;
+  playing: LivePlaybackSnapshot | null;
+}
+
+/** Whether the window takes the keys, which an empty one does not. */
+export function previewPlays(state: GuideState): boolean {
+  return state.previewShown && !!state.playing;
 }
 
 /** What a render hands the layout: the controls both show, and where to put them back. */
@@ -30,7 +39,6 @@ export interface GuideFrame {
   playlistTabs: Safe | '';
   groupControl: Safe;
   searchBox: Safe;
-  legend: Safe;
   // Called once the layout's nodes are in place.
   syncGroupList(): void;
 }
@@ -101,6 +109,9 @@ export interface GuideHost {
   selectPlaylist(id: string): void;
   revealTabBar(): void;
   manageReminders(): void;
+  legend(): Safe;
+  expandPreview(): void;
+  isPlaying(channel: Channel | undefined): boolean;
   playChannelLive(): void;
   activateFocusedProgramme(): Promise<void>;
   hasReminder(channel: Channel, startMs: number): boolean;

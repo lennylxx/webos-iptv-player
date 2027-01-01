@@ -954,6 +954,30 @@ test('turning off clears the PIN so Settings offers to turn it on again', async 
   await expect(news.locator('.lock-badge')).toHaveClass(/is-locked/);
 });
 
+test('relocking an earlier channel keeps the Guide on the browsed channel', async ({ page }) => {
+  await neuterVideo(page);
+  await routeLiveManifest(page);
+  await routePlaylist(page, ['#EXTM3U', ...[1, 2, 3].map(i =>
+    `#EXTINF:-1 group-title="Group ${i}",Channel ${i}\nhttp://host/ch${i}.m3u8`)].join('\n'));
+  await seedPlaylist(page);
+  await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
+  await page.goto('/');
+  await liveLoaded(page);
+  await createPinFromSettings(page);
+  await page.locator('[data-parental-group]').filter({ hasText: 'Group 1' }).click();
+  await chooseOption(page, 'parental-conceal', 'hide-locked');
+  await page.locator('[data-parental-back]').click();
+  await enterTab(page, 'epg');
+  const rows = page.locator('#epg-channels .epg-channel-item');
+  await rows.first().click();
+  await expect(page.locator('.epg-preview-side .live-preview-channel')).toHaveText('Channel 1');
+  await rows.nth(1).click();
+  await page.locator('.tab-bar [data-lock-now]').click();
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator('.epg-preview-side')).toHaveCount(0);
+  await expect(page.locator('#epg-channels .selected')).toContainText('Channel 2');
+});
+
 test('hides locked content until the manager is left with an unlock session', async ({ page }) => {
   await openManagerWithNewPin(page);
   const view = page.locator('#view-parental-controls');

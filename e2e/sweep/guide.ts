@@ -1,7 +1,28 @@
-import { expect } from '../helpers';
+import { expect, type Page } from '../helpers';
 import { channelPlaylist } from '../fixtures/live';
 import { hover } from '../navigation-helpers';
+import { VARIANT } from './player';
 import { openTab, REPLAY_START, REPLAY_TITLE, RESUME_PROMPT, type Screen } from './shared';
+
+async function seedPreview(page: Page): Promise<void> {
+  await page.route(/^http:\/\/host\/\d+\.m3u8$/, (r) =>
+    r.fulfill({ status: 200, contentType: 'application/vnd.apple.mpegurl', body: VARIANT }));
+  await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
+}
+
+// Plays the first channel from the guide itself, so its window takes the keys.
+async function openPreview(page: Page): Promise<void> {
+  const playing = page.locator('#view-epg .epg-preview-slot:not(.is-idle)');
+  if (!await playing.isVisible()) {
+    await openTab(page, 'epg');
+    const channel = page.locator('#view-epg .epg-channel-item.selected, #view-epg .tl-name').first();
+    await expect(channel).toBeVisible();
+    const box = (await channel.boundingBox())!;
+    await page.mouse.click(box.x + 20, box.y + box.height / 2);
+  }
+  await expect(playing).toBeVisible();
+  await page.mouse.move(1, 1);
+}
 
 export const guideScreens: Screen[] = [
   {
@@ -43,6 +64,25 @@ export const guideScreens: Screen[] = [
       await openTab(page, 'epg');
       await expect(page.locator('#view-epg .epg-tl-surface .tl-cell').first()).toBeVisible();
     },
+  },
+  {
+    name: 'Guide with a preview',
+    scope: 'view.guide:schedule',
+    root: '#view-epg',
+    focusables: '[data-hover-target], .epg-search-wrap, [data-epg-reminders]',
+    columns: [['menu', '.epg-group-menu'], ['channels', '.epg-channels-pane'],
+      ['preview', '.epg-preview-side'], ['programs', '.epg-right-pane']],
+    tags: [],
+    cross: [
+      { from: 'channels', direction: 'left', to: 'menu', why: 'Left opens the group menu over the channels' },
+      { from: 'menu', direction: 'left', to: 'channels', why: 'Left closes the group menu' },
+      { from: 'channels', direction: 'right', to: 'programs', why: 'Right enters the programs of the channel' },
+      { from: 'programs', direction: 'left', to: 'channels', why: 'Left returns to the channel' },
+      { from: 'programs', direction: 'right', to: 'preview', why: 'Right enters the window beside the programs' },
+      { from: 'preview', direction: 'left', to: 'programs', why: 'Left returns to the program' },
+    ],
+    seed: seedPreview,
+    open: openPreview,
   },
   {
     name: 'Guide group list',
