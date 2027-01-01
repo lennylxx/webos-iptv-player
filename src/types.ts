@@ -95,6 +95,7 @@ export type LivePlaybackStatus = 'loading' | 'playing' | 'buffering' | 'paused' 
 
 export interface LivePlaybackSnapshot {
   channel: Channel;
+  catchup?: { info: CatchupInfo; position: number; duration: number };
   muted: boolean;
   status: LivePlaybackStatus;
   /** What a failed channel says, set while status is 'error' after recovery gave up. */

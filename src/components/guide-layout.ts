@@ -116,6 +116,7 @@ export interface GuideHost {
   legend(): Safe;
   expandPreview(): void;
   isPlaying(channel: Channel | undefined): boolean;
+  isReplaying(channel: Channel, programme: Programme): boolean;
   playChannelLive(): void;
   activateFocusedProgramme(): Promise<void>;
   hasReminder(channel: Channel, startMs: number): boolean;

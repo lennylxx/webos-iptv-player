@@ -16,7 +16,7 @@ import { playlistTabAfterReload } from '../utils/playlist';
 import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
 import { StorageService } from '../services/storage-service';
-import { catchupProgramme, findCatchupProgress } from '../utils/catchup-progress';
+import { catchupProgramme, findCatchupProgress, sameReplay } from '../utils/catchup-progress';
 import { ReminderService } from '../services/reminder-service';
 import { XtreamArchiveService } from '../services/xtream-archive';
 import { XtreamEpg } from '../services/xtream-epg';
@@ -35,7 +35,7 @@ import { isIndexRetryPending } from '../workers/index-retry';
 import { createLogger } from '../utils/logger';
 import { catchupNeedsId, hasCatchup } from '../utils/catchup-url';
 import { canStartOver, startOverCatchup } from '../services/start-over';
-import { livePrograms, shownPrograms } from './live-preview-markup';
+import { previewPrograms, shownPrograms, updateReplayProgress } from './live-preview-markup';
 import { Focus, Tier, type FocusScope, type Via } from '../navigation/focus-scope';
 import { positionRowRing } from '../navigation/row-focus-band';
 import { InputMode } from '../navigation/input-mode';
@@ -216,6 +216,7 @@ export class Guide {
       legend: () => this.legendMarkup(),
       expandPreview: () => this.onExpandPreview?.(),
       isPlaying: (channel) => this.isPlaying(channel),
+      isReplaying: (channel, programme) => this.isReplaying(channel, programme),
       playChannelLive: () => this.playChannelLive(),
       activateFocusedProgramme: () => this.activateFocusedProgramme(),
       hasReminder: (channel, startMs) => this.hasReminder(channel, startMs),
@@ -314,13 +315,14 @@ export class Guide {
   /** What the window plays, or null for nothing. */
   showPreview(playing: LivePlaybackSnapshot | null): void {
     const key = playing ? channelExactStreamIdentity(playing.channel) : '';
+    const previous = this.state.playing?.catchup;
     const resized = this.layout === 'schedule' && !!this.state.playing !== !!playing;
-    const changed = key !== this.playingKey;
+    const changed = key !== this.playingKey || !sameReplay(previous?.info, playing?.catchup?.info);
     this.state.playing = playing;
     this.playingKey = key;
     if (changed) this.timeline.marksChanged();
     if (!this.state.previewShown || !inShownView(this.container)) return;
-    if (resized || (!playing && this.state.focusCol === 'preview')) {
+    if (resized || (!playing && this.state.focusCol === 'preview') || (changed && (previous || playing?.catchup))) {
       this.render(resized && this.state.focusCol === 'programmes');
       return;
     }
@@ -330,8 +332,20 @@ export class Guide {
   }
 
   private isPlaying(channel: Channel | undefined): boolean {
-    return this.state.previewShown && !!channel && !!this.playingKey
+    return this.state.previewShown && !this.state.playing?.catchup && !!channel && !!this.playingKey
       && channelExactStreamIdentity(channel) === this.playingKey;
+  }
+
+  private isReplaying(channel: Channel, programme: Programme): boolean {
+    const info = this.state.playing?.catchup?.info;
+    return this.state.previewShown && !!info && info.start === Math.floor(programme.start.getTime() / 1000)
+      && channelExactStreamIdentity(channel) === this.playingKey
+      && sameReplay(info, { start: info.start, title: programme.title, catchupId: programme.catchupId });
+  }
+
+  updateReplayProgress(position: number, duration: number): void {
+    const replay = this.state.playing?.catchup;
+    if (replay) updateReplayProgress(this.container, replay, position, duration);
   }
 
   private showPreviewTranslations(): void {
@@ -343,7 +357,7 @@ export class Guide {
     if (!ProgramTranslation.active) return;
     const source = liveSource(playing.channel);
     ProgramTranslation.show(this.previewTexts,
-      shownPrograms(this.container, livePrograms(playing.channel)).map(text => ({ source, text })));
+      shownPrograms(this.container, previewPrograms(playing)).map(text => ({ source, text })));
   }
 
   focusReminderEntry(): void {
@@ -1058,6 +1072,10 @@ export class Guide {
     const channelIndex = this.state.selectedChannelIdx;
     const focusCol = this.state.focusCol;
     const channel = PlaylistService.channels[channelIndex];
+    if (channel && this.isReplaying(channel, prog)) {
+      this.onExpandPreview?.();
+      return;
+    }
     const isPast = prog.stop.getTime() <= Date.now();
     const startMs = prog.start.getTime();
     // A program on air its archive can start over asks which. An Xtream
@@ -1198,6 +1216,7 @@ export class Guide {
 
   // An archive still loading counts as holding the programme, as OK does.
   private programmeOkLabel(channel: Channel, prog: Programme): string | null {
+    if (this.isReplaying(channel, prog)) return t('preview.fullScreen');
     const now = Date.now();
     const start = prog.start.getTime();
     if (start > now) return t(this.hasReminder(channel, start) ? 'epg.removeReminder' : 'search.setReminder');

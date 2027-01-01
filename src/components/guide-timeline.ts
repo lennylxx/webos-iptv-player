@@ -22,6 +22,7 @@ export interface TimelineRow {
 }
 
 export interface CellMarks {
+  playing?: boolean;
   reminder: boolean;
   replay: boolean;
 }

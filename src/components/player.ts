@@ -275,6 +275,8 @@ export class Player {
   private liveSessionActive = false;
   private playbackActive = false;
   private livePreviewMode = false;
+  private previewCatchup = false;
+  private onPreviewProgress?: (position: number, duration: number) => void;
   private livePlaybackStatus: LivePlaybackStatus = 'loading';
   private readonly liveAudio = new LiveAudio();
   private readonly liveDvr = new LiveDvrClock();
@@ -493,13 +495,13 @@ export class Player {
       });
     };
     const update = (status?: LivePlaybackStatus) => {
-      if (status && this.liveSessionActive && !this.liveFailure) this.livePlaybackStatus = status;
+      if (status && (this.liveSessionActive || this.previewCatchup) && !this.liveFailure) this.livePlaybackStatus = status;
       this.onPlaybackStateChanged();
     };
     const syncPlayback = () => {
       if (this.osd.isVisible()) this.osd.syncPlayback(el.paused);
     };
-    // A title's metadata came without the length its resume needs.
+    // A title's or replay's metadata came without the length its resume needs.
     let awaitsLength = false;
     // Magic Remote OK can click the video, a sibling of the OSD container.
     onCurrent('click', () => {
@@ -539,6 +541,10 @@ export class Player {
       this.liveStartPending = true;
     });
     onCurrent('loadedmetadata', () => {
+      if (this.catchupSession?.heldClock) {
+        if (this.liveFailure || this.pipeline.isSourcePending()) return;
+        this.catchupSession.heldClock = null;
+      }
       if (!this.reconcileMovieFile(el)) this.logMovieFileMiss(el);
       this.aspect.mediaReady();
       update();
@@ -549,7 +555,8 @@ export class Player {
         this.vodTracksLatePending = true;
       }
       this.applyPendingResume(el);
-      awaitsLength = !!this.vod && !(el.duration > 0 && Number.isFinite(el.duration));
+      awaitsLength = !!(this.vod || this.catchupInfo) && this.pendingResumeSecs > 0
+        && !(el.duration > 0 && Number.isFinite(el.duration));
       this.tracks.applyNativeAudioSelection();
       this.tracks.applyNativeSubtitleSelection();
       if (this.osd.isVisible()) this.osd.render();
@@ -654,6 +661,13 @@ export class Player {
       log.debug('stalled event', this.videoLabel(el), this.mediaState(el));
     });
     onCurrent('timeupdate', () => {
+      if (this.catchupSession?.heldClock) return;
+      // An Xtream part may play past its resume point without ever reporting a length.
+      if (awaitsLength && this.catchupSession?.fromOffset && !el.seeking
+          && this.pendingResumeSecs > 0 && el.currentTime >= this.pendingResumeSecs) {
+        this.pendingResumeSecs = 0;
+        awaitsLength = false;
+      }
       if (this.tsSeekSnappedBack(el)) this.demoteUnseekableTs();
       if (this.vod && !el.paused && !el.seeking) this.vodRetry.observeProgress(el.currentTime, Date.now());
       if (this.liveSessionActive && !this.catchupInfo && !el.paused && !el.seeking) {
@@ -692,8 +706,13 @@ export class Player {
         this.onPlaybackStateChanged();
         if (this.osd.isVisible()) this.osd.render();
       } else {
-        // A file sent without a length gets one at its end, too late to go back.
-        if (awaitsLength && el.currentTime < CONFIG.XTREAM.RESUME_MIN_SECS) this.applyPendingResume(el);
+        // A file may only report its length at the end. A replay still owes its resume seek.
+        if (awaitsLength && !this.liveFailure && !this.catchupSession?.heldClock
+            && (this.catchupInfo || el.currentTime < CONFIG.XTREAM.RESUME_MIN_SECS)) {
+          if (this.catchupInfo && el.currentTime >= this.pendingResumeSecs) this.pendingResumeSecs = 0;
+          else this.applyPendingResume(el);
+          if (!this.pendingResumeSecs) awaitsLength = false;
+        }
         this.logMovieFileMiss(el);
       }
       this.reconcileLiveDvrPosition(el);
@@ -723,6 +742,7 @@ export class Player {
       this.refreshProgress();
     });
     onCurrent('ended', () => {
+      if (this.catchupSession?.heldClock) return;
       if (this.reloadLiveTsOverPlex()) return;
       if (!this.playbackActive) return;
       if (this.playingLive() && !this.endsAsFile()) this.onLiveEnded();
@@ -1076,6 +1096,7 @@ export class Player {
   // remainder seek is in the part's time.
   private catchupResumePosition(): number {
     const session = this.catchupSession;
+    if (session?.heldClock) return session.heldClock.position;
     if (session?.fromOffset) return this.pendingResumeSecs > 0 ? session.partFrom : this.playbackPosition();
     return Math.max(this.playbackPosition(), this.pendingResumeSecs);
   }
@@ -1148,6 +1169,7 @@ export class Player {
     }
     session.offset = offset;
     session.partFrom = target;
+    if (session.heldClock) session.heldClock.position = target;
     session.resumeTarget = null;
     this.pendingResumeSecs = target - offset;
   }
@@ -1335,6 +1357,8 @@ export class Player {
     if (scope !== undefined) this.currentScope = scope;
     this.catchupChannel = catchup ? (sameCatchup && this.catchupChannel) || channel : null;
     this.catchupInfo = catchup || null;
+    // An expanded preview stays eligible for Back, unlike a direct full-screen replay.
+    this.previewCatchup = !!catchup && (this.livePreviewMode || (sameCatchup && this.previewCatchup));
     this.liveSessionActive = !catchup;
     this.livePlaybackStatus = 'loading';
     this.liveFailure = null;
@@ -1357,6 +1381,12 @@ export class Player {
     this.pendingLiveBehind = null;
     if (session?.fromOffset) {
       this.setCatchupOffset(session, Math.max(0, Math.min(this.pendingResumeSecs, this.catchupDuration())));
+    }
+    if (session && this.previewCatchup) {
+      session.heldClock = {
+        position: session.fromOffset ? session.partFrom : this.pendingResumeSecs,
+        duration: this.catchupDuration(),
+      };
     }
     this.vod = null;
     this.liveAudio.apply(this.videoEl, this.livePreviewMode, !!this.lunaRestore?.paused);
@@ -1467,6 +1497,7 @@ export class Player {
     if (this.liveSessionActive) this.rememberLiveAudio();
     this.playbackActive = true;
     this.livePreviewMode = false;
+    this.previewCatchup = false;
     this.liveAudio.restore(this.videoEl);
     this.liveSessionActive = false;
     this.stallWatchdog.stop();
@@ -1596,9 +1627,11 @@ export class Player {
   private saveCatchupProgress(opts?: { completed?: boolean }): void {
     const info = this.catchupInfo;
     const ch = this.currentChannel;
-    if (!info || !ch || !hasCatchup(ch)) return;
+    if (!info || !ch || this.catchupSession?.heldClock || !hasCatchup(ch)) return;
     const el = this.videoEl;
     const pos = this.playbackPosition() || 0;
+    // Before the resume seek, the element may still be playing the opening seconds.
+    if (this.pendingResumeSecs > 0 && (this.catchupSession?.fromOffset || pos < this.pendingResumeSecs)) return;
     const progStartMs = info.start * 1000;
     const progEndMs = info.end * 1000;
     const epgDur = info.end - info.start; // seconds, as fallback when media duration unknown
@@ -1743,6 +1776,8 @@ export class Player {
     if (!this.currentChannel) return;
     // A catch-up reload continues from the program position, not its start.
     const session = this.catchupSession;
+    // Stop or suspend can arrive before the replacement stream reaches this point.
+    if (this.catchupInfo) this.saveCatchupProgress();
     if (this.catchupInfo && session?.fromOffset) {
       this.setCatchupOffset(session, Math.min(this.catchupResumePosition(), this.catchupDuration()));
     } else if (this.catchupInfo || this.isMovieFile()) {
@@ -1849,6 +1884,7 @@ export class Player {
     if (this.liveSessionActive) this.rememberLiveAudio();
     this.liveSessionActive = false;
     this.livePreviewMode = false;
+    this.previewCatchup = false;
     this.liveAudio.restore(this.videoEl);
     this.playbackActive = false;
     this.wasPlayingBeforeHide = false;
@@ -2175,6 +2211,9 @@ export class Player {
   }
 
   private notePlayed(): void {
+    if (this.catchupSession?.heldClock && !this.liveFailure && !this.pipeline.isSourcePending()) {
+      this.catchupSession.heldClock = null;
+    }
     const recovered = !this.loadPlayed && this.playingLive() && this.stallWatchdog.currentReloadCount() > 0;
     this.loadPlayed = true;
     this.channelPlayed = true;
@@ -2378,7 +2417,9 @@ export class Player {
     this.saveChannelResume();
     if (this.catchupInfo) {
       this.saveCatchupProgress();
-      this.catchupInfo = { ...this.catchupInfo, resumeSecs: this.catchupResumePosition() };
+      const position = this.catchupResumePosition();
+      if (this.catchupSession) this.catchupSession.heldClock = { position, duration: this.previewDuration() };
+      this.catchupInfo = { ...this.catchupInfo, resumeSecs: position };
     }
     this.releaseStream();
     this.emptyVideoEl();
@@ -2534,10 +2575,23 @@ export class Player {
     if (this.liveFailure) this.showOSD();
   }
 
+  onPreviewProgressChange(listener: (position: number, duration: number) => void): void {
+    this.onPreviewProgress = listener;
+  }
+
+  private previewDuration(): number {
+    if (this.catchupSession?.heldClock) return this.catchupSession.heldClock.duration;
+    const duration = this.playbackDuration();
+    return Number.isFinite(duration) && duration > 0 ? duration : this.catchupDuration();
+  }
+
   getLivePlaybackSnapshot(): LivePlaybackSnapshot | null {
-    if (!this.liveSessionActive || !this.currentChannel || !this.videoEl || this.vod || this.catchupInfo) return null;
+    if ((!this.liveSessionActive && !this.previewCatchup) || !this.currentChannel || !this.videoEl || this.vod) return null;
     return {
       channel: this.currentChannel,
+      ...(this.catchupInfo ? { catchup: {
+        info: this.catchupInfo, position: this.catchupResumePosition(), duration: this.previewDuration(),
+      } } : {}),
       muted: this.liveAudio.isMuted(this.videoEl),
       status: this.livePlaybackStatus,
       failure: this.liveFailure ? t(this.liveFailure) : null,
@@ -2545,7 +2599,7 @@ export class Player {
   }
 
   togglePreviewMute(): void {
-    if (!this.livePreviewMode || !this.liveSessionActive || !this.videoEl) return;
+    if (!this.livePreviewMode || (!this.liveSessionActive && !this.previewCatchup) || !this.videoEl) return;
     this.liveAudio.togglePreview(this.videoEl);
     this.onPlaybackStateChanged();
   }
@@ -3156,6 +3210,7 @@ export class Player {
     // position it reports may be a target that never played.
     if (this.promotedTs) this.tsSeekFrom = this.tsSeekLanded?.from ?? this.tsSeekFrom ?? v.currentTime;
     if (this.catchupSession) {
+      this.pendingResumeSecs = 0;
       this.catchupSession.resumeTarget = null;
       this.catchupSession.seekRetry = null;
     }
@@ -3421,6 +3476,9 @@ export class Player {
     this.updateUpNextPrompt();
     const v = this.videoEl;
     if (!v) return;
+    if (this.livePreviewMode && this.previewCatchup) {
+      this.onPreviewProgress?.(this.catchupResumePosition(), this.previewDuration());
+    }
     // Throttled periodic catch-up checkpoint — runs regardless of OSD visibility
     // so progress is saved even when the OSD has auto-hidden.
     if (this.catchupInfo || this.movieFile) {

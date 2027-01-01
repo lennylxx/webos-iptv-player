@@ -31,7 +31,7 @@ import {
   livePreviewDetails,
   livePreviewHeading,
   livePreviewOverlay,
-  livePrograms,
+  previewPrograms,
 } from './live-preview-markup';
 import { keyIndex, PANE_SETTLE_MS, previewPlays, type GuideFrame, type GuideHost, type GuideLayoutView, type GuideState, type RingProgramme } from './guide-layout';
 
@@ -494,7 +494,7 @@ export class ScheduleLayout implements GuideLayoutView {
     return html`
       ${livePreviewHeading(playing.channel, now)}
       ${guidePreviewSlot(true, livePreviewOverlay(playing))}
-      ${livePreviewDetails(playing.channel, livePrograms(playing.channel), now)}`;
+      ${livePreviewDetails(playing, previewPrograms(playing), now)}`;
   }
 
   translationsChanged(): void {
@@ -726,11 +726,12 @@ export class ScheduleLayout implements GuideLayoutView {
                     const catchupAvailable = state === 'past' && channel
                       ? XtreamArchiveService.isAvailable(channel, startMs, now, p.catchupId)
                       : false;
-                    const progress = catchupAvailable && channelHasCatchup ? progressOf(p) : undefined;
+                    const replaying = channel && this.host.isReplaying(channel, p);
+                    const progress = !replaying && catchupAvailable && channelHasCatchup ? progressOf(p) : undefined;
                     const view = programView(liveSource(channel), p);
                     return html`
                       <div class="epg-programme-item
-                                  state-${state} ${current ? 'current' : ''}"
+                                  state-${state} ${current ? 'current' : ''} ${replaying ? 'is-playing' : ''}"
                            data-key="${String(p.start.getTime())}"
                            data-prog-idx="${i}" data-hover-target
                            style="top:${this.programmeVirtualizer.getItemOffset(i)}px">

@@ -566,6 +566,7 @@
 }
 
 .epg-preview-row.has-picture .epg-programme-item {
+  padding-left: 34px;
   border-bottom-color: transparent;
 }
 
@@ -1651,8 +1652,27 @@ html[data-text-size="150"] .epg-tl-info .epg-tl-desc {
   margin-top: 4px;
 }
 
-.tl-row.is-playing .tl-name { color: var(--accent); }
+.epg-preview-caption .live-preview-schedule {
+  margin-top: 4px;
+  color: inherit;
+}
 
+.tl-row.is-playing .tl-name,
+.tl-cell.is-playing .tl-title,
+.epg-programme-item.is-playing .epg-prog-title { color: var(--accent); }
+
+.tl-cell.is-playing,
+.epg-programme-item.is-playing {
+  background-image: linear-gradient(rgb(var(--accent-rgb) / 0.14), rgb(var(--accent-rgb) / 0.14));
+}
+
+.tl-cell.is-playing .tl-title,
+.tl-cell.is-playing .tl-time {
+  left: 34px;
+}
+
+.tl-cell.is-playing.has-marker::after,
+.epg-programme-item.is-playing::after,
 .tl-row.is-playing::before {
   content: '';
   position: absolute;

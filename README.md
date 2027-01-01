@@ -68,7 +68,7 @@
 - **Reminders** — flag an upcoming program and get notified at air time, even with the app closed, to tune straight in
 - **Recently Watched** — return to recent live channels or resume partially watched catch-up programs
 - **Playlist movie files** — a playlist channel whose URL names a movie file (`.mp4`, `.mkv`, …) seeks like VOD and resumes where you left it
-- **Live preview** — keep live playback beside the channel list while browsing, with program info and quick controls
+- **Live preview** — watch live TV beside the channel list or in the program guide. Preview catch-up programs in the guide and press OK again to watch full screen.
 - **Movies & Series** — browse an Xtream account's VOD catalogs, with Continue Watching and account-scoped Watchlist rails
 - **Catalog sorting** — sort Movies and Series by name, date added, rating, or year in either direction; each section remembers its choice
 - **Category filters, watched & hidden** — narrow a category by genre or by a search within it; a movie or episode is marked watched when it plays to the end, and you can mark a movie, a whole series, a season, or one episode (Green) by hand; hide a movie or series from browsing and find it again under Show: Hidden

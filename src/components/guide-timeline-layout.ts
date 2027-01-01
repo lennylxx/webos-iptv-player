@@ -33,7 +33,8 @@ import {
   guidePreviewSlot,
   livePreviewOverlay,
   livePreviewProgress,
-  livePrograms,
+  previewPrograms,
+  replayPreview,
   minutesLeft,
 } from './live-preview-markup';
 import { PANE_SETTLE_MS, previewPlays, type GuideFrame, type GuideHost, type GuideLayoutView, type GuideState, type RingProgramme, type VisibleChannel } from './guide-layout';
@@ -252,13 +253,14 @@ export class TimelineLayout implements GuideLayoutView {
       const ok = this.idleOkLabel();
       return guidePreviewSlot(false, ok ? guidePreviewIdle(okHint(ok)) : guidePreviewIdle());
     }
-    const { program } = livePrograms(playing.channel);
+    const { program } = previewPrograms(playing);
     return guidePreviewSlot(true, html`
       ${livePreviewOverlay(playing, false)}
       <div class="epg-preview-caption" data-key="caption">
         <div class="epg-preview-channel">${playing.channel.name}</div>
         ${program ? html`<div class="epg-preview-program">${
           programView(liveSource(playing.channel), program).title}</div>` : ''}
+        ${playing.catchup ? replayPreview(playing.catchup) : ''}
       </div>`);
   }
 
@@ -414,6 +416,7 @@ export class TimelineLayout implements GuideLayoutView {
         if (!channel) return { reminder: false, replay: false };
         return {
           reminder: start > now && this.host.hasReminder(channel, start),
+          playing: this.host.isReplaying(channel, programme),
           replay: programme.stop.getTime() <= now
             && XtreamArchiveService.isAvailable(channel, start, now, programme.catchupId),
         };

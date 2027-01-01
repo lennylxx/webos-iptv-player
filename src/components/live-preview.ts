@@ -12,6 +12,7 @@ import type {
   PlaylistEntry,
 } from '../types';
 import { channelExactStreamIdentity, channelKey } from '../utils/channel';
+import { sameReplay } from '../utils/catchup-progress';
 import { html, raw, show, hide } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { isSourceEnabled } from '../utils/playlist';
@@ -28,7 +29,8 @@ import {
   livePreviewDetails,
   livePreviewHeading,
   livePreviewOverlay,
-  livePrograms,
+  previewPrograms,
+  updateReplayProgress,
   shownPrograms,
   type LivePrograms,
 } from './live-preview-markup';
@@ -44,7 +46,7 @@ export interface LivePreviewOptions {
   player: Player;
   channelList: ChannelList;
   // The Guide draws its own window for the picture.
-  guide: Pick<Guide, 'previewSlot' | 'showPreview'>;
+  guide: Pick<Guide, 'previewSlot' | 'showPreview' | 'updateReplayProgress'>;
   getCurrentView: () => PreviewHostView;
   showChannels: (preserveFocus: boolean) => void;
   showPlayer: () => void;
@@ -87,6 +89,10 @@ export class LivePreview {
       () => options.player.getAspectRatio(),
     );
     options.player.onAspectRatioChange(() => this.presentation.refresh());
+    options.player.onPreviewProgressChange((position, duration) => {
+      if (this.inGuide) options.guide.updateReplayProgress(position, duration);
+      else if (this.state?.catchup) updateReplayProgress(this.container, this.state.catchup, position, duration);
+    });
     ProgramTranslation.subscribe(() => {
       if (this.state) this.render();
     });
@@ -146,7 +152,8 @@ export class LivePreview {
     scope: ChannelScope | null = null,
     mode: 'preview' | 'expand-current' | 'fullscreen' = 'preview',
   ): void {
-    if (!StorageService.getLivePreview() || catchup || mode === 'fullscreen') {
+    if (!StorageService.getLivePreview() || mode === 'fullscreen'
+        || (catchup && this.options.getCurrentView() !== 'epg')) {
       this.options.playFullscreen(index, catchup, scope);
       return;
     }
@@ -155,6 +162,7 @@ export class LivePreview {
     this.options.blurTabBar();
     const current = this.options.player.getLivePlaybackSnapshot();
     const isCurrent = !!current
+      && sameReplay(current.catchup?.info, catchup)
       && channelExactStreamIdentity(current.channel) === channelExactStreamIdentity(channel);
     if (mode === 'expand-current' && this.isShowing && isCurrent) {
       this.expand();
@@ -162,7 +170,7 @@ export class LivePreview {
     }
     this.options.player.enterLivePreview();
     if (!isCurrent) {
-      this.options.player.play(index, undefined, scope);
+      this.options.player.play(index, catchup, scope);
     }
     if (this.options.getCurrentView() !== 'epg') this.options.channelList.render(false);
     this.refresh();
@@ -217,11 +225,14 @@ export class LivePreview {
   }
 
   returnFromFullscreen(restoreListFocus: boolean): boolean {
-    if (!StorageService.getLivePreview()
-        || !this.options.player.getLivePlaybackSnapshot()) return false;
+    if (!StorageService.getLivePreview()) return false;
+    const state = this.options.player.getLivePlaybackSnapshot();
+    if (!state) return false;
     this.options.player.enterLivePreview();
     this.options.showChannels(restoreListFocus);
-    this.options.channelList.setPlaying(this.options.player.getCurrentIndex());
+    const index = this.options.player.getCurrentIndex();
+    if (state.catchup) this.options.channelList.setPlaying(index, state.catchup.info.start * 1000);
+    else this.options.channelList.setPlaying(index);
     this.options.channelList.render(false);
     if (restoreListFocus) {
       requestAnimationFrame(() => {
@@ -434,7 +445,7 @@ export class LivePreview {
       this.inGuide = true;
     }
     this.options.guide.showPreview(state);
-    this.startRefreshTimer(livePrograms(state.channel));
+    this.startRefreshTimer(previewPrograms(state));
     // A Guide just opened draws its window only after this; App refreshes again then.
     if (this.options.guide.previewSlot) this.presentation.showPreview();
   }
@@ -464,7 +475,7 @@ export class LivePreview {
     const state = this.state;
     if (!state) return;
     const now = new Date();
-    const programs = livePrograms(state.channel);
+    const programs = previewPrograms(state);
     this.programs = programs;
     const favorite = this.options.isFavorite(state.channel);
     const muteLabel = t(state.muted ? 'preview.unmute' : 'preview.mute');
@@ -497,7 +508,7 @@ export class LivePreview {
             }</span></span>
           </div>` : ''}
       </div>
-      ${livePreviewDetails(state.channel, programs, now)}
+      ${livePreviewDetails(state, programs, now)}
     `);
     this.fitPrograms();
     this.gatherTranslations();

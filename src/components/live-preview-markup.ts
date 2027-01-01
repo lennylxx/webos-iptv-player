@@ -3,7 +3,8 @@ import { t } from '../i18n';
 import { EpgService } from '../services/epg-service';
 import type { Channel, LivePlaybackSnapshot, Programme } from '../types';
 import { html, raw, type Safe } from '../utils/dom';
-import { addDisplayDays, displayDayKey, formatDayLabel, formatTime } from '../utils/time';
+import { morph } from '../utils/morph';
+import { addDisplayDays, displayDayKey, formatDayLabel, formatPosition, formatTime } from '../utils/time';
 import { PLAY_ICON } from './icons';
 import { liveBadge } from './live-badge';
 import { liveSource, programTitle, programView } from './program-translation';
@@ -15,7 +16,17 @@ export interface LivePrograms {
   upcoming: Programme[];
 }
 
-export function livePrograms(channel: Channel): LivePrograms {
+export function previewPrograms({ channel, catchup }: LivePlaybackSnapshot): LivePrograms {
+  if (catchup) {
+    const { info } = catchup;
+    return {
+      program: {
+        start: new Date(info.start * 1000), stop: new Date(info.end * 1000),
+        title: info.title, description: info.description, icon: info.icon, category: '',
+      },
+      upcoming: [],
+    };
+  }
   const epgId = EpgService.findChannelId(channel, true);
   return {
     program: epgId ? EpgService.getNowPlaying(epgId) : null,
@@ -37,7 +48,7 @@ export function livePreviewMessage(state: LivePlaybackSnapshot): string {
 export function livePreviewOverlay(state: LivePlaybackSnapshot, badge = true): Safe {
   const message = livePreviewMessage(state);
   return html`
-        ${message || !badge ? '' : liveBadge('live-preview-badge', 'preview-badge')}
+        ${message || !badge || state.catchup ? '' : liveBadge('live-preview-badge', 'preview-badge')}
         ${message ? html`
           <div class="live-preview-message"
                data-key="preview-message">${message}</div>` : ''}`;
@@ -65,13 +76,39 @@ export function guidePreviewIdle(content: Safe = html`${raw(PLAY_ICON)}`): Safe 
 
 export function livePreviewProgress(program: Programme, now: Date): Safe {
   const length = program.stop.getTime() - program.start.getTime();
-  const fraction = length > 0
-    ? Math.max(0, Math.min(1, (now.getTime() - program.start.getTime()) / length)) : 0;
+  return progressBar(program.title, now.getTime() - program.start.getTime(), length);
+}
+
+function progressBar(title: string, position: number, duration: number): Safe {
+  const fraction = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
   return html`
-          <div class="live-preview-progress" data-key="progress" role="progressbar" aria-label="${program.title}"
+          <div class="live-preview-progress" data-key="progress" role="progressbar" aria-label="${title}"
                aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(fraction * 100)}">
             <div style="width:${fraction * 100}%"></div>
           </div>`;
+}
+
+type Replay = NonNullable<LivePlaybackSnapshot['catchup']>;
+
+function replayProgress({ info, position, duration }: Replay): Safe {
+  return html`
+    <div class="live-preview-schedule">
+      <span>${t('common.catchup')}</span>
+      <span>${formatPosition(position)} / ${formatPosition(duration)}</span>
+    </div>
+    ${progressBar(info.title, position, duration)}`;
+}
+
+export function replayPreview(replay: Replay): Safe {
+  return html`<div class="preview-replay" data-key="replay">${replayProgress(replay)}</div>`;
+}
+
+export function updateReplayProgress(root: HTMLElement, replay: Replay, position: number, duration: number): void {
+  if (Math.floor(replay.position) === Math.floor(position) && replay.duration === duration) return;
+  replay.position = position;
+  replay.duration = duration;
+  const el = root.querySelector<HTMLElement>('.preview-replay');
+  if (el) morph(el, replayProgress(replay));
 }
 
 export function minutesLeft(program: Programme, now: Date): string {
@@ -104,12 +141,12 @@ function upcomingRows(upcoming: Programme[], now: Date, channel: Channel): Safe 
   })}`;
 }
 
-export function livePreviewDetails(channel: Channel, { program, upcoming }: LivePrograms, now: Date): Safe {
+export function livePreviewDetails({ channel, catchup }: LivePlaybackSnapshot, { program, upcoming }: LivePrograms, now: Date): Safe {
   const length = program ? program.stop.getTime() - program.start.getTime() : 0;
   return html`
       <div class="live-preview-details" data-key="preview-details">
         ${program ? html`<h2 class="live-preview-title">${programTitle(programView(liveSource(channel), program))}</h2>` : ''}
-        ${program && length > 0 ? html`
+        ${catchup ? replayPreview(catchup) : program && length > 0 ? html`
           <div class="live-preview-schedule">
             <time class="live-preview-time-range">${timeRange(program)}</time>
             <span class="live-preview-remaining">${minutesLeft(program, now)}</span>
@@ -119,7 +156,7 @@ export function livePreviewDetails(channel: Channel, { program, upcoming }: Live
           <div class="live-preview-upcoming">
             <h3>${t('player.upNext')}</h3>
             ${upcomingRows(upcoming, now, channel)}
-          </div>` : program ? html`<p class="live-preview-empty">${t('preview.noUpcoming')}</p>` : ''}
+          </div>` : program && !catchup ? html`<p class="live-preview-empty">${t('preview.noUpcoming')}</p>` : ''}
       </div>`;
 }
 

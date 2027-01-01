@@ -23,6 +23,7 @@ const FIT_CACHE_LIMIT = 4000;
 const CELL_PAD = 14;
 const NARROW_CELL = 100;
 const NARROW_PAD = 8;
+const PLAYING_PAD = 34;
 // Room for a letter and an ellipsis.
 const CELL_TEXT_MIN = 12;
 const STATE_BAR = 3;
@@ -559,7 +560,7 @@ export class TimelineView {
       const marks = this.tl.cellMarks(index, cell, now);
       const narrow = w < NARROW_CELL;
       const pad = narrow ? NARROW_PAD : CELL_PAD;
-      const inner = w - pad * 2;
+      const inner = w - pad - (marks.playing ? PLAYING_PAD : pad);
       const bell = marks.reminder && inner > iconSize * 3 ? iconSize + 8 : 0;
       const replay = marks.replay && inner > iconSize * 3 ? this.replaySize + 6 : 0;
       // A cell too narrow for its whole time shows its title alone, centered.
@@ -576,6 +577,8 @@ export class TimelineView {
         this.fitted.set(cell, fit);
       }
       let cls = aired ? 'tl-cell is-aired' : live ? 'tl-cell is-live' : 'tl-cell';
+      if (marks.playing) cls += ' is-playing';
+      if (marks.playing && w >= PLAYING_PAD) cls += ' has-marker';
       if (cell.clipLeft) cls += ' clip-l';
       else if (w > STATE_BAR * 3) cls += ' has-bar';
       if (cell.clipRight) cls += ' clip-r';

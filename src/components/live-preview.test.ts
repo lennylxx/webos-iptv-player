@@ -71,7 +71,8 @@ describe('LivePreview', () => {
   let liveSnapshot: Mock<Player['getLivePlaybackSnapshot']>;
   let livePreviewMode: boolean;
   let currentView: string;
-  let guide: { previewSlot: HTMLElement | null; showPreview: Mock<LivePreviewOptions['guide']['showPreview']> };
+  let guide: { previewSlot: HTMLElement | null; showPreview: Mock<LivePreviewOptions['guide']['showPreview']>;
+    updateReplayProgress: LivePreviewOptions['guide']['updateReplayProgress'] };
   let returnToGuide: Mock<LivePreviewOptions['returnToGuide']>;
   let actions: {
     isFavorite: Mock<LivePreviewOptions['isFavorite']>;
@@ -113,7 +114,8 @@ describe('LivePreview', () => {
     liveSnapshot = vi.fn<Player['getLivePlaybackSnapshot']>(() => null);
     livePreviewMode = false;
     currentView = 'channels';
-    guide = { previewSlot: document.createElement('div'), showPreview: vi.fn<LivePreviewOptions['guide']['showPreview']>() };
+    guide = { previewSlot: document.createElement('div'), showPreview: vi.fn<LivePreviewOptions['guide']['showPreview']>(),
+      updateReplayProgress: vi.fn<LivePreviewOptions['guide']['updateReplayProgress']>() };
     returnToGuide = vi.fn<LivePreviewOptions['returnToGuide']>(() => true);
     const player = {
       getVideoElement: vi.fn(() => null),
@@ -128,6 +130,7 @@ describe('LivePreview', () => {
       togglePreviewMute: actions.onMute,
       getAspectRatio: vi.fn(() => 'auto'),
       onAspectRatioChange: vi.fn(),
+      onPreviewProgressChange: vi.fn(),
     } as unknown as Player;
     const channelList = {
       isEditing: false,
@@ -341,6 +344,31 @@ describe('LivePreview', () => {
 
       preview.selectChannel(1, undefined, null, 'expand-current');
       expect(playerPlay).toHaveBeenCalledExactlyOnceWith(1, undefined, null);
+      expect(actions.onExpand).toHaveBeenCalledOnce();
+    });
+
+    it('distinguishes live and different replays on the same channel', () => {
+      const info = { title: 'Program 1', description: '', icon: '', start: 100, end: 200 };
+      const current = open();
+      preview.refresh();
+      preview.selectChannel(0, info, null, 'expand-current');
+      expect(playerPlay).toHaveBeenLastCalledWith(0, info, null);
+      liveSnapshot.mockReturnValue({ ...current, catchup: { info, duration: 100, position: 20 } });
+      preview.refresh();
+      preview.selectChannel(0, info, null, 'expand-current');
+      expect(actions.onExpand).toHaveBeenCalledOnce();
+      const replacement = { ...info, title: 'Program 2' };
+      preview.selectChannel(0, replacement, null, 'expand-current');
+      expect(playerPlay).toHaveBeenLastCalledWith(0, replacement, null);
+      liveSnapshot.mockReturnValue({ ...current, catchup: { info: { ...info, catchupId: 'p1' }, duration: 100, position: 20 } });
+      const differentId = { ...info, catchupId: 'p2' };
+      preview.selectChannel(0, differentId, null, 'expand-current');
+      expect(playerPlay).toHaveBeenLastCalledWith(0, differentId, null);
+      const other = { ...info, start: 200, end: 300 };
+      preview.selectChannel(0, other, null, 'expand-current');
+      expect(playerPlay).toHaveBeenLastCalledWith(0, other, null);
+      preview.selectChannel(0, undefined, null, 'expand-current');
+      expect(playerPlay).toHaveBeenLastCalledWith(0, undefined, null);
       expect(actions.onExpand).toHaveBeenCalledOnce();
     });
 

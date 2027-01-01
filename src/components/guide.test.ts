@@ -3445,6 +3445,18 @@ describe('the Live preview window', () => {
       expect(ring()).toEqual(['epg-search-wrap']);
     });
 
+    it('marks and expands only the exact replay ID among matching titles and times', () => {
+      const p = state.programmes['Chan A'][0];
+      state.programmes['Chan A'] = [{ ...p, catchupId: 'p1' }, { ...p, catchupId: 'p2' }];
+      const info = { ...p, start: p.start.getTime() / 1000, end: p.stop.getTime() / 1000, catchupId: 'p1' };
+      guide.showPreview({ ...playing(), catchup: { info, duration: 3600, position: 20 } });
+      expect(progItems().map(row => row.classList.contains('is-playing'))).toEqual([true, false]);
+      guide.handleAction('right');
+      guide.handleAction('down');
+      guide.handleAction('select');
+      expect(onExpand).not.toHaveBeenCalled();
+    });
+
     it('labels an unreplayable past program on the playing channel Full screen', () => {
       guide.showPreview(playing());
       guide.handleAction('right');

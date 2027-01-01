@@ -255,6 +255,79 @@ async function startFakeCatchup(page: Page): Promise<void> {
 
 const [ENTER, RIGHT, BACK, YELLOW] = [13, 39, 461, 405];
 
+for (const layout of ['schedule', 'timeline']) {
+  test(`Guide replay preview in ${layout} expands, returns and saves progress on Stop`, async ({ page }) => {
+    await setup(page);
+    await neuterVideo(page);
+    await page.addInitScript(value => {
+      localStorage.setItem('iptv_live_preview', 'true');
+      localStorage.setItem('iptv_guide_layout', JSON.stringify(value));
+    }, layout);
+    await page.goto('/');
+    await liveLoaded(page);
+    await key(page, 403);
+    const schedule = layout === 'schedule';
+    await expect(page.locator(schedule ? '#epg-programmes' : '.epg-tl-info')).toContainText(
+      schedule ? 'Earlier Show' : 'Live Show');
+    await key(page, schedule ? RIGHT : 37);
+    await key(page, ENTER);
+    const slot = page.locator('.epg-preview-slot:not(.is-idle)');
+    await expect(slot).toBeVisible();
+    await expect(page.locator(schedule ? '.epg-preview-side .live-preview-title' : '.epg-preview-program'))
+      .toHaveText('Earlier Show');
+    const marked = page.locator(schedule ? '.epg-programme-item.is-playing' : '.tl-cell.is-playing');
+    await expect(marked).toContainText('Earlier Show');
+    expect(await marked.evaluate(row => {
+      const marker = getComputedStyle(row, '::after');
+      const text = row.querySelector('.epg-prog-time-col, .tl-title')!.getBoundingClientRect();
+      const inset = parseFloat(marker.left);
+      return inset === 16 && marker.borderLeftWidth === '10px'
+        && marker.borderTopWidth === '7px' && marker.borderBottomWidth === '7px'
+        && text.left - row.getBoundingClientRect().left >= inset + parseFloat(marker.borderLeftWidth) + 8;
+    })).toBe(true);
+    await expect(slot.locator('.live-preview-badge')).toHaveCount(0);
+    const video = page.locator('#video-player');
+    await video.evaluate((el: HTMLVideoElement) => {
+      Object.defineProperty(el, 'duration', { configurable: true, value: 3600 });
+      Object.defineProperty(el, 'currentTime', { configurable: true, writable: true, value: 900 });
+      el.dispatchEvent(new Event('playing'));
+      el.currentTime = 1800;
+      el.dispatchEvent(new Event('timeupdate'));
+      el.dataset.testSession = 'original';
+      el.load = () => {
+        delete el.dataset.testSession;
+        el.currentTime = 0;
+      };
+    });
+    const progress = page.locator('#view-epg .preview-replay [role="progressbar"]');
+    await expect(progress).toHaveAttribute('aria-valuenow', '50');
+    if (schedule) await key(page, ENTER);
+    else await slot.click();
+    await expect(page.locator('#view-player')).toBeVisible();
+    await key(page, BACK);
+    await key(page, BACK);
+    await expect(slot).toBeVisible();
+    await expect(video).toHaveAttribute('data-test-session', 'original');
+    await expect(progress).toHaveAttribute('aria-valuenow', '50');
+    await key(page, 413);
+    if (schedule) await expect(page.locator('.epg-preview-side')).toHaveCount(0);
+    else await expect(page.locator('.epg-preview-slot.is-idle')).toBeVisible();
+    await expect(video).toHaveJSProperty('currentTime', 0);
+    if (schedule) await expect(page.locator('.epg-catchup-badge.resume')).toBeVisible();
+    await key(page, ENTER);
+    await expect(page.locator('.catchup-resume-prompt')).toBeVisible();
+    await key(page, ENTER);
+    await expect(slot).toBeVisible();
+    await video.evaluate(el => el.dispatchEvent(new Event('loadedmetadata')));
+    await expect(video).toHaveJSProperty('currentTime', 1800);
+    await expect(progress).toHaveAttribute('aria-valuenow', '50');
+    if (schedule) {
+      await expect(marked).toContainText('Earlier Show');
+      await expect(marked.locator('.epg-catchup-badge, .epg-catchup-progress')).toHaveCount(0);
+    }
+  });
+}
+
 test('catch-up Back hides automatic tune-in info before leaving playback', async ({ page }) => {
   await startFakeCatchup(page);
   const [shown, hidden, left] = await pressStepsAndReadPlayer(page, [[], [BACK], [BACK]]);
