@@ -405,6 +405,54 @@ describe('HlsSubtitles with an external clock', () => {
     subs.stop();
   });
 
+  it('asks for a rendition it cannot draw only once', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const fetch = faultFetch({
+      'http://host/a.m3u8': { body: MASTER },
+      'http://host/s.m3u8': { body: '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:4,\ns0.mp4' },
+    });
+    vi.stubGlobal('fetch', fetch);
+    const subs = new HlsSubtitles();
+
+    await subs.start(placeholder().video, 'http://host/a.m3u8', { name: 'l1' }, { clock: () => 500 });
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(fetch.calls.filter(call => call.url === 'http://host/s.m3u8')).toHaveLength(1);
+    subs.stop();
+  });
+
+  it('leaves no poll behind when it is stopped while it starts', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    vi.stubGlobal('fetch', faultFetch(url => url === 'http://host/a.m3u8' ? { body: MASTER } : { hang: true }));
+    const subs = new HlsSubtitles();
+
+    const started = subs.start(placeholder().video, 'http://host/a.m3u8', { name: 'l1' }, { clock: () => 500 });
+    await vi.advanceTimersByTimeAsync(0);
+    subs.stop();
+    await started;
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no poll behind when another track starts in its place', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    let asked = 0;
+    vi.stubGlobal('fetch', faultFetch(() => asked++ ? { body: '#EXTM3U\n#EXT-X-TARGETDURATION:4' } : { hang: true }));
+    const subs = new HlsSubtitles();
+    const start = () => subs.start(placeholder().video, 'http://host/a.m3u8', { name: 'l1' },
+      { clock: () => 500, masterText: MASTER });
+
+    const first = start();
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.all([first, start()]);
+    subs.stop();
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   // Live CDNs refuse the newest segment for a moment; its captions must still show.
   it.each<[string, Fault]>([
     ['a refused segment', { status: 404 }],
