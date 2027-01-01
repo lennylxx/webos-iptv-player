@@ -1,7 +1,7 @@
 import { displayTzRevision, formatTime } from '../utils/time';
 import { html, inShownView, raw, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
-import { CELL_GAP, CELLS_X, type Cell, type GuideTimeline, type TimelineRow } from './epg-timeline';
+import { CELL_GAP, CELLS_X, type Cell, type GuideTimeline, type TimelineRow } from './guide-timeline';
 import { BELL_PATH, REPLAY_PATH } from './icons';
 import { graphemeEnds } from '../utils/graphemes';
 import { lockBadge } from './parental-badge';
@@ -23,6 +23,7 @@ const FIT_CACHE_LIMIT = 4000;
 const CELL_PAD = 14;
 const NARROW_CELL = 100;
 const NARROW_PAD = 8;
+const PLAYING_PAD = 34;
 // Room for a letter and an ellipsis.
 const CELL_TEXT_MIN = 12;
 const STATE_BAR = 3;
@@ -32,7 +33,7 @@ const STATE_BAR = 3;
 const CH_PAD = 18;
 const CH_NUM_W = 44;
 const CH_GAP = 16;
-const LOGO_WIDTH = 40;
+const LOGO_WIDTH = 64;
 // Canvas ignores tabular-nums, so the widest number gets some room.
 const CH_NUM_SLACK = 2;
 
@@ -47,6 +48,7 @@ export interface TimelineTitles {
 export interface TimelineTextStyle {
   fontFamily: string;
   emptyLabel: string;
+  preview?: boolean;
 }
 
 interface CellNode {
@@ -150,7 +152,7 @@ function textOf(parent: Element): Text {
 }
 
 function boundKey(label: TimelineRow): string {
-  return `${label.number}|${label.name}|${label.lock ?? ''}`;
+  return `${label.number}|${label.name}|${label.lock ?? ''}|${label.playing ? 'playing' : ''}`;
 }
 
 function setText(node: Text, value: string): void {
@@ -334,7 +336,8 @@ export class TimelineView {
     if (key !== this.numKey) {
       this.numKey = key;
       const digits = String(Math.max(1, this.tl.maxNumber())).length;
-      const width = Math.max(CH_NUM_W, Math.ceil(this.width(this.fonts.num, '0'.repeat(digits))) + CH_NUM_SLACK);
+      const markerSpace = this.style?.preview ? 16 : 0;
+      const width = Math.max(CH_NUM_W, Math.ceil(this.width(this.fonts.num, '0'.repeat(digits))) + CH_NUM_SLACK + markerSpace);
       if (width !== this.numW) {
         this.numW = width;
         this.nameW = this.nameWidth();
@@ -395,7 +398,7 @@ export class TimelineView {
   private applyStyle(n: Nodes): void {
     const style = this.style!;
     const fs = this.tl.fontScale;
-    const key = `${fs}|${this.tl.rowHeight}|${style.fontFamily}|${style.emptyLabel}`;
+    const key = `${fs}|${this.tl.rowHeight}|${style.fontFamily}|${style.emptyLabel}|${!!style.preview}`;
     if (key === this.styleKey) return;
     this.styleKey = key;
     const scale = this.tl.scaleFactor;
@@ -502,6 +505,7 @@ export class TimelineView {
     node.el.style.top = `${index * this.rowH}px`;
     node.el.dataset.logoRow = String(index);
     node.bound = boundKey(label);
+    node.el.classList.toggle('is-playing', !!label.playing);
     setText(node.numText, String(label.number));
     this.setLock(node, label.lock);
     setText(node.nameText, this.fit(this.fonts.name, label.name, this.nameW - (label.lock ? this.lockW : 0)));
@@ -556,7 +560,7 @@ export class TimelineView {
       const marks = this.tl.cellMarks(index, cell, now);
       const narrow = w < NARROW_CELL;
       const pad = narrow ? NARROW_PAD : CELL_PAD;
-      const inner = w - pad * 2;
+      const inner = w - pad - (marks.playing ? PLAYING_PAD : pad);
       const bell = marks.reminder && inner > iconSize * 3 ? iconSize + 8 : 0;
       const replay = marks.replay && inner > iconSize * 3 ? this.replaySize + 6 : 0;
       // A cell too narrow for its whole time shows its title alone, centered.
@@ -573,6 +577,8 @@ export class TimelineView {
         this.fitted.set(cell, fit);
       }
       let cls = aired ? 'tl-cell is-aired' : live ? 'tl-cell is-live' : 'tl-cell';
+      if (marks.playing) cls += ' is-playing';
+      if (marks.playing && w >= PLAYING_PAD) cls += ' has-marker';
       if (cell.clipLeft) cls += ' clip-l';
       else if (w > STATE_BAR * 3) cls += ' has-bar';
       if (cell.clipRight) cls += ' clip-r';

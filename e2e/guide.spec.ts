@@ -1,6 +1,7 @@
 import {
   dismissPlayerOsd,
   liveLoaded,
+  neuterVideo,
   test,
   expect,
   enterTab,
@@ -8,6 +9,7 @@ import {
   type Page,
   routeLiveManifest,
   routePlaylist,
+  scrollAndRender,
   seedPlaylist,
   expectSelectionVisibleInEveryTheme,
   pinClock,
@@ -366,7 +368,7 @@ test.describe('EPG time zone', () => {
     }, tzMode);
   }
 
-  async function openEpg(page: Page): Promise<void> {
+  async function openGuide(page: Page): Promise<void> {
     await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 403, bubbles: true })));
     await expect(page.locator('#view-epg')).toBeVisible();
     await page.locator('#epg-dates .epg-date-item').first().waitFor();
@@ -379,7 +381,7 @@ test.describe('EPG time zone', () => {
     await setup(page, 'feed');
     await page.goto('/');
     await liveLoaded(page);
-    await openEpg(page);
+    await openGuide(page);
 
     // Today in the feed zone is Sun 03/10 — highlighted and selected.
     await expect(todayDay(page)).toHaveText(/Sun\s+03\/10/);
@@ -394,10 +396,27 @@ test.describe('EPG time zone', () => {
     await setup(page, 'feed');
     await page.goto('/');
     await liveLoaded(page);
-    await openEpg(page);
+    await openGuide(page);
     await expect(page.locator('#epg-dates .epg-date-item')).toHaveCount(2);
     await expectSelectionVisibleInEveryTheme(page,
       selectedDay(page), page.locator('#epg-dates .epg-date-item:not(.selected)'));
+  });
+
+  test('keeps the weekday of the selected day legible in every theme', async ({ page }) => {
+    await setup(page, 'feed');
+    await page.goto('/');
+    await liveLoaded(page);
+    await openGuide(page);
+    await page.addStyleTag({ content: '* { transition: none !important; }' });
+    const weekday = selectedDay(page).locator('.epg-date-weekday');
+    await expect(weekday).toHaveCSS('opacity', '1');
+    for (const { id } of THEMES) {
+      const [text, under] = await weekday.evaluate((el, theme) => {
+        document.documentElement.dataset.theme = theme;
+        return [getComputedStyle(el).color, getComputedStyle(el.parentElement!).backgroundColor];
+      }, id);
+      expect(contrast(normalizeHex(text)!, normalizeHex(under)!), `weekday contrast in ${id}`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   test('switching device → feed re-snaps the selected day to today', async ({ page }) => {
@@ -405,7 +424,7 @@ test.describe('EPG time zone', () => {
     await page.goto('/');
     await liveLoaded(page);
 
-    await openEpg(page);
+    await openGuide(page);
     await expect(selectedDay(page)).toHaveText(/Sat\s+03\/09/); // device-local today
 
     // Back to channels, open settings, switch to Feed, save.
@@ -417,13 +436,13 @@ test.describe('EPG time zone', () => {
     await page.locator('#save-settings').click();
     await liveLoaded(page);
 
-    await openEpg(page);
+    await openGuide(page);
     // Selection must follow "today" into the new timezone, not stick on 03/09.
     await expect(selectedDay(page)).toHaveText(/Sun\s+03\/10/);
   });
 });
 
-test('Down from the tab bar resumes the Guide on the day and channel Up left', async ({ page }) => {
+async function openThreeDayGuide(page: Page): Promise<void> {
   const day = (d: number, h: number) => `202403${String(d).padStart(2, '0')}${String(h).padStart(2, '0')}0000 +0000`;
   const programmes = ['ch1', 'ch2'].flatMap((ch) => [9, 10, 11].flatMap((d) => [
     `<programme channel="${ch}" start="${day(d, 0)}" stop="${day(d, 12)}"><title>Alpha</title></programme>`,
@@ -451,6 +470,50 @@ test('Down from the tab bar resumes the Guide on the day and channel Up left', a
   await page.keyboard.press('ArrowDown');
   const channel = page.locator('#view-epg .epg-channel-item.selected');
   await expect(channel).toHaveClass(/\bfocused\b/);
+}
+
+test('keeps unselected Guide weekdays and dates legible in every theme', async ({ page }) => {
+  await openThreeDayGuide(page);
+  await page.addStyleTag({ content: '* { transition: none !important; }' });
+  const days = page.locator('#epg-dates .epg-date-item');
+  await expect(days).toHaveCount(3);
+  for (const state of ['day-past', 'day-future', 'today']) {
+    if (state === 'today') await days.last().click();
+    const day = page.locator(`#epg-dates .${state}:not(.selected)`);
+    await expect(day).toBeVisible();
+    for (const { id } of THEMES) {
+      const colors = await day.evaluate((el, theme) => {
+        document.documentElement.dataset.theme = theme;
+        const background = getComputedStyle(el).backgroundColor;
+        // Composite translucent labels before measuring their contrast.
+        const ctx = document.createElement('canvas').getContext('2d')!;
+        const labels = Array.from(el.children, child => {
+          const style = getComputedStyle(child);
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = background;
+          ctx.fillRect(0, 0, 1, 1);
+          ctx.globalAlpha = Number(style.opacity);
+          ctx.fillStyle = style.color;
+          ctx.fillRect(0, 0, 1, 1);
+          const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+          return `rgb(${r}, ${g}, ${b})`;
+        });
+        return { background, labels };
+      }, id);
+      const [red, green, blue] = colors.labels[0].match(/\d+/g)!.map(Number);
+      if (state === 'day-past') expect(green, `past weekday in ${id}`).toBeGreaterThan(Math.max(red, blue));
+      if (state === 'day-future') expect(blue, `future weekday in ${id}`).toBeGreaterThan(Math.max(red, green));
+      for (const text of colors.labels) {
+        expect(contrast(normalizeHex(text)!, normalizeHex(colors.background)!),
+          `${state} contrast in ${id}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  }
+});
+
+test('Down from the tab bar resumes the Guide on the day and channel Up left', async ({ page }) => {
+  await openThreeDayGuide(page);
+  const channel = page.locator('#view-epg .epg-channel-item.selected');
   await page.keyboard.press('ArrowDown');
   await expect(channel).toHaveAttribute('data-channel-idx', '1');
   await expect(page.locator('#epg-programmes .epg-programme-item').first()).toBeVisible();
@@ -650,6 +713,36 @@ test.describe('Guide pointer and keys', () => {
     await page.keyboard.press('ArrowDown');
     expect(await top()).toBe(secondTop);
     expect(await band.evaluate(el => getComputedStyle(el).transitionProperty)).toBe('none');
+  });
+
+  test('opening and stopping the preview keeps a scrolled schedule on the same program', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
+    await routeLiveManifest(page);
+    await neuterVideo(page);
+    await openGuide(page, () => 'word '.repeat(29));
+    const list = page.locator('#epg-programmes');
+    const anchor = () => list.evaluate(el => {
+      const top = el.getBoundingClientRect().top;
+      const row = Array.from(el.querySelectorAll<HTMLElement>('[data-prog-idx]'))
+        .find(item => item.getBoundingClientRect().bottom > top)!;
+      return { index: row.dataset.progIdx, y: row.getBoundingClientRect().top - top };
+    });
+    await programmesSettled(page);
+    await scrollAndRender(list, 1900);
+    await programmesSettled(page);
+    const before = await anchor();
+    expect(Number(before.index)).toBeGreaterThan(10);
+    const side = page.locator('.epg-preview-side');
+    for (const playing of [true, false]) {
+      if (playing) await page.keyboard.press('Enter');
+      else await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 413, bubbles: true })));
+      await expect(side).toHaveCount(playing ? 1 : 0);
+      await programmesSettled(page);
+      const after = await anchor();
+      expect(after.index).toBe(before.index);
+      expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+      await expect(page.locator('.epg-channel-item.focused')).toHaveCount(1);
+    }
   });
 
   test('a long programme description clamps to two lines', async ({ page }) => {
@@ -1068,21 +1161,25 @@ http://host/f`);
     const rows = page.locator(layout === 'timeline' ? '.tl-row' : '.epg-channel-item');
     const initial = rows.nth(3).locator('.channel-logo-placeholder');
     await expect(initial).toHaveText('D');
-    await expect(initial).toHaveCSS('width', '40px');
+    await expect(initial).toHaveCSS('width', '64px');
+    expect(await initial.evaluate(el => {
+      const tile = getComputedStyle(el, '::after');
+      return [tile.width, tile.height, tile.marginLeft, tile.marginRight];
+    })).toEqual(['48px', '48px', '8px', '8px']);
     await expect(rows.nth(4).locator('img.channel-logo')).toHaveAttribute('src', 'http://host/e.png');
     const blank = rows.nth(5).locator('.channel-logo-wrap');
     await expect(blank).toBeEmpty();
     await expect(blank).not.toHaveClass(/channel-logo-placeholder/);
-    await expect(blank).toHaveCSS('width', '40px');
-    await expect(blank).toHaveCSS('height', '40px');
+    await expect(blank).toHaveCSS('width', '64px');
+    await expect(blank).toHaveCSS('height', '48px');
     for (const [index, src] of ['http://host/a.png', 'http://host/b.png', 'http://host/d.png'].entries()) {
       const row = rows.nth(index);
       const logo = row.locator('img.channel-logo');
       await expect(logo).toHaveAttribute('src', src);
       const box = (await logo.boundingBox())!;
-      expect([box.width, box.height]).toEqual([40, 40]);
+      expect([box.width, box.height]).toEqual([64, 48]);
       const name = (await row.locator('.tl-name, .epg-ch-name').boundingBox())!;
-      expect(box.x + box.width).toBeLessThan(name.x);
+      expect(name.x - box.x - box.width).toBeCloseTo(16, 0);
       expect(Math.abs(box.y + box.height / 2 - name.y - name.height / 2)).toBeLessThanOrEqual(1);
     }
   });
@@ -1378,6 +1475,13 @@ test('the timeline puts the playlist tabs above its filters, where the schedule 
   await expect(page.locator('.epg-tl-surface')).toBeVisible();
   const timeline = await boxes();
 
+  // Preview off: the legend still ends the toolbar, level with the filters.
+  const legend = page.locator('.epg-tl-toolbar > .epg-legend');
+  await expect(legend.locator('.epg-legend-item')).toHaveCount(3);
+  const bounds = (await legend.boundingBox())!;
+  expect(bounds.x + bounds.width).toBe(page.viewportSize()!.width);
+  expect(Math.abs(bounds.y + bounds.height / 2 - timeline.group.y - timeline.group.height / 2)).toBeLessThan(1);
+  await expect(page.locator('.epg-info-footer')).toHaveCount(0);
   expect(timeline.tabs.y + timeline.tabs.height).toBeLessThanOrEqual(timeline.group.y);
   for (const key of ['tabs', 'group', 'search'] as const) {
     for (const side of ['x', 'y', 'width', 'height'] as const) {
@@ -1423,6 +1527,52 @@ test('the timeline toolbar scrolls many playlist tabs at the largest text size',
     return box.x >= strip.x - 1 && box.x + box.width <= strip.x + strip.width + 1;
   }).toBe(true);
   await expect(page.locator('.focused')).toHaveCount(1);
+});
+
+test('the preview timeline places filters directly after a short playlist strip', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
+  await openGuideWithPlaylists(page, 2, 'timeline');
+  const tabs = page.locator('#epg-playlists .playlist-tab');
+  await expect(tabs).toHaveCount(3);
+  const last = (await tabs.last().boundingBox())!;
+  const filters = (await page.locator('.epg-tl-filters').boundingBox())!;
+  const controls = (await page.locator('.epg-tl-controls').boundingBox())!;
+  expect(filters.x - last.x - last.width).toBeCloseTo(28, 0);
+  expect(filters.width).toBe(560);
+  expect(filters.x + filters.width).toBeLessThan(controls.x + controls.width);
+});
+
+test('the preview timeline scrolls and selects playlists without moving the filters', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
+  await openGuideWithPlaylists(page, 10, 'timeline', '150');
+  const tabs = page.locator('#epg-playlists');
+  const filters = page.locator('.epg-tl-filters');
+  await expect(tabs.locator('.playlist-tab')).toHaveCount(11);
+  const fixed = (await filters.boundingBox())!;
+  const strip = (await tabs.boundingBox())!;
+  expect(fixed.width).toBe(560);
+  expect(strip.x + strip.width).toBeLessThan(fixed.x);
+  expect(Math.abs(strip.y + strip.height / 2 - fixed.y - fixed.height / 2)).toBeLessThan(1);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowUp');
+  const first = tabs.locator('.playlist-tab').first();
+  const last = tabs.locator('.playlist-tab').last();
+  await expect(first).toHaveClass(/focused/);
+  for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowRight');
+  await expect(last).toHaveClass(/focused/);
+  await expect.poll(async () => (await last.boundingBox())!.x + (await last.boundingBox())!.width)
+    .toBeLessThanOrEqual(strip.x + strip.width + 1);
+  await page.keyboard.press('Enter');
+  await expect(last).toHaveClass(/active/);
+  await expect(page.locator('.tl-name').filter({ hasText: 'Channel 9' }).first()).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(filters.locator('.epg-group-button')).toHaveClass(/focused/);
+  for (let i = 0; i < 11; i++) await page.keyboard.press('ArrowLeft');
+  await expect(first).toHaveClass(/focused/);
+  await expect.poll(() => tabs.evaluate(el => el.scrollLeft)).toBeLessThan(1);
+  await page.keyboard.press('Enter');
+  await expect(first).toHaveClass(/active/);
+  expect(await filters.boundingBox()).toEqual(fixed);
 });
 
 test('the timeline pages and scrolls while the pointer rests at its edges, and stops when it leaves', async ({ page }) => {

@@ -1,5 +1,5 @@
 import { dismissPlayerOsd, test, expect, routePlaylist, seedPlaylist, type Page, liveLoaded } from './helpers';
-import { DASH_URL, DASH_M3U, DASH_MPD, installShakaStub, startDash, expectDrmPills } from './shaka-fixture';
+import { DASH_URL, DASH_M3U, DASH_MPD, installShakaStub, startDash, expectDrmPills } from './fixtures/shaka';
 
 async function captureDiagnostics(page: Page) {
   const { assembleDiagnosticReport, formatDiagnosticSummary, eventField } = await import('../scripts/tv-diag.mjs');

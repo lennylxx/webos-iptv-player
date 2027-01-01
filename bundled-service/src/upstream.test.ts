@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as http from 'http';
 import * as https from 'https';
 import * as nodeUrl from 'url';
-import { MAX_REDIRECTS, isRedirect, nextHop, transport, upstreamOptions, type NextHop } from './upstream';
+import { MAX_REDIRECTS, httpUrl, isRedirect, nextHop, transport, upstreamOptions, type NextHop } from './upstream';
 
 const carried = { referer: 'http://host/r', cookie: 'c=1', authorization: 'Basic x' };
 
@@ -36,6 +36,13 @@ describe('nextHop', () => {
 
   it('rejects a Location outside http and https', () => {
     expect(nextHop(nodeUrl.parse('http://host-a/a'), 'file:///etc/passwd', 0, carried, '')).toBe('bad_url');
+  });
+
+  it.each([
+    'http://u1:100%@host/a.m3u8', 'http://[x/a.m3u8', '//[x/a.m3u8', 'http://a]/a.m3u8',
+  ])('rejects %s, which cannot be parsed', (url) => {
+    expect(httpUrl(url)).toBeNull();
+    expect(nextHop(nodeUrl.parse('http://host-a/a'), url, 0, carried, '')).toBe('bad_url');
   });
 
   it('detects a redirect only with a Location', () => {

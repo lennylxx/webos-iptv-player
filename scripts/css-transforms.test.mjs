@@ -386,3 +386,16 @@ describe('convertLegacyColorSyntax', () => {
     }
   });
 });
+
+describe('the app CSS through scaleFontSizes', () => {
+  it('scales no font size twice', () => {
+    const cssDir = new URL('../css/', import.meta.url);
+    const twice = [];
+    for (const file of readdirSync(cssDir).filter((name) => name.endsWith('.css'))) {
+      postcss.parse(scaleFontSizes(readFileSync(new URL(file, cssDir), 'utf8'))).walkDecls(/^font(-size)?$/, (decl) => {
+        if (decl.value.split('var(--font-scale)').length > 2) twice.push(`${file}: ${decl.parent.selector} ${decl.value}`);
+      });
+    }
+    expect(twice).toEqual([]);
+  });
+});

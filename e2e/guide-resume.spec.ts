@@ -29,8 +29,8 @@ const EPG = `<?xml version="1.0" encoding="UTF-8"?><tv>
 
 interface Seed { startMs: number; endMs: number; position: number; duration: number; completed: boolean }
 
-async function setup(page: Page, seed?: Seed): Promise<void> {
-  await routePlaylist(page, M3U);
+async function setup(page: Page, seed?: Seed, playlist = M3U): Promise<void> {
+  await routePlaylist(page, playlist);
   await routeLiveManifest(page); // live stream for the channel
   await page.route('**/catchup.m3u8**', (r) =>
     r.fulfill({ status: 200, contentType: 'application/vnd.apple.mpegurl', body: LIVE_MANIFEST }));
@@ -60,7 +60,7 @@ async function setup(page: Page, seed?: Seed): Promise<void> {
   }, { url: CH_URL, s: seed ?? null });
 }
 
-async function openEpg(page: Page): Promise<void> {
+async function openGuide(page: Page): Promise<void> {
   await page.goto('/');
   await liveLoaded(page);
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 403, bubbles: true })));
@@ -85,10 +85,31 @@ async function focusPastProgramme(page: Page): Promise<void> {
 const partial: Seed = { startMs: PAST_START, endMs: PAST_END, position: 1800, duration: 3600, completed: false };
 const watched: Seed = { startMs: PAST_START, endMs: PAST_END, position: 3600, duration: 3600, completed: true };
 
+test('the Timeline replay icon stays inside the time column at the largest text size', async ({ page }) => {
+  const extra = Array.from({ length: 999 }, (_, i) => `#EXTINF:-1,ch${i + 2}\nhttp://host/${i + 2}`);
+  await setup(page, undefined, [M3U, ...extra].join('\n'));
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline'));
+    localStorage.setItem('iptv_text_size', JSON.stringify('150'));
+    localStorage.setItem('iptv_live_preview', 'false');
+  });
+  await page.goto('/');
+  await liveLoaded(page);
+  await key(page, 403);
+  await expect(page.locator('.epg-tl-detail')).toContainText('Live Show');
+  await page.keyboard.press('ArrowLeft');
+  const range = page.locator('.epg-tl-range');
+  const icon = range.locator('.epg-replay-glyph');
+  await expect(icon).toBeVisible();
+  const box = (await range.boundingBox())!;
+  const glyph = (await icon.boundingBox())!;
+  expect(glyph.x + glyph.width).toBeLessThanOrEqual(box.x + box.width + 1);
+});
+
 test.describe('EPG catch-up resume markers', () => {
   test('a partial entry shows a Resume badge and a half-filled progress bar', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
 
     const item = page.locator('#epg-programmes [data-prog-idx="0"]');
     await expect(item).toContainText('Earlier Show');
@@ -101,7 +122,7 @@ test.describe('EPG catch-up resume markers', () => {
 
   test('a completed entry shows a Watched badge and no progress bar', async ({ page }) => {
     await setup(page, watched);
-    await openEpg(page);
+    await openGuide(page);
 
     const item = page.locator('#epg-programmes [data-prog-idx="0"]');
     const badge = item.locator('.epg-catchup-badge');
@@ -112,7 +133,7 @@ test.describe('EPG catch-up resume markers', () => {
 
   test('no marker renders when there is no stored progress', async ({ page }) => {
     await setup(page); // no seed
-    await openEpg(page);
+    await openGuide(page);
     await expect(page.locator('.epg-catchup-badge')).toHaveCount(0);
   });
 });
@@ -120,7 +141,7 @@ test.describe('EPG catch-up resume markers', () => {
 test.describe('EPG catch-up resume prompt', () => {
   test('selecting a partial program opens the prompt at the stored position', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
     await focusPastProgramme(page);
 
     const prompt = page.locator('.catchup-resume-prompt');
@@ -133,7 +154,7 @@ test.describe('EPG catch-up resume prompt', () => {
 
   test('Resume plays the program and dismisses the prompt', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
     await focusPastProgramme(page);
     await expect(page.locator('.catchup-resume-prompt')).toBeVisible();
 
@@ -144,7 +165,7 @@ test.describe('EPG catch-up resume prompt', () => {
 
   test('Start Over clears the stored entry and plays from the beginning', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
     await focusPastProgramme(page);
     await expect(page.locator('.catchup-resume-prompt')).toBeVisible();
 
@@ -160,7 +181,7 @@ test.describe('EPG catch-up resume prompt', () => {
     const onAir = Date.parse('2024-03-09T11:00:00Z');
     await setup(page, { startMs: onAir, endMs: onAir + 7200_000, position: 1132, duration: 7200, completed: false });
     await page.addInitScript(() => localStorage.setItem('iptv_locale', JSON.stringify('zh-CN')));
-    await openEpg(page);
+    await openGuide(page);
     await key(page, 39);
     await key(page, 40); // the program on air
     await key(page, 13);
@@ -180,7 +201,7 @@ test.describe('EPG catch-up resume prompt', () => {
 
   test('Cancel keeps the EPG open and does not start playback', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
     await focusPastProgramme(page);
     await expect(page.locator('.catchup-resume-prompt')).toBeVisible();
 
@@ -196,7 +217,7 @@ test.describe('EPG catch-up resume prompt', () => {
   // and a click on Resume plays it — the click-driven activation path.
   test('a pointer click on the program opens the prompt, and clicking Resume plays it', async ({ page }) => {
     await setup(page, partial);
-    await openEpg(page);
+    await openGuide(page);
 
     await page.locator('#epg-programmes [data-prog-idx="0"]').click();
     await expect(page.locator('.catchup-resume-prompt')).toBeVisible();
@@ -237,7 +258,7 @@ test('a partial program opened from Search shows its resume prompt with the ring
 async function startFakeCatchup(page: Page): Promise<void> {
   await setup(page);
   await neuterVideo(page);
-  await openEpg(page);
+  await openGuide(page);
   await focusPastProgramme(page);
   await expect(page.locator('#view-player')).toBeVisible();
   await page.locator('#video-player').evaluate((video: HTMLVideoElement) => {
@@ -254,6 +275,79 @@ async function startFakeCatchup(page: Page): Promise<void> {
 }
 
 const [ENTER, RIGHT, BACK, YELLOW] = [13, 39, 461, 405];
+
+for (const layout of ['schedule', 'timeline']) {
+  test(`Guide replay preview in ${layout} expands, returns and saves progress on Stop`, async ({ page }) => {
+    await setup(page);
+    await neuterVideo(page);
+    await page.addInitScript(value => {
+      localStorage.setItem('iptv_live_preview', 'true');
+      localStorage.setItem('iptv_guide_layout', JSON.stringify(value));
+    }, layout);
+    await page.goto('/');
+    await liveLoaded(page);
+    await key(page, 403);
+    const schedule = layout === 'schedule';
+    await expect(page.locator(schedule ? '#epg-programmes' : '.epg-tl-info')).toContainText(
+      schedule ? 'Earlier Show' : 'Live Show');
+    await key(page, schedule ? RIGHT : 37);
+    await key(page, ENTER);
+    const slot = page.locator('.epg-preview-slot:not(.is-idle)');
+    await expect(slot).toBeVisible();
+    await expect(page.locator(schedule ? '.epg-preview-side .live-preview-title' : '.epg-preview-program'))
+      .toHaveText('Earlier Show');
+    const marked = page.locator(schedule ? '.epg-programme-item.is-playing' : '.tl-cell.is-playing');
+    await expect(marked).toContainText('Earlier Show');
+    expect(await marked.evaluate(row => {
+      const marker = getComputedStyle(row, '::after');
+      const text = row.querySelector('.epg-prog-time-col, .tl-title')!.getBoundingClientRect();
+      const inset = parseFloat(marker.left);
+      return inset === 16 && marker.borderLeftWidth === '10px'
+        && marker.borderTopWidth === '7px' && marker.borderBottomWidth === '7px'
+        && text.left - row.getBoundingClientRect().left >= inset + parseFloat(marker.borderLeftWidth) + 8;
+    })).toBe(true);
+    await expect(slot.locator('.live-preview-badge')).toHaveCount(0);
+    const video = page.locator('#video-player');
+    await video.evaluate((el: HTMLVideoElement) => {
+      Object.defineProperty(el, 'duration', { configurable: true, value: 3600 });
+      Object.defineProperty(el, 'currentTime', { configurable: true, writable: true, value: 900 });
+      el.dispatchEvent(new Event('playing'));
+      el.currentTime = 1800;
+      el.dispatchEvent(new Event('timeupdate'));
+      el.dataset.testSession = 'original';
+      el.load = () => {
+        delete el.dataset.testSession;
+        el.currentTime = 0;
+      };
+    });
+    const progress = page.locator('#view-epg .preview-replay [role="progressbar"]');
+    await expect(progress).toHaveAttribute('aria-valuenow', '50');
+    if (schedule) await key(page, ENTER);
+    else await slot.click();
+    await expect(page.locator('#view-player')).toBeVisible();
+    await key(page, BACK);
+    await key(page, BACK);
+    await expect(slot).toBeVisible();
+    await expect(video).toHaveAttribute('data-test-session', 'original');
+    await expect(progress).toHaveAttribute('aria-valuenow', '50');
+    await key(page, 413);
+    if (schedule) await expect(page.locator('.epg-preview-side')).toHaveCount(0);
+    else await expect(page.locator('.epg-preview-slot.is-idle')).toBeVisible();
+    await expect(video).toHaveJSProperty('currentTime', 0);
+    if (schedule) await expect(page.locator('.epg-catchup-badge.resume')).toBeVisible();
+    await key(page, ENTER);
+    await expect(page.locator('.catchup-resume-prompt')).toBeVisible();
+    await key(page, ENTER);
+    await expect(slot).toBeVisible();
+    await video.evaluate(el => el.dispatchEvent(new Event('loadedmetadata')));
+    await expect(video).toHaveJSProperty('currentTime', 1800);
+    await expect(progress).toHaveAttribute('aria-valuenow', '50');
+    if (schedule) {
+      await expect(marked).toContainText('Earlier Show');
+      await expect(marked.locator('.epg-catchup-badge, .epg-catchup-progress')).toHaveCount(0);
+    }
+  });
+}
 
 test('catch-up Back hides automatic tune-in info before leaving playback', async ({ page }) => {
   await startFakeCatchup(page);

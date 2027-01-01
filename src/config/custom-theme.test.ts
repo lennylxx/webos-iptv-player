@@ -31,6 +31,14 @@ function baseVars(id: string): BaseVars {
 
 const WHITE = '#ffffff';
 
+function expectReadableDates(vars: Record<string, string>, label: string) {
+  for (const ink of ['--epg-date-text', '--epg-date-past', '--epg-date-future']) {
+    for (const bg of ['--bg-tertiary', '--bg-card']) {
+      expect(contrast(vars[ink], vars[bg]), `${label} ${ink} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+}
+
 function expectReadable(vars: Record<string, string>, seeds: ThemeSeeds, label: string, textOnly = false) {
   const ratio = (a: string, b: string) => contrast(vars[a], vars[b]);
   expect(ratio('--text-primary', '--bg-card'), `${label} text`).toBeGreaterThanOrEqual(seeds.highContrast ? 10 : 7);
@@ -49,6 +57,7 @@ describe('compileTheme', () => {
     for (const theme of THEMES) {
       const base = baseVars(theme.id);
       const { vars, adjusted } = compileTheme(base, seedsFromBase(base));
+      expectReadableDates(vars, theme.id);
       expect(adjusted).toEqual([]);
       for (const name of ['--bg-primary', '--bg-card', '--text-primary', '--text-muted', '--accent', '--accent-dim', '--border']) {
         expect(vars[name], `${theme.id} ${name}`).toBe(base[name as keyof BaseVars].toLowerCase());
@@ -59,6 +68,23 @@ describe('compileTheme', () => {
       expect(vars['--overlay-bg']).toBe('rgba(30, 30, 50, 0.75)');
       expect(vars['--overlay-frosted-bg']).toBe('rgba(244, 246, 249, 0.85)');
     }
+  });
+
+  it('derives the logo shadow from the saved background, not the original preset', () => {
+    const filter = (bg: string) => decls(customThemeCss('custom-a1', { '--bg-primary': bg }))['--channel-logo-filter'];
+    expect(filter('#101020')).toBe('none');
+    expect(filter('#eeeeff')).toBe('drop-shadow(0 0 1px var(--text-primary))');
+  });
+
+  it('supplies date colors for older saved themes without changing their status colors', () => {
+    const saved = {
+      '--bg-tertiary': '#eeeeee', '--bg-card': '#ffffff', '--text-primary': '#777777',
+      '--past': '#88eeaa', '--future': '#3355aa',
+    };
+    const css = decls(customThemeCss('custom-a1', saved));
+    expectReadableDates(css, 'saved');
+    expect(css['--past']).toBe(saved['--past']);
+    expect(css['--epg-date-future']).toBe(saved['--future']);
   });
 
   it('keeps white text on a pale accent readable by darkening only the fill', () => {
@@ -97,6 +123,7 @@ describe('compileTheme', () => {
       };
       const { vars } = compileTheme(base, seeds);
       expectReadable(vars, seeds, `${theme.id} #${i}`);
+      expectReadableDates(vars, `${theme.id} #${i}`);
     }
   });
 

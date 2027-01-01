@@ -290,6 +290,7 @@
   --bg-tertiary: #e6dfc8;
   --bg-card: #fdf6e3;
   --text-primary: #586e75;
+  --epg-date-text: #485e65;
   --text-secondary: #657b83;
   --text-muted: #93a1a1;
   --accent: #268bd2;
@@ -428,10 +429,25 @@
   --scrollbar-thumb: #b0b3a9;
 }
 
+/* Weekday colors must also clear the date chip's hover background. */
+[data-theme="arctic"],
+[data-theme="vintage-amber"],
+[data-theme="cobalt-slate"] {
+  --epg-date-future: #a6b8ff;
+}
+
+[data-theme="daylight"],
+[data-theme="pastel-latte"],
+[data-theme="paper-light"] {
+  --epg-date-past: #126548;
+  --epg-date-future: #334baf;
+}
+
 /* Muted text is too faint on light surfaces for the stacked series cards. */
 [data-theme="daylight"],
 [data-theme="pastel-latte"],
 [data-theme="paper-light"] {
+  --channel-logo-filter: drop-shadow(0 0 1px var(--text-primary));
   --catalog-stack: var(--text-secondary);
   --catalog-stack-near-opacity: 0.45;
   --catalog-stack-far-opacity: 0.22;

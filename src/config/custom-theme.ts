@@ -82,6 +82,7 @@ export const BASE_VARS = [
   '--catalog-surface', '--catalog-control', '--catalog-focus', '--catalog-hero-scrim-rgb',
   '--catalog-sort-selected-bg', '--catalog-stack', '--catalog-stack-near-opacity',
   '--catalog-stack-far-opacity', '--past', '--live', '--future',
+  '--epg-date-text', '--epg-date-past', '--epg-date-future',
 ] as const;
 export type BaseVars = Record<typeof BASE_VARS[number], string>;
 
@@ -285,6 +286,18 @@ function pick(base: BaseVars, name: typeof BASE_VARS[number], fallback: string):
   return normalizeHex(base[name]) ?? fallback;
 }
 
+function fillDateColors(vars: Record<string, string>): void {
+  const rest = normalizeHex(vars['--bg-tertiary']);
+  const hover = normalizeHex(vars['--bg-card']);
+  if (!rest || !hover) return;
+  for (const name of ['text', 'past', 'future']) {
+    const key = `--epg-date-${name}`;
+    if (vars[key]) continue;
+    const color = normalizeHex(vars[name === 'text' ? '--text-primary' : `--${name}`]);
+    if (color) vars[key] = ensureContrast(ensureContrast(color, rest, 4.5), hover, 4.5);
+  }
+}
+
 export function compileTheme(base: BaseVars, chosen: ThemeSeeds): CompiledTheme {
   const baseSeeds = seedsFromBase(base);
   const adjusted: AdjustableSeed[] = [];
@@ -369,7 +382,14 @@ export function compileTheme(base: BaseVars, chosen: ThemeSeeds): CompiledTheme 
     if (value !== chosen && changed) adjusted.push(name);
     vars[`--${name}`] = value;
     vars[`--${name}-rgb`] = rgbTriplet(value);
+    if (name !== 'live' && !changed && !surfacesChanged && base[`--epg-date-${name}`]) {
+      vars[`--epg-date-${name}`] = base[`--epg-date-${name}`];
+    }
   }
+  if (!surfacesChanged && !seeds.highContrast && base['--epg-date-text']) {
+    vars['--epg-date-text'] = base['--epg-date-text'];
+  }
+  fillDateColors(vars);
 
   vars['--radius'] = `${seeds.radius}px`;
   vars['--font-family'] = FONT_FAMILIES[seeds.font];
@@ -462,6 +482,12 @@ export function sanitizeCustomThemes(raw: unknown, isPreset: (id: string) => boo
 // and the shared `[data-theme]` focus rule wherever the style sits.
 export function customThemeCss(id: string, vars: Record<string, string>): string {
   if (!isCustomThemeId(id)) return '';
-  const body = Object.keys(sanitizeVars(vars)).map(name => `${name}:${vars[name]};`).join('');
+  const safe = sanitizeVars(vars);
+  // Older themes store compiled colors from before the Guide had its own text tokens.
+  fillDateColors(safe);
+  const background = normalizeHex(safe['--bg-primary']);
+  if (background) safe['--channel-logo-filter'] = isLightBackground(background)
+    ? 'drop-shadow(0 0 1px var(--text-primary))' : 'none';
+  const body = Object.keys(safe).map(name => `${name}:${safe[name]};`).join('');
   return `[data-theme="${id}"][data-theme="${id}"]{${body}}`;
 }

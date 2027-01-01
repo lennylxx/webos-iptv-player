@@ -170,7 +170,72 @@ afterEach(() => {
 });
 
 describe('Player live preview', () => {
-  it('exposes a snapshot only for an active live session, independent of presentation', () => {
+  it('never attributes the previous media clock to a pending replay', () => {
+    player.enterLivePreview();
+    player.play(0, catchup);
+    setDvr(0, 120, 60, 120);
+    playing();
+    const next = { ...catchup, start: catchup.end, end: catchup.end + 300, title: 'Program 2' };
+    player.play(0, next);
+    const snapshot = player.getLivePlaybackSnapshot();
+    emit('timeupdate');
+    player.stop();
+    expect(vi.mocked(StorageService.setCatchupProgress).mock.calls.map(([entry]) => entry.progStart))
+      .toEqual([catchup.start * 1000]);
+    expect(snapshot?.catchup).toMatchObject({ position: 0, duration: 300 });
+  });
+
+  it('ignores outgoing metadata while the next replay is still preparing', () => {
+    player.enterLivePreview();
+    setDvr(0, 120, 60, 120);
+    player.play(0, { ...catchup, resumeSecs: 45 });
+    pipeline.isSourcePending.mockReturnValueOnce(true);
+    emit('loadedmetadata');
+    expect(video.currentTime).toBe(60);
+    video.currentTime = 0;
+    emit('loadedmetadata');
+    expect(video.currentTime).toBe(45);
+  });
+
+  it.each([NaN, Infinity])('seeks once when replay duration changes from %s to finite', initial => {
+    player.enterLivePreview();
+    player.play(0, { ...catchup, resumeSecs: 45 });
+    vi.spyOn(video, 'readyState', 'get').mockReturnValue(1);
+    const duration = vi.spyOn(video, 'duration', 'get').mockReturnValue(initial);
+    emit('loadedmetadata');
+    expect(video.currentTime).toBe(0);
+    video.currentTime = 16;
+    duration.mockReturnValue(120);
+    emit('durationchange');
+    expect(video.currentTime).toBe(45);
+    video.currentTime = 55;
+    emit('durationchange');
+    expect(video.currentTime).toBe(55);
+  });
+
+  it('does not rewind a replay that passed the target before its duration arrived', () => {
+    player.enterLivePreview();
+    player.play(0, { ...catchup, resumeSecs: 30 });
+    vi.spyOn(video, 'readyState', 'get').mockReturnValue(1);
+    const duration = vi.spyOn(video, 'duration', 'get').mockReturnValue(Infinity);
+    emit('loadedmetadata');
+    video.currentTime = 42;
+    duration.mockReturnValue(120);
+    emit('durationchange');
+    expect(video.currentTime).toBe(42);
+  });
+
+  it('does not save the opening seconds over a replay waiting for its duration', () => {
+    player.enterLivePreview();
+    player.play(0, { ...catchup, resumeSecs: 45 });
+    vi.spyOn(video, 'duration', 'get').mockReturnValue(Infinity);
+    emit('loadedmetadata');
+    video.currentTime = 16;
+    player.stop();
+    expect(StorageService.setCatchupProgress).not.toHaveBeenCalled();
+  });
+
+  it('keeps preview replays through expansion but excludes direct fullscreen replay and VOD', () => {
     expect(player.getLivePlaybackSnapshot()).toBeNull();
     expect(player.isInLivePreview()).toBe(false);
     expect(player.getVideoElement()).toBe(video);
@@ -181,6 +246,14 @@ describe('Player live preview', () => {
     player.enterLivePreview();
     expect(player.getLivePlaybackSnapshot()?.channel).toBe(channels[0]);
     player.play(0, catchup);
+    expect(player.getLivePlaybackSnapshot()?.catchup?.info).toEqual(catchup);
+    playing();
+    expect(player.getLivePlaybackSnapshot()?.status).toBe('playing');
+    player.exitLivePreview();
+    expect(player.getLivePlaybackSnapshot()?.catchup?.info).toEqual(catchup);
+    player.stop();
+    expect(player.getLivePlaybackSnapshot()).toBeNull();
+    player.play(0, { ...catchup });
     expect(player.getLivePlaybackSnapshot()).toBeNull();
     player.play(1);
     expect(player.getLivePlaybackSnapshot()?.channel).toBe(channels[1]);

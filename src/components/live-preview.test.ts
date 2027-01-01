@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
 import { LivePreview, type LivePreviewOptions } from './live-preview';
 import { EpgService } from '../services/epg-service';
+import { ParentalControlService } from '../services/parental-control';
 import { PlaylistService } from '../services/playlist-service';
 import { StorageService } from '../services/storage-service';
 import { CONFIG } from '../config';
@@ -69,6 +70,10 @@ describe('LivePreview', () => {
   let playerPlay: Mock<Player['play']>;
   let liveSnapshot: Mock<Player['getLivePlaybackSnapshot']>;
   let livePreviewMode: boolean;
+  let currentView: string;
+  let guide: { previewSlot: HTMLElement | null; showPreview: Mock<LivePreviewOptions['guide']['showPreview']>;
+    updateReplayProgress: LivePreviewOptions['guide']['updateReplayProgress'] };
+  let returnToGuide: Mock<LivePreviewOptions['returnToGuide']>;
   let actions: {
     isFavorite: Mock<LivePreviewOptions['isFavorite']>;
     onFavorite: Mock<LivePreviewOptions['toggleFavorite']>;
@@ -108,6 +113,10 @@ describe('LivePreview', () => {
     playerPlay = vi.fn<Player['play']>();
     liveSnapshot = vi.fn<Player['getLivePlaybackSnapshot']>(() => null);
     livePreviewMode = false;
+    currentView = 'channels';
+    guide = { previewSlot: document.createElement('div'), showPreview: vi.fn<LivePreviewOptions['guide']['showPreview']>(),
+      updateReplayProgress: vi.fn<LivePreviewOptions['guide']['updateReplayProgress']>() };
+    returnToGuide = vi.fn<LivePreviewOptions['returnToGuide']>(() => true);
     const player = {
       getVideoElement: vi.fn(() => null),
       getLivePlaybackSnapshot: liveSnapshot,
@@ -121,6 +130,7 @@ describe('LivePreview', () => {
       togglePreviewMute: actions.onMute,
       getAspectRatio: vi.fn(() => 'auto'),
       onAspectRatioChange: vi.fn(),
+      onPreviewProgressChange: vi.fn(),
     } as unknown as Player;
     const channelList = {
       isEditing: false,
@@ -138,7 +148,9 @@ describe('LivePreview', () => {
       channelView: document.createElement('div'),
       player,
       channelList,
-      getCurrentView: () => 'channels',
+      guide,
+      returnToGuide,
+      getCurrentView: () => currentView,
       showChannels: vi.fn(),
       showPlayer: actions.onExpand,
       playFullscreen: actions.onPlayFullscreen,
@@ -282,6 +294,151 @@ describe('LivePreview', () => {
     expect(requestFrame).toHaveBeenCalledOnce();
     expect(actions.onHighlightEntryPoint).toHaveBeenCalledOnce();
     expect(actions.onReturn).not.toHaveBeenCalled();
+  });
+
+  describe('in the Guide', () => {
+    const open = (current = state()): LivePlaybackSnapshot => {
+      PlaylistService.channels = [current.channel, { ...current.channel, id: 'ch2', name: 'Channel 2', url: 'http://host/ch2' }];
+      PlaylistService.allChannels = PlaylistService.channels;
+      StorageService.setPlaylists([{ id: 'p1', name: 'P1', url: 'http://host/a' }]);
+      StorageService.setLivePreview(true);
+      liveSnapshot.mockReturnValue(current);
+      currentView = 'epg';
+      return current;
+    };
+    afterEach(() => { StorageService.setPlaylists([]); });
+
+    it('keeps playing on the way in, and hands the picture to its window', () => {
+      const current = open();
+
+      expect(preview.keepForGuide()).toBe(true);
+      preview.beforeViewChange('epg');
+      preview.refresh();
+
+      expect(livePreviewMode).toBe(true);
+      expect(actions.onClose).not.toHaveBeenCalled();
+      expect(guide.showPreview).toHaveBeenLastCalledWith(current);
+      expect(preview.isShowing).toBe(true);
+      expect(root.classList.contains('hidden')).toBe(true);
+    });
+
+    it('does not keep playing with the setting off or nothing live', () => {
+      open();
+      StorageService.setLivePreview(false);
+      expect(preview.keepForGuide()).toBe(false);
+
+      StorageService.setLivePreview(true);
+      liveSnapshot.mockReturnValue(null);
+      expect(preview.keepForGuide()).toBe(false);
+      expect(livePreviewMode).toBe(false);
+    });
+
+    it('expands the channel it plays without a reload, and tunes another', () => {
+      open();
+      preview.refresh();
+
+      preview.selectChannel(0, undefined, null, 'expand-current');
+      expect(actions.onExpand).toHaveBeenCalledOnce();
+      expect(playerPlay).not.toHaveBeenCalled();
+      expect(actions.onClose).not.toHaveBeenCalled();
+
+      preview.selectChannel(1, undefined, null, 'expand-current');
+      expect(playerPlay).toHaveBeenCalledExactlyOnceWith(1, undefined, null);
+      expect(actions.onExpand).toHaveBeenCalledOnce();
+    });
+
+    it('distinguishes live and different replays on the same channel', () => {
+      const info = { title: 'Program 1', description: '', icon: '', start: 100, end: 200 };
+      const current = open();
+      preview.refresh();
+      preview.selectChannel(0, info, null, 'expand-current');
+      expect(playerPlay).toHaveBeenLastCalledWith(0, info, null);
+      liveSnapshot.mockReturnValue({ ...current, catchup: { info, duration: 100, position: 20 } });
+      preview.refresh();
+      preview.selectChannel(0, info, null, 'expand-current');
+      expect(actions.onExpand).toHaveBeenCalledOnce();
+      const replacement = { ...info, title: 'Program 2' };
+      preview.selectChannel(0, replacement, null, 'expand-current');
+      expect(playerPlay).toHaveBeenLastCalledWith(0, replacement, null);
+      liveSnapshot.mockReturnValue({ ...current, catchup: { info: { ...info, catchupId: 'p1' }, duration: 100, position: 20 } });
+      const differentId = { ...info, catchupId: 'p2' };
+      preview.selectChannel(0, differentId, null, 'expand-current');
+      expect(playerPlay).toHaveBeenLastCalledWith(0, differentId, null);
+      const other = { ...info, start: 200, end: 300 };
+      preview.selectChannel(0, other, null, 'expand-current');
+      expect(playerPlay).toHaveBeenLastCalledWith(0, other, null);
+      preview.selectChannel(0, undefined, null, 'expand-current');
+      expect(playerPlay).toHaveBeenLastCalledWith(0, undefined, null);
+      expect(actions.onExpand).toHaveBeenCalledOnce();
+    });
+
+    it('skips unchanged seconds but refreshes at a mid-minute program boundary', () => {
+      open();
+      vi.mocked(EpgService.getNowPlaying).mockReturnValue(program(-1, 0.5));
+      preview.refresh();
+      vi.advanceTimersByTime(29000);
+      expect(guide.showPreview).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(1000);
+      expect(guide.showPreview).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops with the Stop key and leaves nothing to expand', () => {
+      open();
+      preview.refresh();
+
+      expect(preview.handleAction('stop')).toBe(true);
+      expect(actions.onClose).toHaveBeenCalledOnce();
+      liveSnapshot.mockReturnValue(null);
+      preview.refresh();
+
+      expect(guide.showPreview).toHaveBeenLastCalledWith(null);
+      expect(preview.isShowing).toBe(false);
+      preview.expand();
+      expect(actions.onExpand).not.toHaveBeenCalled();
+      expect(preview.returnToGuide()).toBe(false);
+      expect(returnToGuide).not.toHaveBeenCalled();
+    });
+
+    it('stops a channel whose source is turned off', () => {
+      open();
+      StorageService.setPlaylists([{ id: 'p1', name: 'P1', url: 'http://host/a', enabled: false }]);
+
+      preview.refresh();
+
+      expect(actions.onClose).toHaveBeenCalledOnce();
+      expect(guide.showPreview).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'playing' }));
+    });
+
+    it.each(['channels', 'epg'])('stops in %s once a relock hides its channel', (viewName) => {
+      open();
+      currentView = viewName;
+      preview.refresh();
+      expect(actions.onClose).not.toHaveBeenCalled();
+      const concealed = vi.spyOn(ParentalControlService, 'isConcealed').mockReturnValue(true);
+      onTestFinished(() => concealed.mockRestore());
+      preview.refresh();
+      expect(actions.onClose).toHaveBeenCalledOnce();
+    });
+
+    it('moves on to the channel list without stopping', () => {
+      open();
+      preview.refresh();
+
+      preview.beforeViewChange('channels');
+      currentView = 'channels';
+      preview.refresh();
+
+      expect(actions.onClose).not.toHaveBeenCalled();
+      expect(root.classList.contains('hidden')).toBe(false);
+      expect(view.slot).not.toBeNull();
+    });
+
+    it('stops when any other section opens', () => {
+      open();
+      preview.keepForGuide();
+      preview.beforeViewChange('settings');
+      expect(actions.onClose).toHaveBeenCalledOnce();
+    });
   });
 
   it('keeps controls and slot during buffering and errors', () => {

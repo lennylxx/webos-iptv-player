@@ -493,6 +493,11 @@ describe('stream proxy', () => {
     expect(result).toMatchObject({ returnValue: false, errorCode: 'bad_url' });
   });
 
+  it('rejects an address it cannot parse', async () => {
+    const result = await open(proxy(), 'http://u1:100%@host/a.m3u8');
+    expect(result).toMatchObject({ returnValue: false, errorCode: 'bad_url' });
+  });
+
   it('serves POST /open and /close for a local origin only, in control mode', async () => {
     const p = proxy({ control: true });
     const port = await new Promise<number>(resolve => p.listen((_e, bound) => resolve(bound)));

@@ -92,7 +92,6 @@
 /* Channel results carry 16:9-ish logos, not portrait posters — use a landscape
    box and contain the logo so it isn't cropped. */
 .search-channel-tile .catalog-poster-wrap { height: 124px; }
-.search-channel-tile .catalog-poster { object-fit: contain; }
 
 .search-programs { margin: 0 0 28px; }
 .search-program-list {

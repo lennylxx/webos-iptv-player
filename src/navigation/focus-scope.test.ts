@@ -456,17 +456,17 @@ describe('Focus owner stack', () => {
 
   it('marks a scope with modes by the mode it shows', () => {
     let mode: 'schedule' | 'timeline' = 'schedule';
-    const grid = Focus.register({ id: 'guide.grid', root: view, mode: () => mode });
-    Focus.setBase(() => grid);
+    const guide = Focus.register({ id: 'view.guide', root: view, mode: () => mode });
+    Focus.setBase(() => guide);
     installRing();
-    expect(view.getAttribute('data-focus-scope')).toBe('guide.grid:schedule');
+    expect(view.getAttribute('data-focus-scope')).toBe('view.guide:schedule');
     mode = 'timeline';
     FocusRing.sync();
-    expect(view.getAttribute('data-focus-scope')).toBe('guide.grid:timeline');
+    expect(view.getAttribute('data-focus-scope')).toBe('view.guide:timeline');
   });
 
   it('refuses a scope with modes that does not report one', () => {
-    expect(() => Focus.register({ id: 'guide.grid', root: view })).toThrow(/must report its mode/);
+    expect(() => Focus.register({ id: 'view.guide', root: view })).toThrow(/must report its mode/);
   });
 });
 

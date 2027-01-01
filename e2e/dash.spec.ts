@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, isChromium53, routePlaylist, seedPlaylist, liveLoaded } from './helpers';
-import { DASH_URL, DASH_M3U, DASH_MPD, installShakaStub } from './shaka-fixture';
+import { DASH_URL, DASH_M3U, DASH_MPD, installShakaStub } from './fixtures/shaka';
 
 const shakaVersion = JSON.parse(readFileSync('package.json', 'utf8')).devDependencies['shaka-player'];
 

@@ -86,6 +86,8 @@ html.q-no-flex-gap .epg-tl-range > * + * { margin-left: 10px; }
 html.q-no-flex-gap .epg-tl-title > * + * { margin-left: 12px; }
 html.q-no-flex-gap .epg-tl-hint > * + * { margin-left: 16px; }
 html.q-no-flex-gap .epg-now-pill > * + * { margin-left: 8px; }
+html.q-no-flex-gap .epg-info-title > * + * { margin-left: 12px; }
+html.q-no-flex-gap .epg-info-when > * + * { margin-left: 12px; }
 html.q-no-flex-gap .settings-nav-item > * + * { margin-left: 14px; }
 html.q-no-flex-gap .settings-nav-help > * + * { margin-top: 8px; }
 html.q-no-flex-gap .settings-nav-help-row > * + * { margin-left: 9px; }

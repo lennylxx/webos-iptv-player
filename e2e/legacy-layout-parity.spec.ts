@@ -563,12 +563,35 @@ const M3U_SCREENS: Screen[] = [
     },
   },
   {
+    // The picture goes on in the guide's window.
+    name: 'guide-preview',
+    budget: 0,
+    go: async (p) => {
+      await enterTab(p, 'epg');
+      await expect(p.locator('.epg-preview-side .live-preview-title')).toHaveText('Current Show');
+    },
+  },
+  {
+    name: 'guide-timeline-preview',
+    budget: 0,
+    go: async (p) => {
+      await p.evaluate(() => localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline')));
+      await enterTab(p, 'live');
+      await enterTab(p, 'epg');
+      await expect(p.locator('.epg-preview-program')).toHaveText('Current Show');
+      await expect(p.locator('.epg-tl-info .epg-info-title')).toBeVisible();
+    },
+  },
+  {
     // The layout is read at boot, so it arrives through a reload. No later
     // screen opens the guide.
     name: 'guide-timeline',
     budget: 0,
     go: async (p) => {
-      await p.evaluate(() => localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline')));
+      await p.evaluate(() => {
+        localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline'));
+        localStorage.setItem('iptv_live_preview', 'false');
+      });
       await p.reload();
       await liveLoaded(p);
       await enterTab(p, 'epg');

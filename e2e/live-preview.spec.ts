@@ -1,4 +1,5 @@
 import {
+  ageCachedPlaylist,
   dismissPlayerOsd,
   liveLoaded,
   test,
@@ -846,8 +847,8 @@ test('Stop removes preview and section returns do not restart it', async ({ page
   await expect(page.locator(PANEL)).toBeHidden();
   await expect(page.locator(`${ROW}.focused`)).toHaveCount(1);
   await selectFirst(page);
-  await enterTab(page, 'epg');
-  await expect(page.locator('#view-epg')).toBeVisible();
+  await enterTab(page, 'settings');
+  await expect(page.locator('#view-settings')).toBeVisible();
   const stopped = await snapshot(page);
   expect(stopped.source).toBe('');
   await enterTab(page, 'live');
@@ -956,4 +957,346 @@ test('essential animation mode preserves geometry and continuity', async ({ page
   await expect(page.locator(PANEL)).toBeVisible();
   await expectPreviewGeometry(page);
   expect(await snapshot(page)).toEqual(before);
+});
+
+const GUIDE_EPG = `<tv>
+  ${['ch1', 'ch2'].map(id => `<channel id="${id}"><display-name>${id}</display-name></channel>
+    ${[9, 11, 13, 15].map((hour, i) => `<programme channel="${id}"
+      start="20260915${String(hour).padStart(2, '0')}0000 +0000" stop="20260915${hour + 2}0000 +0000">
+      <title>${id} Program ${i + 1}</title><desc>Description ${i + 1}</desc></programme>`).join('')}`).join('')}
+</tv>`;
+const SLOT = '#view-epg .epg-preview-slot';
+const RED = 403;
+const YELLOW = 405;
+
+async function remote(page: Page, keyCode: number): Promise<void> {
+  await page.evaluate(code => document.dispatchEvent(
+    new KeyboardEvent('keydown', { keyCode: code, bubbles: true }),
+  ), keyCode);
+}
+
+async function expectInGuide(page: Page): Promise<void> {
+  await expect(page.locator('#view-epg')).toBeVisible();
+  await expect(page.locator('#view-player')).toBeHidden();
+  await expect.poll(() => page.evaluate((slot) => {
+    const a = document.querySelector(slot)!.getBoundingClientRect();
+    const b = document.querySelector('#video-player')!.getBoundingClientRect();
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y), Math.abs(a.width - b.width), Math.abs(a.height - b.height));
+  }, SLOT)).toBeLessThan(1);
+}
+
+for (const layout of ['schedule', 'timeline'] as const) {
+  const expectIdle = async (page: Page) => {
+    if (layout === 'timeline') {
+      await expect(page.locator(`${SLOT}.is-idle`)).toBeVisible();
+      return;
+    }
+    await expect(page.locator('.epg-preview-side')).toHaveCount(0);
+    await expect(page.locator('#epg-programmes')).toBeVisible();
+    expect(await page.locator('#epg-programmes').evaluate(el =>
+      el.getBoundingClientRect().right === el.closest('.epg-right-pane')!.getBoundingClientRect().right)).toBe(true);
+  };
+
+  test.describe(`the Guide's window in the ${layout}`, () => {
+    test.beforeEach(async ({ page }) => {
+      await page.addInitScript(value => localStorage.setItem('iptv_guide_layout', JSON.stringify(value)), layout);
+      await setup(page, { enabled: true, epg: GUIDE_EPG.replace(/Description \d/g, 'Description '.repeat(40)) });
+    });
+
+    test('playback goes on from Live through the Guide, full screen, and back without a reload', async ({ page }) => {
+      await selectFirst(page);
+      await page.locator(MUTE).click();
+      const before = await snapshot(page);
+
+      await remote(page, RED);
+      await expectInGuide(page);
+      await page.locator(SLOT).click();
+      await expect(page.locator('#view-player')).toBeVisible();
+      await dismissPlayerOsd(page);
+      await page.keyboard.press('Escape');
+      await expectInGuide(page);
+      await page.keyboard.press('Escape');
+      await expect(page.locator(PANEL)).toBeVisible();
+      await expectPreviewGeometry(page);
+
+      expect(await snapshot(page)).toMatchObject({
+        sameNode: true, source: before.source, loads: before.loads, plays: before.plays,
+      });
+    });
+
+    test('OK on the playing channel fills the screen without a reload, and on another tunes it', async ({ page }) => {
+      await selectFirst(page);
+      await remote(page, RED);
+      await expectInGuide(page);
+      const before = await snapshot(page);
+
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#video-player source')).toHaveAttribute('src', 'http://host/ch2.m3u8');
+      await expectInGuide(page);
+      const tuned = await snapshot(page);
+      expect(tuned.loads - before.loads).toBe(1);
+
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#view-player')).toBeVisible();
+      expect(await snapshot(page)).toMatchObject({ loads: tuned.loads, plays: tuned.plays });
+    });
+
+    test('Stop empties the window, and Back then shows no empty player', async ({ page }) => {
+      await selectFirst(page);
+      await page.locator(ROW).first().click();
+      await expect(page.locator('#view-player')).toBeVisible();
+      await remote(page, RED);
+      await expectInGuide(page);
+
+      await stop(page);
+      await expectIdle(page);
+      expect((await snapshot(page)).source).toBe('');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#view-channels')).toBeVisible();
+      await expect(page.locator('#view-player')).toBeHidden();
+      await expect(page.locator(PANEL)).toBeHidden();
+    });
+
+    test('Stop empties the window from the tab bar', async ({ page }) => {
+      await selectFirst(page);
+      await remote(page, RED);
+      await expectInGuide(page);
+      await page.keyboard.press('ArrowUp');
+      await page.keyboard.press('ArrowUp');
+      await expect(page.locator('.tab-bar-item.focused')).toHaveCount(1);
+      await stop(page);
+      await expectIdle(page);
+      expect((await snapshot(page)).source).toBe('');
+      await expect(page.locator('.tab-bar-item.focused')).toHaveCount(1);
+    });
+
+    test('a background refresh that moves the channels keeps the one under the keys', async ({ page }) => {
+      await ageCachedPlaylist(page);
+      await routePlaylist(page, CHANNELS.replace('#EXTM3U', '#EXTM3U\n#EXTINF:-1 tvg-id="ch0",ch0\nhttp://host/ch0.m3u8'));
+      // The guide's own reload would otherwise redraw the rows soon after.
+      await page.route('http://host/guide.xml', () => undefined);
+      await page.reload();
+      await expect(page.locator(ROW)).toHaveCount(2);
+      await remote(page, RED);
+      await page.keyboard.press('ArrowDown');
+      await expect.poll(() => page.evaluate(() => document.querySelector('#view-epg')!.textContent)).toContain('ch0');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#video-player source')).toHaveAttribute('src', 'http://host/ch2.m3u8');
+    });
+
+    test('removing the playing channel keeps the browsed channel under OK', async ({ page }) => {
+      await ageCachedPlaylist(page);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      await page.route('**/playlist.m3u', async route => {
+        await gate;
+        await route.fulfill({ contentType: 'application/x-mpegurl',
+          body: CHANNELS.replace(/ch2/g, 'ch3').replace(/ch1/g, 'ch2') });
+      });
+      try {
+        await page.reload();
+        await selectFirst(page);
+        await remote(page, RED);
+        await expectInGuide(page);
+        await page.keyboard.press('ArrowDown');
+        release();
+        await expectIdle(page);
+        await page.keyboard.press('Enter');
+        await expect(page.locator('#video-player source')).toHaveAttribute('src', 'http://host/ch2.m3u8');
+      } finally { release(); }
+    });
+
+    test('hover outlines the picture without tinting it or moving key focus', async ({ page }) => {
+      await selectFirst(page);
+      await remote(page, RED);
+      await expectInGuide(page);
+      const slot = page.locator(SLOT);
+      const before = await slot.boundingBox();
+      if (layout === 'timeline') {
+        await expect(page.locator('.tl-row.is-playing')).toHaveCount(1);
+        expect(await page.locator('.tl-row.is-playing').evaluate(row => {
+          const marker = getComputedStyle(row, '::before');
+          return [marker.left, marker.borderLeftWidth, marker.borderTopWidth, marker.borderBottomWidth];
+        })).toEqual(['16px', '10px', '7px', '7px']);
+      }
+      await slot.hover();
+      await expect(slot).toHaveAttribute('data-ring-hover', '');
+      expect(await slot.evaluate(el => {
+        const edge = getComputedStyle(el, '::after');
+        return [edge.backgroundColor, edge.borderTopStyle, edge.borderTopWidth, edge.top];
+      })).toEqual(['rgba(0, 0, 0, 0)', 'solid', '2px', '-2px']);
+      expect(await slot.boundingBox()).toEqual(before);
+      await expect(slot).toHaveCSS('box-shadow', 'none');
+      await expect(page.locator('#view-epg .focused')).toHaveCount(1);
+      await page.mouse.move(1, 1);
+      await expect(slot).not.toHaveAttribute('data-ring-hover', '');
+      expect(await slot.evaluate(el => getComputedStyle(el, '::after').borderTopWidth)).toBe('0px');
+    });
+
+    test('Yellow searches while a channel plays', async ({ page }) => {
+      await selectFirst(page);
+      await remote(page, RED);
+      await expectInGuide(page);
+      await remote(page, YELLOW);
+      await expect(page.locator('#view-epg .epg-search-input')).toBeFocused();
+      await expectInGuide(page);
+    });
+
+    test('leaving for Settings stops it, and the Guide opens empty', async ({ page }) => {
+      await selectFirst(page);
+      await remote(page, RED);
+      await expectInGuide(page);
+      await enterTab(page, 'settings');
+      expect((await snapshot(page)).source).toBe('');
+      await enterTab(page, 'epg');
+      await expectIdle(page);
+    });
+
+    test('resumes in its window after the background', async ({ page }) => {
+      await selectFirst(page);
+      await remote(page, RED);
+      await expectInGuide(page);
+      await setHidden(page, true);
+      await setHidden(page, false);
+      await expectInGuide(page);
+      expect((await snapshot(page)).source).toBe('http://host/ch1.m3u8');
+    });
+
+    test('the window and its text fit at every text size', async ({ page }) => {
+      await selectFirst(page);
+      for (const size of TEXT_SIZES) {
+        await page.evaluate(value => {
+          localStorage.setItem('iptv_text_size', JSON.stringify(value));
+        }, size);
+        await enterTab(page, 'live');
+        await enterTab(page, 'epg');
+        await expectInGuide(page);
+        const fit = await page.evaluate((slotSelector) => {
+          const slot = document.querySelector(slotSelector)!.getBoundingClientRect();
+          const box = document.querySelector('.epg-tl-toolbar, .epg-preview-side')!.getBoundingClientRect();
+          const footer = document.querySelector('.epg-info-footer')?.getBoundingClientRect();
+          const description = document.querySelector('.epg-tl-info .epg-tl-desc')?.getBoundingClientRect();
+          const inner = Array.from(document.querySelectorAll(
+            '.epg-tl-info > *, .epg-preview-side > *, .epg-preview-caption, .has-preview .epg-legend, .has-preview .epg-tl-controls > *'));
+          return {
+            ratio: slot.width / slot.height,
+            overflow: Math.max(...inner.map(el => el.getBoundingClientRect().bottom - box.bottom)),
+            inside: slot.top >= box.top && slot.bottom <= box.bottom,
+            footerClear: !footer || !description || description.bottom <= footer.top,
+          };
+        }, SLOT);
+        expect(Math.abs(fit.ratio - 16 / 9), size).toBeLessThan(0.01);
+        expect(fit.inside, size).toBe(true);
+        expect(fit.footerClear, size).toBe(true);
+        expect(fit.overflow, size).toBeLessThanOrEqual(0);
+      }
+    });
+  });
+}
+
+test('Stop ends the preview beside Live from the tab bar', async ({ page }) => {
+  await setup(page, { enabled: true });
+  await selectFirst(page);
+  while (!await page.locator('.tab-bar-item.focused').count()) await page.keyboard.press('ArrowUp');
+  await stop(page);
+  await expect(page.locator(PANEL)).toBeHidden();
+  expect((await snapshot(page)).source).toBe('');
+});
+
+test('the schedule lays its window out as Live does', async ({ page }) => {
+  await setup(page, { enabled: true, epg: GUIDE_EPG });
+  await selectFirst(page);
+  const parts = ['.live-preview-heading', '.live-preview-channel', '.live-preview-title', '.live-preview-schedule',
+    '.live-preview-progress', '.live-preview-progress > div', '.live-preview-upcoming h3', '.live-preview-program'];
+  const look = (root: string, slot: string) => page.evaluate(({ root, slot, parts }) => {
+    const box = document.querySelector(slot)!.getBoundingClientRect();
+    return {
+      text: document.querySelector(`${root} .live-preview-details`)!.textContent.replace(/\s+/g, ' ').trim(),
+      parts: parts.map((part) => {
+        const el = document.querySelector(`${root} ${part}`)!;
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        return {
+          part, left: Math.round(r.left - box.left), height: Math.round(r.height),
+          top: Math.round(r.top < box.top ? r.top - box.top : r.top - box.bottom),
+          font: `${s.fontSize} ${s.fontWeight}`, color: s.color, background: s.backgroundColor,
+        };
+      }),
+    };
+  }, { root, slot, parts });
+  const live = await look(PANEL, `${PANEL} .live-preview-slot`);
+
+  await remote(page, RED);
+  await expectInGuide(page);
+  expect(await look('#view-epg .epg-preview-side', SLOT)).toEqual(live);
+});
+
+test('the Guide has no window and stops playback while the setting is off', async ({ page }) => {
+  await setup(page, { epg: GUIDE_EPG });
+  await page.locator(ROW).first().click();
+  await expect(page.locator('#view-player')).toBeVisible();
+  await remote(page, RED);
+  await expect(page.locator('#view-epg')).toBeVisible();
+  await expect(page.locator(SLOT)).toHaveCount(0);
+  expect((await snapshot(page)).source).toBe('');
+});
+
+test('the Timeline keeps the legend under the details and the picture on the right', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline'));
+    localStorage.setItem('iptv_text_size', JSON.stringify('150'));
+  });
+  await page.route('http://host/logo.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="60"><path fill="white" d="M0 0h120v60H0zM140 0h40v60h-40z"/></svg>',
+  }));
+  const playlist = CHANNELS.replace(',ch1', ' tvg-logo="http://host/logo.svg",' + 'Channel '.repeat(40));
+  await setup(page, { enabled: true, epg: GUIDE_EPG, playlist });
+  await enterTab(page, 'epg');
+  const toolbar = page.locator('.epg-tl-toolbar');
+  const image = toolbar.locator('.epg-info-logo img');
+  await expect(image).toHaveCSS('object-fit', 'contain');
+  await expect(image).toHaveCSS('object-position', '50% 50%');
+  await expect(image).toHaveCSS('width', '120px');
+  await expect(image).toHaveCSS('height', '76px');
+  await expect(toolbar.locator('.epg-info-footer .epg-legend-item')).toHaveCount(3);
+  expect(await toolbar.evaluate(el => {
+    const name = el.querySelector('.epg-info-channel')!;
+    const rect = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
+    const legend = rect('.epg-legend');
+    const slot = rect('.epg-preview-slot');
+    const logo = rect('.epg-info-logo');
+    return name.clientWidth > 0 && name.scrollWidth > name.clientWidth
+      && getComputedStyle(name).textOverflow === 'ellipsis'
+      && logo.left === 80 && logo.width === 120 && logo.height === 76
+      && rect('.epg-info-title').left === logo.right + 20 && rect('.epg-info-channel').left === logo.right + 20
+      && rect('.epg-info-status + span').left === rect('.epg-info-title').left
+      && Math.abs(rect('.live-badge').left + rect('.live-badge').width / 2 - logo.left - logo.width / 2) < 1
+      && rect('.live-preview-progress').left === rect('.epg-info-title').left
+      && rect('.live-preview-progress').right === rect('.epg-info-title').right
+      && rect('.epg-tl-desc').left === logo.left
+      && rect('.epg-info-footer').left === logo.left && rect('.epg-tl-controls').left === logo.left
+      && rect('.epg-tl-filters').left === rect('.epg-tl-controls').left
+      && legend.top >= rect('.epg-tl-desc').bottom && legend.right === rect('.epg-info-footer').right
+      && slot.width === 544 && slot.height === 306 && slot.left > legend.right && slot.right === window.innerWidth - 12;
+  })).toBe(true);
+});
+
+test('the Timeline still shows seven and a half rows beside the window', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline')));
+  await setup(page, { enabled: true, epg: GUIDE_EPG });
+  const tile = (selector: string) => page.locator(selector).first().evaluate(el => {
+    const style = getComputedStyle(el, '::after');
+    return [el.clientWidth, style.width, style.height, style.marginLeft, style.marginRight];
+  });
+  expect(await tile('.channel-main .channel-logo-placeholder')).toEqual([72, '56px', '56px', '8px', '8px']);
+  await enterTab(page, 'epg');
+  expect(await tile('.epg-info-logo:empty')).toEqual([120, '76px', '76px', '22px', '22px']);
+  const rows = await page.evaluate(() => {
+    const view = document.querySelector('.epg-tl')!.getBoundingClientRect();
+    const ruler = document.querySelector('.epg-tl-count')!.getBoundingClientRect().height;
+    return (view.height - ruler) / document.querySelector('.tl-row')!.getBoundingClientRect().height;
+  });
+  expect(rows).toBeGreaterThanOrEqual(7.5);
 });

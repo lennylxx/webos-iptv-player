@@ -5,6 +5,7 @@ import {
   mpdOpeningVerdict,
   sniffStreamContentType,
   streamMime,
+  streamRouteKey,
   streamUrlMime,
 } from './url';
 
@@ -54,6 +55,21 @@ describe('streamUrlMime', () => {
   it('does not classify a path that merely contains mpd', () => {
     expect(streamUrlMime('http://host/mpd/a')).toBe('');
     expect(streamUrlMime('http://host/a.mpd2')).toBe('');
+  });
+});
+
+describe('streamRouteKey', () => {
+  it('keeps the formats of one route apart, in the query or at the end of the path', () => {
+    expect(streamRouteKey('http://host/live/u1/p1/1')).toBe('http://host/live');
+    expect(streamRouteKey('http://host/live/1?output=ts')).toBe('http://host/live?output=ts');
+    expect(streamRouteKey('http://host/play/ch1/ts')).toBe('http://host/play?output=ts');
+    expect(streamRouteKey('http://host/play/ch2/M3U8?token=1#f')).toBe('http://host/play?output=m3u8');
+  });
+
+  it('takes a folder, a longer name, or a query value for no format', () => {
+    for (const path of ['m3u8/ch1', 'ch1/m3u8-1', 'ch1/parts', 'ch1?next=/ts']) {
+      expect(streamRouteKey('http://host/play/' + path)).toBe('http://host/play');
+    }
   });
 });
 

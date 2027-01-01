@@ -34,19 +34,34 @@ async function enterCatchup(page: Page): Promise<void> {
 
 export const guideFuzzSurfaces: Record<string, Surface> = {
   'guide': {
-    scope: 'guide.grid:schedule',
+    scope: 'view.guide:schedule',
     shows: '#view-epg .epg-programme-item',
     from: TAB_BAR, needs: [], avoid: [],
     enter: async (page) => { await enterGuide(page, '#view-epg .epg-programme-item'); },
   },
   'guide-timeline': {
-    scope: 'guide.grid:timeline',
+    scope: 'view.guide:timeline',
     shows: '#view-epg .epg-tl',
     from: TAB_BAR, needs: [], avoid: [],
     async seed(page) {
       await page.addInitScript(() => localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline')));
     },
     enter: async (page) => { await enterGuide(page, '#view-epg .epg-tl'); },
+  },
+  'guide-preview': {
+    scope: { schedule: 'view.guide:schedule', timeline: 'view.guide:timeline' },
+    shows: '#view-epg .epg-preview-slot',
+    from: TAB_BAR, needs: [], avoid: [],
+    variants: ['schedule', 'timeline'],
+    async seed(page) {
+      await page.addInitScript(() => localStorage.setItem('iptv_live_preview', 'true'));
+    },
+    async enter(page, variant) {
+      await page.evaluate((layout) => localStorage.setItem('iptv_guide_layout', JSON.stringify(layout)), variant ?? 'schedule');
+      const play = variant === 'timeline' ? '#view-epg .epg-tl-surface' : '#epg-channels .epg-channel-item.selected';
+      if (!await enterGuide(page, play)) return;
+      if (!await page.locator('#view-epg .epg-preview-slot:not(.is-idle)').count()) await clickAt(page, play);
+    },
   },
   'guide-groups': {
     scope: 'guide.groups',
@@ -63,7 +78,7 @@ export const guideFuzzSurfaces: Record<string, Surface> = {
     },
   },
   'catchup': {
-    scope: 'prompt.epg',
+    scope: 'prompt.guide',
     shows: '.catchup-resume-prompt:not(.hidden)',
     from: TAB_BAR, needs: ['catchup'], enter: enterCatchup,
     // Start over clears the progress the prompt needs.

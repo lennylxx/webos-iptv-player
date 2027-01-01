@@ -4,6 +4,14 @@ import * as os from 'os';
 import * as path from 'path';
 import { loadSetupCredentials, pairingSucceeded, resetSetupCredentials, startPairingAttempt } from './credentials';
 
+// File permissions don't hold back root, which containers often run as.
+vi.mock('fs', { spy: true });
+function deny(...calls: Array<'writeFileSync' | 'unlinkSync'>): void {
+  for (const call of calls) {
+    vi.mocked(fs[call]).mockImplementationOnce(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
+  }
+}
+
 describe('setup credentials', () => {
   let dataDir = '';
 
@@ -46,7 +54,7 @@ describe('setup credentials', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const credentials = loadSetupCredentials(dataDir);
     const file = path.join(dataDir, '.setup-token');
-    fs.chmodSync(file, 0o400);
+    deny('writeFileSync');
     expect(resetSetupCredentials(credentials, dataDir)).toBe(true);
     expect(fs.existsSync(file)).toBe(false);
     expect(loadSetupCredentials(dataDir).token).not.toBe(credentials.token);
@@ -57,13 +65,8 @@ describe('setup credentials', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const credentials = loadSetupCredentials(dataDir);
     const old = credentials.token;
-    fs.chmodSync(path.join(dataDir, '.setup-token'), 0o400);
-    fs.chmodSync(dataDir, 0o500);
-    try {
-      expect(resetSetupCredentials(credentials, dataDir)).toBe(false);
-    } finally {
-      fs.chmodSync(dataDir, 0o700);
-    }
+    deny('writeFileSync', 'unlinkSync');
+    expect(resetSetupCredentials(credentials, dataDir)).toBe(false);
     expect(loadSetupCredentials(dataDir).token).toBe(old);
   });
 

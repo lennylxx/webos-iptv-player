@@ -1,4 +1,4 @@
-import type { CatchupProgressEntry } from '../types';
+import type { CatchupInfo, CatchupProgressEntry } from '../types';
 
 /** The programme a catch-up progress lookup is for. */
 export interface CatchupProgramme {
@@ -20,6 +20,14 @@ export function isSameCatchupProgramme(
   const saved = entry.title?.trim();
   const title = programme.title?.trim();
   return !saved || !title || saved === title;
+}
+
+// Unlike a historical resume entry, two currently listed IDs must not alias.
+export function sameReplay(current: CatchupInfo | undefined, next: Pick<CatchupInfo, 'start' | 'title' | 'catchupId'> | undefined): boolean {
+  if (!current || !next) return current === next;
+  if (current.start !== next.start) return false;
+  if (current.catchupId && next.catchupId) return current.catchupId === next.catchupId;
+  return current.title.trim() === next.title.trim();
 }
 
 export function findCatchupProgress(

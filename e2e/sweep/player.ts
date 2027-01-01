@@ -21,7 +21,7 @@ const MASTER = [
 ].join('\n');
 
 // A variant with no segment is an empty level to hls.js, which zaps away.
-const VARIANT = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:6,\nhttp://host/seg.ts\n';
+export const VARIANT = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:6,\nhttp://host/seg.ts\n';
 
 async function seedTracks(page: Page): Promise<void> {
   const hls = (body: string) => ({ status: 200, contentType: 'application/vnd.apple.mpegurl', body });

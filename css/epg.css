@@ -434,10 +434,17 @@
   color: var(--accent);
 }
 
+.epg-channel-item .channel-logo-wrap,
+.tl-row .channel-logo-wrap {
+  --logo-height: 48px;
+  width: 64px;
+}
+
 .tl-row .channel-logo-wrap {
   position: absolute;
   left: calc(var(--tl-num-w, 44px) + 34px);
-  top: calc(50% - var(--logo-size) / 2);
+  top: 50%;
+  transform: translateY(-50%);
 }
 
 .epg-ch-name {
@@ -496,7 +503,8 @@
   border-radius: calc(var(--radius) * 0.75);
   border-top: 2px solid transparent;
   background: var(--bg-tertiary);
-  color: var(--text-secondary);
+  color: var(--epg-date-text, var(--text-primary));
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.12s, color 0.12s;
@@ -504,26 +512,23 @@
 
 .epg-date-item:hover {
   background: var(--bg-card);
-  color: var(--text-primary);
 }
 
 .epg-date-weekday {
   font-size: 14px;
-  color: var(--text-muted);
   line-height: 1.2;
 }
 
 .epg-date-date {
   font-size: 18px;
-  font-weight: 600;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
 
 .epg-date-item.day-past { border-top-color: rgb(var(--past-rgb) / 0.45); }
-.epg-date-item.day-past .epg-date-weekday { color: rgb(var(--past-rgb) / 0.8); }
+.epg-date-item.day-past:not(.selected) .epg-date-weekday { color: var(--epg-date-past, var(--past)); }
 .epg-date-item.day-future { border-top-color: rgb(var(--future-rgb) / 0.45); }
-.epg-date-item.day-future .epg-date-weekday { color: rgb(var(--future-rgb) / 0.8); }
+.epg-date-item.day-future:not(.selected) .epg-date-weekday { color: var(--epg-date-future, var(--future)); }
 
 .epg-date-item.today {
   border: 1px solid var(--accent-dim);
@@ -535,11 +540,6 @@
   color: #fff;
   border-top-color: transparent;
   box-shadow: inset 0 0 0 2px var(--accent);
-}
-
-.epg-date-item.selected .epg-date-weekday {
-  color: #fff;
-  opacity: 0.85;
 }
 
 .epg-date-item.focused {
@@ -555,6 +555,7 @@
 }
 
 .epg-programme-item {
+  --programme-divider: rgba(42, 42, 62, 0.5);
   position: absolute;
   left: 0;
   right: 0;
@@ -564,7 +565,24 @@
   gap: 20px;
   padding: 15px 20px 15px 16px;
   cursor: pointer;
-  border-bottom: 1px solid rgba(42, 42, 62, 0.5);
+  border-bottom: 1px solid var(--programme-divider);
+}
+
+.epg-preview-row.has-picture .epg-programme-item {
+  padding-left: 34px;
+  border-bottom-color: transparent;
+}
+
+/* The row's own pseudo-elements carry the state rail and playback marker. */
+.epg-preview-row.has-picture .epg-prog-body::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  right: 16px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--programme-divider) calc(100% - 80px), transparent);
+  pointer-events: none;
 }
 
 .epg-programme-item::before {
@@ -812,7 +830,7 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 16px 12px 16px var(--tl-name-left, 78px);
+  padding: 16px 12px 16px var(--tl-name-left, 158px);
   border-right: 1px solid var(--border);
 }
 
@@ -825,6 +843,12 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   white-space: nowrap;
+}
+
+/* Leave room for replay when four-digit channel numbers push the time right. */
+html[data-text-size="140"] .epg-tl-range,
+html[data-text-size="150"] .epg-tl-range {
+  --font-scale: 1.3;
 }
 
 .epg-tl-range .epg-replay-glyph {
@@ -895,8 +919,9 @@
   flex-shrink: 0;
   align-items: center;
   gap: 16px;
-  margin-left: auto;
 }
+
+.epg-tl-title > .epg-tl-hint { margin-left: auto; }
 
 .epg-tl-hint .edit-hint {
   font-size: 20px;
@@ -1174,7 +1199,7 @@ html:not(.keyboard-nav) .preview-list-hints .edit-action:hover {
 }
 
 .tl-name {
-  left: var(--tl-name-left, 78px);
+  left: var(--tl-name-left, 158px);
   font-size: 20px;
   font-weight: var(--font-weight-text);
 }
@@ -1308,4 +1333,359 @@ html:not(.keyboard-nav) .preview-list-hints .edit-action:hover {
   font-size: 18px;
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+/* Live preview: the guide keeps a window for the picture. The video plays
+   above the page at z-index 1, so the clear window goes above it to take the
+   pointer, and the surface around it stays below. */
+.epg-preview-row {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.epg-preview-row .epg-programmes-pane { min-width: 0; }
+
+.epg-preview-side {
+  flex: 0 0 560px;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px;
+  background: var(--bg-primary);
+  border-left: 1px solid var(--border);
+}
+
+.epg-preview-slot {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.epg-preview-slot.is-idle {
+  background: var(--bg-tertiary);
+  cursor: default;
+}
+
+/* Outside the picture, which would cover a border. */
+.epg-preview-slot.focused {
+  box-shadow: 0 0 0 3px var(--focus-ring), 0 0 0 6px var(--focus-glow), 0 0 20px var(--focus-glow);
+}
+
+#view-epg[data-ring-owner] .epg-preview-slot[data-ring-hover]:not(.is-idle):not(.focused)::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  bottom: -2px;
+  left: -2px;
+  border: 2px solid var(--accent);
+  border-radius: calc(var(--radius) + 2px);
+  pointer-events: none;
+}
+
+.epg-preview-slot .live-preview-message { border-radius: inherit; }
+
+.epg-preview-side .epg-preview-slot { height: 297px; }
+
+.epg-preview-idle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--text-muted);
+}
+
+.epg-preview-idle svg {
+  width: 56px;
+  height: 56px;
+}
+
+.epg-preview-idle .edit-hint {
+  font-size: 22px;
+  color: var(--text-primary);
+}
+
+/* On the picture itself, so its colors don't follow the theme. */
+.epg-preview-caption {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 44px 18px 12px;
+  color: #fff;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0));
+  border-radius: 0 0 var(--radius) var(--radius);
+  pointer-events: none;
+}
+
+.epg-preview-channel,
+.epg-preview-program {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.epg-preview-channel {
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.epg-preview-program {
+  margin-top: 2px;
+  font-size: 20px;
+}
+
+.epg-info-channel {
+  overflow: hidden;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.epg-info-heading {
+  display: flex;
+  align-items: center;
+}
+
+.channel-logo-wrap.epg-info-logo {
+  --logo-height: 76px;
+  width: var(--epg-info-logo-width);
+  margin-right: var(--epg-info-logo-gap);
+}
+
+.epg-tl-info .epg-info-logo:empty {
+  font-size: 30px;
+}
+
+.epg-info-logo:empty::before { content: attr(data-initial); }
+.epg-tl-info .epg-info-logo:empty::after { border-radius: var(--radius); }
+
+.epg-info-names {
+  flex: 1;
+  min-width: 0;
+}
+
+.epg-info-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 36px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+
+.epg-info-none { color: var(--text-muted); }
+
+.epg-info-when {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.epg-info-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 var(--epg-info-logo-width);
+  min-width: 0;
+  margin-right: 8px;
+}
+
+.epg-info-status .live-badge {
+  flex-shrink: 0;
+  letter-spacing: normal;
+}
+
+.epg-info-when svg {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+}
+
+.epg-info-sub {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+}
+
+/* The fixed band leaves seven and a half rows at the default text size. */
+.epg-tl-toolbar.has-preview {
+  z-index: auto;
+  align-items: stretch;
+  height: 331px;
+  box-sizing: border-box;
+  --epg-preview-width: 568px;
+  --epg-info-logo-width: 120px;
+  --epg-info-logo-gap: 20px;
+  --epg-info-gutter: 80px;
+}
+
+.has-preview .epg-tl-controls {
+  position: absolute;
+  top: 0;
+  left: var(--epg-info-gutter);
+  right: calc(var(--epg-preview-width) + 32px);
+  width: auto;
+  height: 64px;
+  flex-direction: row;
+  align-items: center;
+  border-right: 0;
+  border-bottom: 1px solid var(--border);
+  z-index: 4;
+}
+
+.has-preview .epg-playlist-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+  margin-right: 28px;
+  border: 0;
+}
+
+.has-preview .epg-tl-filters {
+  flex: 0 0 560px;
+  padding: 0;
+}
+
+.epg-preview-host {
+  flex-shrink: 0;
+  width: var(--epg-preview-width);
+  box-sizing: border-box;
+  padding: 12px;
+  box-shadow: inset 1px 0 var(--border);
+}
+
+.epg-preview-host .epg-preview-slot {
+  width: 544px;
+  height: 306px;
+}
+
+.epg-tl-detail.epg-tl-info {
+  position: relative;
+  z-index: auto;
+  flex: 1;
+  min-width: 0;
+  display: block;
+  padding: 76px 32px 0 var(--epg-info-gutter);
+  background: none;
+  border: 0;
+}
+
+.epg-info-footer {
+  position: absolute;
+  bottom: 0;
+  left: var(--epg-info-gutter);
+  right: 32px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+}
+
+.epg-tl-info .epg-tl-desc {
+  margin-top: 8px;
+  font-size: 22px;
+  line-height: 1.25;
+}
+
+.epg-info-footer .epg-tl-hint,
+.epg-info-footer [data-epg-translate] {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.epg-info-footer [data-epg-translate] .edit-key {
+  flex-shrink: 0;
+}
+
+.epg-info-footer [data-epg-translate] > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.epg-info-footer .epg-legend {
+  padding-right: 0;
+  white-space: nowrap;
+}
+
+.epg-tl-info .live-preview-progress {
+  margin-top: 8px;
+  margin-left: calc(var(--epg-info-logo-width) + var(--epg-info-logo-gap));
+}
+
+html[data-text-size="110"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="120"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="130"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="140"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="150"] .epg-tl-info .epg-tl-desc { -webkit-line-clamp: 1; }
+
+html[data-text-size="130"] .epg-tl-info,
+html[data-text-size="140"] .epg-tl-info,
+html[data-text-size="150"] .epg-tl-info {
+  padding-top: 68px;
+}
+
+html[data-text-size="130"] .epg-info-title,
+html[data-text-size="140"] .epg-info-title,
+html[data-text-size="150"] .epg-info-title {
+  font-size: 30px;
+  margin-top: 0;
+}
+
+html[data-text-size="130"] .epg-info-when,
+html[data-text-size="140"] .epg-info-when,
+html[data-text-size="150"] .epg-info-when {
+  margin-top: 4px;
+  font-size: 20px;
+}
+
+html[data-text-size="130"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="140"] .epg-tl-info .epg-tl-desc,
+html[data-text-size="150"] .epg-tl-info .epg-tl-desc {
+  font-size: 18px;
+  margin-top: 4px;
+}
+
+.epg-preview-caption .live-preview-schedule {
+  margin-top: 4px;
+  color: inherit;
+}
+
+.tl-row.is-playing .tl-name,
+.tl-cell.is-playing .tl-title,
+.epg-programme-item.is-playing .epg-prog-title { color: var(--accent); }
+
+.tl-cell.is-playing,
+.epg-programme-item.is-playing {
+  background-image: linear-gradient(rgb(var(--accent-rgb) / 0.14), rgb(var(--accent-rgb) / 0.14));
+}
+
+.tl-cell.is-playing .tl-title,
+.tl-cell.is-playing .tl-time {
+  left: 34px;
+}
+
+.tl-cell.is-playing.has-marker::after,
+.epg-programme-item.is-playing::after,
+.tl-row.is-playing::before {
+  content: '';
+  position: absolute;
+  top: calc(50% - 7px);
+  left: 16px;
+  border-top: 7px solid transparent;
+  border-bottom: 7px solid transparent;
+  border-left: 10px solid var(--accent);
 }

@@ -17,9 +17,12 @@ export interface TimelineRow {
   name: string;
   // Behind the parental PIN, or open while an unlock session lasts.
   lock: 'locked' | 'unlocked' | null;
+  // The preview window plays this channel.
+  playing?: boolean;
 }
 
 export interface CellMarks {
+  playing?: boolean;
   reminder: boolean;
   replay: boolean;
 }

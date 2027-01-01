@@ -1072,6 +1072,41 @@ describe('Player catch-up completion', () => {
       playlistMock.getByIndex.mockReturnValue(SHIFT_CHANNEL);
     });
 
+    it.each(['stop', 'retry'])('keeps the last good offset through failure and %s', async action => {
+      player.enterLivePreview();
+      player.play(0, { ...CATCHUP, resumeSecs: 30 });
+      await flush();
+      video.dispatchEvent(new Event('loadedmetadata'));
+      video.currentTime = 40;
+      video.load = () => { video.currentTime = 0; };
+      player['failLive']('stall_exhausted');
+      const snapshot = player.getLivePlaybackSnapshot();
+      if (action === 'stop') player.stop();
+      else {
+        const load = loads();
+        player.handleAction('play');
+        expect(utcOf(load.mock.calls[0][0])).toBe(CATCHUP.start + 70);
+      }
+      expect(StorageService.setCatchupProgress).toHaveBeenLastCalledWith(
+        expect.objectContaining({ position: 70 }), 7);
+      expect(snapshot?.catchup?.position).toBe(70);
+    });
+
+    it('keeps a seek made before the first metadata through preview and suspension', async () => {
+      keepElement();
+      player.enterLivePreview();
+      player.play(0, { ...CATCHUP, resumeSecs: 30 });
+      await flush();
+      player.exitLivePreview();
+      expect(player.seekFromPhone(70)).toBe(true);
+      player.enterLivePreview();
+      expect(player.getLivePlaybackSnapshot()?.catchup?.position).toBe(70);
+      player.suspend();
+      player.resume();
+      await flush();
+      expect(utcOf(video.src)).toBe(CATCHUP.start + 70);
+    });
+
     it('resumes by starting the URL at the resume position', async () => {
       player.play(0, { ...CATCHUP, resumeSecs: 30 });
       await flush();
@@ -3070,6 +3105,59 @@ describe('Player live playback', () => {
     await flush();
     internals.onStartupFailure('unsupported', { readyState: 0, networkState: 3 }, 500);
     expect(retry).not.toHaveBeenCalled();
+  });
+
+  describe('resuming a title', () => {
+    let duration: number;
+
+    async function resumeAt600(length: number): Promise<void> {
+      duration = length;
+      Object.defineProperty(video, 'duration', { configurable: true, get: () => duration });
+      Object.defineProperty(video, 'readyState', { configurable: true, get: () => 1 });
+      player.playVod({
+        url: 'http://host/movie/u/p/10.mp4', title: 'Movie One', poster: '', accountId: 'x1', itemId: '10',
+        kind: 'vod', resumeSecs: 600, subtitles: [], onBack: vi.fn(),
+      });
+      await flush();
+      video.dispatchEvent(new Event('durationchange'));
+      expect(video.currentTime).toBe(0);
+      video.dispatchEvent(new Event('loadedmetadata'));
+    }
+
+    it('starts from the metadata that brings its length', async () => {
+      await resumeAt600(3600);
+      expect(video.currentTime).toBe(600);
+    });
+
+    it.each([NaN, Infinity, 0])('waits for a length that is %d in the metadata', async (unknown) => {
+      await resumeAt600(unknown);
+      expect(video.currentTime).toBe(0);
+
+      duration = 3600;
+      video.dispatchEvent(new Event('durationchange'));
+      expect(video.currentTime).toBe(600);
+
+      // Later changes of the length leave the viewer where they are.
+      video.currentTime = 900;
+      duration = 3601;
+      video.dispatchEvent(new Event('durationchange'));
+      expect(video.currentTime).toBe(900);
+    });
+
+    it('waits for the metadata of a title that follows one without a length', async () => {
+      await resumeAt600(Infinity);
+      video.dispatchEvent(new Event('loadstart'));
+      await resumeAt600(3600);
+      expect(video.currentTime).toBe(600);
+    });
+
+    it('does not go back from the end of a title that gets its length there', async () => {
+      await resumeAt600(Infinity);
+      video.currentTime = 3600;
+      duration = 3600;
+      video.dispatchEvent(new Event('durationchange'));
+      expect(video.currentTime).toBe(3600);
+    });
   });
 
   it('marks a VOD title whose account allows one connection as single-connection', async () => {
@@ -5238,6 +5326,64 @@ describe('Player start over', () => {
       }
       vi.advanceTimersByTime(freeze + poll);
       expect(player['stallWatchdog'].currentReloadCount()).toBe(2);
+    });
+
+    it.each(['stop', 'suspend'])('keeps Xtream progress past the remainder without a finite duration on %s', async action => {
+      keepElement();
+      playlistMock.getByIndex.mockReturnValue(XTREAM_CHANNEL);
+      Object.defineProperty(video, 'duration', { configurable: true, value: Infinity });
+      player.enterLivePreview();
+      player.play(0, { ...ON_AIR, resumeSecs: 90 });
+      await flush();
+      video.dispatchEvent(new Event('loadedmetadata'));
+      // The stream starts at 60s, so the first 30s still precede the resume point.
+      video.currentTime = 20;
+      video.dispatchEvent(new Event('timeupdate'));
+      expect(player.getLivePlaybackSnapshot()?.catchup?.position).toBe(90);
+      video.currentTime = 80;
+      video.dispatchEvent(new Event('timeupdate'));
+      const position = player.getLivePlaybackSnapshot()?.catchup?.position;
+      vi.mocked(StorageService.setCatchupProgress).mockClear();
+      if (action === 'stop') player.stop();
+      else {
+        player.suspend();
+        video.currentTime = 0;
+        player.resume();
+        await flush();
+        expect(player.getLivePlaybackSnapshot()?.catchup?.position).toBe(140);
+      }
+      expect(StorageService.setCatchupProgress).toHaveBeenLastCalledWith(
+        expect.objectContaining({ position: 140 }), XTREAM_CHANNEL.catchupDays);
+      expect(position).toBe(140);
+    });
+
+    it.each(['stop', 'suspend'])('saves the last Xtream position on %s during a stall reload', async action => {
+      keepElement();
+      playlistMock.getByIndex.mockReturnValue(XTREAM_CHANNEL);
+      Object.defineProperty(video, 'duration', { configurable: true, value: Infinity });
+      player.enterLivePreview();
+      player.play(0, ON_AIR);
+      await flush();
+      video.dispatchEvent(new Event('loadedmetadata'));
+      video.currentTime = 140;
+      video.dispatchEvent(new Event('timeupdate'));
+      vi.mocked(StorageService.setCatchupProgress).mockClear();
+      player['reloadCurrentStream']();
+      await flush();
+      // The new part starts at 120s, still short of the position before the stall.
+      video.currentTime = 5;
+      video.dispatchEvent(new Event('loadedmetadata'));
+      video.dispatchEvent(new Event('timeupdate'));
+      if (action === 'stop') player.stop();
+      else {
+        player.suspend();
+        video.currentTime = 0;
+        player.resume();
+        await flush();
+        expect(player.getLivePlaybackSnapshot()?.catchup?.position).toBe(140);
+      }
+      expect(StorageService.setCatchupProgress).toHaveBeenLastCalledWith(
+        expect.objectContaining({ position: 140 }), XTREAM_CHANNEL.catchupDays);
     });
 
     it('steps from the program target while an Xtream remainder seek is pending', async () => {

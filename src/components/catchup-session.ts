@@ -1,6 +1,8 @@
 // One play() of a catch-up program, until another play(), playVod(), or
 // stop() ends it.
 export class CatchupSession {
+  // The element still has the previous stream's clock, or was emptied after failure.
+  heldClock: { position: number; duration: number } | null = null;
   offset = 0;
   // The program position the current part of a catch-up from an offset was
   // asked from.

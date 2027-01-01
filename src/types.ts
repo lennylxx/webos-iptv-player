@@ -95,6 +95,7 @@ export type LivePlaybackStatus = 'loading' | 'playing' | 'buffering' | 'paused' 
 
 export interface LivePlaybackSnapshot {
   channel: Channel;
+  catchup?: { info: CatchupInfo; position: number; duration: number };
   muted: boolean;
   status: LivePlaybackStatus;
   /** What a failed channel says, set while status is 'error' after recovery gave up. */
@@ -407,7 +408,7 @@ export type ChannelGroupId = `builtin:${BuiltinChannelGroup}` | `source:${string
  *  stays its own group instead of merging into this bucket. */
 export const UNCATEGORIZED_GROUP = 'builtin:uncategorized';
 
-/** The view a channel was launched from — Live's sidebar, the EPG grid, or the
+/** The view a channel was launched from — Live's sidebar, the Guide, or the
  *  in-player sidebar all carry one of these alongside the channel index they
  *  hand the player, so channel_up/channel_down can step within that same
  *  view instead of the whole (unfiltered) channel list. */

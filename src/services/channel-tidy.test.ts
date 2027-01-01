@@ -81,6 +81,31 @@ describe('planTidy', () => {
     expect(planTidy(rows).filter(item => item.kind === 'hide')).toEqual([{ kind: 'hide', key: 'a', keeper: 'c' }]);
   });
 
+  it('keeps the better stream after a clean-up took the quality out of its name', () => {
+    const plan = planTidy([ch('a', 'Alpha HD', 'News'), { ...ch('b', 'Alpha', 'News'), sourceName: 'Alpha UHD' }]);
+    expect(plan).toEqual([{ kind: 'hide', key: 'a', keeper: 'b' }]);
+  });
+
+  it.each(['Alpha Backup', 'Alpha [Geo-blocked]'])('keeps the main stream over %s once that was cleaned up', (sourceName) => {
+    const plan = planTidy([{ ...ch('a', 'Alpha', 'News'), sourceName }, ch('b', 'Alpha', 'News')]);
+    expect(plan).toEqual([{ kind: 'hide', key: 'a', keeper: 'b' }]);
+  });
+
+  it('tells cleaned-up names apart by the country the provider gives', () => {
+    const cleaned = (key: string, sourceName: string) => ({ ...ch(key, 'Alpha', 'News'), sourceName });
+    expect(planTidy([cleaned('a', 'UK: Alpha'), cleaned('b', 'US: Alpha')])).toEqual([]);
+    expect(planTidy([cleaned('a', 'UK: Alpha HD'), ch('b', 'UK: Alpha', 'News')]).filter(item => item.kind === 'hide'))
+      .toEqual([{ kind: 'hide', key: 'b', keeper: 'a' }]);
+  });
+
+  it('goes by the viewer\'s own name over the provider\'s', () => {
+    const named = (key: string, name: string, sourceName: string) => ({ ...ch(key, name, 'News'), sourceName });
+    expect(planTidy([named('a', 'Bravo', 'Alpha'), named('b', 'Charlie', 'Alpha')])).toEqual([]);
+    expect(planTidy([named('a', 'My Alpha HD', 'Bravo FHD')])).toEqual([{ kind: 'rename', key: 'a', name: 'My Alpha' }]);
+    expect(planTidy([named('a', 'Alpha UHD', 'Alpha HD'), ch('b', 'Alpha FHD', 'News')])[1])
+      .toEqual({ kind: 'hide', key: 'b', keeper: 'a' });
+  });
+
   it('does not treat a guide id alone as proof of a shared name', () => {
     const plan = planTidy([
       { ...ch('a', 'Alpha', 'News', 'alpha.id'), tvgShift: 0 },

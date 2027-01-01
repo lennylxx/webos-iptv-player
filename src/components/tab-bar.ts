@@ -86,7 +86,7 @@ interface TabBarHandlers {
   onUnlock: () => void;
 }
 
-// Persistent, docked top section bar (hidden on the full-screen player / EPG).
+// Persistent, docked top section bar (hidden on the full-screen player).
 // Content owns focus by default; D-pad Up off a view's top edge pushes the
 // bar's `tabbar` scope onto the active tab, Left/Right switch section live,
 // Down/Select/Back pop it and hand the keys back into the content. The

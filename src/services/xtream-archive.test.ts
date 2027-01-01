@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Channel } from '../types';
 
 const { getPlaylists, getArchiveListings, getShortEpg } = vi.hoisted(() => ({
@@ -209,6 +209,30 @@ describe('XtreamArchiveService', () => {
     await XtreamArchiveService.load(ch);
     expect(XtreamArchiveService.isAvailable(ch, START * 1000, START * 1000 + 1000)).toBe(false);
     expect(XtreamArchiveService.isAvailable(ch, START * 1000, START * 1000 + 1000, undefined, true)).toBe(true);
+  });
+
+  it('forgets "no archive" on a program that ends after the listing was asked for', async () => {
+    const at = (seconds: number): number => (START + seconds) * 1000;
+    vi.useFakeTimers({ now: at(3590) });
+    onTestFinished(() => { vi.useRealTimers(); });
+    let answer!: () => void;
+    const rows = [
+      { start: START - 3600, stop: START, hasArchive: false },
+      { start: START, stop: START + 3600, hasArchive: false },
+    ];
+    getArchiveListings.mockReturnValueOnce(new Promise(resolve => { answer = () => resolve(rows); }));
+    const ch = channel();
+    const loading = XtreamArchiveService.load(ch);
+    await vi.advanceTimersByTimeAsync(20_000); // it ends while the answer is on its way
+    answer();
+    await loading;
+    expect(XtreamArchiveService.isAvailable(ch, at(0))).toBe(true);
+    expect(XtreamArchiveService.isAvailable(ch, at(-3600))).toBe(false);
+
+    vi.advanceTimersByTime(CONFIG.XTREAM.ARCHIVE_TTL_MS);
+    getArchiveListings.mockResolvedValueOnce(rows);
+    await XtreamArchiveService.load(ch);
+    expect(XtreamArchiveService.isAvailable(ch, at(0))).toBe(false);
   });
 
   it('matches small timestamp differences between XMLTV and Xtream EPG', async () => {

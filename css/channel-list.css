@@ -333,10 +333,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.channel-main .channel-logo-wrap {
-  --logo-size: 48px;
-}
-
 .channel-main .channel-logo-placeholder {
   font-size: 24px;
 }
