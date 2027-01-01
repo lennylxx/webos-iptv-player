@@ -12,7 +12,7 @@ import type {
   PlaylistEntry,
 } from '../types';
 import { channelExactStreamIdentity, channelKey } from '../utils/channel';
-import { sameReplay } from '../utils/catchup-progress';
+import { replayProgramme, sameReplay } from '../utils/catchup-progress';
 import { html, raw, show, hide } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { isSourceEnabled } from '../utils/playlist';
@@ -231,7 +231,7 @@ export class LivePreview {
     this.options.player.enterLivePreview();
     this.options.showChannels(restoreListFocus);
     const index = this.options.player.getCurrentIndex();
-    if (state.catchup) this.options.channelList.setPlaying(index, state.catchup.info.start * 1000);
+    if (state.catchup) this.options.channelList.setPlaying(index, replayProgramme(state.catchup.info));
     else this.options.channelList.setPlaying(index);
     this.options.channelList.render(false);
     if (restoreListFocus) {

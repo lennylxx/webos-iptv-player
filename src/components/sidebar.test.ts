@@ -103,7 +103,7 @@ let container: HTMLElement;
 let el: HTMLElement;
 type SidebarArgs = ConstructorParameters<typeof Sidebar>;
 let getCurrentIndex: Mock<SidebarArgs[1]>;
-let getCurrentCatchupStart: Mock<NonNullable<SidebarArgs[3]>>;
+let getCurrentCatchup: Mock<NonNullable<SidebarArgs[3]>>;
 let onSelect: Mock<SidebarArgs[2]>;
 let sidebar: Sidebar;
 
@@ -120,7 +120,7 @@ beforeEach(() => {
   document.body.appendChild(container);
 
   getCurrentIndex = vi.fn<SidebarArgs[1]>(() => 1);
-  getCurrentCatchupStart = vi.fn<NonNullable<SidebarArgs[3]>>(() => null);
+  getCurrentCatchup = vi.fn<NonNullable<SidebarArgs[3]>>(() => null);
   onSelect = vi.fn<SidebarArgs[2]>();
   recentMock.items = [];
   recentMock.getItems.mockClear();
@@ -129,7 +129,7 @@ beforeEach(() => {
   toastMock.mockClear();
   healthMock.records = {};
   workerMock.failIndexes = false;
-  sidebar = new Sidebar(container, getCurrentIndex, onSelect, getCurrentCatchupStart);
+  sidebar = new Sidebar(container, getCurrentIndex, onSelect, getCurrentCatchup);
   Focus.install();
 });
 
@@ -1015,10 +1015,11 @@ describe('Sidebar', () => {
     });
 
     it('keeps focus on a recent program when another starts at the same time', () => {
+      getCurrentCatchup.mockReturnValue({ start: 1000, title: 'Bravo' });
       const progress = { progStart: 1000, progEnd: 61000, position: 30, duration: 60, updatedAt: 3000, completed: false };
       recentMock.items = ['Alpha', 'Bravo'].map(title => ({
         kind: 'catchup', channel: channels[1], channelIndex: 1, updatedAt: 3000,
-        progress: { ...progress, title, channelKey: title },
+        progress: { ...progress, title, channelKey: 'ch1' },
       }));
       sidebar.refresh();
       sidebar.handleAction('left');
@@ -1027,10 +1028,11 @@ describe('Sidebar', () => {
       sidebar.refresh(true);
       expect(items()[1].classList.contains('focused')).toBe(true);
       expect(items()[0].dataset.key).not.toBe(items()[1].dataset.key);
+      expect(items().map(item => item.classList.contains('playing'))).toEqual([false, true]);
     });
 
     it('distinguishes the playing and focused recent programs across an upload', () => {
-      getCurrentCatchupStart.mockReturnValue(2000);
+      getCurrentCatchup.mockReturnValue({ start: 2000 });
       recentMock.items = [
         {
           kind: 'catchup',

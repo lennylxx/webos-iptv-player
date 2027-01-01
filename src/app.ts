@@ -203,8 +203,8 @@ class App {
     this.player = new Player(this.views.player, () => {
       this.channelList.render();
       this.showView('channels');
-    }, (idx, catchupStart) => {
-      this.channelList.setPlaying(idx, catchupStart);
+    }, (idx, catchup) => {
+      this.channelList.setPlaying(idx, catchup);
       this.scheduleLiveGuide();
       if (this.livePreview?.isShowing) this.channelList.render(false);
     },
@@ -315,7 +315,7 @@ class App {
       this.views.player,
       () => this.player.getCurrentIndex(),
       (idx, catchup, scope) => this.playChannel(idx, catchup, scope),
-      () => this.player.getCurrentCatchupStart(),
+      () => this.player.getCurrentCatchupProgramme(),
       // The OSD's Green hint gives way to the sidebar's favorite.
       () => this.player.refreshOsd(),
     );

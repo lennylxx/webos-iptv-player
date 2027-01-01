@@ -23,6 +23,7 @@ import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
 import { StorageService } from '../services/storage-service';
 import { RecentlyWatchedService, type RecentlyWatchedItem } from '../services/recently-watched';
+import { isSameCatchupProgramme, recentCatchupKey, savedProgramme, type CatchupProgramme } from '../utils/catchup-progress';
 import { ChannelHealthService } from '../services/channel-health';
 import { groupIcon } from './group-icon';
 import { playlistLanguage } from '../utils/group-genre';
@@ -100,7 +101,7 @@ export class ChannelList {
   private currentPlaylist = '';  // '' = All playlists
   private playingIndex = -1;
   private previewFocused = false;
-  private playingCatchupStart: number | null = null;
+  private playingCatchup: CatchupProgramme | null = null;
   private recentItems: RecentlyWatchedItem[] = [];
   private footerReturnRow: string | null = null;
   private readonly logos = new ChannelLogoLoader(2);
@@ -534,7 +535,8 @@ export class ChannelList {
     // A detached focus waits for the next key to resume near where the list was scrolled.
     if (!target && ensureFocus && !this.detachedKey()) {
       playingChannel = this.playingIndex >= 0
-        ? this.container.querySelector<HTMLElement>(`.channel-main [data-channel-index="${this.playingIndex}"]`)
+        ? this.container.querySelector<HTMLElement>(showingRecent ? '.channel-main .recent-item.playing'
+          : `.channel-main [data-channel-index="${this.playingIndex}"]`)
         : null;
       // Default focus: the first channel (an empty list falls through to the
       // first focusable — a group or playlist tab — below).
@@ -976,18 +978,18 @@ export class ChannelList {
     this.loadingChannels = loading;
   }
 
-  setPlaying(idx: number, catchupStart?: number | null): void {
+  setPlaying(idx: number, catchup?: CatchupProgramme | null): void {
     // Stopping playback tunes nothing for the list to land on.
     const moved = idx >= 0 && idx !== this.playingIndex;
-    this.markPlaying(idx, catchupStart);
+    this.markPlaying(idx, catchup);
     if (moved) this.playingMoved = true;
   }
 
   // A channel the list itself tuned: its row already holds focus.
-  private markPlaying(idx: number, catchupStart?: number | null): void {
+  private markPlaying(idx: number, catchup?: CatchupProgramme | null): void {
     this.playingMoved = false;
     this.playingIndex = idx;
-    this.playingCatchupStart = catchupStart ?? null;
+    this.playingCatchup = catchup ?? null;
   }
 
   private channelPosition(globalIdx: number): number {
@@ -1000,6 +1002,11 @@ export class ChannelList {
   // A channel named by global index can sit outside the current filter and
   // outside the virtualized window: widen, center, then focus.
   private revealChannel(globalIdx: number): boolean {
+    if (this.currentGroup === 'builtin:recently-watched') {
+      this.render(false);
+      const row = this.container.querySelector<HTMLElement>('.recent-item.playing');
+      return !!row?.dataset.key && this.revealKey(row.dataset.key);
+    }
     let position = this.channelPosition(globalIdx);
     if (position < 0 && this.currentGroup !== 'builtin:all') {
       this.selectGroup('builtin:all');
@@ -1206,7 +1213,7 @@ export class ChannelList {
     const globalIdx = PlaylistService.indexOf(ch);
     const epgId = EpgService.findChannelId(ch, true);
     const nowPlaying = epgId ? EpgService.getNowPlaying(epgId) : null;
-    const isPlaying = globalIdx === this.playingIndex && this.playingCatchupStart === null;
+    const isPlaying = globalIdx === this.playingIndex && this.playingCatchup === null;
     const key = channelKey(ch);
     const isFav = favs.includes(favoriteKey(ch, favs));
     const showFavoriteStar = isFav && this.currentGroup !== 'builtin:favorites';
@@ -1251,7 +1258,7 @@ export class ChannelList {
     if (item.kind === 'live') {
       const epgId = EpgService.findChannelId(item.channel, true);
       const nowPlaying = epgId ? EpgService.getNowPlaying(epgId) : null;
-      const isPlaying = item.channelIndex === this.playingIndex && this.playingCatchupStart === null;
+      const isPlaying = item.channelIndex === this.playingIndex && this.playingCatchup === null;
       return html`
         <div class="channel-item recent-item recent-live ${isPlaying ? 'playing' : ''}"
              data-key="recent:live:${channelKey(item.channel)}"
@@ -1276,11 +1283,11 @@ export class ChannelList {
       ? item.progress.duration
       : Math.max(1, (item.progress.progEnd - item.progress.progStart) / 1000);
     const percent = Math.round(Math.max(0, Math.min(1, item.progress.position / duration)) * 100);
-    const isPlaying = item.channelIndex === this.playingIndex &&
-      this.playingCatchupStart === item.progress.progStart;
+    const isPlaying = item.channelIndex === this.playingIndex && this.playingCatchup
+      && isSameCatchupProgramme(item.progress, this.playingCatchup);
     return html`
       <div class="channel-item recent-item recent-catchup ${isPlaying ? 'playing' : ''}"
-           data-key="recent:catchup:${item.progress.channelKey}:${item.progress.progStart}"
+           data-key="${recentCatchupKey(item.progress)}"
            data-focusable data-recent-index="${index}" data-channel-index="${item.channelIndex}"
            data-list-position="${index}">
         <div class="channel-number">${item.channelIndex + 1}</div>
@@ -1326,7 +1333,7 @@ export class ChannelList {
       this.render();
       return;
     }
-    this.markPlaying(item.channelIndex, item.progress.progStart);
+    this.markPlaying(item.channelIndex, savedProgramme(item.progress));
     this.onChannelSelect(item.channelIndex, catchup, this.currentScope());
   }
 

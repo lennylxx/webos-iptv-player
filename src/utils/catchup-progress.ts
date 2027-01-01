@@ -23,6 +23,15 @@ export function savedProgramme(entry: CatchupProgressEntry): CatchupProgramme {
   return { start: entry.progStart, title: entry.title, catchupId: entry.catchupId };
 }
 
+export function recentCatchupKey(entry: CatchupProgressEntry): string {
+  const identity = entry.catchupId ? 'id:' + entry.catchupId : 'title:' + (entry.title ?? '');
+  return `recent:catchup:${entry.channelKey}:${entry.progStart}:${JSON.stringify(identity)}`;
+}
+
+export function replayProgramme(info: CatchupInfo): CatchupProgramme {
+  return { start: info.start * 1000, title: info.title, catchupId: info.catchupId };
+}
+
 // Rebuilds fill slots in order. Keep the original key for the first program.
 export function catchupSlot(entries: Record<string, CatchupProgressEntry>, entry: CatchupProgressEntry): string {
   const base = `${entry.channelKey}|${entry.progStart}`;

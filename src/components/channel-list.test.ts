@@ -773,7 +773,7 @@ describe('ChannelList.render', () => {
         completed: false,
       },
     };
-    const other = { ...catchup, progress: { ...catchup.progress, channelKey: 'old', title: 'Program Beta' } };
+    const other = { ...catchup, progress: { ...catchup.progress, title: 'Program\nBeta' } };
     recentMock.items = [live, catchup, other];
 
     list.render();
@@ -783,6 +783,14 @@ describe('ChannelList.render', () => {
 
     expect(channelItems()).toHaveLength(3);
     expect(channelItems()[1].dataset.key).not.toBe(channelItems()[2].dataset.key);
+    list.setPlaying(1, { start: 1000, title: other.progress.title });
+    hover(channelItems()[2]);
+    Focus.flush();
+    list.render();
+    expect(channelItems().map(row => row.classList.contains('playing'))).toEqual([false, false, true]);
+    expect(ringed(channelItems()[2])).toBe(true);
+    list.highlightEntryPoint();
+    expect(ringed(channelItems()[2])).toBe(true);
     expect(channelItems()[0]).not.toBe(spacer);
     expect(channelItems()[0].querySelector('.recent-kind-badge')?.textContent).toBe('LIVE');
     expect(channelItems()[1].querySelector('.recent-kind-badge')?.textContent).toBe('CATCH-UP');

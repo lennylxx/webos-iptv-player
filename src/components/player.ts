@@ -48,6 +48,7 @@ import { StorageService, type UpNextTiming } from '../services/storage-service';
 import type { AspectRatio } from '../services/aspect-ratio';
 import { PlayerAspect } from './player-aspect';
 import { CatchupSession } from './catchup-session';
+import { replayProgramme, type CatchupProgramme } from '../utils/catchup-progress';
 import { LiveAudio } from './live-audio';
 import { LiveDvrClock, liveStartTarget, oldestDvrTarget } from './live-dvr-clock';
 import {
@@ -130,7 +131,7 @@ const STREAMING_MIMES = new Set(['application/vnd.apple.mpegurl', 'application/d
 export class Player {
   private container: HTMLElement;
   private onBack: () => void;
-  private onTvPlaybackChanged: (channelIndex: number, catchupStart: number | null) => void;
+  private onTvPlaybackChanged: (channelIndex: number, catchup: CatchupProgramme | null) => void;
   private canAutoRevealOsd: () => boolean;
   private onChannelHealthChanged: () => void;
   private videoEl: HTMLVideoElement | null = null;
@@ -287,7 +288,7 @@ export class Player {
   constructor(
     container: HTMLElement,
     onBack: () => void,
-    onTvPlaybackChanged: (channelIndex: number, catchupStart: number | null) => void = () => {},
+    onTvPlaybackChanged: (channelIndex: number, catchup: CatchupProgramme | null) => void = () => {},
     canAutoRevealOsd: () => boolean = () => true,
     onChannelHealthChanged: () => void = () => {},
     private onPlaybackStateChanged: () => void = () => {},
@@ -1364,7 +1365,7 @@ export class Player {
     this.liveFailure = null;
     this.liveDvr.forgetEdge();
     this.liveDvr.joinLive();
-    this.onTvPlaybackChanged(channelIndex, catchup ? catchup.start * 1000 : null);
+    this.onTvPlaybackChanged(channelIndex, this.getCurrentCatchupProgramme());
     const plan = catchup && channel.catchup !== 'xtream'
       ? catchupPlan(channel.catchup, channel.catchupSource, channel.url)
       : null;
@@ -3750,6 +3751,10 @@ export class Player {
     return this.catchupInfo ? this.catchupInfo.start * 1000 : null;
   }
 
+  getCurrentCatchupProgramme(): CatchupProgramme | null {
+    return this.catchupInfo ? replayProgramme(this.catchupInfo) : null;
+  }
+
   getCurrentChannel(): Channel | null {
     return this.currentChannel;
   }
@@ -3771,7 +3776,7 @@ export class Player {
     if (!resolved || (deferRetune && streamChanged && !sameParentalScope(current, resolved.channel)
         && !ParentalControlService.decision(liveParentalRequest(resolved.channel)).allowed)) {
       this.currentIndex = -1;
-      this.onTvPlaybackChanged(-1, this.catchupInfo ? this.catchupInfo.start * 1000 : null);
+      this.onTvPlaybackChanged(-1, this.getCurrentCatchupProgramme());
       this.onPlaybackStateChanged();
       return;
     }
@@ -3842,10 +3847,7 @@ export class Player {
         && saved.exact === channelExactStreamKey(resolved.channel)) {
       StorageService.setLastChannel({ ...saved, index: resolved.channelIndex });
     }
-    this.onTvPlaybackChanged(
-      resolved.channelIndex,
-      this.catchupInfo ? this.catchupInfo.start * 1000 : null,
-    );
+    this.onTvPlaybackChanged(resolved.channelIndex, this.getCurrentCatchupProgramme());
     this.onPlaybackStateChanged();
   }
 

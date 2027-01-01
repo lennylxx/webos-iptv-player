@@ -18,7 +18,7 @@ import { $, html, inShownView, onceTransitionEnd, raw, type Safe } from '../util
 import { morph } from '../utils/morph';
 import { rankChannels } from '../utils/channel-search';
 import { channelKey, groupDisplayLabel } from '../utils/channel';
-import { isSameCatchupProgramme } from '../utils/catchup-progress';
+import { isSameCatchupProgramme, recentCatchupKey, savedProgramme, type CatchupProgramme } from '../utils/catchup-progress';
 import { playlistTabAfterReload } from '../utils/playlist';
 import { formatPosition } from '../utils/time';
 import { getLocale, t, type SupportedLocale } from '../i18n';
@@ -77,7 +77,7 @@ export class Sidebar {
   private el: HTMLElement | null;
   private getCurrentIndex: () => number;
   private onSelectChannel: (index: number, catchup?: CatchupInfo, scope?: ChannelScope) => void;
-  private getCurrentCatchupStart: () => number | null;
+  private getCurrentCatchup: () => CatchupProgramme | null;
   private isVisible = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private cancelHide: (() => void) | null = null;
@@ -142,12 +142,12 @@ export class Sidebar {
     container: HTMLElement,
     getCurrentIndex: () => number,
     onSelectChannel: (index: number, catchup?: CatchupInfo, scope?: ChannelScope) => void,
-    getCurrentCatchupStart: () => number | null = () => null,
+    getCurrentCatchup: () => CatchupProgramme | null = () => null,
     private onVisibilityChange: () => void = () => {},
   ) {
     this.getCurrentIndex = getCurrentIndex;
     this.onSelectChannel = onSelectChannel;
-    this.getCurrentCatchupStart = getCurrentCatchupStart;
+    this.getCurrentCatchup = getCurrentCatchup;
     this.el = $('#player-sidebar', container);
     // The pane indices stay as the virtual lists' cache; the scope holds the
     // focused item's data-key and owns its ring and reveal.
@@ -560,9 +560,7 @@ export class Sidebar {
         if (item.channelIndex !== globalIdx) return false;
         if (!recent) return true;
         return recent.kind === 'live' ? item.kind === 'live'
-          : item.kind === 'catchup' && isSameCatchupProgramme(item.progress, {
-            start: recent.progress.progStart, title: recent.progress.title, catchupId: recent.progress.catchupId,
-          });
+          : item.kind === 'catchup' && isSameCatchupProgramme(item.progress, savedProgramme(recent.progress));
       });
     }
     const channel = PlaylistService.getByIndex(globalIdx);
@@ -591,7 +589,7 @@ export class Sidebar {
 
   private entryKey({ globalIdx, recent }: SidebarEntry): string {
     return recent?.kind === 'catchup'
-      ? `recent:catchup:${recent.progress.channelKey}:${String(recent.progress.progStart)}`
+      ? recentCatchupKey(recent.progress)
       : `ch:${String(globalIdx)}`;
   }
 
@@ -971,7 +969,7 @@ export class Sidebar {
       if (entry) visibleEntries.push(entry);
     }
     const currentIdx = this.getCurrentIndex();
-    const currentCatchupStart = this.getCurrentCatchupStart();
+    const currentCatchup = this.getCurrentCatchup();
     const currentTab = tabs.find(t => t.id === this.playlist);
     const activeGroup = groups.find(item => item.id === this.group) || groups[0];
     const widthProbeGroup = this.groupWidthProbe ?? groups[0];
@@ -1040,8 +1038,8 @@ export class Sidebar {
             const i = range.start + offset;
             const catchup = recent?.kind === 'catchup' ? recent : null;
             const isPlaying = globalIdx === currentIdx && (catchup
-              ? catchup.progress.progStart === currentCatchupStart
-              : currentCatchupStart === null);
+              ? currentCatchup && isSameCatchupProgramme(catchup.progress, currentCatchup)
+              : currentCatchup === null);
             const title = catchup ? catchup.progress.title ?? ch.name : ch.name;
             const subtitle = catchup
               ? t('channel.resumeAt', {
