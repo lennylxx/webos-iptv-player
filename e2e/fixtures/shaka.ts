@@ -1,4 +1,4 @@
-import { expect, routePlaylist, seedPlaylist, type Page, liveLoaded } from './helpers';
+import { expect, routePlaylist, seedPlaylist, type Page, liveLoaded } from '../helpers';
 
 export const DASH_URL = 'http://host/a.mpd';
 
