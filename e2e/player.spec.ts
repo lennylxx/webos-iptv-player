@@ -268,9 +268,26 @@ test('large sidebar decodes visible logos before revealing one per frame', async
   await expect.poll(() => page.evaluate(() =>
     (window as unknown as { resolveSidebarLogoDecodes: () => number })
       .resolveSidebarLogoDecodes())).toBeGreaterThan(1);
-  await expect(page.locator('.channel-main img.channel-logo').first()).toHaveCSS('width', '48px');
+  const liveLogo = page.locator('.channel-main img.channel-logo').first();
+  await expect(liveLogo).toHaveCSS('width', '72px');
+  await expect(liveLogo).toHaveCSS('height', '56px');
+  await expect(liveLogo).toHaveCSS('object-fit', 'contain');
+  await expect(liveLogo).toHaveCSS('filter', 'none');
+  const lightFilter = 'drop-shadow(rgb(31, 36, 48) 0px 0px 1px)';
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'daylight'; });
+  await expect(liveLogo).toHaveCSS('filter', lightFilter);
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
+  const osdLogo = page.locator('#player-osd .osd-channel-logo');
+  await expect(osdLogo).toBeVisible();
+  await expect(osdLogo).toHaveCSS('width', '72px');
+  await expect(osdLogo).toHaveCSS('height', '56px');
+  await expect(osdLogo).toHaveCSS('object-fit', 'contain');
+  await expect(osdLogo).toHaveCSS('object-position', '50% 50%');
+  await expect(osdLogo).toHaveCSS('filter', 'none');
+  await page.evaluate(() => { document.documentElement.dataset.overlay = 'frosted'; });
+  await expect(osdLogo).toHaveCSS('filter', lightFilter);
+  await page.evaluate(() => { document.documentElement.dataset.overlay = 'dark'; });
   await dismissPlayerOsd(page);
   await page.keyboard.press('ArrowLeft');
 
@@ -300,7 +317,12 @@ test('large sidebar decodes visible logos before revealing one per frame', async
   });
   expect(counts.resolved).toBeGreaterThan(1);
   expect(counts.shown[counts.shown.length - 1]).toBeGreaterThan(1);
-  await expect(sidebar.locator('img.channel-logo').first()).toHaveCSS('width', '40px');
+  const sidebarLogo = sidebar.locator('img.channel-logo').first();
+  await expect(sidebarLogo).toHaveCSS('width', '72px');
+  await expect(sidebarLogo).toHaveCSS('height', '56px');
+  await expect(sidebarLogo).toHaveCSS('filter', 'none');
+  await page.evaluate(() => { document.documentElement.dataset.overlay = 'frosted'; });
+  await expect(sidebarLogo).toHaveCSS('filter', lightFilter);
   for (let index = 1; index < counts.shown.length; index++) {
     expect(counts.shown[index] - counts.shown[index - 1]).toBeLessThanOrEqual(1);
   }

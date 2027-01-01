@@ -1161,21 +1161,25 @@ http://host/f`);
     const rows = page.locator(layout === 'timeline' ? '.tl-row' : '.epg-channel-item');
     const initial = rows.nth(3).locator('.channel-logo-placeholder');
     await expect(initial).toHaveText('D');
-    await expect(initial).toHaveCSS('width', '40px');
+    await expect(initial).toHaveCSS('width', '64px');
+    expect(await initial.evaluate(el => {
+      const tile = getComputedStyle(el, '::after');
+      return [tile.width, tile.height, tile.marginLeft, tile.marginRight];
+    })).toEqual(['48px', '48px', '8px', '8px']);
     await expect(rows.nth(4).locator('img.channel-logo')).toHaveAttribute('src', 'http://host/e.png');
     const blank = rows.nth(5).locator('.channel-logo-wrap');
     await expect(blank).toBeEmpty();
     await expect(blank).not.toHaveClass(/channel-logo-placeholder/);
-    await expect(blank).toHaveCSS('width', '40px');
-    await expect(blank).toHaveCSS('height', '40px');
+    await expect(blank).toHaveCSS('width', '64px');
+    await expect(blank).toHaveCSS('height', '48px');
     for (const [index, src] of ['http://host/a.png', 'http://host/b.png', 'http://host/d.png'].entries()) {
       const row = rows.nth(index);
       const logo = row.locator('img.channel-logo');
       await expect(logo).toHaveAttribute('src', src);
       const box = (await logo.boundingBox())!;
-      expect([box.width, box.height]).toEqual([40, 40]);
+      expect([box.width, box.height]).toEqual([64, 48]);
       const name = (await row.locator('.tl-name, .epg-ch-name').boundingBox())!;
-      expect(box.x + box.width).toBeLessThan(name.x);
+      expect(name.x - box.x - box.width).toBeCloseTo(16, 0);
       expect(Math.abs(box.y + box.height / 2 - name.y - name.height / 2)).toBeLessThanOrEqual(1);
     }
   });

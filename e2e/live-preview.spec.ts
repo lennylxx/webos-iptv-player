@@ -1247,9 +1247,19 @@ test('the Timeline keeps the legend under the details and the picture on the rig
     localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline'));
     localStorage.setItem('iptv_text_size', JSON.stringify('150'));
   });
-  await setup(page, { enabled: true, epg: GUIDE_EPG, playlist: CHANNELS.replace(',ch1', ',' + 'Channel '.repeat(40)) });
+  await page.route('http://host/logo.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="60"><path fill="white" d="M0 0h120v60H0zM140 0h40v60h-40z"/></svg>',
+  }));
+  const playlist = CHANNELS.replace(',ch1', ' tvg-logo="http://host/logo.svg",' + 'Channel '.repeat(40));
+  await setup(page, { enabled: true, epg: GUIDE_EPG, playlist });
   await enterTab(page, 'epg');
   const toolbar = page.locator('.epg-tl-toolbar');
+  const image = toolbar.locator('.epg-info-logo img');
+  await expect(image).toHaveCSS('object-fit', 'contain');
+  await expect(image).toHaveCSS('object-position', '50% 50%');
+  await expect(image).toHaveCSS('width', '120px');
+  await expect(image).toHaveCSS('height', '76px');
   await expect(toolbar.locator('.epg-info-footer .epg-legend-item')).toHaveCount(3);
   expect(await toolbar.evaluate(el => {
     const name = el.querySelector('.epg-info-channel')!;
@@ -1259,7 +1269,7 @@ test('the Timeline keeps the legend under the details and the picture on the rig
     const logo = rect('.epg-info-logo');
     return name.clientWidth > 0 && name.scrollWidth > name.clientWidth
       && getComputedStyle(name).textOverflow === 'ellipsis'
-      && logo.left === 80 && logo.width === 76 && logo.height === 76
+      && logo.left === 80 && logo.width === 120 && logo.height === 76
       && rect('.epg-info-title').left === logo.right + 20 && rect('.epg-info-channel').left === logo.right + 20
       && rect('.epg-info-status + span').left === rect('.epg-info-title').left
       && Math.abs(rect('.live-badge').left + rect('.live-badge').width / 2 - logo.left - logo.width / 2) < 1
@@ -1276,7 +1286,13 @@ test('the Timeline keeps the legend under the details and the picture on the rig
 test('the Timeline still shows seven and a half rows beside the window', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline')));
   await setup(page, { enabled: true, epg: GUIDE_EPG });
+  const tile = (selector: string) => page.locator(selector).first().evaluate(el => {
+    const style = getComputedStyle(el, '::after');
+    return [el.clientWidth, style.width, style.height, style.marginLeft, style.marginRight];
+  });
+  expect(await tile('.channel-main .channel-logo-placeholder')).toEqual([72, '56px', '56px', '8px', '8px']);
   await enterTab(page, 'epg');
+  expect(await tile('.epg-info-logo:empty')).toEqual([120, '76px', '76px', '22px', '22px']);
   const rows = await page.evaluate(() => {
     const view = document.querySelector('.epg-tl')!.getBoundingClientRect();
     const ruler = document.querySelector('.epg-tl-count')!.getBoundingClientRect().height;

@@ -29,8 +29,8 @@ const EPG = `<?xml version="1.0" encoding="UTF-8"?><tv>
 
 interface Seed { startMs: number; endMs: number; position: number; duration: number; completed: boolean }
 
-async function setup(page: Page, seed?: Seed): Promise<void> {
-  await routePlaylist(page, M3U);
+async function setup(page: Page, seed?: Seed, playlist = M3U): Promise<void> {
+  await routePlaylist(page, playlist);
   await routeLiveManifest(page); // live stream for the channel
   await page.route('**/catchup.m3u8**', (r) =>
     r.fulfill({ status: 200, contentType: 'application/vnd.apple.mpegurl', body: LIVE_MANIFEST }));
@@ -84,6 +84,27 @@ async function focusPastProgramme(page: Page): Promise<void> {
 
 const partial: Seed = { startMs: PAST_START, endMs: PAST_END, position: 1800, duration: 3600, completed: false };
 const watched: Seed = { startMs: PAST_START, endMs: PAST_END, position: 3600, duration: 3600, completed: true };
+
+test('the Timeline replay icon stays inside the time column at the largest text size', async ({ page }) => {
+  const extra = Array.from({ length: 999 }, (_, i) => `#EXTINF:-1,ch${i + 2}\nhttp://host/${i + 2}`);
+  await setup(page, undefined, [M3U, ...extra].join('\n'));
+  await page.addInitScript(() => {
+    localStorage.setItem('iptv_guide_layout', JSON.stringify('timeline'));
+    localStorage.setItem('iptv_text_size', JSON.stringify('150'));
+    localStorage.setItem('iptv_live_preview', 'false');
+  });
+  await page.goto('/');
+  await liveLoaded(page);
+  await key(page, 403);
+  await expect(page.locator('.epg-tl-detail')).toContainText('Live Show');
+  await page.keyboard.press('ArrowLeft');
+  const range = page.locator('.epg-tl-range');
+  const icon = range.locator('.epg-replay-glyph');
+  await expect(icon).toBeVisible();
+  const box = (await range.boundingBox())!;
+  const glyph = (await icon.boundingBox())!;
+  expect(glyph.x + glyph.width).toBeLessThanOrEqual(box.x + box.width + 1);
+});
 
 test.describe('EPG catch-up resume markers', () => {
   test('a partial entry shows a Resume badge and a half-filled progress bar', async ({ page }) => {

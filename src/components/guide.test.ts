@@ -3204,7 +3204,7 @@ describe('Guide timeline layout', () => {
     state.channels = state.channels.slice();
     guide.render();
 
-    expect(container.style.getPropertyValue('--tl-name-left')).toBe('192px');
+    expect(container.style.getPropertyValue('--tl-name-left')).toBe('216px');
     expect(container.querySelector<HTMLElement>('.epg-tl-when')!.style.paddingLeft).toBe('');
   });
 

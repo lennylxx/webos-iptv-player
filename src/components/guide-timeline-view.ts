@@ -33,7 +33,7 @@ const STATE_BAR = 3;
 const CH_PAD = 18;
 const CH_NUM_W = 44;
 const CH_GAP = 16;
-const LOGO_WIDTH = 40;
+const LOGO_WIDTH = 64;
 // Canvas ignores tabular-nums, so the widest number gets some room.
 const CH_NUM_SLACK = 2;
 

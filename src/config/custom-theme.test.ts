@@ -70,6 +70,12 @@ describe('compileTheme', () => {
     }
   });
 
+  it('derives the logo shadow from the saved background, not the original preset', () => {
+    const filter = (bg: string) => decls(customThemeCss('custom-a1', { '--bg-primary': bg }))['--channel-logo-filter'];
+    expect(filter('#101020')).toBe('none');
+    expect(filter('#eeeeff')).toBe('drop-shadow(0 0 1px var(--text-primary))');
+  });
+
   it('supplies date colors for older saved themes without changing their status colors', () => {
     const saved = {
       '--bg-tertiary': '#eeeeee', '--bg-card': '#ffffff', '--text-primary': '#777777',

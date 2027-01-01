@@ -485,6 +485,9 @@ export function customThemeCss(id: string, vars: Record<string, string>): string
   const safe = sanitizeVars(vars);
   // Older themes store compiled colors from before the Guide had its own text tokens.
   fillDateColors(safe);
+  const background = normalizeHex(safe['--bg-primary']);
+  if (background) safe['--channel-logo-filter'] = isLightBackground(background)
+    ? 'drop-shadow(0 0 1px var(--text-primary))' : 'none';
   const body = Object.keys(safe).map(name => `${name}:${safe[name]};`).join('');
   return `[data-theme="${id}"][data-theme="${id}"]{${body}}`;
 }

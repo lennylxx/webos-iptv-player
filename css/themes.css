@@ -447,6 +447,7 @@
 [data-theme="daylight"],
 [data-theme="pastel-latte"],
 [data-theme="paper-light"] {
+  --channel-logo-filter: drop-shadow(0 0 1px var(--text-primary));
   --catalog-stack: var(--text-secondary);
   --catalog-stack-near-opacity: 0.45;
   --catalog-stack-far-opacity: 0.22;
