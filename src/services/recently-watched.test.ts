@@ -36,11 +36,8 @@ const { data, archiveMock, storageMock, epgMock, playlistMock } = vi.hoisted(() 
     },
     playlistMock: {
       channels: data.channels,
-      resolveChannelKey: vi.fn((key: string, _stream?: string, prefer?: (ch: Channel) => boolean) => {
-        const shared = data.channels.filter(ch => channelKey(ch) === key);
-        const exact = (prefer && shared.find(prefer)) || shared[0];
-        return exact ? { channel: exact, channelIndex: data.channels.indexOf(exact) } : null;
-      }),
+      indicesOfKey: vi.fn((key: string) => data.channels.flatMap((ch, i) => channelKey(ch) === key ? [i] : [])),
+      getByIndex: (i: number) => data.channels[i],
     },
   };
 });
@@ -91,7 +88,7 @@ beforeEach(() => {
   epgMock.catchupIdsKnown.mockReset().mockReturnValue(true);
   archiveMock.load.mockClear();
   archiveMock.isAvailable.mockClear().mockImplementation(() => data.available);
-  playlistMock.resolveChannelKey.mockClear();
+  playlistMock.indicesOfKey.mockClear();
   storageMock.clearCatchupProgress.mockClear();
 });
 
@@ -107,7 +104,7 @@ describe('RecentlyWatchedService.getItems', () => {
 
     expect(items.map(item => item.kind)).toEqual(['catchup', 'live']);
     expect(items.map(item => item.channelIndex)).toEqual([1, 0]);
-    expect(playlistMock.resolveChannelKey).toHaveBeenCalledTimes(2);
+    expect(playlistMock.indicesOfKey).toHaveBeenCalledTimes(2);
   });
 
   it('shows the entry in the filtered playlist among channels sharing a key', () => {

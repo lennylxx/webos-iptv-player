@@ -149,6 +149,7 @@ class App {
     log.info('Initializing app');
     await StorageService.init();
     StorageService.setMigratedReminderHandler(removed => ReminderService.migrated(removed));
+    StorageService.setLiveRecordLookup(PlaylistService);
     ParentalControlService.reload();
     // The phone shows the recent and favorite channels as soon as they change.
     StorageService.setChannelListsChangedHandler(() => this.companion?.notify());

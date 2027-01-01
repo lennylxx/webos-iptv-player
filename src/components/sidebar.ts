@@ -18,6 +18,7 @@ import { $, html, inShownView, onceTransitionEnd, raw, type Safe } from '../util
 import { morph } from '../utils/morph';
 import { rankChannels } from '../utils/channel-search';
 import { channelKey, groupDisplayLabel } from '../utils/channel';
+import { isSameCatchupProgramme } from '../utils/catchup-progress';
 import { playlistTabAfterReload } from '../utils/playlist';
 import { formatPosition } from '../utils/time';
 import { getLocale, t, type SupportedLocale } from '../i18n';
@@ -559,7 +560,9 @@ export class Sidebar {
         if (item.channelIndex !== globalIdx) return false;
         if (!recent) return true;
         return recent.kind === 'live' ? item.kind === 'live'
-          : item.kind === 'catchup' && item.progress.progStart === recent.progress.progStart;
+          : item.kind === 'catchup' && isSameCatchupProgramme(item.progress, {
+            start: recent.progress.progStart, title: recent.progress.title, catchupId: recent.progress.catchupId,
+          });
       });
     }
     const channel = PlaylistService.getByIndex(globalIdx);
@@ -588,7 +591,7 @@ export class Sidebar {
 
   private entryKey({ globalIdx, recent }: SidebarEntry): string {
     return recent?.kind === 'catchup'
-      ? `recent:catchup:${String(globalIdx)}:${String(recent.progress.progStart)}`
+      ? `recent:catchup:${recent.progress.channelKey}:${String(recent.progress.progStart)}`
       : `ch:${String(globalIdx)}`;
   }
 
@@ -1049,7 +1052,7 @@ export class Sidebar {
             return html`
               <div class="sidebar-ch-item ${isPlaying ? 'playing' : ''}"
                    data-key="${key}" data-channel-key="${catchup
-                     ? `${channelKey(ch)}:${catchup.progress.progStart}` : channelKey(ch)}"
+                     ? `${catchup.progress.channelKey}:${catchup.progress.progStart}` : channelKey(ch)}"
                    data-focusable data-sidebar-index="${globalIdx}" data-sidebar-pos="${i}"
                    style="top:${this.channelVirtualizer.getItemOffset(i)}px">
                 <span class="ch-num">${globalIdx + 1}</span>

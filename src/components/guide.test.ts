@@ -1665,6 +1665,20 @@ describe('Guide catch-up resume markers', () => {
     expect(container.querySelector('[data-prog-idx="0"] .epg-catchup-badge')!.textContent).toContain('Resume');
   });
 
+  it('shows separate progress when two keys hold different programs at the same start', () => {
+    const [first, ...rest] = state.programmes['Chan A'];
+    state.programmes['Chan A'] = [first, { ...first, title: 'Other' }, ...rest];
+    const progress = { progStart: first.start.getTime(), progEnd: first.stop.getTime(),
+      position: 1800, duration: 3600, updatedAt: 1 };
+    storageMock.getCatchupProgressList.mockReturnValue([
+      { ...progress, channelKey: 'ck1', title: first.title, completed: false },
+      { ...progress, channelKey: 'ck2', title: 'Other', completed: true },
+    ]);
+    guide.render();
+    expect(container.querySelector('[data-prog-idx="0"] .epg-catchup-progress-fill')).not.toBeNull();
+    expect(container.querySelector('[data-prog-idx="1"] .epg-catchup-badge')?.textContent).toContain('Watched');
+  });
+
   it('shows the progress on every program sharing its start and title', () => {
     const startMs = new Date(Y, M, D, 10, 0).getTime();
     const [first, ...rest] = state.programmes['Chan A'];

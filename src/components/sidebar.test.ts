@@ -1014,6 +1014,21 @@ describe('Sidebar', () => {
       expect(row.querySelector('.channel-health-dot')).toBeNull();
     });
 
+    it('keeps focus on a recent program when another starts at the same time', () => {
+      const progress = { progStart: 1000, progEnd: 61000, position: 30, duration: 60, updatedAt: 3000, completed: false };
+      recentMock.items = ['Alpha', 'Bravo'].map(title => ({
+        kind: 'catchup', channel: channels[1], channelIndex: 1, updatedAt: 3000,
+        progress: { ...progress, title, channelKey: title },
+      }));
+      sidebar.refresh();
+      sidebar.handleAction('left');
+      groupItems()[2].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      sidebar.handleAction('down');
+      sidebar.refresh(true);
+      expect(items()[1].classList.contains('focused')).toBe(true);
+      expect(items()[0].dataset.key).not.toBe(items()[1].dataset.key);
+    });
+
     it('distinguishes the playing and focused recent programs across an upload', () => {
       getCurrentCatchupStart.mockReturnValue(2000);
       recentMock.items = [

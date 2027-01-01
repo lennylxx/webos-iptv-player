@@ -22,8 +22,12 @@ export type RecentlyWatchedItem =
       updatedAt: number;
     };
 
-function matchesPlaylist(channel: Channel, playlistId?: string): boolean {
-  return !playlistId || channel.playlistIds.includes(playlistId);
+function historyChannel(key: string, playlistId?: string) {
+  for (const channelIndex of PlaylistService.indicesOfKey(key, 'history')) {
+    const channel = PlaylistService.getByIndex(channelIndex);
+    if (channel && (!playlistId || channel.playlistIds.includes(playlistId))) return { channel, channelIndex };
+  }
+  return null;
 }
 
 interface CatchupIdLookup {
@@ -63,9 +67,8 @@ export const RecentlyWatchedService = {
     const items: RecentlyWatchedItem[] = [];
 
     for (const entry of StorageService.getRecentlyWatchedLive()) {
-      const resolved = PlaylistService.resolveChannelKey(entry.channelKey, undefined,
-        channel => matchesPlaylist(channel, playlistId));
-      if (!resolved || !matchesPlaylist(resolved.channel, playlistId)) continue;
+      const resolved = historyChannel(entry.channelKey, playlistId);
+      if (!resolved) continue;
       items.push({
         kind: 'live',
         ...resolved,
@@ -75,9 +78,8 @@ export const RecentlyWatchedService = {
 
     for (const stored of StorageService.getAllCatchupProgress()) {
       if (stored.completed || stored.position < CONFIG.CATCHUP.RESUME_MIN_SECS) continue;
-      const resolved = PlaylistService.resolveChannelKey(stored.channelKey, undefined,
-        channel => matchesPlaylist(channel, playlistId));
-      if (!resolved || !matchesPlaylist(resolved.channel, playlistId)) continue;
+      const resolved = historyChannel(stored.channelKey, playlistId);
+      if (!resolved) continue;
       const lookup = savedCatchupId(resolved.channel, stored);
       // Kept until the guide can say whether the program has an id.
       if (!lookup.known) continue;

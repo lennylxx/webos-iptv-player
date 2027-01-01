@@ -48,7 +48,7 @@ export function addressStreamId(ch: Channel, account: PlaylistEntry): string | u
 export function bindLiveChannel(
   ch: Channel, account: PlaylistEntry, pending: ReadonlySet<string> | undefined,
   matches: ReadonlyMap<string, string[]>,
-): void {
+): string | undefined {
   if (!ch.playlistIds.includes(account.id)) return;
   const id = ch.liveStreamId || addressStreamId(ch, account);
   if (!id || !/^\d+$/.test(id)) return;
@@ -56,6 +56,13 @@ export function bindLiveChannel(
   const old = pending?.size ? channelUrlKey(ch) : undefined;
   const stable = 'xc:' + encodeURIComponent(account.id) + ':' + id;
   bindChannelKey(ch, stable, matches.get(stable) ?? (old && pending?.has(old) ? [old] : undefined));
+  return stable;
+}
+
+export function ownedByOtherAccount(url: string, id: string, accounts: readonly OriginalAccount[]): boolean {
+  const path = url.split(/[?|]|%7c/i, 1)[0];
+  const prefix = parseInt(fnv1a(path.slice(0, path.lastIndexOf('/') + 1)), 16);
+  return accounts.some(other => other.id !== id && (other.live === prefix || other.bare === prefix));
 }
 
 export function originalKeys(
@@ -75,10 +82,7 @@ export function originalKeys(
   const portalQuery = keys.has(exact) && ch.url.includes('?') && (path.length === end || path[end] === '/')
     && fnv1a(path.slice(0, end)) === account.portal && explicitQueryStreamId(ch.url) === id;
   if (ch.liveStreamId === id && (ch.xtreamDirect || portalQuery)) {
-    const prefix = parseInt(fnv1a(path.slice(0, path.lastIndexOf('/') + 1)), 16);
-    const ownedElsewhere = accounts.some(other => other.id !== account.id
-      && (other.live === prefix || other.bare === prefix));
-    if (!ownedElsewhere) {
+    if (!ownedByOtherAccount(path, account.id, accounts)) {
       candidates.push(exact);
       if (ch.xtreamDirect && livePath) {
         const stem = path.replace(/\.(ts|m3u8)$/i, '');

@@ -1,11 +1,11 @@
-import type { Action, CatchupProgressEntry, Channel, Programme } from '../types';
+import type { Action, Channel, Programme } from '../types';
 import { html, inShownView, raw, type Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { channelKey } from '../utils/channel';
 import { PlaylistService } from '../services/playlist-service';
 import { EpgService } from '../services/epg-service';
 import { StorageService } from '../services/storage-service';
-import { catchupProgramme, isSameCatchupProgramme } from '../utils/catchup-progress';
+import { catchupProgramme, findCatchupProgress } from '../utils/catchup-progress';
 import { XtreamArchiveService } from '../services/xtream-archive';
 import {
   formatTime,
@@ -634,17 +634,7 @@ export class ScheduleLayout implements GuideLayoutView {
     this.scheduleProgrammeChange(programmes);
     this.showScheduleTranslations(channel, programmes, programmeViewport);
     // Load catch-up progress once per render for the current channel.
-    const channelHasCatchup = !!channel && hasCatchup(channel);
-    let progressMap: Map<number, CatchupProgressEntry> | undefined;
-    if (channelHasCatchup && channel) {
-      const chKey = channelKey(channel);
-      const entries = StorageService.getCatchupProgressList(chKey);
-      progressMap = new Map(entries.map(e => [e.progStart, e]));
-    }
-    const progressOf = (p: Programme): CatchupProgressEntry | undefined => {
-      const entry = progressMap?.get(p.start.getTime());
-      return entry && isSameCatchupProgramme(entry, catchupProgramme(p)) ? entry : undefined;
-    };
+    const entries = channel && hasCatchup(channel) ? StorageService.getCatchupProgressList(channelKey(channel)) : [];
 
     morph(this.container, html`
       <div class="epg-view" data-key="epg-schedule">
@@ -727,7 +717,9 @@ export class ScheduleLayout implements GuideLayoutView {
                       ? XtreamArchiveService.isAvailable(channel, startMs, now, p.catchupId)
                       : false;
                     const replaying = channel && this.host.isReplaying(channel, p);
-                    const progress = !replaying && catchupAvailable && channelHasCatchup ? progressOf(p) : undefined;
+                    const progress = !replaying && catchupAvailable
+                      ? findCatchupProgress(entries, catchupProgramme(p))
+                      : undefined;
                     const view = programView(liveSource(channel), p);
                     return html`
                       <div class="epg-programme-item

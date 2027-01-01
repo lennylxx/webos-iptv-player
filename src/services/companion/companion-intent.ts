@@ -845,9 +845,9 @@ export class CompanionAsk {
     const keys = (previous ? [previous] : []).concat(StorageService.getRecentlyWatchedLive().map(entry => entry.channelKey));
     for (const key of keys) {
       if (recent.length >= RECENT_LIMIT) break;
-      const channel = firstChannel(key);
+      const channel = firstChannel(key, 'history');
       if (!channel || guardedChannel(channel) || recent.indexOf(channel) >= 0) continue;
-      if (current && channelKey(current) === key) continue;
+      if (current && channelKey(current) === channelKey(channel)) continue;
       recent.push(channel);
     }
     let candidates = recent;
