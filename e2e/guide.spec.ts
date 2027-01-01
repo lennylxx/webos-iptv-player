@@ -442,7 +442,7 @@ test.describe('EPG time zone', () => {
   });
 });
 
-test('Down from the tab bar resumes the Guide on the day and channel Up left', async ({ page }) => {
+async function openThreeDayGuide(page: Page): Promise<void> {
   const day = (d: number, h: number) => `202403${String(d).padStart(2, '0')}${String(h).padStart(2, '0')}0000 +0000`;
   const programmes = ['ch1', 'ch2'].flatMap((ch) => [9, 10, 11].flatMap((d) => [
     `<programme channel="${ch}" start="${day(d, 0)}" stop="${day(d, 12)}"><title>Alpha</title></programme>`,
@@ -470,6 +470,50 @@ test('Down from the tab bar resumes the Guide on the day and channel Up left', a
   await page.keyboard.press('ArrowDown');
   const channel = page.locator('#view-epg .epg-channel-item.selected');
   await expect(channel).toHaveClass(/\bfocused\b/);
+}
+
+test('keeps unselected Guide weekdays and dates legible in every theme', async ({ page }) => {
+  await openThreeDayGuide(page);
+  await page.addStyleTag({ content: '* { transition: none !important; }' });
+  const days = page.locator('#epg-dates .epg-date-item');
+  await expect(days).toHaveCount(3);
+  for (const state of ['day-past', 'day-future', 'today']) {
+    if (state === 'today') await days.last().click();
+    const day = page.locator(`#epg-dates .${state}:not(.selected)`);
+    await expect(day).toBeVisible();
+    for (const { id } of THEMES) {
+      const colors = await day.evaluate((el, theme) => {
+        document.documentElement.dataset.theme = theme;
+        const background = getComputedStyle(el).backgroundColor;
+        // Composite translucent labels before measuring their contrast.
+        const ctx = document.createElement('canvas').getContext('2d')!;
+        const labels = Array.from(el.children, child => {
+          const style = getComputedStyle(child);
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = background;
+          ctx.fillRect(0, 0, 1, 1);
+          ctx.globalAlpha = Number(style.opacity);
+          ctx.fillStyle = style.color;
+          ctx.fillRect(0, 0, 1, 1);
+          const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+          return `rgb(${r}, ${g}, ${b})`;
+        });
+        return { background, labels };
+      }, id);
+      const [red, green, blue] = colors.labels[0].match(/\d+/g)!.map(Number);
+      if (state === 'day-past') expect(green, `past weekday in ${id}`).toBeGreaterThan(Math.max(red, blue));
+      if (state === 'day-future') expect(blue, `future weekday in ${id}`).toBeGreaterThan(Math.max(red, green));
+      for (const text of colors.labels) {
+        expect(contrast(normalizeHex(text)!, normalizeHex(colors.background)!),
+          `${state} contrast in ${id}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  }
+});
+
+test('Down from the tab bar resumes the Guide on the day and channel Up left', async ({ page }) => {
+  await openThreeDayGuide(page);
+  const channel = page.locator('#view-epg .epg-channel-item.selected');
   await page.keyboard.press('ArrowDown');
   await expect(channel).toHaveAttribute('data-channel-idx', '1');
   await expect(page.locator('#epg-programmes .epg-programme-item').first()).toBeVisible();

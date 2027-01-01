@@ -496,7 +496,8 @@
   border-radius: calc(var(--radius) * 0.75);
   border-top: 2px solid transparent;
   background: var(--bg-tertiary);
-  color: var(--text-secondary);
+  color: var(--epg-date-text, var(--text-primary));
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.12s, color 0.12s;
@@ -504,26 +505,23 @@
 
 .epg-date-item:hover {
   background: var(--bg-card);
-  color: var(--text-primary);
 }
 
 .epg-date-weekday {
   font-size: 14px;
-  color: var(--text-muted);
   line-height: 1.2;
 }
 
 .epg-date-date {
   font-size: 18px;
-  font-weight: 600;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
 
 .epg-date-item.day-past { border-top-color: rgb(var(--past-rgb) / 0.45); }
-.epg-date-item.day-past .epg-date-weekday { color: rgb(var(--past-rgb) / 0.8); }
+.epg-date-item.day-past:not(.selected) .epg-date-weekday { color: var(--epg-date-past, var(--past)); }
 .epg-date-item.day-future { border-top-color: rgb(var(--future-rgb) / 0.45); }
-.epg-date-item.day-future .epg-date-weekday { color: rgb(var(--future-rgb) / 0.8); }
+.epg-date-item.day-future:not(.selected) .epg-date-weekday { color: var(--epg-date-future, var(--future)); }
 
 .epg-date-item.today {
   border: 1px solid var(--accent-dim);
@@ -536,8 +534,6 @@
   border-top-color: transparent;
   box-shadow: inset 0 0 0 2px var(--accent);
 }
-
-.epg-date-item.selected .epg-date-weekday { color: #fff; }
 
 .epg-date-item.focused {
   outline: 2px solid var(--focus-ring);
