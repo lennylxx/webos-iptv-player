@@ -25,7 +25,10 @@ import { catchupYieldsToArchive, clearDerivedCatchup } from '../utils/catchup-ur
 import {
   channelKey,
   channelUrlKey,
-  alternateChannelKeys,
+  bindRecordKeys,
+  recordChannelKeys,
+  fnv1a,
+  stableStreamUrl,
   channelIdentityIndex,
   matchesChannelKey,
   channelExactStreamIdentity,
@@ -123,6 +126,7 @@ interface CachedSources {
   sourceIds: string[];
   failedSourceIds: string[];
   incompleteLiveSource: string | null;
+  sharedDirectKeys?: string[];
   timestamp: number;
 }
 
@@ -133,7 +137,7 @@ type EnabledSources = ReadonlyMap<string, readonly string[]>;
 // live-migration.ts, not bindLiveChannel.
 // An incomplete merge must not expose a shared channel before its Xtream
 // identity and the corresponding parental rules are known.
-function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
+function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number, sharedDirectKeys?: string[]) {
   const account = sources.find(source => source.source === 'xtream' && source.xtream);
   if (!account) return null;
   const keys = StorageService.liveChannelKeys();
@@ -143,7 +147,9 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
   // Only confirmed matches can share preferences. The extra URL fallback
   // used by locks must never authorize a reset.
   const recordKeys = new Map<string, string[]>();
+  const merged: Channel[] = [];
   const collecting = pending.size > 0;
+  const shared = new Set(sharedDirectKeys);
   const disabledManual = collecting && StorageService.getPlaylists().some(
     source => source.source !== 'xtream' && !isSourceEnabled(source));
   let postponed = collecting;
@@ -151,6 +157,17 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
   return {
     accountId: account.id,
     recordKeys,
+    merged,
+    shared,
+    // Category filters and M3U omissions must not make a shared address unique.
+    reserveShared(streams: XtreamLiveStream[]) {
+      if (!collecting) return;
+      for (const stream of streams) {
+        if (!stream.directExactOnly) continue;
+        const key = fnv1a(stableStreamUrl(stream.directSource));
+        if (pending.has(key)) shared.add(key);
+      }
+    },
     collecting,
     defer: sources.length > 1 || collecting,
     bind(channels: Channel[], incomplete = false) {
@@ -159,11 +176,12 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
       const matches = new Map<string, string[]>();
       if (original && collecting) {
         const candidates = new Map<string, string | null>();
+        shared.forEach(key => candidates.set(key, null));
         for (const ch of channels) {
           const belongs = ch.playlistIds.includes(account.id);
-          if (!belongs || ch.playlistIds.length > 1) {
-            const manual = channelUrlKey(ch);
-            if (pending.has(manual)) candidates.set(manual, null);
+          if (!belongs || ch.playlistIds.length > 1 || ch.directExactOnly) {
+            const reserved = channelUrlKey(ch);
+            if (pending.has(reserved)) candidates.set(reserved, null);
           }
           if (!belongs || ch.directExactOnly) continue;
           // A verified portal path can restore access rules, but cannot authorize migration.
@@ -197,12 +215,16 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
       matches.forEach((old, key) => recordKeys.set(key, old));
       for (const ch of channels) {
         const key = bindLiveChannel(ch, account, postponed ? pending : undefined, matches);
-        if (!key || ch.playlistIds.length < 2 || ch.directExactOnly) continue;
+        if (!key) continue;
+        if (postponed || ch.playlistIds.length > 1) bindRecordKeys(ch, matches.get(key));
+        if (ch.playlistIds.length < 2 || ch.directExactOnly) continue;
         if (keys.pending && ownedByOtherAccount(ch.url, account.id, keys.pending.accounts)) continue;
         // A manual playlist merged into this row keeps its URL key even after migration.
         const old = channelUrlKey(ch);
+        if (shared.has(old)) continue;
         const others = recordKeys.get(key) ?? [];
         if (!others.includes(old)) recordKeys.set(key, others.concat(old));
+        merged.push(ch);
       }
     },
     // `checkedAt`: the timestamp the matched list is stored under, which spares
@@ -301,6 +323,7 @@ function cachedRefreshState(cached: CachedPlaylist, ids: EnabledSources) {
   return {
     failedSourceIds: state?.failedSourceIds.filter(id => ids.has(id)) ?? [],
     incompleteLiveSource: account && ids.has(account) ? account : null,
+    sharedDirectKeys: state?.sharedDirectKeys,
   };
 }
 
@@ -683,7 +706,7 @@ class PlaylistServiceImpl {
     const progressive = options.onChannels ? this.beginProgressive() : null;
     if (progressive) options.onChannels?.();
     const parts: Channel[][] = [];
-    const bindKeys = liveKeyBinder(StorageService.getLoadedPlaylists(), cached.timestamp);
+    const bindKeys = liveKeyBinder(StorageService.getLoadedPlaylists(), cached.timestamp, cached.refreshState?.sharedDirectKeys);
     let filtered = false;
     let read = 0;
     let kept = 0;
@@ -729,14 +752,14 @@ class PlaylistServiceImpl {
     const deferMigration = !!this.incompleteLiveSource || this.failedSourceIds.size > 0;
     const final = filtered ? ([] as Channel[]).concat(...parts) : all;
     if (bindKeys?.collecting) bindKeys.bind(final, deferMigration);
-    const adopted = progressive ? this.endProgressive(progressive, final, true) : false;
+    const adopted = progressive ? this.endProgressive(progressive, final, !bindKeys?.merged.length) : false;
     const migration = bindKeys?.finish();
     if (migration) {
       await migration;
       if (signal.aborted) return this.channels;
     }
     this.allChannels = final;
-    this.recordKeys = bindKeys?.recordKeys ?? new Map();
+    this.bindRecords(bindKeys);
     this.sourceSignature = JSON.stringify(StorageService.getLoadedPlaylists());
     this.confirmedCatalog = !this.incompleteLiveSource;
     this.epgSources = sourcesStillEnabled
@@ -799,7 +822,7 @@ class PlaylistServiceImpl {
     }
 
     const { base, signal } = options;
-    const bindKeys = liveKeyBinder(playlists);
+    const bindKeys = liveKeyBinder(playlists, undefined, base?.sharedDirectKeys);
     const signature = JSON.stringify(playlists);
     const canKeep = bindKeys && signature === this.sourceSignature && this.confirmedCatalog && this.allChannels.length > 0;
     const sources = base
@@ -959,6 +982,7 @@ class PlaylistServiceImpl {
         if (!liveCatalog.available) incompleteLiveSource = plKey;
         xtreamStreams = liveCatalog.streams;
         markSharedDirectSources(xtreamStreams);
+        bindKeys?.reserveShared(xtreamStreams);
         log[liveCatalog.available ? 'info' : 'warn'](
           'Xtream Live catalog load completed',
           'event=xtream.live_catalog.completed',
@@ -1097,7 +1121,10 @@ class PlaylistServiceImpl {
             ? xtreamStreams ?? []
             : await client.getLiveStreams(signal);
           fallbackStreams = allStreams;
-          if (!xtreamCatalogAvailable) markSharedDirectSources(allStreams);
+          if (!xtreamCatalogAvailable) {
+            markSharedDirectSources(allStreams);
+            bindKeys?.reserveShared(allStreams);
+          }
           const streams = filterLiveStreams(categoryFilter, allStreams);
           log.info(
             'Xtream Player API live catalog completed',
@@ -1304,8 +1331,8 @@ class PlaylistServiceImpl {
       }
     }
     this.sourceSignature = signature;
-    this.recordKeys = bindKeys?.recordKeys ?? new Map();
     this.allChannels = allChannels;
+    this.bindRecords(bindKeys);
     // A failed sibling postpones key migration, not confirmation of the Live catalog.
     this.confirmedCatalog = !incompleteLiveSource && (!failedPlaylists || !!options.preserveOnFailure);
     this.incompleteLiveSource = incompleteLiveSource;
@@ -1317,8 +1344,10 @@ class PlaylistServiceImpl {
     const fetchedAll = loadedSources === sources.length;
     if (options.preserveOnFailure || (fetchedAll && !incompleteLiveSource)) {
       this.refreshTimestamp = refreshTimestamp;
-      const refreshState = deferMigration || (options.preserveOnFailure && !allChannels.length)
-        ? { failedSourceIds: Array.from(failedSourceIds), incompleteLiveSource } : undefined;
+      const shared = bindKeys?.shared;
+      const refreshState = deferMigration || shared?.size || (options.preserveOnFailure && !allChannels.length)
+        ? { failedSourceIds: Array.from(failedSourceIds), incompleteLiveSource,
+          ...(shared?.size ? { sharedDirectKeys: Array.from(shared) } : {}) } : undefined;
       scheduleCachedPlaylist(
         allChannels,
         epgSources,
@@ -1729,7 +1758,7 @@ class PlaylistServiceImpl {
   private indexChannelKeys(index: Map<string, Channel[]>, ch: Channel): void {
     const key = channelKey(ch);
     this.appendIndexed(index, key, ch);
-    for (const alternate of alternateChannelKeys(ch, key)) this.appendIndexed(index, alternate, ch);
+    for (const alternate of recordChannelKeys(ch, key)) this.appendIndexed(index, alternate, ch);
   }
 
   private keyIndex(): Map<string, Channel[]> {
@@ -1858,6 +1887,12 @@ class PlaylistServiceImpl {
       if (index >= 0) indices.push(index);
     }
     return indices;
+  }
+
+  private bindRecords(binding: ReturnType<typeof liveKeyBinder>): void {
+    this.recordKeys = binding?.recordKeys ?? new Map();
+    // A later cache chunk may contain a separate owner of the manual URL.
+    if (binding) for (const row of binding.merged) bindRecordKeys(row, this.oldKeysOf(channelKey(row)));
   }
 
   // Count every row, including hidden groups and channels concealed by a lock.

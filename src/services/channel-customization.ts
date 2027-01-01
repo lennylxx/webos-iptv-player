@@ -1,5 +1,5 @@
 import type { Channel, ChannelCustomization, ChannelOverride, GroupOverride } from '../types';
-import { alternateChannelKeys, channelKey } from '../utils/channel';
+import { channelKey, recordChannelKeys } from '../utils/channel';
 import { createLogger } from '../utils/logger';
 import { CONFIG } from '../config';
 import { StorageService } from './storage-service';
@@ -357,7 +357,7 @@ class ChannelCustomizationServiceImpl {
       const key = keyed ? channelKey(ch) : '';
       let position = sorted ? rank.get(key) : undefined;
       if (keyed) {
-        const others = alternateChannelKeys(ch, key);
+        const others = recordChannelKeys(ch, key);
         if (others.length) {
           this.inherited.set(key, others);
           if (sorted) for (const other of others) position = position ?? rank.get(other);

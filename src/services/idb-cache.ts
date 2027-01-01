@@ -185,6 +185,7 @@ interface StreamMimeEntry {
 interface PlaylistRefreshState {
   failedSourceIds: string[];
   incompleteLiveSource: string | null;
+  sharedDirectKeys?: string[];
 }
 
 interface CachedPlaylistPayload {

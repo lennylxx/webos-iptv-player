@@ -7,10 +7,7 @@ export interface CatchupProgramme {
   catchupId?: string;
 }
 
-// Progress is stored per channel and start, so programmes sharing a start
-// share a slot; an entry counts only for the programme it was saved from,
-// told by its catch-up id or its title. An entry or programme without a
-// title can't tell, and keeps the resume.
+// Legacy entries without a title cannot tell programs apart and keep the resume.
 export function isSameCatchupProgramme(
   entry: Pick<CatchupProgressEntry, 'progStart' | 'title' | 'catchupId'>,
   programme: CatchupProgramme,
@@ -20,6 +17,20 @@ export function isSameCatchupProgramme(
   const saved = entry.title?.trim();
   const title = programme.title?.trim();
   return !saved || !title || saved === title;
+}
+
+export function savedProgramme(entry: CatchupProgressEntry): CatchupProgramme {
+  return { start: entry.progStart, title: entry.title, catchupId: entry.catchupId };
+}
+
+// Rebuilds fill slots in order. Keep the original key for the first program.
+export function catchupSlot(entries: Record<string, CatchupProgressEntry>, entry: CatchupProgressEntry): string {
+  const base = `${entry.channelKey}|${entry.progStart}`;
+  let slot = base;
+  for (let i = 1; entries[slot] && !isSameCatchupProgramme(entries[slot], savedProgramme(entry)); i++) {
+    slot = `${base}|${i}`;
+  }
+  return slot;
 }
 
 // Unlike a historical resume entry, two currently listed IDs must not alias.

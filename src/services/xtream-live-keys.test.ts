@@ -803,6 +803,9 @@ it.each(['visible', 'locked', 'hidden group'])('leaves a separate row its record
   expect(PlaylistService.channels.map(ch => ch.name)).toEqual(['Alpha', 'Bravo']);
   expect(RecentlyWatchedService.getItems('m2').map(item => item.channel.name)).toEqual(['Bravo']);
   storage.setAspectRatio(fnv1a(url), 'zoom');
+  storage.setFavorites([fnv1a(url)]);
+  const { ChannelCustomizationService: custom } = await import('./channel-customization');
+  custom.setEpgChannel(fnv1a(url), 'guide1');
   if (state === 'locked') {
     const { ParentalControlService: parental } = await import('./parental-control');
     storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a', 'live|m1'],
@@ -816,6 +819,11 @@ it.each(['visible', 'locked', 'hidden group'])('leaves a separate row its record
   expect(RecentlyWatchedService.getItems().map(item => item.channel.name))
     .toEqual(state === 'visible' ? ['Alpha', 'Bravo'] : ['Alpha']);
   expect.soft(storage.getAspectRatio('xc:a:101')).toBe('auto');
+  expect.soft(PlaylistService.getByGroup('builtin:favorites').map(row => row.name))
+    .toEqual(state === 'visible' ? ['Bravo'] : []);
+  expect.soft(custom.overrideFor('xc:a:101')).toBeNull();
+  custom.setEpgChannel('xc:a:101', '');
+  expect.soft(custom.overrideFor(fnv1a(url))?.epgChannelId).toBe('guide1');
   storage.setAspectRatio('xc:a:101', 'auto');
   expect(storage.getAspectRatio(fnv1a(url))).toBe('zoom');
   await storage.flush();
@@ -838,26 +846,70 @@ it.each(['account', 'token'])('does not borrow or clear an ambiguous direct addr
   const urls = state === 'account' ? [foreign] : ['http://edge/a?token=1', 'http://edge/a?token=2'];
   const key = fnv1a(state === 'account' ? foreign : 'http://edge/a');
   localStorage.setItem('iptv_playlists', JSON.stringify([...accounts, disabled]));
+  localStorage.setItem('iptv_favorites', JSON.stringify([key]));
   localStorage.setItem('iptv_aspect_ratios', JSON.stringify({ [key]: 'zoom' }));
   vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
     ? JSON.stringify(urls.map((direct_source, i) => ({ stream_id: 101 + i, direct_source })))
     : '#EXTM3U\n' + urls.map((url, i) => '#EXTINF:-1,Channel ' + i + '\n' + url).join('\n')));
   const { storage, list } = await loadRecords();
-  const { channelKey } = await import('../utils/channel-identity');
+  const { channelKey, favoriteKey } = await import('../utils/channel-identity');
   expect(list.channels.map(channelKey)).toEqual(urls.map((_, i) => 'xc:a:' + (101 + i)));
+  const { ChannelCustomizationService: custom } = await import('./channel-customization');
+  const { toggleChannelFavorite } = await import('./channel-favorites');
+  custom.setEpgChannel(key, 'guide1');
+  list.applyCustomization();
+  expect.soft(custom.overrideFor(stable)).toBeNull();
+  custom.setEpgChannel(stable, '');
+  expect.soft(custom.overrideFor(key)?.epgChannelId).toBe('guide1');
+  expect.soft(list.getByGroup('builtin:favorites')).toEqual([]);
+  expect.soft(favoriteKey(list.channels[0], storage.getFavorites())).toBe(stable);
+  toggleChannelFavorite(list.channels[0]);
+  expect.soft(storage.getFavorites()).toContain(stable);
+  toggleChannelFavorite(list.channels[0]);
+  expect.soft(storage.getFavorites()).toEqual([key]);
   for (const ch of list.channels) expect.soft(storage.getAspectRatio(channelKey(ch))).toBe('auto');
   saveRecords(storage, key, 1, 'zoom');
   const { RecentlyWatchedService } = await import('./recently-watched');
   expect.soft(RecentlyWatchedService.getItems()).toEqual([]);
   expect.soft(storage.getCatchupProgress(key, program.start)?.position).toBe(100);
   const { buildCompanionState } = await import('./companion/companion-state');
-  expect.soft(buildCompanionState({
+  const stateOnPhone = buildCompanionState({
     section: () => null, playing: () => null, audioTracks: () => [], subtitleTracks: () => [],
     hasCatalog: () => false, aiReady: () => false,
-  }).recent).toEqual([]);
+  });
+  expect.soft(stateOnPhone.recent).toEqual([]);
+  expect.soft(stateOnPhone.favorites).toEqual([]);
   storage.setAspectRatio(stable, 'auto');
   await storage.flush();
   expect((await boot()).getAspectRatio(key)).toBe('zoom');
+});
+
+it.each(['all', 'filtered', 'cached'])('reserves shared TS addresses against HLS aliases (%s)', async mode => {
+  const stem = 'http://edge/live/u/p/999';
+  const urls = ['.ts?token=1', '.ts?token=2', '.m3u8'].map(suffix => stem + suffix);
+  const key = fnv1a(stem + '.ts');
+  const account = mode === 'all' ? accounts[0] : { ...accounts[0], xtream: {
+    ...accounts[0].xtream, liveCategories: { mode: 'include', ids: ['2'] },
+  } };
+  localStorage.setItem('iptv_playlists', JSON.stringify(mode === 'cached' ? [account, disabled] : [account]));
+  localStorage.setItem('iptv_aspect_ratios', JSON.stringify({ [key]: 'zoom' }));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
+    ? JSON.stringify(urls.map((direct_source, i) => ({ stream_id: 101 + i, direct_source, category_id: i === 2 ? '2' : '1' })))
+    : '#EXTM3U\n' + urls.map((url, i) => '#EXTINF:-1,Channel ' + i + '\n' + url).join('\n')));
+  const { storage, list } = await loadRecords();
+  expect(list.channels.map((await import('../utils/channel-identity')).channelKey))
+    .toEqual(mode === 'all' ? [stable, 'xc:a:102', 'xc:a:103'] : ['xc:a:103']);
+  expect.soft(storage.getAspectRatio('xc:a:103')).toBe('auto');
+  await storage.flush();
+  const next = await boot();
+  expect(next.getAspectRatio(key)).toBe('zoom');
+  if (mode === 'cached') {
+    const { PlaylistService } = await import('./playlist-service');
+    next.setLiveRecordLookup(PlaylistService);
+    vi.stubGlobal('fetch', async () => { throw new Error('Offline'); });
+    expect(await PlaylistService.load()).toHaveLength(1);
+    expect(next.getAspectRatio('xc:a:103')).toBe('auto');
+  }
 });
 
 async function formatRecords() {
@@ -890,6 +942,29 @@ it('uses the latest progress among old keys before and after migration', async (
   for (const record of [readRecords(storage, stable), before]) {
     expect(record).toMatchObject({ resume: 200, place: 200, places: [200] });
   }
+});
+
+it('preserves distinct programs through migration, restart, offset edits and clearing', async () => {
+  const { storage, ts, hls } = await formatRecords();
+  for (const key of [ts, hls]) {
+    storage.setCatchupProgress({ ...storage.getCatchupProgress(key, program.start)!, catchupId: 'p1' }, 7);
+  }
+  storage.setCatchupProgress({ channelKey: stable, progStart: program.start, progEnd: program.start + 1800_000,
+    title: 'Program 2', catchupId: 'p2', duration: 1800, updatedAt: 3, position: 1800, completed: true }, 7);
+  await storage.flush();
+  await storage.migrateLiveChannels(new Map([[ts, stable], [hls, stable]]), {});
+  const { RecentlyWatchedService } = await import('./recently-watched');
+  expect(RecentlyWatchedService.getItems().filter(item => item.kind === 'catchup')
+    .map(item => item.progress.position)).toEqual([200]);
+  const next = await boot();
+  expect(next.getCatchupProgressList(stable).map(item => item.catchupId).sort()).toEqual(['p1', 'p2']);
+  next.migrateCatchupEpgOffsets({}, { source: 1 }, { [stable]: 'source' });
+  const entries = next.getCatchupProgressList(stable);
+  expect(entries.map(item => item.progStart)).toEqual([program.start + 60000, program.start + 60000]);
+  next.setCatchupProgress({ ...entries.find(item => item.catchupId === 'p1')!, position: 300, updatedAt: 4 }, 7);
+  next.clearCatchupProgress(stable, { start: program.start + 60000, title: 'Program 2', catchupId: 'p2' });
+  await next.flush();
+  expect((await boot()).getCatchupProgressList(stable)).toMatchObject([{ catchupId: 'p1', position: 300 }]);
 });
 
 it('keeps a different program at the same time when completing or restarting a program', async () => {

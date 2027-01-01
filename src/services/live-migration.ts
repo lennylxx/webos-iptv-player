@@ -3,6 +3,7 @@
 // URL-keyed Xtream releases and pending migrations for accounts not yet loaded.
 // Keep stable live key binding and manual M3U URL keys.
 import type { UserDataState } from './storage-service';
+import { catchupSlot } from '../utils/catchup-progress';
 const preferenceFields = ['audioPrefs', 'subtitlePrefs', 'subtitleOffsets', 'aspectRatios', 'qualityPicks'] as const;
 
 export type LiveData = Pick<UserDataState, typeof preferenceFields[number]
@@ -32,10 +33,10 @@ export function migrateLiveData(data: LiveData, moves: ReadonlyMap<string, strin
   next.catchupProgress = {};
   for (const key of Object.keys(data.catchupProgress)) {
     const item = data.catchupProgress[key];
-    const channelKey = target(item.channelKey);
-    const slot = channelKey + '|' + item.progStart;
+    const moved = { ...item, channelKey: target(item.channelKey) };
+    const slot = catchupSlot(next.catchupProgress, moved);
     if (!next.catchupProgress[slot] || next.catchupProgress[slot].updatedAt < item.updatedAt) {
-      next.catchupProgress[slot] = { ...item, channelKey };
+      next.catchupProgress[slot] = moved;
     }
   }
   next.channelResume = { ...data.channelResume };

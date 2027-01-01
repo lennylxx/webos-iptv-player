@@ -1,7 +1,7 @@
 import type { Action, Channel, ChannelGroupId } from '../types';
 import type { SpatialNav } from '../navigation/spatial-nav';
 import { focusWithoutScroll, html, raw, type Safe } from '../utils/dom';
-import { alternateChannelKeys, channelKey, groupDisplayLabel } from '../utils/channel';
+import { channelKey, groupDisplayLabel, recordChannelKeys } from '../utils/channel';
 import { toggleChannelFavorite } from '../services/channel-favorites';
 import { PlaylistService } from '../services/playlist-service';
 import { ChannelCustomizationService, groupKeyOf } from '../services/channel-customization';
@@ -1018,7 +1018,7 @@ export class ChannelListEditor {
     const selected = new Set(this.favoriteSelection);
     for (const channel of PlaylistService.getByGroup('builtin:favorites')) {
       if (!this.favoriteSelection.has(channelKey(channel))) continue;
-      for (const alternate of alternateChannelKeys(channel)) selected.add(alternate);
+      for (const alternate of recordChannelKeys(channel)) selected.add(alternate);
     }
     const saved = StorageService.setFavorites(
       StorageService.getFavorites().filter(key => !selected.has(key)),

@@ -1,10 +1,10 @@
 import type { Channel } from '../types';
-import { alternateChannelKeys, channelKey } from '../utils/channel';
+import { channelKey, recordChannelKeys } from '../utils/channel';
 import { StorageService } from './storage-service';
 
 export function toggleChannelFavorite(channel: Channel): void {
   const key = channelKey(channel);
-  const alternates = alternateChannelKeys(channel, key);
+  const alternates = recordChannelKeys(channel, key);
   if (alternates.length) {
     const favorites = StorageService.getFavorites();
     if (alternates.some(other => favorites.includes(other))) {

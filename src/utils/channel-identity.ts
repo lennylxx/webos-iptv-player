@@ -69,6 +69,7 @@ interface KeyMemo {
   identity: string;
   key?: string;
   alternates?: readonly string[];
+  records?: readonly string[];
 }
 
 // Every boot keys each channel several times (customization, indexes, EPG);
@@ -102,6 +103,15 @@ export function alternateChannelKeys(ch: Channel, primary = channelKey(ch)): rea
   if (!ch.playlistIds || ch.playlistIds.length < 2) return keys;
   const manual = channelUrlKey(ch);
   return manual !== primary && !keys.includes(manual) ? keys.concat(manual) : keys;
+}
+
+// Locks and reminders can match an address that does not establish record ownership.
+export function bindRecordKeys(ch: Channel, keys: readonly string[] = noKeys): void {
+  keyMemo(ch).records = keys;
+}
+
+export function recordChannelKeys(ch: Channel, primary = channelKey(ch)): readonly string[] {
+  return keyMemos.get(ch)?.records ?? alternateChannelKeys(ch, primary);
 }
 
 export function matchesChannelKey(ch: Channel, key: string): boolean {
@@ -183,7 +193,7 @@ export function primaryChannelKey(channels: Channel[], key: string): string {
 // A merged manual favorite stays on its manual key when the sources split.
 export function favoriteKey(ch: Channel, favorites: readonly string[]): string {
   const key = channelKey(ch);
-  return alternateChannelKeys(ch, key).find(other => favorites.includes(other)) ?? key;
+  return recordChannelKeys(ch, key).find(other => favorites.includes(other)) ?? key;
 }
 
 /** Stable per-stream identity used by all channel-scoped data. */
