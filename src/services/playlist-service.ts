@@ -140,21 +140,20 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
   const pending = new Set(original && (cachedAt === undefined || cachedAt !== original.checkedAt) ? keys.pending?.keys : []);
   const moves = new Map<string, string>();
   const collecting = pending.size > 0;
-  const readOnly = collecting && (!StorageService.canMigrateLiveChannels() || StorageService.getPlaylists().some(
-    source => source.source !== 'xtream' && !isSourceEnabled(source)));
-  let postponed = readOnly;
+  const disabledManual = collecting && StorageService.getPlaylists().some(
+    source => source.source !== 'xtream' && !isSourceEnabled(source));
+  let postponed = collecting;
+  let reminderConflict = false;
   return {
     accountId: account.id,
     collecting,
     defer: sources.length > 1 || collecting,
     bind(channels: Channel[], incomplete = false) {
-      postponed = readOnly || incomplete;
+      // A source edit during the download can invalidate the original snapshot.
+      postponed = disabledManual || incomplete || (collecting && !StorageService.canMigrateLiveChannels(keys));
       const matches = new Map<string, string[]>();
       if (original && collecting) {
         const candidates = new Map<string, string | null>();
-        for (const item of StorageService.getReminders()) {
-          if (item.playlistIds?.length && !item.playlistIds.includes(account.id)) candidates.set(item.channelKey, null);
-        }
         for (const ch of channels) {
           const belongs = ch.playlistIds.includes(account.id);
           if (!belongs || ch.playlistIds.length > 1) {
@@ -169,6 +168,13 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
           for (const old of originalKeys(ch, id, original, pending, keys.pending?.accounts)) {
             const previous = candidates.get(old);
             candidates.set(old, previous === undefined || previous === stable ? stable : null);
+          }
+        }
+        // A reminder can expire without changing the cached playlist.
+        for (const item of StorageService.getReminders()) {
+          if (item.playlistIds?.length && !item.playlistIds.includes(account.id) && candidates.get(item.channelKey)) {
+            candidates.delete(item.channelKey);
+            reminderConflict = true;
           }
         }
         candidates.forEach((stable, old) => {
@@ -187,8 +193,10 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
     },
     // `checkedAt`: the timestamp the matched list is stored under, which spares
     // the next start from matching it again.
-    finish(checkedAt = cachedAt): Promise<void> | undefined {
-      if (postponed || !original || !keys.pending || (!moves.size && !pending.size)) return;
+    finish(timestamp = cachedAt): Promise<void> | undefined {
+      if (postponed || !original || !keys.pending || !collecting) return;
+      const checkedAt = reminderConflict ? undefined : timestamp;
+      if (!moves.size && original.checkedAt === checkedAt) return;
       const accounts = keys.pending.accounts.map(item => item === original ? { ...item, checkedAt } : item);
       const next = pending.size ? { pending: { accounts, keys: Array.from(pending) } } : {};
       if (!moves.size) {

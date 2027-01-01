@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Channel } from '../types';
 import { fnv1a } from '../utils/channel-identity';
 import { initialLiveKeys, originalKeys } from './xtream-live-keys';
+import { clearCachedPlaylist } from './idb-cache';
 import { clearAllUserData, loadUserRecords } from './idb-user-data';
 
 const accounts = ['a', 'b'].map(id => ({
@@ -13,6 +14,8 @@ const accounts = ['a', 'b'].map(id => ({
 const old = fnv1a('http://host/panel/live/b/old/101.ts?profile=hd');
 
 async function boot() {
+  // A delayed write from the previous instance must not replace the next test's cache.
+  await (await import('./idb-cache')).flushCacheWrites();
   vi.resetModules();
   const { StorageService } = await import('./storage-service');
   await StorageService.init();
@@ -21,6 +24,8 @@ async function boot() {
 
 afterEach(async () => {
   vi.unstubAllGlobals();
+  await (await import('./idb-cache')).flushCacheWrites();
+  await clearCachedPlaylist();
   await clearAllUserData();
   localStorage.clear();
 });
@@ -528,7 +533,6 @@ function seedPlaylists(favorite: string, manual?: object): string {
 
 // A start that reads the stored list, with how many channels it shows as it goes.
 async function startFromCache() {
-  await (await import('./idb-cache')).flushCacheWrites();
   await (await import('./storage-service')).StorageService.flush();
   const storage = await boot();
   vi.stubGlobal('fetch', async () => { throw new TypeError('Failed to fetch'); });
@@ -537,6 +541,81 @@ async function startFromCache() {
   await PlaylistService.load(undefined, { onChannels: () => { shown.push(PlaylistService.channels.length); } });
   return { storage, shown, favorites: PlaylistService.getByGroup('builtin:favorites').map(ch => ch.name) };
 }
+
+it.each([false, true])('keeps a removed account out of a running refresh (matching key: %s)', async match => {
+  const url = seedPlaylists('11111111');
+  localStorage.setItem('iptv_playlists', JSON.stringify(accounts));
+  if (match) localStorage.setItem('iptv_favorites', JSON.stringify([fnv1a(url), '11111111']));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  expect(storage.liveChannelKeys().pending?.accounts.map(item => item.id)).toEqual(['a', 'b']);
+  let resume!: () => void;
+  const waiting = new Promise<void>(resolve => { resume = resolve; });
+  vi.stubGlobal('fetch', async (request: string) => {
+    await waiting;
+    return new Response(request.includes('player_api.php')
+      ? '[{"stream_id":101}]' : '#EXTM3U\n#EXTINF:-1,Alpha\n' + url);
+  });
+  const refresh = PlaylistService.refresh(undefined, { preserveOnFailure: true });
+  storage.setPlaylists([accounts[0]]);
+  expect(storage.liveChannelKeys().pending?.accounts.map(item => item.id)).toEqual(['a']);
+  resume();
+  const rows = await refresh;
+  expect(rows.map(row => row.name)).toEqual(['Alpha']);
+  if (match) expect(PlaylistService.getByGroup('builtin:favorites')).toEqual(rows);
+  await storage.flush();
+  const next = await boot();
+  expect(next.getPlaylists().map(item => item.id)).toEqual(['a']);
+  expect(next.liveChannelKeys().pending?.accounts.map(item => item.id)).toEqual(['a']);
+});
+
+it.each([false, true])('retries a key once a conflicting reminder expires (other match: %s)', async other => {
+  const url = seedPlaylists('');
+  const key = fnv1a(url);
+  const second = fnv1a(url.replace('101', '102'));
+  if (other) localStorage.setItem('iptv_favorites', JSON.stringify([key, second]));
+  localStorage.setItem('iptv_reminders', JSON.stringify([{ channelKey: key, playlistIds: ['b'],
+    channelName: 'Channel 3', title: 'Show', startMs: 5000, stopMs: 6000 }]));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
+    ? '[{"stream_id":101},{"stream_id":102}]'
+    : '#EXTM3U\n#EXTINF:-1,Alpha\n' + url + '\n#EXTINF:-1,Bravo\n' + url.replace('101', '102')));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ReminderService } = await import('./reminder-service');
+  await PlaylistService.refresh(undefined, { preserveOnFailure: true });
+  expect(storage.liveChannelKeys().pending?.keys).toEqual([key]);
+  expect(storage.getReminders()).toHaveLength(1);
+  if (other) expect(storage.getFavorites()).toContain('xc:a:102');
+  expect(storage.liveChannelKeys().pending?.accounts[0].checkedAt).toBeUndefined();
+  ReminderService.prune(6000);
+  expect(storage.getReminders()).toHaveLength(0);
+  const { favorites } = await startFromCache();
+  expect(favorites).toContain('Alpha');
+});
+
+it('invalidates an earlier check when a changed list reuses its cache timestamp', async () => {
+  const url = seedPlaylists('');
+  localStorage.setItem('iptv_reminders', JSON.stringify([{ channelKey: fnv1a(url), playlistIds: ['b'],
+    channelName: 'Bravo', title: 'Show', startMs: 5000, stopMs: 6000 }]));
+  let id = 102;
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
+    ? JSON.stringify([{ stream_id: id }]) : '#EXTM3U\n#EXTINF:-1,Alpha\n' + url.replace('101', String(id))));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ReminderService } = await import('./reminder-service');
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    await PlaylistService.refresh();
+    expect(storage.liveChannelKeys().pending?.accounts[0].checkedAt).toBe(now);
+    id = 101;
+    await PlaylistService.refresh();
+  } finally {
+    clock.mockRestore();
+  }
+  ReminderService.prune(6000);
+  expect((await startFromCache()).favorites).toEqual(['Alpha']);
+});
 
 it('shows a stored list as it is read once a refresh has matched the old keys', async () => {
   // The channel of this favorite is gone, so its key waits on.
