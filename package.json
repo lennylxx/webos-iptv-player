@@ -49,7 +49,7 @@
     "jsdom": "^31.0.1",
     "mpegts.js": "^1.8.2",
     "postcss": "^8.5.32",
-    "shaka-player": "5.3.6",
+    "shaka-player": "5.4.0",
     "stylelint": "^18.1.0",
     "stylelint-no-unsupported-browser-features": "^8.1.2",
     "typescript": "^5.7.0",

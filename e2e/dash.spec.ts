@@ -62,13 +62,18 @@ test('loads the real Shaka engine in the desktop preview', async ({ page }) => {
   await seedPlaylist(page);
   await page.goto('/');
   await liveLoaded(page);
+  if (isChromium53()) {
+    // The general simulation keeps BigInt for Playwright. Leave its typed arrays intact.
+    await page.evaluate(() => { Reflect.deleteProperty(window, 'BigInt'); });
+  }
   const beforeShaka = await page.evaluate(() => ({
+    bigInt: typeof window.BigInt,
     promiseFinally: typeof Promise.prototype.finally,
     trimStart: typeof String.prototype.trimStart,
   }));
   expect(beforeShaka).toEqual(isChromium53()
-    ? { promiseFinally: 'undefined', trimStart: 'undefined' }
-    : { promiseFinally: 'function', trimStart: 'function' });
+    ? { bigInt: 'undefined', promiseFinally: 'undefined', trimStart: 'undefined' }
+    : { bigInt: 'function', promiseFinally: 'function', trimStart: 'function' });
 
   await page.keyboard.press('Enter');
   await expect(page.locator('#view-player')).toBeVisible();
@@ -83,7 +88,7 @@ test('loads the real Shaka engine in the desktop preview', async ({ page }) => {
     trimStart: typeof String.prototype.trimStart,
   }))).toEqual({
     promiseFinally: 'function',
-    trimStart: 'function',
+    trimStart: beforeShaka.trimStart,
   });
 
   // PlayerPipeline fetches track metadata first; the real Shaka instance then

@@ -3,8 +3,7 @@ import { ALLOWLIST, scanBundle } from './compat-gate.mjs';
 
 const EXPECTED_RAW = new Map([
   ['finally', 3],
-  ['trimStart', 1],
-  ['BigInt', 2],
+  ['BigInt', 17],
 ]);
 
 function describe(violations) {
@@ -48,39 +47,55 @@ function hasBigIntAvailabilityCheck(node) {
     && node.right.type === 'Identifier'
     && node.right.name === 'window'
   ) return true;
-  return children(node).some(hasBigIntAvailabilityCheck);
+  return node.type === 'LogicalExpression' && node.operator === '&&'
+    && (hasBigIntAvailabilityCheck(node.left) || hasBigIntAvailabilityCheck(node.right));
 }
 
-function contains(outer, inner) {
-  return outer.start <= inner.start && outer.end >= inner.end;
-}
-
-function validateBigIntGuards(ast) {
-  const calls = [];
-  const visit = (node, ancestors) => {
-    if (
-      node.type === 'CallExpression'
-      && node.callee.type === 'Identifier'
-      && node.callee.name === 'BigInt'
-    ) {
-      calls.push({ node, ancestors });
+function validateBigIntGuards(ast, code) {
+  // Pinned 5.4.0 DASH names. Only the guarded CENC locator (dq) may
+  // enter the protobuf decoder. Reject new callers and escaped references.
+  const decoders = new Set(['$p', 'aq', 'bq', 'cq']);
+  const reviewed = new Set([...decoders, 'Zp', 'dq']);
+  const declarations = new Set();
+  const source = node => code.slice(node.start, node.end);
+  let timelineCalls = 0;
+  let decoderCalls = 0;
+  function visit(node, parent, owner, guarded) {
+    if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression') {
+      owner = node.type === 'FunctionDeclaration' ? node.id.name : null;
+      guarded = false;
+      if (reviewed.has(owner)) {
+        if (declarations.has(owner)) throw new Error(`Duplicate session locator declaration: ${owner}.`);
+        declarations.add(owner);
+        if (owner === 'Zp' && source(node) !== 'function Zp(){return typeof BigInt==="function"}') {
+          throw new Error('Shaka session locator BigInt availability check changed.');
+        }
+        if (owner === 'dq' && !source(node).startsWith('function dq(a,b,c){if(a!="cenc"||!Zp())return null;')) {
+          throw new Error('Shaka session locator no longer returns before decoding without BigInt.');
+        }
+      }
     }
-    for (const child of children(node)) visit(child, [...ancestors, node]);
-  };
-  visit(ast, []);
-
-  if (calls.length !== 2) {
-    throw new Error(`Expected exactly two Shaka DASH BigInt calls, found ${calls.length}.`);
+    if (node.type === 'Identifier' && reviewed.has(node.name)
+        && !(parent.type === 'FunctionDeclaration' && parent.id === node)) {
+      const direct = parent.type === 'CallExpression' && parent.callee === node;
+      if (!direct || (decoders.has(node.name) && owner !== 'dq' && !decoders.has(owner))) {
+        throw new Error(`Unreviewed Shaka session locator or decoder reference: ${node.name}.`);
+      }
+    }
+    if (node.type === 'CallExpression' && node.callee.name === 'BigInt') {
+      if (decoders.has(owner)) decoderCalls++;
+      else if (guarded) timelineCalls++;
+      else throw new Error('A Shaka DASH BigInt call is not controlled by a window availability check.');
+    }
+    for (const child of children(node)) {
+      const checked = node.type === 'LogicalExpression' && node.operator === '&&'
+        && child === node.right && hasBigIntAvailabilityCheck(node.left);
+      visit(child, node, owner, guarded || checked);
+    }
   }
-  for (const call of calls) {
-    const guarded = call.ancestors.some((ancestor) =>
-      ancestor.type === 'LogicalExpression'
-      && ancestor.operator === '&&'
-      && contains(ancestor.right, call.node)
-      && hasBigIntAvailabilityCheck(ancestor.left));
-    if (!guarded) {
-      throw new Error('A Shaka DASH BigInt call is not controlled by a window availability check.');
-    }
+  visit(ast, null, null, false);
+  if (declarations.size !== reviewed.size || timelineCalls !== 2 || decoderCalls !== 15) {
+    throw new Error('Shaka DASH timeline or session locator decoder changed. Review its BigInt guards.');
   }
 }
 
@@ -92,14 +107,9 @@ export const SHAKA_COMPAT_ALLOWLIST = [
     note: 'Shaka installs its guarded Promise.prototype.finally polyfill before Player use.',
   },
   {
-    name: 'trimStart',
-    reason: 'polyfilled',
-    note: 'Shaka installs trimLeft and aliases its guarded String.prototype.trimStart polyfill.',
-  },
-  {
     name: 'BigInt',
     reason: 'guarded',
-    note: 'The DASH timeline calls are behind a window.BigInt availability check.',
+    note: 'The DASH timeline and CENC session locator check BigInt availability before use.',
   },
 ];
 
@@ -115,12 +125,10 @@ export function validateShakaBundle(code) {
   }
 
   expectViolations('vendor bundle', scanBundle(code), EXPECTED_RAW);
-  for (const path of ['Promise.prototype.finally', 'String.prototype.trimStart']) {
-    if (code.indexOf(path) === -1) {
-      throw new Error(`The Shaka bundle no longer contains its ${path} polyfill.`);
-    }
+  if (!code.includes('Promise.prototype.finally')) {
+    throw new Error('The Shaka bundle no longer contains its Promise.prototype.finally polyfill.');
   }
-  validateBigIntGuards(ast);
+  validateBigIntGuards(ast, code);
   const violations = scanBundle(code, { allowlist: SHAKA_COMPAT_ALLOWLIST });
   if (violations.length) {
     throw new Error(`Unreviewed Shaka compatibility violations: ${describe(violations)}.`);

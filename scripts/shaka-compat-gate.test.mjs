@@ -10,12 +10,11 @@ const vendorBundle = () =>
   readFileSync('node_modules/shaka-player/dist/shaka-player.dash.js', 'utf8');
 
 describe('Shaka Chromium 53 compatibility gate', () => {
-  it('accepts the pinned DASH bundle and its own guarded polyfills', () => {
+  it('accepts the pinned DASH bundle and its guarded finally polyfill', () => {
     const bundle = vendorBundle();
 
     expect(() => validateShakaBundle(bundle)).not.toThrow();
     expect(bundle).toContain('Promise.prototype.finally');
-    expect(bundle).toContain('String.prototype.trimStart');
     expect(scanBundle(bundle, { allowlist: SHAKA_COMPAT_ALLOWLIST })).toEqual([]);
   });
 
@@ -34,5 +33,17 @@ describe('Shaka Chromium 53 compatibility gate', () => {
 
     expect(() => validateShakaBundle(unguarded))
       .toThrow(/BigInt call is not controlled/);
+  });
+
+  it.each([
+    ['a disabled availability check', 'typeof BigInt==="function"', 'true'],
+    ['a missing session locator guard', 'if(a!="cenc"||!Zp())', 'if(a!="cenc")'],
+    ['an extra decoder entry', 'function dq(', 'aq([],0);function dq('],
+    ['an exported decoder', 'function dq(', 'window.decode=$p;function dq('],
+  ])('rejects %s even when the BigInt call count stays the same', (_, before, after) => {
+    const bundle = vendorBundle();
+    const modified = bundle.replace(before, () => after);
+    expect(modified).not.toBe(bundle);
+    expect(() => validateShakaBundle(modified)).toThrow(/session locator|decoder/);
   });
 });
