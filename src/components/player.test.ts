@@ -3072,6 +3072,59 @@ describe('Player live playback', () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
+  describe('resuming a title', () => {
+    let duration: number;
+
+    async function resumeAt600(length: number): Promise<void> {
+      duration = length;
+      Object.defineProperty(video, 'duration', { configurable: true, get: () => duration });
+      Object.defineProperty(video, 'readyState', { configurable: true, get: () => 1 });
+      player.playVod({
+        url: 'http://host/movie/u/p/10.mp4', title: 'Movie One', poster: '', accountId: 'x1', itemId: '10',
+        kind: 'vod', resumeSecs: 600, subtitles: [], onBack: vi.fn(),
+      });
+      await flush();
+      video.dispatchEvent(new Event('durationchange'));
+      expect(video.currentTime).toBe(0);
+      video.dispatchEvent(new Event('loadedmetadata'));
+    }
+
+    it('starts from the metadata that brings its length', async () => {
+      await resumeAt600(3600);
+      expect(video.currentTime).toBe(600);
+    });
+
+    it.each([NaN, Infinity, 0])('waits for a length that is %d in the metadata', async (unknown) => {
+      await resumeAt600(unknown);
+      expect(video.currentTime).toBe(0);
+
+      duration = 3600;
+      video.dispatchEvent(new Event('durationchange'));
+      expect(video.currentTime).toBe(600);
+
+      // Later changes of the length leave the viewer where they are.
+      video.currentTime = 900;
+      duration = 3601;
+      video.dispatchEvent(new Event('durationchange'));
+      expect(video.currentTime).toBe(900);
+    });
+
+    it('waits for the metadata of a title that follows one without a length', async () => {
+      await resumeAt600(Infinity);
+      video.dispatchEvent(new Event('loadstart'));
+      await resumeAt600(3600);
+      expect(video.currentTime).toBe(600);
+    });
+
+    it('does not go back from the end of a title that gets its length there', async () => {
+      await resumeAt600(Infinity);
+      video.currentTime = 3600;
+      duration = 3600;
+      video.dispatchEvent(new Event('durationchange'));
+      expect(video.currentTime).toBe(3600);
+    });
+  });
+
   it('marks a VOD title whose account allows one connection as single-connection', async () => {
     noteConnectionLimit('x1', 1);
     const internals = player as unknown as { pipeline: { load: (...args: unknown[]) => void } };
