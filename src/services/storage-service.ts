@@ -945,8 +945,8 @@ export const StorageService = {
   liveChannelKeys(): LiveKeys {
     return userData?.liveKeys ?? get<LiveKeys>(LIVE_KEYS, {});
   },
-  canMigrateLiveChannels(): boolean {
-    return userData !== null;
+  canMigrateLiveChannels(snapshot: LiveKeys): boolean {
+    return !migration && userData?.liveKeys === snapshot;
   },
   migratedAlarmKey(key: string): string | undefined {
     return migratedAlarms.get(key);

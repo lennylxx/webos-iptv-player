@@ -154,6 +154,10 @@ against the committed keys, or the original keys if the transaction aborts.
 An edit failure does not undo a committed migration. Without IndexedDB,
 the app matches old keys in memory and waits to migrate until the database
 is available again.
+After a complete match, the cached playlist timestamp lets the next startup
+skip matching. A conflicting reminder can expire independently of the list,
+so a key it blocks must be checked again. If the pending keys or accounts
+change during a refresh, the app discards the stale migration plan.
 An inactive account can migrate later. A failed or disabled manual source
 defers migration without suspending known locks or pruning pending reminders.
 Ambiguous matches and manual playlist records stay put.
