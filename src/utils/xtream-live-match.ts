@@ -55,16 +55,6 @@ export function createXtreamLiveStreamIdResolver(
   return createXtreamLiveMatcher(references, baseUrl).resolveStreamId;
 }
 
-export function createXtreamStreamLocationPrefilter(
-  references: readonly XtreamLiveReference[],
-  baseUrl = '',
-): (location: string) => boolean {
-  return createStreamLocationPrefilter(
-    baseUrl,
-    createDirectSourceStreamIdResolver(references),
-  );
-}
-
 const STANDARD_LIVE_PATH = /^\/live\/[^/]+\/[^/]+\/(\d+)(?:\.ts|\.m3u8)?$/i;
 
 function createLiveStreamIdResolver(

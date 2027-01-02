@@ -26,8 +26,8 @@ describe('EpgTimeIndex', () => {
     expect(index.currentAt(10)).toBe(only);
     expect(index.currentAt(19)).toBe(only);
     expect(index.currentAt(20)).toBeNull();
-    expect(index.firstEndingAfter(19)).toBe(only);
-    expect(index.firstEndingAfter(20)).toBeNull();
+    expect(index.intersectingRange(19, 21)).toEqual([only]);
+    expect(index.intersectingRange(20, 21)).toEqual([]);
   });
 
   it('normalizes unsorted input while preserving duplicate-start order', () => {

@@ -230,20 +230,4 @@ export function rankPrograms(
   return hits.concat(rest);
 }
 
-/** The programs the filter names, or null when it names no group, genre, or time. */
-export function askPrograms(
-  source: ProgramSource,
-  filter: AskFilter,
-  windows: TimeWindow[] | null,
-  now: number,
-  limit: number,
-): AskProgram[] | null {
-  if (!narrowsPrograms(filter, windows)) return null;
-  const collector = collectPrograms(source, filter, windows);
-  while (!collector.step()) { /* collect every channel */ }
-  const matcher = matchPrograms(collector.candidates, filter.keywords);
-  while (!matcher.step()) { /* match every chunk */ }
-  return rankPrograms(collector.candidates, matcher.matched, filter, now, limit);
-}
-
 export { interleave };

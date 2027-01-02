@@ -1,31 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import { nameShape, nameSimilarity, rankSimilar, SAME_NAME, type NameShape } from './epg-guide-similarity';
+import { nameShape, rankSimilar, SAME_NAME, SimilarityTarget, type NameShape } from './epg-guide-similarity';
 
 function rank(fields: string[][], name: string, limit: number) {
   const shapes: NameShape[][] = fields.map(list => list.map(nameShape));
   return rankSimilar(shapes.length, index => shapes[index], name, limit);
 }
 
-describe('nameSimilarity', () => {
+describe('SimilarityTarget.score', () => {
   it('sets aside quality tags, country prefixes, punctuation, and number words', () => {
-    expect(nameSimilarity('Alpha One HD', 'alpha 1')).toBeGreaterThanOrEqual(SAME_NAME);
-    expect(nameSimilarity('UK: Bravo', 'Bravo')).toBeGreaterThanOrEqual(SAME_NAME);
-    expect(nameSimilarity('Charlie-News', 'charlie news')).toBeGreaterThanOrEqual(SAME_NAME);
+    expect(new SimilarityTarget('Alpha One HD').score(nameShape('alpha 1'))).toBeGreaterThanOrEqual(SAME_NAME);
+    expect(new SimilarityTarget('UK: Bravo').score(nameShape('Bravo'))).toBeGreaterThanOrEqual(SAME_NAME);
+    expect(new SimilarityTarget('Charlie-News').score(nameShape('charlie news'))).toBeGreaterThanOrEqual(SAME_NAME);
   });
 
   it('keeps a brand prefix that is not a language or country code', () => {
-    expect(nameSimilarity('QRZ: News', 'QRZ News')).toBeGreaterThan(nameSimilarity('QRZ: News', 'News'));
+    const target = new SimilarityTarget('QRZ: News');
+    expect(target.score(nameShape('QRZ News'))).toBeGreaterThan(target.score(nameShape('News')));
   });
 
   it('compares names in other scripts and one-letter names', () => {
-    expect(nameSimilarity('甲乙台', '甲乙台 HD')).toBeGreaterThanOrEqual(SAME_NAME);
-    expect(nameSimilarity('甲乙台', '丙丁台')).toBeLessThan(0.35);
-    expect(nameSimilarity('Q', 'q')).toBeGreaterThanOrEqual(SAME_NAME);
-    expect(nameSimilarity('Q', 'R')).toBe(0);
+    const target = new SimilarityTarget('甲乙台');
+    expect(target.score(nameShape('甲乙台 HD'))).toBeGreaterThanOrEqual(SAME_NAME);
+    expect(target.score(nameShape('丙丁台'))).toBeLessThan(0.35);
+    const letter = new SimilarityTarget('Q');
+    expect(letter.score(nameShape('q'))).toBeGreaterThanOrEqual(SAME_NAME);
+    expect(letter.score(nameShape('R'))).toBe(0);
   });
 
   it('scores unrelated names low', () => {
-    expect(nameSimilarity('Alpha', 'Delta Sports')).toBeLessThan(0.35);
+    expect(new SimilarityTarget('Alpha').score(nameShape('Delta Sports'))).toBeLessThan(0.35);
   });
 });
 

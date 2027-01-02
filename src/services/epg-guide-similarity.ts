@@ -99,11 +99,6 @@ export class SimilarityTarget {
   }
 }
 
-/** 0 to 1: how alike two channel names are once tags and spelling are set aside. */
-export function nameSimilarity(a: string, b: string): number {
-  return new SimilarityTarget(a).score(nameShape(b));
-}
-
 /**
  * The entries whose fields are most alike `name`, best first, as indices with
  * their best score; none below the floor. `shapesOf` gives each entry's field

@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  createXtreamLiveStreamIdResolver,
-  createXtreamStreamLocationPrefilter,
-} from './xtream-live-match';
+import { createXtreamLiveMatcher, createXtreamLiveStreamIdResolver } from './xtream-live-match';
 
 describe('createXtreamLiveStreamIdResolver', () => {
   const resolveStreamId = createXtreamLiveStreamIdResolver([
@@ -93,9 +90,9 @@ describe('createXtreamLiveStreamIdResolver', () => {
   });
 });
 
-describe('createXtreamStreamLocationPrefilter', () => {
+describe('createXtreamLiveMatcher.streamLocationPrefilter', () => {
   it('rejects only canonical movie and series paths', () => {
-    const shouldParse = createXtreamStreamLocationPrefilter([], 'host/panel');
+    const shouldParse = createXtreamLiveMatcher([], 'host/panel').streamLocationPrefilter;
 
     expect(shouldParse('http://host/panel/movie/u1/p1/201.mp4')).toBe(false);
     expect(shouldParse('http://host/panel/series/u1/p1/301.mkv')).toBe(false);
@@ -106,7 +103,7 @@ describe('createXtreamStreamLocationPrefilter', () => {
   });
 
   it('keeps entries whose base path already holds a kind segment', () => {
-    const shouldParse = createXtreamStreamLocationPrefilter([], 'host/movie');
+    const shouldParse = createXtreamLiveMatcher([], 'host/movie').streamLocationPrefilter;
 
     expect(shouldParse('http://host/movie/series/u1/p1/301.mkv')).toBe(true);
     expect(shouldParse('http://host/other/series/u1/p1/301.mkv')).toBe(true);
@@ -114,7 +111,7 @@ describe('createXtreamStreamLocationPrefilter', () => {
   });
 
   it('keeps entries whose host is named like a kind segment', () => {
-    const shouldParse = createXtreamStreamLocationPrefilter([]);
+    const shouldParse = createXtreamLiveMatcher([]).streamLocationPrefilter;
 
     expect(shouldParse('http://movie/movie/u1/p1/201.mp4')).toBe(true);
     expect(shouldParse('https://vod/series/u1/p1/301.mkv')).toBe(true);
@@ -122,16 +119,16 @@ describe('createXtreamStreamLocationPrefilter', () => {
   });
 
   it('keeps authoritative direct sources for the post filter', () => {
-    const shouldParse = createXtreamStreamLocationPrefilter([{
+    const shouldParse = createXtreamLiveMatcher([{
       streamId: '201',
       directSource: 'https://host/movie/u1/p1/201.ts?token=old',
-    }]);
+    }]).streamLocationPrefilter;
 
     expect(shouldParse('https://host/movie/u1/p1/201.ts?token=new')).toBe(true);
   });
 
   it('rejects an ambiguous normalized direct source', () => {
-    const shouldParse = createXtreamStreamLocationPrefilter([
+    const shouldParse = createXtreamLiveMatcher([
       {
         streamId: '201',
         directSource: 'https://host/movie/u1/p1/201.ts?token=a',
@@ -140,7 +137,7 @@ describe('createXtreamStreamLocationPrefilter', () => {
         streamId: '202',
         directSource: 'https://host/movie/u1/p1/201.ts?token=b',
       },
-    ]);
+    ]).streamLocationPrefilter;
 
     expect(shouldParse('https://host/movie/u1/p1/201.ts?token=a')).toBe(true);
     expect(shouldParse('https://host/movie/u1/p1/201.ts?token=c')).toBe(false);

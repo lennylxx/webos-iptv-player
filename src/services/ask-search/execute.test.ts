@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Channel, Programme } from '../../types';
+import { askPrograms } from '../../test/ask-programs';
 import type { AskFilter } from './ask-query';
-import { askChannels, askPrograms, interleave, matchPrograms, namesByCount, programKey, rankNames, wantsType } from './execute';
+import { askChannels, collectPrograms, interleave, matchPrograms, namesByCount, programKey, rankNames, wantsType } from './execute';
 
 const channel = (id: string, group: string): Channel => ({
   id, name: id, logo: '', group, url: `http://host/${id}`, extras: null, playlistIds: ['l1'],
@@ -51,6 +52,23 @@ describe('execute', () => {
     expect(askChannels([ch1, ch2, ch3], filter({}), 10)).toBeNull();
     expect(askChannels([ch1, ch2, ch3], filter({ groups: ['Group A'], keywords: ['ch3'] }), 10))
       .toEqual([ch3, ch1]);
+  });
+
+  it('collects one channel per step without reading a shared guide twice', () => {
+    const reads: string[] = [];
+    const collector = collectPrograms({
+      ...source,
+      programmes: id => {
+        reads.push(id);
+        return source.programmes(id);
+      },
+    }, filter({}), [[0, 30000]]);
+    expect(collector.step()).toBe(false);
+    expect(reads).toEqual(['ch1']);
+    expect(titles(collector.candidates)).toEqual(['Alpha past', 'Bravo live']);
+    while (!collector.step()) { /* finish the remaining channels */ }
+    expect(reads).toEqual(['ch1', 'ch2']);
+    expect(collector.candidates.map(item => item.channelIndex)).toEqual([0, 0, 1, 1]);
   });
 
   it('orders programs live, then upcoming, then past', () => {

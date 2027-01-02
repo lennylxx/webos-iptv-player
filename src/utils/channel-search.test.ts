@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 import type { Channel } from '../types';
-import { isLetterOrNumber, stripCombiningDiacritics } from './unicode-text';
+import { isLetterOrNumber } from './unicode-text';
 import {
   expandedQueries,
   hasMultilingualSynonyms,
@@ -287,7 +287,7 @@ describe('rankByFields', () => {
 });
 
 describe('foldSearchText', () => {
-  const slowFold = (value: string) => stripCombiningDiacritics(value.normalize('NFD')).toLowerCase();
+  const slowFold = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/gu, '').toLowerCase();
 
   it('folds ASCII exactly as the full Unicode path does', () => {
     let all = '';

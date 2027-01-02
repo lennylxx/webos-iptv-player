@@ -52,10 +52,6 @@ export class EpgTimeIndex {
     }
   }
 
-  firstEndingAfter(timestamp: number): Programme | null {
-    return this.programmes[upperBound(this.maxStops, timestamp)] ?? null;
-  }
-
   currentAt(timestamp: number): Programme | null {
     const first = upperBound(this.maxStops, timestamp);
     for (let i = first; i < this.programmes.length && this.starts[i] <= timestamp; i++) {

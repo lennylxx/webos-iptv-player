@@ -97,10 +97,6 @@ export function stripDiacritics(value: string): string {
   return value.replace(DIACRITIC_MARKS_RE, '');
 }
 
-export function stripCombiningDiacritics(value: string): string {
-  return value.replace(COMBINING_DIACRITIC_MARKS_RE, '');
-}
-
 // What search folding does to each basic Arabic character, so ASCII + basic
 // Arabic text folds in one pass without NFD: a mark maps to 0 (dropped), a
 // letter to its unified base, which for a letter NFD splits into a base plus
