@@ -1,5 +1,5 @@
 import type { SeriesItem, VodItem } from '../types';
-import { catalogChunkRange, catalogHeader, catalogItems, catalogVersion, categoryKey, isMovie, isSeries } from './catalog-chunks';
+import { catalogChunkRange, catalogHeader, catalogItems, catalogVersion, isMovie, isSeries } from './catalog-chunks';
 import {
   catalogBlocks, catalogCacheGeneration, catalogListState, discardBrokenCatalog, ensureMetadata, isCatalogClearing,
   reportCatalogEvictionFailure, touchCatalog, type CachedCatalogMetadata,
@@ -85,9 +85,7 @@ async function readWindow<T>(
       const offset = (first + i) * chunkSize;
       for (let j = Math.max(start - offset, 0); j < Math.min(end - offset, items.length); j++) {
         const item = items[j];
-        if (!catalog.accepts(item, catalog.accountId)) {
-          return categoryKey(key) ? { status: 'broken', timestamp } : { status: 'cacheMiss' };
-        }
+        if (!catalog.accepts(item, catalog.accountId)) return { status: 'broken', timestamp };
         rows.push({ ...item });
       }
     }
@@ -154,14 +152,6 @@ async function openCatalog<T>(catalog: Catalog<T>, signal?: AbortSignal): Promis
     return { status: 'ok', rows: page.rows };
   }, catalogBlocks);
   return Object.assign(source, { timestamp: header.timestamp, state: header.state, genres: header.genres });
-}
-
-export function openMovies(accountId: string, signal?: AbortSignal): Promise<OpenPageResult<VodItem>> {
-  return openCatalog({ accountId, key: `${accountId}|vod_all`, accepts: isMovie }, signal);
-}
-
-export function openSeries(accountId: string, signal?: AbortSignal): Promise<OpenPageResult<SeriesItem>> {
-  return openCatalog({ accountId, key: `${accountId}|series_all`, accepts: isSeries }, signal);
 }
 
 export function openMovieCategory(accountId: string, categoryId: string, signal?: AbortSignal): Promise<CategoryOpen<VodItem>> {

@@ -7,23 +7,27 @@ import { CATALOG_CHUNK_SIZE as size, CATEGORY_PAGE_THRESHOLD } from './catalog-c
 import * as cache from './idb-cache';
 import { clearCachedCatalog, getCachedCatalog, getCachedCatalogMetadata, setCachedCatalog } from './idb-cache';
 import { CACHE_META_STORE, CATALOG_STORE, openPersistenceDb, requestResult, transactionDone } from './idb-database';
-import { CATALOG_PAGE_SIZE, openMovieCategory, openMovies, openSeries, openSeriesCategory } from './catalog-pages';
+import { CATALOG_PAGE_SIZE, openMovieCategory, openSeriesCategory } from './catalog-pages';
 import { PageNavigator } from './page-navigator';
 import { holdRecord, type HeldWriteResult } from './held-records';
 import { serializedBytes } from '../utils/serialized-bytes';
 import { IdbSearchCacheReader } from '../workers/search-cache-reader';
 
 const account = 'x1';
-const key = `${account}|vod_all`;
-function movies(count: number, accountId = account): VodItem[] {
+const category = 'c1';
+const key = `${account}|vod_streams|${category}`;
+const seriesKey = `${account}|series|${category}`;
+const pagedCount = CATEGORY_PAGE_THRESHOLD + 1;
+
+function movies(count = pagedCount, accountId = account): VodItem[] {
   return Array.from({ length: count }, (_, i) => ({
-    accountId, streamId: String(i + 1), name: `Title ${i}`, categoryId: 'c1',
+    accountId, streamId: String(i + 1), name: `Title ${i}`, categoryId: category,
     rating: '7', poster: '', containerExtension: 'mp4',
   }));
 }
 
 async function open(accountId = account) {
-  const snapshot = await openMovies(accountId);
+  const snapshot = await openMovieCategory(accountId, category);
   if (snapshot.status !== 'ready') throw new Error(`Unexpected snapshot state: ${snapshot.status}`);
   return snapshot;
 }
@@ -126,18 +130,16 @@ describe('catalog pages', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
   it('pages only oversized categories and drops the blocks on a smaller replacement', async () => {
-    const id = 'c1', key = `${account}|vod_streams|${id}`;
     const data = movies(CATEGORY_PAGE_THRESHOLD);
     await setCachedCatalog(key, data);
-    expect(await openMovieCategory(account, id)).toEqual({ status: 'unpaged' });
+    expect(await openMovieCategory(account, category)).toEqual({ status: 'unpaged' });
     const flatBytes = (await cache.getCacheUsage()).categories.catalog.bytes;
     data.push({ ...data[0], streamId: 'last', genre: 'g2 / g3' });
     data[0].genre = 'g1, g2';
     const timestamp = await setCachedCatalog(key, data);
     expect((await cache.getCacheUsage()).categories.catalog.bytes).toBeLessThan(flatBytes);
     const all = vi.spyOn(IDBObjectStore.prototype, 'getAll');
-    const source = await openMovieCategory(account, id);
-    if (source.status !== 'ready') throw new Error(source.status);
+    const source = await open();
     expect(source.count).toBe(data.length);
     expect(source.genres).toEqual(['g1', 'g2', 'g3']);
     expect(source.timestamp).toBe(timestamp);
@@ -157,12 +159,10 @@ describe('catalog pages', () => {
   });
 
   it.each(['accountId', 'streamId'])('rejects a broken category %s on both a page and a full read', async field => {
-    const key = `${account}|vod_streams|c1`;
-    const rows = movies(CATEGORY_PAGE_THRESHOLD + 1);
+    const rows = movies();
     rows[size] = { ...rows[size], [field]: field === 'accountId' ? 'x2' : '' };
     await setCachedCatalog(key, rows);
-    const source = await openMovieCategory(account, 'c1');
-    if (source.status !== 'ready') throw new Error(source.status);
+    const source = await open();
     expect(await source.readRange(size, 1)).toEqual({ status: 'cacheMiss' });
     source.close();
     await cache.flushCacheWrites();
@@ -173,7 +173,6 @@ describe('catalog pages', () => {
   });
 
   it('reads a small category without scanning the chunk range', async () => {
-    const key = `${account}|vod_streams|c1`;
     const rows = movies(4);
     await setCachedCatalog(key, rows);
     const all = vi.spyOn(IDBObjectStore.prototype, 'getAll');
@@ -182,13 +181,12 @@ describe('catalog pages', () => {
   });
 
   it('preserves series fields and renewed freshness on a paged category after a metadata rebuild', async () => {
-    const key = `${account}|series|c1`;
-    const rows = movies(CATEGORY_PAGE_THRESHOLD + 1).map(({ streamId, containerExtension: _ext, ...item }) => ({
+    const rows = movies().map(({ streamId, containerExtension: _ext, ...item }) => ({
       ...item, seriesId: streamId, genre: 'g1', year: 2021,
     }));
-    const timestamp = (await setCachedCatalog(key, rows))!;
+    const timestamp = (await setCachedCatalog(seriesKey, rows))!;
     const freshSince = timestamp + 100;
-    await cache.setCachedCatalogState(key, timestamp, { complete: true, freshSince, refreshAfter: freshSince + 5000 });
+    await cache.setCachedCatalogState(seriesKey, timestamp, { complete: true, freshSince, refreshAfter: freshSince + 5000 });
     const bytes = (await cache.getCacheUsage()).categories.catalog.bytes;
     const db = (await openPersistenceDb())!;
     const tx = db.transaction(CACHE_META_STORE, 'readwrite');
@@ -197,7 +195,7 @@ describe('catalog pages', () => {
     vi.resetModules();
     const cold = await import('./idb-cache');
     expect((await cold.getCacheUsage()).categories.catalog.bytes).toBe(bytes);
-    const source = await openSeriesCategory(account, 'c1');
+    const source = await openSeriesCategory(account, category);
     if (source.status !== 'ready') throw new Error(source.status);
     expect(source.state?.freshSince).toBe(freshSince);
     expect(await source.readRange(size, 1)).toEqual({ status: 'ok', rows: [rows[size]] });
@@ -207,6 +205,7 @@ describe('catalog pages', () => {
   });
 
   it('stores compact movie blocks without losing optional fields or delimiter characters', async () => {
+    const key = `${account}|vod_all`;
     const data = movies(size + 3);
     data[0].name = 'Alpha|Bravo';
     data[1].genre = 'g1|g2';
@@ -228,6 +227,7 @@ describe('catalog pages', () => {
   });
 
   it('charges exactly the same bytes after rebuilding a highly repetitive catalog', async () => {
+    const key = `${account}|vod_all`;
     const data = movies(size + 1);
     for (const item of data) item.name = 'Alpha';
     await setCachedCatalog(key, data);
@@ -242,7 +242,7 @@ describe('catalog pages', () => {
   });
 
   it.each(['short', 'long'])('rejects a %s text column in both the worker and a paged read', async length => {
-    await setCachedCatalog(key, movies(size + 1));
+    await setCachedCatalog(key, movies());
     const db = (await openPersistenceDb())!;
     const block = await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).get([key, 0]));
     block.columns.name = length === 'short' ? 'short|column' : `${block.columns.name}|extra`;
@@ -257,7 +257,8 @@ describe('catalog pages', () => {
   });
 
   it('reads only the requested blocks in physical order, including a partial last page', async () => {
-    const data = movies(2 * size + 3);
+    const lastBlock = Math.ceil(CATEGORY_PAGE_THRESHOLD / size);
+    const data = movies(lastBlock * size + 3);
     await setCachedCatalog(key, data);
     const get = vi.spyOn(IDBObjectStore.prototype, 'get');
     const all = vi.spyOn(IDBObjectStore.prototype, 'getAll');
@@ -273,14 +274,14 @@ describe('catalog pages', () => {
     expect(await snapshot.readRange(size - 2, 5)).toEqual({ status: 'ok', rows: data.slice(size - 2, size + 3) });
     expect(keys()).toEqual([[key, -1], [key, 0]]);
     get.mockClear();
-    expect(await snapshot.readRange(2 * size, CATALOG_PAGE_SIZE)).toEqual({ status: 'ok', rows: data.slice(-3) });
-    expect(keys()).toEqual([[key, -1], [key, 2]]);
+    expect(await snapshot.readRange(lastBlock * size, CATALOG_PAGE_SIZE)).toEqual({ status: 'ok', rows: data.slice(-3) });
+    expect(keys()).toEqual([[key, -1], [key, lastBlock]]);
     expect(await snapshot.readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
     expect(all).not.toHaveBeenCalled();
   });
 
   it('hands a cold block to a queued jump and rechecks the header before delivering it', async () => {
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const snapshot = await open();
     const nav = new PageNavigator();
@@ -310,7 +311,7 @@ describe('catalog pages', () => {
   });
 
   it('retries a queued jump after the superseded transaction aborts before reading the block', async () => {
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const snapshot = await open();
     const nav = new PageNavigator();
@@ -335,7 +336,7 @@ describe('catalog pages', () => {
   });
 
   it('releases the queued block when a same-block jump is itself cancelled', async () => {
-    await setCachedCatalog(key, movies(size + 1));
+    await setCachedCatalog(key, movies());
     const snapshot = await open();
     const nav = new PageNavigator();
     const original = IDBObjectStore.prototype.get;
@@ -362,7 +363,7 @@ describe('catalog pages', () => {
   });
 
   it('warms the adjacent block for navigation without issuing a second physical read', async () => {
-    const data = movies(size + 2);
+    const data = movies();
     await setCachedCatalog(key, data);
     const snapshot = await open();
     const nav = new PageNavigator();
@@ -371,14 +372,14 @@ describe('catalog pages', () => {
     expect(await nav.read(snapshot, size - 2, 2)).toEqual({ status: 'ok', rows: data.slice(size - 2, size) });
     expect(prefetch).toHaveBeenCalledOnce();
     await prefetch.mock.results[0].value;
-    expect(await nav.read(snapshot, size, 2)).toEqual({ status: 'ok', rows: data.slice(size) });
+    expect(await nav.read(snapshot, size, 2)).toEqual({ status: 'ok', rows: data.slice(size, size + 2) });
     expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 1)).toHaveLength(1);
     expect(prefetch).toHaveBeenCalledOnce();
     snapshot.close();
   });
 
   it('does not evict a valid foreground page when a speculative block is missing', async () => {
-    const data = movies(size + 2);
+    const data = movies();
     await setCachedCatalog(key, data);
     const snapshot = await open();
     const db = (await openPersistenceDb())!;
@@ -395,7 +396,7 @@ describe('catalog pages', () => {
   });
 
   it('does not fill the cache after navigation cancels a prefetch already in IndexedDB', async () => {
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const snapshot = await open();
     const nav = new PageNavigator();
@@ -410,13 +411,13 @@ describe('catalog pages', () => {
     });
     expect((await nav.read(snapshot, size - 1, 1)).status).toBe('ok');
     await prefetch.mock.results[0].value;
-    expect(await snapshot.readRange(size, 1)).toEqual({ status: 'ok', rows: data.slice(size) });
+    expect(await snapshot.readRange(size, 1)).toEqual({ status: 'ok', rows: [data[size]] });
     expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 1)).toHaveLength(2);
     snapshot.close();
   });
 
   it('shares in-flight blocks without sharing cancellation or mutable page rows', async () => {
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const snapshot = await open();
     const abort = new AbortController();
@@ -445,7 +446,7 @@ describe('catalog pages', () => {
   });
 
   it('does not retain a block that finishes after close', async () => {
-    await setCachedCatalog(key, movies(size + 1));
+    await setCachedCatalog(key, movies());
     const snapshot = await open();
     const original = IDBObjectStore.prototype.get;
     const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
@@ -460,7 +461,7 @@ describe('catalog pages', () => {
   });
 
   it('shares a completed first block until the whole cross-block read is validated', async () => {
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const snapshot = await open();
     const original = IDBObjectStore.prototype.get;
@@ -474,13 +475,13 @@ describe('catalog pages', () => {
       }
       return request;
     });
-    expect(await snapshot.readRange(size - 1, 2)).toEqual({ status: 'ok', rows: data.slice(size - 1) });
+    expect(await snapshot.readRange(size - 1, 2)).toEqual({ status: 'ok', rows: data.slice(size - 1, size + 1) });
     expect(await overlap).toEqual({ status: 'ok', rows: [data[1]] });
     expect(get.mock.calls.filter(([id]) => Array.isArray(id) && id[1] === 0)).toHaveLength(1);
   });
 
   it('keeps a warm block until the last snapshot closes, even before a read yields', async () => {
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const first = await open();
     const second = await open();
@@ -499,7 +500,7 @@ describe('catalog pages', () => {
   });
 
   it('keeps a cache hit shared while another snapshot closes during validation', async () => {
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const first = await open();
     const second = await open();
@@ -527,7 +528,7 @@ describe('catalog pages', () => {
   });
 
   it.each(['abort', 'active'])('handles a failed opening transaction with signal state %s', async state => {
-    await setCachedCatalog(key, movies(size + 1));
+    await setCachedCatalog(key, movies());
     const abort = new AbortController();
     const original = IDBObjectStore.prototype.get;
     vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
@@ -542,13 +543,13 @@ describe('catalog pages', () => {
       }
       return request;
     });
-    const opening = openMovies(account, abort.signal);
+    const opening = openMovieCategory(account, category, abort.signal);
     if (state === 'active') await expect(opening).rejects.toThrow(/IndexedDB transaction (failed|aborted)/);
     else await expect(opening).resolves.toEqual({ status: 'cancelled' });
   });
 
   it.each(['close', 'abort', 'active'])('handles a failed transaction with reader state %s', async state => {
-    await setCachedCatalog(key, movies(size + 1));
+    await setCachedCatalog(key, movies());
     const snapshot = await open();
     const abort = new AbortController();
     const original = IDBObjectStore.prototype.get;
@@ -574,12 +575,12 @@ describe('catalog pages', () => {
   });
 
   it('evicts the least recently used block across movie and series snapshots', async () => {
-    const data = movies(2 * size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
-    const series = data.slice(0, size + 1).map(({ streamId, ...row }) => ({ ...row, seriesId: streamId }));
-    await setCachedCatalog(`${account}|series_all`, series);
+    const series = data.map(({ streamId, containerExtension: _ext, ...row }) => ({ ...row, seriesId: streamId }));
+    await setCachedCatalog(seriesKey, series);
     const titles = await open();
-    const shows = await openSeries(account);
+    const shows = await openSeriesCategory(account, category);
     if (shows.status !== 'ready') throw new Error(shows.status);
     const get = vi.spyOn(IDBObjectStore.prototype, 'get');
     for (const i of [0, 1, 2, 0]) expect((await titles.readRange(i * size, 1)).status).toBe('ok');
@@ -587,7 +588,7 @@ describe('catalog pages', () => {
     expect(await titles.readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
     expect(await titles.readRange(size, 1)).toEqual({ status: 'ok', rows: [data[size]] });
     expect(get.mock.calls.map(([id]) => id).filter(id => Array.isArray(id) && id[1] !== -1))
-      .toEqual([[key, 0], [key, 1], [key, 2], [`${account}|series_all`, 0], [key, 1]]);
+      .toEqual([[key, 0], [key, 1], [key, 2], [seriesKey, 0], [key, 1]]);
     titles.close();
     shows.close();
   });
@@ -595,20 +596,21 @@ describe('catalog pages', () => {
   it('distinguishes missing and flat lists without loading their contents', async () => {
     await setCachedCatalog(key, movies(2));
     const get = vi.spyOn(IDBObjectStore.prototype, 'get');
-    expect(await openMovies('x2')).toEqual({ status: 'cacheMiss' });
-    expect(await openMovies(account)).toEqual({ status: 'unpaged' });
+    expect(await openMovieCategory('x2', category)).toEqual({ status: 'cacheMiss' });
+    expect(await openMovieCategory(account, 'c2')).toEqual({ status: 'cacheMiss' });
+    expect(await openMovieCategory(account, category)).toEqual({ status: 'unpaged' });
     expect(get).not.toHaveBeenCalledWith(key);
   });
 
   it('reports a clear during open as a miss, not a user cancellation', async () => {
-    await setCachedCatalog(key, movies(size + 1));
-    const pending = openMovies(account);
+    await setCachedCatalog(key, movies());
+    const pending = openMovieCategory(account, category);
     await clearCachedCatalog();
     expect(await pending).toEqual({ status: 'cacheMiss' });
   });
 
   it.each(['catalog', 'all'])('does not reopen old data while clearing %s waits for writes', async scope => {
-    await setCachedCatalog(key, movies(size + 1));
+    await setCachedCatalog(key, movies());
     const previous = await open();
     const held = ['waiting'];
     let finish!: (result: HeldWriteResult) => void;
@@ -619,21 +621,21 @@ describe('catalog pages', () => {
     const clearing = scope === 'catalog' ? clearCachedCatalog() : cache.clearAllCachedData();
     try {
       expect(await previous.readRange(0, 1)).toEqual({ status: 'stale' });
-      expect(await openMovies(account)).toEqual({ status: 'cacheMiss' });
+      expect(await openMovieCategory(account, category)).toEqual({ status: 'cacheMiss' });
     } finally {
       finish('written');
       await Promise.all([writing, clearing]);
     }
-    await setCachedCatalog(key, movies(size + 2));
-    expect((await open()).count).toBe(size + 2);
+    await setCachedCatalog(key, movies(pagedCount + 1));
+    expect((await open()).count).toBe(pagedCount + 1);
   });
 
   it('distinguishes empty ranges, invalid inputs, cancellation and a closed snapshot', async () => {
-    await setCachedCatalog(key, movies(size + 1));
+    await setCachedCatalog(key, movies());
     const snapshot = await open();
     const abort = new AbortController();
     abort.abort();
-    expect(await openMovies(account, abort.signal)).toEqual({ status: 'cancelled' });
+    expect(await openMovieCategory(account, category, abort.signal)).toEqual({ status: 'cancelled' });
     expect(await snapshot.readRange(0, 1, abort.signal)).toEqual({ status: 'cancelled' });
     for (const [start, count] of [[-1, 1], [0, -1], [0.5, 1], [0, NaN], [0, CATALOG_PAGE_SIZE + 1]]) {
       await expect(snapshot.readRange(start, count)).rejects.toThrow(RangeError);
@@ -648,10 +650,10 @@ describe('catalog pages', () => {
 
   it('isolates accounts and rejects a same-size rewrite within the same millisecond', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const snapshot = await open();
-    await setCachedCatalog('x2|vod_all', movies(size + 1, 'x2'));
+    await setCachedCatalog(`x2|vod_streams|${category}`, movies(pagedCount, 'x2'));
     const other = await open('x2');
     expect(await snapshot.readRange(0, 1)).toEqual({ status: 'ok', rows: [data[0]] });
     data[0].name = 'Replacement';
@@ -664,7 +666,7 @@ describe('catalog pages', () => {
   });
 
   it('never returns a partial page or reads the whole catalog to discard a broken block', async () => {
-    await setCachedCatalog(key, movies(2 * size + 1));
+    await setCachedCatalog(key, movies());
     const snapshot = await open();
     const db = (await openPersistenceDb())!;
     const tx = db.transaction(CATALOG_STORE, 'readwrite');
@@ -678,7 +680,7 @@ describe('catalog pages', () => {
   });
 
   it('answers a broken page before cleanup finishes and reports cleanup failures separately', async () => {
-    await setCachedCatalog(key, movies(size + 1));
+    await setCachedCatalog(key, movies());
     const snapshot = await open();
     const db = (await openPersistenceDb())!;
     const tx = db.transaction(CATALOG_STORE, 'readwrite');
@@ -705,7 +707,7 @@ describe('catalog pages', () => {
   });
 
   it.each(['format', 'writeId', 'chunkSize'])('rejects a split catalog missing %s without guessing', async field => {
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const db = (await openPersistenceDb())!;
     const head = await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).get([key, -1]));
@@ -713,14 +715,14 @@ describe('catalog pages', () => {
     const tx = db.transaction(CATALOG_STORE, 'readwrite');
     tx.objectStore(CATALOG_STORE).put(head);
     await transactionDone(tx);
-    expect(await openMovies(account)).toEqual({ status: 'cacheMiss' });
+    expect(await openMovieCategory(account, category)).toEqual({ status: 'cacheMiss' });
     await cache.flushCacheWrites();
     expect(await getCachedCatalogMetadata(key)).toBeNull();
     expect(await getCachedCatalog(key)).toBeNull();
   });
 
   it('restores missing accounting before opening an intact split list', async () => {
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const db = (await openPersistenceDb())!;
     const tx = db.transaction(CACHE_META_STORE, 'readwrite');
@@ -728,23 +730,24 @@ describe('catalog pages', () => {
     await transactionDone(tx);
     vi.resetModules();
     const fresh = await import('./catalog-pages');
-    const snapshot = await fresh.openMovies(account);
+    const snapshot = await fresh.openMovieCategory(account, category);
     expect(snapshot.status).toBe('ready');
     if (snapshot.status === 'ready') {
-      expect(await snapshot.readRange(size, 1)).toEqual({ status: 'ok', rows: data.slice(size) });
+      expect(await snapshot.readRange(size, 1)).toEqual({ status: 'ok', rows: [data[size]] });
     }
   });
 
   it('uses the stored block size rather than the current writer size', async () => {
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const db = (await openPersistenceDb())!;
     const head = await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).get([key, -1]));
-    const chunkSize = Math.ceil(data.length / 2);
+    // Keep the block count in sync with the cache metadata.
+    const chunkSize = Math.ceil(data.length / head.chunkCount);
     const tx = db.transaction(CATALOG_STORE, 'readwrite');
     const store = tx.objectStore(CATALOG_STORE);
     store.put({ ...head, chunkSize });
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < head.chunkCount; i++) {
       store.put({
         key: [key, i], format: head.format, timestamp: head.timestamp, writeId: head.writeId,
         items: data.slice(i * chunkSize, (i + 1) * chunkSize),
@@ -758,28 +761,28 @@ describe('catalog pages', () => {
     expect((await getCachedCatalog(key))?.data).toEqual(data);
   });
 
-  it('rejects an incompatible row without evicting a structurally valid catalog', async () => {
-    const data = movies(size + 1, 'x2');
-    await setCachedCatalog(key, data);
-    const snapshot = await open();
-    expect(await snapshot.readRange(0, 1)).toEqual({ status: 'cacheMiss' });
-    expect(await getCachedCatalogMetadata(key)).not.toBeNull();
+  it('does not use or evict the whole catalog when the category is missing', async () => {
+    const whole = `${account}|vod_all`;
+    const data = movies(size + 1);
+    await setCachedCatalog(whole, data);
+    expect(await openMovieCategory(account, category)).toEqual({ status: 'cacheMiss' });
+    expect((await getCachedCatalog(whole))?.data).toEqual(data);
   });
 
-  it('walks both catalogs page by page in exactly the stored order', async () => {
-    const data = movies(size + 3);
+  it('walks movie and series categories page by page in exactly the stored order', async () => {
+    const data = movies(pagedCount + 2);
     data[1].categoryIds = ['c1', 'c2'];
     data[1].isAdult = true;
     const series: SeriesItem[] = data.map(({ streamId, accountId, name, categoryId, rating, poster }) =>
       ({ seriesId: streamId, accountId, name, categoryId, rating, poster, genre: 'g1', year: 2020 }));
     await setCachedCatalog(key, data);
-    await setCachedCatalog(`${account}|series_all`, series);
+    await setCachedCatalog(seriesKey, series);
     const db = (await openPersistenceDb())!;
     const store = db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE);
-    const blocks = await Promise.all([key, `${account}|series_all`].map(k => requestResult(store.get([k, 0]))));
+    const blocks = await Promise.all([key, seriesKey].map(k => requestResult(store.get([k, 0]))));
     for (const block of blocks) expect(block.columns.name).toBe(data.slice(0, size).map(item => item.name).join('|'));
     const titles = await open();
-    const shows = await openSeries(account);
+    const shows = await openSeriesCategory(account, category);
     if (shows.status !== 'ready') throw new Error(shows.status);
     expect(await collect(titles)).toEqual(data);
     expect(await collect(shows)).toEqual(series);
@@ -790,10 +793,11 @@ describe('catalog pages', () => {
   });
 
   it.each(['writeId', 'length', 'itemCount'])('discards a catalog with inconsistent %s', async field => {
-    const data = movies(size + 2);
+    const data = movies(pagedCount + 1);
     await setCachedCatalog(key, data);
     const db = (await openPersistenceDb())!;
-    const index = field === 'itemCount' ? -1 : 1;
+    const lastBlock = Math.floor((data.length - 1) / size);
+    const index = field === 'itemCount' ? -1 : lastBlock;
     const record = await requestResult(db.transaction(CATALOG_STORE).objectStore(CATALOG_STORE).get([key, index]));
     if (field === 'itemCount') record.itemCount++;
     else if (field === 'length') record.count--;
@@ -802,14 +806,14 @@ describe('catalog pages', () => {
     tx.objectStore(CATALOG_STORE).put(record);
     await transactionDone(tx);
     const snapshot = await open();
-    expect(await snapshot.readRange(size - 1, 2)).toEqual({ status: 'cacheMiss' });
+    expect(await snapshot.readRange(lastBlock * size - 1, 2)).toEqual({ status: 'cacheMiss' });
     await cache.flushCacheWrites();
     expect(await getCachedCatalogMetadata(key)).toBeNull();
   });
 
   it.each([0, 1])('keeps a replacement written %i ms later before corruption cleanup', async delay => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
-    const data = movies(size + 1);
+    const data = movies();
     await setCachedCatalog(key, data);
     const snapshot = await open();
     const db = (await openPersistenceDb())!;
