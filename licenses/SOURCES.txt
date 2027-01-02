@@ -11,7 +11,7 @@ The files maintained in this directory have the following sources:
 ass-compiler.txt
   ass-compiler 0.1.15:
   https://raw.githubusercontent.com/weizhenye/ass-compiler/242018274f8838e740081745d23f2c5e308175e9/LICENSE
-  assjs 0.1.10 embeds ass-compiler but does not publish its build lockfile.
+  assjs 0.1.12 embeds ass-compiler but does not publish its build lockfile.
   The retained compiler code matches both 0.1.15 and 0.1.16. Its exact
   embedded version is not established; both carry the same MIT copyright.
   The license here was compared in full against the 0.1.15 source above.

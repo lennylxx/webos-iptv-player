@@ -71,7 +71,7 @@ export function writeThirdPartyNotices({
     }
     // These upstream bundles embed code whose notices are maintained here.
     const reviewedVersion = {
-      assjs: '0.1.10',
+      assjs: '0.1.12',
       'qrcode-generator': '2.0.4',
     }[name];
     if (reviewedVersion && installed.version !== reviewedVersion) {
