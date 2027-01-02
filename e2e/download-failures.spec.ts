@@ -1,4 +1,6 @@
-import { test, expect, enterTab, routePlaylist, seedPlaylist, liveLoaded, type Page, pinClock } from './helpers';
+import {
+  test, expect, enterTab, routePlaylist, seedPlaylist, liveLoaded, type Page, pinClock, startClock, runTimers, ageCachedPlaylist,
+} from './helpers';
 import { startFaultServer } from './fixtures/fault-server';
 import { routeFault } from './fixtures/fault-route';
 
@@ -153,4 +155,30 @@ test('a refreshed guide that ends before its closing tag keeps the whole one', a
   } finally {
     await guide.close();
   }
+});
+
+test('an overdue channel list that no provider answered for is asked for again in half an hour', async ({ page }) => {
+  const list = (name: string) => `#EXTM3U\n#EXTINF:-1,${name}\nhttp://streams.example.com/a\n`;
+  await startClock(page);
+  await routePlaylist(page, list('Alpha'));
+  await seedPlaylist(page);
+  await page.goto('/');
+  const channels = page.locator('.channel-main .channel-name');
+  await expect(channels).toHaveText(['Alpha']);
+  await ageCachedPlaylist(page);
+
+  let requests = 0;
+  await page.route('**/playlist.m3u', route => {
+    requests++;
+    return route.abort();
+  });
+  await page.reload();
+  await expect.poll(() => requests).toBeGreaterThan(0);
+  await expect(channels).toHaveText(['Alpha']);
+
+  await routePlaylist(page, list('Bravo'));
+  await runTimers(page, 29 * 60_000);
+  await expect(channels).toHaveText(['Alpha']);
+  await runTimers(page, 2 * 60_000);
+  await expect(channels).toHaveText(['Bravo']);
 });

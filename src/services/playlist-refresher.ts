@@ -1,3 +1,4 @@
+import { CONFIG } from '../config';
 import { createLogger } from '../utils/logger';
 import { isSourceEnabled } from '../utils/playlist';
 import { PlaylistService } from './playlist-service';
@@ -83,10 +84,10 @@ export class PlaylistRefresher {
         if (this.promise === promise) this.promise = null;
         // Otherwise the load that stopped or replaced it owns the schedule.
         if (owned) {
-          this.schedule(
-            true,
-            StorageService.getPlaylistRefreshIntervalMs() ?? undefined,
-          );
+          const intervalMs = StorageService.getPlaylistRefreshIntervalMs();
+          // A list that no source answered for is still due, so only the retry wait holds it.
+          this.schedule(true, intervalMs === null ? undefined : Math.min(intervalMs,
+            Math.max(PlaylistService.getNextRefreshDelayMs(intervalMs), CONFIG.PLAYLIST_REFRESH_RETRY_MS)));
         }
       });
     this.promise = promise;

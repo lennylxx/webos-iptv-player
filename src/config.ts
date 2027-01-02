@@ -22,6 +22,8 @@ export const CONFIG = {
   SERVICE_HOST: '127.0.0.1',
 
   DEFAULT_PLAYLIST_REFRESH_INTERVAL_MS: 6 * 60 * 60 * 1000,
+  // An automatic channel-list refresh that no source answered runs again after this.
+  PLAYLIST_REFRESH_RETRY_MS: 30 * 60 * 1000,
   WORKER_IDLE_TERMINATION_MS: 1000,
   PLAYLIST_CACHE_WRITE_DELAY_MS: 1200,
   // Channels still arriving re-render the list at most this often; each

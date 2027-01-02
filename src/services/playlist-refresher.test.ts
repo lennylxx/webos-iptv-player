@@ -1,19 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlaylistRefresher, type PlaylistRefreshHost } from './playlist-refresher';
 
-const { refresh } = vi.hoisted(() => ({
+const { refresh, times } = vi.hoisted(() => ({
   refresh: vi.fn<(url: undefined, opts: { signal: AbortSignal }) => Promise<void>>(),
+  times: { interval: 60_000, due: 0 },
 }));
 
 vi.mock('./storage-service', () => ({
   StorageService: {
-    getPlaylistRefreshIntervalMs: () => 60_000,
+    getPlaylistRefreshIntervalMs: () => times.interval,
     getPlaylists: () => [{ id: 'p1' }],
   },
 }));
 vi.mock('../utils/playlist', () => ({ isSourceEnabled: () => true }));
 vi.mock('./playlist-service', () => ({
-  PlaylistService: { refresh, getNextRefreshDelayMs: () => 0 },
+  PlaylistService: { refresh, getNextRefreshDelayMs: () => times.due },
 }));
 
 function startRefresh(sources: string): {
@@ -37,14 +38,38 @@ function startRefresh(sources: string): {
   return { refresher, signal: () => signal!, finish: () => finish() };
 }
 
-describe('PlaylistRefresher.yieldTo', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  refresh.mockReset();
+});
+
+describe('PlaylistRefresher.schedule', () => {
+  const HOUR = 60 * 60_000;
+
   afterEach(() => {
-    vi.useRealTimers();
-    refresh.mockReset();
+    times.interval = 60_000;
+    times.due = 0;
   });
+
+  it.each([
+    ['half an hour when no source answered and the list is still due', 0, HOUR / 2],
+    ['until the list is next due when it was refreshed', 6 * HOUR - 1000, 6 * HOUR - 1000],
+  ])('waits %s', async (_when, due, wait) => {
+    times.interval = 6 * HOUR;
+    const run = startRefresh('a');
+    times.due = due;
+    run.finish();
+    await vi.advanceTimersByTimeAsync(wait - 1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('PlaylistRefresher.yieldTo', () => {
 
   it('stops a running refresh of other sources and leaves nothing to wait for', () => {
     const run = startRefresh('a');
