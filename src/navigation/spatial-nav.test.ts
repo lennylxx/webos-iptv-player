@@ -525,12 +525,17 @@ describe('SpatialNav', () => {
       expect(nav.focused).toBe(a);
     });
 
-    it('focusBySelector focuses a matching element', () => {
-      const a = focusable({ x: 0, y: 0 });
-      a.id = 'target';
-      const nav = new SpatialNav(makeContainer(a));
-      nav.focusBySelector('#target');
-      expect(nav.focused).toBe(a);
+    it.each(['empty', 'missing'])('keeps focus and its ring when the destination list is %s', state => {
+      const outside = focusable({ x: 0, y: 0 });
+      const list = document.createElement('div');
+      list.className = 'list';
+      list.setAttribute('data-nav-container', '');
+      const { nav } = bound(makeContainer(outside, list));
+      nav.focus(outside);
+      if (state === 'missing') list.remove();
+      expect(nav.focusContainerEntry('.list')).toBe(false);
+      expect(nav.focused).toBe(outside);
+      expect(ringed(outside)).toBe(true);
     });
 
     it('focusContainerEntry enters at the first item and restores the last item', () => {

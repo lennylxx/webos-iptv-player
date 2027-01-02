@@ -73,8 +73,8 @@ describe('ChannelCustomizationService', () => {
     ChannelCustomizationService.rename(channelKey(rows[1]), 'Second');
     ChannelCustomizationService.toggleHidden(channelKey(rows[1]));
     expect(names(ChannelCustomizationService.applyTo(rows))).toEqual(['Renamed', 'Alpha', 'Second']);
-    ChannelCustomizationService.resetChannel(channelKey(rows[2]));
-    expect(names(ChannelCustomizationService.applyTo(rows))).toEqual(['Alpha', 'Second', 'Charlie']);
+    ChannelCustomizationService.rename(channelKey(rows[2]), '');
+    expect(names(ChannelCustomizationService.applyTo(rows))).toEqual(['Charlie', 'Alpha', 'Second']);
   });
 
   it('is a no-op on an untouched install', () => {
@@ -301,20 +301,17 @@ describe('ChannelCustomizationService', () => {
     expect(service.sortGroupKeys(keys)).toEqual(keys);
   });
 
-  it('resets one channel and the whole record', () => {
+  it('restores source names, visibility and order on the same rows after a reset', () => {
+    const rows = fixture();
     ChannelCustomizationService.rename(KEY_A, 'Alpha HD');
     ChannelCustomizationService.toggleHidden(KEY_B);
     ChannelCustomizationService.moveChannel([KEY_A, KEY_B, KEY_C], KEY_A, KEY_C, true);
-
-    ChannelCustomizationService.resetChannel(KEY_A);
-    expect(ChannelCustomizationService.overrideFor(KEY_A)).toBeNull();
-    // Dropped from the order snapshot too, so it falls back behind the arranged block.
-    expect(names(ChannelCustomizationService.applyTo(fixture()))).toEqual(['Charlie', 'Alpha']);
+    expect(names(ChannelCustomizationService.applyTo(rows))).toEqual(['Charlie', 'Alpha HD']);
 
     ChannelCustomizationService.reset();
     expect(storageMock.clearChannelCustomization).toHaveBeenCalled();
     expect(ChannelCustomizationService.customized).toBe(false);
-    expect(names(ChannelCustomizationService.applyTo(fixture()))).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    expect(names(ChannelCustomizationService.applyTo(rows))).toEqual(['Alpha', 'Bravo', 'Charlie']);
   });
 
   it('reloads the record from storage', () => {

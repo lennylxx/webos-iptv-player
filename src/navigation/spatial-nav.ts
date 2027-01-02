@@ -376,11 +376,6 @@ export class SpatialNav {
     return true;
   }
 
-  focusBySelector(selector: string): void {
-    const el = this.root().querySelector<HTMLElement>(selector);
-    if (el) this.focus(el);
-  }
-
   focusContainerEntry(selector: string): boolean {
     const container = this.root().querySelector<HTMLElement>(selector);
     if (!container) return false;

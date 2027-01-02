@@ -201,14 +201,6 @@ class ChannelCustomizationServiceImpl {
       ? Math.max(-limit, Math.min(limit, Math.round(minutes))) : undefined);
   }
 
-  /** Clear every customization of one channel. */
-  resetChannel(key: string): void {
-    const keys = new Set([key, ...(this.inherited.get(key) ?? [])]);
-    for (const other of keys) delete this.record.overrides[other];
-    this.record.order = this.record.order.filter(k => !keys.has(k));
-    this.persist();
-  }
-
   // --- Group state
 
   isGroupHidden(groupKey: string): boolean {
