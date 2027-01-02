@@ -190,8 +190,8 @@ async function probe(
   const header = parseMkvSubtitleHeader(front);
   if (!header || !header.tracks.length) return { outcome: 'none' };
   let file = mkvFileId(header);
-  // A front index can stay at the same offset even when the movie changes.
-  if (cache && (header.cuesInFront || header.cuesPosition < 0)) {
+  // No pointer, a stale one, or one into the front can stay the same even when the movie changes.
+  if (cache && (header.cuesPosition < front.length || header.cuesPosition >= (reader.fileSize || Infinity))) {
     file += `:${reader.fileSize}:${contentHash([new TextDecoder('latin1').decode(front)])}`;
   }
   const saved = cache ? await readSavedTracks<MkvSubtitleCuePoint>(cache.store, cache.key, file) : null;
@@ -247,17 +247,29 @@ async function readTailIndex(
   return trailingMkvCues(joined, start ? undefined : segmentStart);
 }
 
+// The bytes a pointer names, or none when it is stale and lies past the end of the file.
+async function readPointed(
+  reader: RangeReader, position: number, length: number, signal: AbortSignal,
+): Promise<Uint8Array> {
+  try {
+    return await reader.read(position, length, signal);
+  } catch (error) {
+    if (failureReason(error) !== 'http_416') throw error;
+    return new Uint8Array(0);
+  }
+}
+
 async function readIndex(
   reader: RangeReader, header: MkvSubtitleHeader, front: Uint8Array, signal: AbortSignal,
 ): Promise<Uint8Array | null> {
   let cuesPosition = header.cuesPosition;
   if (cuesPosition < 0 && header.nextSeekHead >= 0) {
-    cuesPosition = parseMkvSeekHeadCues(await reader.read(header.nextSeekHead, SEEK_HEAD_BYTES, signal),
+    cuesPosition = parseMkvSeekHeadCues(await readPointed(reader, header.nextSeekHead, SEEK_HEAD_BYTES, signal),
       header.segmentStart);
   }
   if (cuesPosition < 0) return readTailIndex(reader, front, header.segmentStart, signal);
   const prefix = header.cuesInFront ? front.subarray(cuesPosition)
-    : await reader.read(cuesPosition, CLUSTER_HEADER_MAX, signal);
+    : await readPointed(reader, cuesPosition, CLUSTER_HEADER_MAX, signal);
   const length = mkvCuesLength(prefix);
   if (!length) return readTailIndex(reader, front, header.segmentStart, signal);
   if (length > CUES_MAX_BYTES) return null;

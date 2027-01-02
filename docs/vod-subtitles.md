@@ -187,7 +187,9 @@ again ten seconds after new cues load. Opening the title again reads only the fr
 when it describes the same file (segment, index position, timecode scale, text tracks,
 and a fingerprint of each normalized ASS/SSA header), the
 saved index and cues come back, so the Cues index and every block read before cost nothing; a
-changed or unreadable save is ignored and the file probed as usual. The probe's
+changed or unreadable save is ignored and the file probed as usual. A front index, or a pointer
+that is missing or stale, can keep its position when the movie changes, so there the file size and
+a fingerprint of the first 256 KB must match too. The probe's
 `event=vod.subtitle.embedded` carries `saved=<yes|no>`.
 
 Blocks are found behind a Cluster header of unknown length (5–12 bytes), so each length is tried,

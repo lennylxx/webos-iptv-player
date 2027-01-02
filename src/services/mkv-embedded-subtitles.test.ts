@@ -6,7 +6,7 @@ import {
   type MkvTrackCues,
   type ProbeOptions,
 } from './mkv-embedded-subtitles';
-import { buildMkv, el, ID, type TestBlock, type TestTrack } from '../test/mkv-builder';
+import { buildMkv, el, ID, type TestBlock, type TestMkvOptions, type TestTrack } from '../test/mkv-builder';
 import { SAVE_DELAY_MS } from './indexed-cue-cache';
 
 const URL_1 = 'http://host/movie/1.mkv';
@@ -51,10 +51,17 @@ function isBlock(mkv: { cuesPosition: number }, start: number): boolean {
 }
 
 function serveRanges(file: Uint8Array): void {
-  serve(file, (_, start, end) => new Response(file.slice(start, end + 1), {
-    status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${file.length}` },
-  }));
+  serve(file, (_, start, end) => start >= file.length ? new Response(null, { status: 416 })
+    : new Response(file.slice(start, end + 1), {
+      status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${file.length}` },
+    }));
 }
+
+// Makes the SeekHead's only pointer name `position`.
+function repoint(bytes: Uint8Array, position: number): void {
+  new DataView(bytes.buffer).setUint32(bytes.indexOf(ID.SeekPosition & 0xff) + 2, position);
+}
+const PAST_END = 0x7fffffff;
 
 function trackOf(result: Awaited<ReturnType<typeof probeMkvSubtitles>>, number = 2): MkvTrackCues {
   if (result.outcome !== 'found') throw new Error(result.outcome);
@@ -100,6 +107,23 @@ describe('saved tracks', () => {
       expect((await track.done)[0].start).toBe(time / 1000);
       track.stop();
       requests = [];
+    }
+  });
+
+  it.each([0, PAST_END])('ties cached cues to the movie when its pointer stays at a stale %i', async position => {
+    const options = { ...FAST, cacheKey: 'a1:vod:1', store: memoryStore() };
+    const openTrack = async () => trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, options));
+    for (const time of [1000, 2000]) {
+      const { bytes } = buildMkv([VIDEO, TEXT_1], [{ ...BLOCKS[0], time }]);
+      repoint(bytes, position);
+      serveRanges(bytes);
+      const track = await openTrack();
+      track.focus(0);
+      expect((await track.done)[0].start).toBe(time / 1000);
+      track.stop();
+      requests = [];
+      (await openTrack()).stop();
+      expect(requests.map(r => r.start)).toEqual([0]);
     }
   });
 
@@ -335,10 +359,13 @@ describe('probeMkvSubtitles', () => {
     await expect(probeMkvSubtitles(URL_1, new AbortController().signal, FAST)).resolves.toEqual({ outcome: 'no_index' });
   });
 
-  it('recovers the final index if the pointer names another element', async () => {
-    const { bytes } = buildMkv([VIDEO, TEXT_1], BLOCKS);
-    const offset = bytes.indexOf(ID.SeekPosition & 0xff) + 2;
-    bytes.fill(0, offset, offset + 4);
+  it.each<[string, number, TestMkvOptions?]>([
+    ['names another element', 0],
+    ['lies past the end of the file', PAST_END],
+    ['to a second SeekHead lies past the end of the file', PAST_END, { secondSeekHead: true }],
+  ])('recovers the final index if the pointer %s', async (_, position, layout) => {
+    const { bytes } = buildMkv([VIDEO, TEXT_1], BLOCKS, layout);
+    repoint(bytes, position);
     serveRanges(bytes);
     expect(trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, FAST)).size).toBe(6);
   });
