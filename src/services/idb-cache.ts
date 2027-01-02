@@ -9,6 +9,7 @@ import { catchupStringSharer } from '../utils/catchup-strings';
 import { channelRows, LIVE_BLOCK_SIZE, packChannels, plainChannel } from './live-channel-block';
 import type { Channel, EpgSource, ParsedEpg } from '../types';
 import { createLogger } from '../utils/logger';
+import { sourcesSignature } from '../utils/playlist';
 import type { SearchIndexCandidate } from '../workers/tasks';
 import {
   CACHE_META_STORE as META_STORE,
@@ -1546,10 +1547,11 @@ function clearStore(store: CacheStore): Promise<void> {
   });
 }
 
-function playlistSourceSignature(): string {
+function playlistSourceSignature(countNames = false): string {
   let source = '[]';
   try {
     source = localStorage.getItem(CONFIG.STORAGE_PREFIX + 'playlists') ?? '[]';
+    if (!countNames) source = sourcesSignature(JSON.parse(source));
   } catch {
     // An unavailable localStorage produces a stable empty-source signature.
   }
@@ -2135,7 +2137,9 @@ export async function openCachedPlaylist(
   if (!raw) return null;
   const payload = raw.data as CachedPlaylistPayload | undefined;
   const version = cacheRecordTimestamp(raw);
-  if (payload?.sourceSignature !== playlistSourceSignature()) return null;
+  // TODO post v1.22.0: Drop the signature that counted names, kept for lists stored before.
+  if (payload?.sourceSignature !== playlistSourceSignature()
+    && payload?.sourceSignature !== playlistSourceSignature(true)) return null;
   if (xtreamSourceId && !payload.liveIds && (!payload.sourceIds || payload.sourceIds.includes(xtreamSourceId))) {
     return null;
   }

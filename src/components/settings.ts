@@ -3785,11 +3785,10 @@ export class Settings {
     this.aiDetectedFor = null;
 
     // Source, EPG URL, and time correction changes rebuild loaded data. Display-only
-    // settings (time zone, auto-play) just re-render in place.
+    // settings (source names, time zone, auto-play) just re-render in place.
     const sig = (l: PlaylistEntry[]) =>
       JSON.stringify(l.map(pl => [
         pl.id,
-        pl.name,
         pl.url,
         isSourceEnabled(pl),
         pl.xtream?.username,

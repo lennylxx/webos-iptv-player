@@ -1050,6 +1050,17 @@ describe('StorageService recently watched live store', () => {
     expect(StorageService.getRecentlyWatchedLive()).toEqual([]);
   });
 
+  it('evicts the derived caches for a changed source, but not for a new name', () => {
+    const list = { id: 'p1', name: 'Alpha', url: 'http://host/a' };
+    StorageService.setPlaylists([list]);
+    StorageService.set('cached_playlist', { value: 'cache' });
+    StorageService.setPlaylists([{ ...list, name: 'Bravo' }]);
+    expect(StorageService.getPlaylists()[0].name).toBe('Bravo');
+    expect(localStorage.getItem('iptv_cached_playlist')).not.toBeNull();
+    StorageService.setPlaylists([{ ...list, name: 'Bravo', url: 'http://host/b' }]);
+    expect(localStorage.getItem('iptv_cached_playlist')).toBeNull();
+  });
+
   it('retries after evicting the derived caches on a quota error', () => {
     StorageService.set('cached_playlist', { value: 'cache' });
     const original = Storage.prototype.setItem;

@@ -59,7 +59,7 @@ import {
   scheduleCachedPlaylist,
   type CacheRecordRef,
 } from './idb-cache';
-import { isSourceEnabled } from '../utils/playlist';
+import { isSourceEnabled, sourcesSignature } from '../utils/playlist';
 import {
   filterLiveStreams,
   liveCategoryCounts,
@@ -760,7 +760,7 @@ class PlaylistServiceImpl {
     }
     this.allChannels = final;
     this.bindRecords(bindKeys);
-    this.sourceSignature = JSON.stringify(StorageService.getLoadedPlaylists());
+    this.sourceSignature = sourcesSignature(StorageService.getLoadedPlaylists());
     this.confirmedCatalog = !this.incompleteLiveSource;
     this.epgSources = sourcesStillEnabled
       ? cached.epgSources
@@ -823,7 +823,7 @@ class PlaylistServiceImpl {
 
     const { base, signal } = options;
     const bindKeys = liveKeyBinder(playlists, undefined, base?.sharedDirectKeys);
-    const signature = JSON.stringify(playlists);
+    const signature = sourcesSignature(playlists);
     const canKeep = bindKeys && signature === this.sourceSignature && this.confirmedCatalog && this.allChannels.length > 0;
     const sources = base
       ? playlists.filter(pl => !base.sourceIds.includes(pl.id))
@@ -1796,7 +1796,7 @@ class PlaylistServiceImpl {
       .map((entry) => entry.name);
   }
 
-  private buildPlaylistTabs(): void {
+  buildPlaylistTabs(): void {
     // One tab per configured playlist, in config order, keyed by its stable id —
     // including a playlist that loaded zero channels (empty/unreachable feed), so
     // it stays visible. Derived from the registry, not the cached channels, so a

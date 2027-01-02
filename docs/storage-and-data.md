@@ -266,8 +266,9 @@ quota recovery, and user data are independent. A matching catalog and its
 categories renew together without rewriting their contents.
 
 The combined playlist uses the key `combined-v6` and an
-FNV-1a signature of the configured playlist JSON. A source edit therefore
-invalidates a structurally valid but now unrelated parsed playlist. Changing
+FNV-1a signature of the configured playlist JSON without the names. A source
+edit therefore invalidates a structurally valid but now unrelated parsed
+playlist, while a rename keeps it. Changing
 the key when the parsed `Channel` shape changes discards older caches; they
 are parsed again from the source once. Within v6, the `liveIds` header marks
 writers that distinguish Xtream live IDs from archive IDs. Older caches

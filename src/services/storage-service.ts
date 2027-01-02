@@ -22,7 +22,7 @@ import {
   clearCachedStreamMimes,
 } from './idb-cache';
 import { openPersistenceDb } from './idb-database';
-import { loadedSources } from '../utils/playlist';
+import { loadedSources, sourcesSignature } from '../utils/playlist';
 import { initialLiveKeys, type LiveKeys } from './xtream-live-keys';
 import { migrateLiveData, type LiveData } from './live-migration';
 import {
@@ -1091,7 +1091,7 @@ export const StorageService = {
       if (migration) {
         for (const pl of removed) migration.removed.add(pl.id);
       } else removeLiveAccounts(new Set(removed.map(pl => pl.id)));
-      evictCache();
+      if (sourcesSignature(previous) !== sourcesSignature(playlists)) evictCache();
       pruneLiveCategorySnapshots(previous, playlists);
       onPlaylistsReplaced?.(previous, playlists);
     }

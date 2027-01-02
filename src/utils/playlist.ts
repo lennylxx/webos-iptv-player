@@ -28,6 +28,11 @@ export function isEnabledXtreamAccount(source: PlaylistEntry): boolean {
   return source.source === 'xtream' && !!source.xtream && isSourceEnabled(source);
 }
 
+// What the channels of these sources depend on: everything but the names, which only label them.
+export function sourcesSignature(sources: readonly PlaylistEntry[]): string {
+  return JSON.stringify(sources.map(source => ({ ...source, name: '' })));
+}
+
 // The avatar's account: the selected one while enabled, else the first enabled.
 export function selectedXtreamAccount(
   sources: readonly PlaylistEntry[],

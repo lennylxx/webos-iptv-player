@@ -1648,6 +1648,38 @@ describe('idb-cache', () => {
     expect(await openCachedPlaylist()).toBeNull();
   });
 
+  it('serves and renews a parsed playlist after its source is only renamed', async () => {
+    const source = { id: 'p1', name: 'Alpha', url: 'http://host/a' };
+    localStorage.setItem('iptv_playlists', JSON.stringify([source]));
+    await writePlaylist([channel('ch1')]);
+    const token = playlistCacheToken();
+
+    localStorage.setItem('iptv_playlists', JSON.stringify([{ ...source, name: 'Bravo' }]));
+    expect(await (await openCachedPlaylist())?.readChannels()).toEqual([channel('ch1')]);
+
+    // A refresh that was loading during the rename is stored too.
+    scheduleCachedPlaylist([channel('ch2')], [], Date.now(), null, token);
+    await flushCacheWrites();
+    expect(await (await openCachedPlaylist(null))?.readChannels()).toEqual([channel('ch2')]);
+  });
+
+  it('serves a playlist stored while the signature still counted names', async () => {
+    const source = { id: 'p1', name: 'Alpha', url: 'http://host/a' };
+    localStorage.setItem('iptv_playlists', JSON.stringify([source]));
+    await writePlaylist([channel('ch1')]);
+    const db = (await openPersistenceDb())!;
+    const tx = db.transaction('playlist-cache', 'readwrite');
+    const store = tx.objectStore('playlist-cache');
+    const head = await requestResult<{ data: object }>(store.get('combined-v6'));
+    // What v1.21.0 wrote for this source.
+    store.put({ ...head, data: { ...head.data, sourceSignature: 'f62e26b3' } });
+    await transactionDone(tx);
+
+    expect(await (await openCachedPlaylist())?.readChannels()).toEqual([channel('ch1')]);
+    localStorage.setItem('iptv_playlists', JSON.stringify([{ ...source, url: 'http://host/b' }]));
+    expect(await openCachedPlaylist()).toBeNull();
+  });
+
   it('binds a delayed playlist write to the configuration that produced it', async () => {
     const frames: FrameRequestCallback[] = [];
     let delayedWrite = null as (() => void) | null;

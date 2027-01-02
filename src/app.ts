@@ -55,7 +55,7 @@ import { initTheme, applyTheme, applyOverlayStyle, applyTextSize } from './servi
 import { applyAnimationMode } from './services/motion-service';
 import { favoriteKey } from './utils/channel';
 import { toggleChannelFavorite } from './services/channel-favorites';
-import { isSourceEnabled, playlistLoadFraction, selectedXtreamAccount } from './utils/playlist';
+import { isEnabledXtreamAccount, isSourceEnabled, playlistLoadFraction, selectedXtreamAccount } from './utils/playlist';
 import { truncate } from './utils/text';
 import { $, show, hide } from './utils/dom';
 import { createLogger, installGlobalErrorHandlers, logEnvironment } from './utils/logger';
@@ -2125,6 +2125,10 @@ class App {
       this.companion?.listsChanged();
       this.applyDisplayTz();
       this.guide.resetDay();
+      // The playlist tabs and the account menu show a source's new name.
+      PlaylistService.buildPlaylistTabs();
+      this.tabBar.setAccounts(
+        StorageService.getPlaylists().filter(isEnabledXtreamAccount), this.activeXtreamAccount()?.id ?? '');
       // A running load schedules both once its channels are all in.
       if (!this.loadingData) {
         this.epgRefresher.schedule();
