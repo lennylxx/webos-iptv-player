@@ -63,6 +63,34 @@ async function pickAccount(page: Page, id: string): Promise<void> {
   await page.mouse.up();
 }
 
+test('a renamed account shows its new name in the menu without another download', async ({ page }) => {
+  await seedTwoAccounts(page);
+  let downloads = 0;
+  page.on('request', request => { if (request.url().includes('/get.php')) downloads++; });
+  await page.goto('/');
+  await expect(page.locator('.channel-main .channel-name')).toHaveCount(2);
+  await liveLoaded(page);
+  downloads = 0;
+
+  await enterTab(page, 'settings');
+  await page.locator('[data-settings-target="sources"]').click();
+  const name = page.locator('.xtream-name').first();
+  await name.click();
+  await name.fill('Charlie');
+  await name.blur();
+  await page.evaluate(() => {
+    document.getElementById('save-settings')!.dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+  });
+  await page.keyboard.press('Enter');
+
+  await expect(page.locator('#view-channels')).toBeVisible();
+  await expect(page.locator('.account-avatar')).toHaveText('C');
+  await openAccountMenu(page);
+  await expect(page.locator('.account-menu-item[data-account-id="a1"]')).toContainText('Charlie');
+  await expect(page.locator('.channel-main .channel-name')).toHaveCount(2);
+  expect(downloads).toBe(0);
+});
+
 test('the account avatar shows the active account initial, to the right of Search', async ({ page }) => {
   await seedTwoAccounts(page);
   await routeLiveManifest(page);

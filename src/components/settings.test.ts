@@ -2076,6 +2076,20 @@ describe('Settings.save', () => {
     expect(onSave).toHaveBeenCalledWith('apply'); // no re-fetch
   });
 
+  it('applies new names of a playlist and an account without a full reload', () => {
+    state.playlists = [
+      { id: 'p1', name: 'P', url: 'http://p', source: 'url' },
+      { id: 'x1', name: 'X', url: 'http://host:8080', source: 'xtream', xtream: { username: 'u', password: 'p' } },
+    ];
+    settings.render();
+    container.querySelector<HTMLInputElement>('.playlist-name')!.value = 'Alpha';
+    container.querySelector<HTMLInputElement>('.xtream-name')!.value = 'Bravo';
+    click('#save-settings');
+    const saved = storageMock.setPlaylists.mock.calls.at(-1)![0] as PlaylistEntry[];
+    expect(saved.map(source => source.name)).toEqual(['Alpha', 'Bravo']);
+    expect(onSave).toHaveBeenCalledWith('apply');
+  });
+
   it('saves the guide layout as a display-only change', () => {
     state.playlists = [{ id: 'p1', name: 'P', url: 'http://p' }];
     settings.render();

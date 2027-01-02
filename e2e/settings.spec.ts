@@ -1562,6 +1562,54 @@ test.describe('Settings playlists', () => {
     await expect(page.locator('.channel-main .channel-name').filter({ hasText: 'Channel Two' })).toBeVisible();
   });
 
+  test('renaming a playlist keeps its channels while the provider is down', async ({ page }) => {
+    let down = false;
+    let requests = 0;
+    await page.route(/\/(one|two)\.m3u$/, route => {
+      requests++;
+      if (down) return route.fulfill({ status: 503 });
+      const name = route.request().url().endsWith('one.m3u') ? 'Alpha' : 'Bravo';
+      return route.fulfill({
+        status: 200, contentType: 'application/x-mpegurl',
+        body: `#EXTM3U\n#EXTINF:-1,${name}\nhttp://streams.example.com/${name}`,
+      });
+    });
+    // Seeded once: the restart below must find the new name.
+    await page.addInitScript(() => {
+      if (localStorage.getItem('iptv_playlists')) return;
+      localStorage.setItem('iptv_playlists', JSON.stringify([
+        { id: 'p1', name: 'List 1', url: 'http://host.example.com/one.m3u', source: 'url' },
+        { id: 'p2', name: 'List 2', url: 'http://host.example.com/two.m3u', source: 'url' },
+      ]));
+    });
+    const stored = page.waitForEvent('console', msg => msg.text().includes('event=playlist.cache.write.completed'));
+    await page.goto('/');
+    const channels = page.locator('.channel-main .channel-name');
+    await expect(channels).toHaveText(['Alpha', 'Bravo']);
+    await stored;
+
+    down = true;
+    requests = 0;
+    await enterTab(page, 'settings');
+    const name = page.locator('.playlist-name').first();
+    await name.click();
+    await name.fill('Renamed');
+    await name.blur();
+    await page.evaluate(() => {
+      document.getElementById('save-settings')!
+        .dispatchEvent(new CustomEvent('nav:hover', { bubbles: true }));
+    });
+    await page.keyboard.press('Enter');
+
+    await expect(page.locator('#view-channels .playlist-tab')).toHaveText(['All', 'Renamed', 'List 2']);
+    await liveLoaded(page);
+    await expect(channels).toHaveText(['Alpha', 'Bravo']);
+    expect(requests).toBe(0);
+
+    await page.reload();
+    await expect(channels).toHaveText(['Alpha', 'Bravo']);
+  });
+
   test('removing the last playlist clears in-memory channels so back returns an empty list', async ({ page }) => {
     await routePlaylist(page);
     await seedPlaylist(page);

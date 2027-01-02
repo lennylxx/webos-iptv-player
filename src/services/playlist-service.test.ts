@@ -934,6 +934,16 @@ http://host:8080/live/u1/p1/102.ts`;
   });
 
 
+  it('keeps confirmed rows through a catalog outage after the account is renamed', async () => {
+    await PlaylistService.refresh();
+    const urls = PlaylistService.channels.map(ch => ch.url);
+    storageMock.getPlaylists.mockReturnValue([{ ...storageMock.getPlaylists()[0], name: 'Renamed' }]);
+    fetchTextMock.mockImplementation(async (request: string) => request.includes('player_api.php')
+      ? '{}' : '#EXTM3U\n#EXTINF:-1,Other\nhttp://edge/a');
+    await PlaylistService.refresh(undefined, { onChannels: () => {} });
+    expect(PlaylistService.channels.map(ch => ch.url)).toEqual(urls);
+  });
+
   it('collects protected variants across cache chunks before exposing either row', async () => {
     const rows = ['A', 'B'].map(agent => channel({
       url: 'http://host:8080/live/u1/p1/101.ts', playlistIds: ['x'], liveStreamId: '101',

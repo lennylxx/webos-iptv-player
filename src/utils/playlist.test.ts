@@ -1,8 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { loadedSources, playlistLoadFraction } from './playlist';
+import { loadedSources, playlistLoadFraction, sourcesSignature } from './playlist';
 import type { PlaylistEntry } from '../types';
 
 const SCALE = 1000;
+
+describe('sourcesSignature', () => {
+  it('changes with anything about a source but its name', () => {
+    const source: PlaylistEntry = {
+      id: 'x1', name: 'Alpha', url: 'http://host/a', source: 'xtream', xtream: { username: 'u1', password: 'p1' },
+    };
+    const signature = sourcesSignature([source]);
+    expect(sourcesSignature([{ ...source, name: 'Bravo' }])).toBe(signature);
+    for (const change of [
+      { id: 'x2' }, { url: 'http://host/b' }, { enabled: false }, { xtream: { username: 'u1', password: 'p2' } },
+    ]) expect(sourcesSignature([{ ...source, ...change }])).not.toBe(signature);
+  });
+});
 
 describe('playlistLoadFraction', () => {
   it('measures a source of known size against its total', () => {
