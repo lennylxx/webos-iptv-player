@@ -8,7 +8,6 @@ import {
   catalogCacheGeneration,
   clearAllCachedData,
   clearCachedCatalog,
-  clearCachedEpg,
   clearCachedPlaylist,
   clearCachedStreamMimes,
   clearCachedChannelHealth,
@@ -18,7 +17,6 @@ import {
   getCachedCatalog,
   getCachedCatalogMetadata,
   getCachedEpg,
-  getCachedPlaylist,
   openCachedPlaylist,
   getCachedStreamMime,
   getCachedChannelHealth,
@@ -31,7 +29,6 @@ import {
   setCachedCatalog,
   setCachedCatalogState,
   setCachedEpg,
-  setCachedPlaylist,
   setCachedStreamMime,
   setCachedChannelHealth,
   setCachedSubtitle,
@@ -64,6 +61,17 @@ import { isPackedEpg, packEpg, packEpgFilter } from './epg-cache-codec';
 import { PLAYLIST_CHUNK_SIZE, PLAYLIST_FIRST_CHUNK_SIZE, playlistChunkKey } from './playlist-chunks';
 import { LiveChannel, plainChannel } from './live-channel-block';
 import { idbCueStore, persistTracks, SAVE_DELAY_MS, type CueSnapshot } from './indexed-cue-cache';
+
+function writePlaylist(...args: Parameters<typeof scheduleCachedPlaylist>): Promise<void> {
+  scheduleCachedPlaylist(...args);
+  return flushCacheWrites();
+}
+
+async function readChannels(open = openCachedPlaylist): Promise<Channel[] | null> {
+  const cached = await open(null);
+  if (!cached) throw new Error('Expected a cached playlist header');
+  return cached.readChannels();
+}
 
 const channel = (id: string): Channel => ({
   id,
@@ -263,20 +271,20 @@ describe('idb-cache', () => {
     it('prunes nothing for a budget no quota grounds', async () => {
       stubNavigator('storage', undefined);
       await setCachedSubtitle('subdl:1', 'x'.repeat(2 * MiB));
-      await setCachedPlaylist([bigChannel(3 * MiB)]);
+      await writePlaylist([bigChannel(3 * MiB)]);
 
-      expect(await getCachedPlaylist(null)).not.toBeNull();
+      expect(await readChannels()).not.toBeNull();
       expect(await getCachedSubtitle('subdl:1')).not.toBeNull();
     });
 
     it('never evicts the playlist to fit the budget', async () => {
       // A 2 MiB budget.
       usePrefixedQuota((success) => success(0, 8 * MiB));
-      await setCachedPlaylist([bigChannel(1.5 * MiB)]);
+      await writePlaylist([bigChannel(1.5 * MiB)]);
       await setCachedSubtitle('subdl:1', 'x'.repeat(MiB / 2));
       await setCachedCatalog('x1|vod_categories', ['x'.repeat(MiB / 2)]);
 
-      expect(await getCachedPlaylist(null)).not.toBeNull();
+      expect(await readChannels()).not.toBeNull();
       expect(await getCachedSubtitle('subdl:1')).toBeNull();
       expect(await getCachedCatalog('x1|vod_categories')).not.toBeNull();
     });
@@ -284,7 +292,7 @@ describe('idb-cache', () => {
     it('prunes only the overrun from a budget of a few MiB', async () => {
       // A 2 MiB budget.
       usePrefixedQuota((success) => success(0, 8 * MiB));
-      await setCachedPlaylist([bigChannel(MiB)]);
+      await writePlaylist([bigChannel(MiB)]);
       await setCachedEpg('http://host/epg', { channels: {}, programmes: {} });
       await setCachedCatalog('x1|vod_categories', ['x'.repeat(0.4 * MiB)]);
       // The older catalog is the one pruned, so the clock must move on.
@@ -309,15 +317,15 @@ describe('idb-cache', () => {
       });
       Object.assign(channels[0], { name: 'x'.repeat(1.6 * MiB) });
 
-      await setCachedPlaylist(channels);
+      await writePlaylist(channels);
 
-      expect(await getCachedPlaylist(null)).not.toBeNull();
+      expect(await readChannels()).not.toBeNull();
       expect(await getCachedSubtitle('subdl:1')).toBeNull();
     });
 
     it('stretches the budget over a playlist larger than it', async () => {
       usePrefixedQuota((success) => success(0, 8 * MiB));
-      await setCachedPlaylist([bigChannel(3 * MiB)]);
+      await writePlaylist([bigChannel(3 * MiB)]);
 
       const usage = await getCacheUsage();
       expect(usage.budgetBytes).toBe(usage.categories.playlist.bytes);
@@ -328,7 +336,7 @@ describe('idb-cache', () => {
       const clock = vi.spyOn(Date, 'now').mockReturnValue(1);
       await setCachedCatalog('x1|vod_all', ['x1|vod_all'], null);
       clock.mockRestore();
-      await setCachedPlaylist([bigChannel(5 * MiB)]);
+      await writePlaylist([bigChannel(5 * MiB)]);
 
       expect(await reserveSearchIndex({
         key: 'catalog-cache|x1|vod_all|1|v1',
@@ -495,7 +503,7 @@ describe('idb-cache', () => {
   });
 
   it('invalidates outdated sources before rebuilding an outdated accounting index', async () => {
-    await setCachedPlaylist([channel('ch1')], []);
+    await writePlaylist([channel('ch1')]);
     await flushCacheWrites();
     await setCachedEpg('http://host/e', { channels: {}, programmes: {} });
     await setCachedCatalog('x1|vod_all', ['current']);
@@ -516,7 +524,7 @@ describe('idb-cache', () => {
 
   it.each(['entry-index', 'all'])('removes only obsolete playlist and guide records when rebuilding after losing %s', async lost => {
     const url = 'http://host/current';
-    await setCachedPlaylist([channel('ch1')], [], 1000, null);
+    await writePlaylist([channel('ch1')], [], 1000, null);
     await setCachedEpg(url, { channels: {}, programmes: {} }, null, 1000, null);
     await flushCacheWrites();
     const before = await getCacheUsage();
@@ -547,7 +555,7 @@ describe('idb-cache', () => {
     expect(await requestResult(db.transaction('playlist-cache').objectStore('playlist-cache').getAllKeys()))
       .toEqual(['combined-v6', playlistChunkKey('combined-v6', 0)]);
     expect(await requestResult(db.transaction('epg-cache').objectStore('epg-cache').getAllKeys())).toEqual([url]);
-    expect((await fresh.getCachedPlaylist(null))?.channels).toEqual([channel('ch1')]);
+    expect(await readChannels(fresh.openCachedPlaylist)).toEqual([channel('ch1')]);
     expect(await fresh.getCachedEpg(url)).toMatchObject({ timestamp: 1000 });
   });
 
@@ -630,13 +638,10 @@ describe('idb-cache', () => {
     const channels = [channel('ch1')];
     const sources = [{ url: 'http://host/epg', playlistIds: ['p1'], kind: 'm3u' as const }];
 
-    expect(await setCachedPlaylist(channels, sources)).toBe(true);
-
-    expect(await getCachedPlaylist()).toEqual({
-      channels,
-      epgSources: sources,
-      timestamp: expect.any(Number),
-    });
+    await writePlaylist(channels, sources);
+    const cached = await openCachedPlaylist();
+    expect(cached).toMatchObject({ epgSources: sources, timestamp: expect.any(Number) });
+    expect(await cached?.readChannels()).toEqual(channels);
     expect(localStorage.getItem('iptv_cached_playlist')).toBeNull();
   });
 
@@ -683,7 +688,7 @@ describe('idb-cache', () => {
 
     it('stores a large playlist as chunks and reads them back a chunk at a time', async () => {
       const channels = many(PLAYLIST_FIRST_CHUNK_SIZE + PLAYLIST_CHUNK_SIZE + 5);
-      await setCachedPlaylist(channels, [], 1000, null);
+      await writePlaylist(channels, [], 1000, null);
 
       expect(await playlistKeys()).toEqual([
         'combined-v6',
@@ -719,22 +724,22 @@ describe('idb-cache', () => {
       channels[offset + 3].playlistIds = ['p1', 'p2'];
       channels[offset + 4].sourceGroups = ['g1', 'g2'];
       channels[offset + 5].sourceName = 'Before';
-      await setCachedPlaylist(channels, [], 1000, null);
+      await writePlaylist(channels, [], 1000, null);
       const first = await playlistRecord(playlistChunkKey('combined-v6', 0));
       expect(Array.isArray(first?.channels)).toBe(true);
       const later = await playlistRecord(playlistChunkKey('combined-v6', 1));
       expect(serializedBytes(later)).toBeLessThan(serializedBytes(channels.slice(offset)) / 2);
-      const restored = (await getCachedPlaylist(null))!.channels;
+      const restored = (await readChannels())!;
       expect(restored).toStrictEqual(channels);
       expect(restored[offset].playlistIds).toBe(restored[offset + 1].playlistIds);
       expect(restored[offset].playlistIds).not.toBe(restored[offset + 3].playlistIds);
       const reader = new IdbSearchCacheReader(indexedDB);
       expect((await reader.read({ store: 'playlist-cache', key: 'combined-v6' }, 5000))?.data)
         .toMatchObject({ channels });
-      await setCachedPlaylist(channels, [], 2000, null);
+      await writePlaylist(channels, [], 2000, null);
       expect((await playlistRecord('combined-v6'))?.timestamp).toBe(1000);
       channels[offset].catchupDays++;
-      await setCachedPlaylist(channels, [], 3000, null);
+      await writePlaylist(channels, [], 3000, null);
       expect((await playlistRecord('combined-v6'))?.timestamp).toBe(3000);
     });
 
@@ -746,7 +751,7 @@ describe('idb-cache', () => {
         await flushCacheWrites();
       };
       await save(rows, 1000);
-      const read = (await getCachedPlaylist(null))!.channels;
+      const read = (await readChannels())!;
       expect(read[0]).not.toBeInstanceOf(LiveChannel);
       expect(read[PLAYLIST_FIRST_CHUNK_SIZE]).toBeInstanceOf(LiveChannel);
       expect(read.map(plainChannel)).toStrictEqual(rows);
@@ -754,13 +759,13 @@ describe('idb-cache', () => {
       expect((await playlistRecord('combined-v6'))?.timestamp).toBe(1000);
       read[PLAYLIST_FIRST_CHUNK_SIZE].name = 'Bravo';
       await save(read, 3000);
-      const again = (await getCachedPlaylist(null))!.channels;
+      const again = (await readChannels())!;
       expect(again[PLAYLIST_FIRST_CHUNK_SIZE].name).toBe('Bravo');
       expect(again[PLAYLIST_FIRST_CHUNK_SIZE + 1].httpHeaders).toEqual({ h1: 'v1' });
     });
 
     it('rejects a plain chunk with missing source ids before publishing its channels', async () => {
-      await setCachedPlaylist(many(2), [], 1000, null);
+      await writePlaylist(many(2), [], 1000, null);
       const chunk = (await playlistRecord(playlistChunkKey('combined-v6', 0)))!;
       delete (chunk.channels as Partial<Channel>[])[1].playlistIds;
       await editPlaylistStore(store => store.put(chunk));
@@ -773,14 +778,14 @@ describe('idb-cache', () => {
     });
 
     it('rejects a truncated packed channel in the page and worker instead of returning a partial list', async () => {
-      await setCachedPlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + PLAYLIST_CHUNK_SIZE), [], 1000, null);
+      await writePlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + PLAYLIST_CHUNK_SIZE), [], 1000, null);
       const chunk = (await playlistRecord(playlistChunkKey('combined-v6', 1)))!;
       const block = chunk.channels as { flat: unknown[] };
       block.flat.pop();
       await editPlaylistStore(store => store.put(chunk));
       const reader = new IdbSearchCacheReader(indexedDB);
       expect(await reader.read({ store: 'playlist-cache', key: 'combined-v6' }, 5000)).toBeNull();
-      expect(await getCachedPlaylist(null)).toBeNull();
+      expect(await readChannels()).toBeNull();
     });
 
     it('evicts playlists cached under older keys after a write, once a launch', async () => {
@@ -790,13 +795,13 @@ describe('idb-cache', () => {
         store.put({ key: playlistChunkKey('combined-v3', 0), data: [channel('older')] });
       });
 
-      await setCachedPlaylist(many(3), [], 1000, null);
+      await writePlaylist(many(3), [], 1000, null);
       await flushCacheWrites();
       expect(await playlistKeys()).toEqual(['combined-v6', playlistChunkKey('combined-v6', 0)]);
 
       // Later saves in the same launch do not scan the store again.
       await editPlaylistStore(store => store.put({ key: 'combined-v3', timestamp: 1, data: {} }));
-      await setCachedPlaylist(many(3), [], 2000, null);
+      await writePlaylist(many(3), [], 2000, null);
       await flushCacheWrites();
       expect(await playlistKeys()).toContain('combined-v3');
     });
@@ -811,19 +816,19 @@ describe('idb-cache', () => {
     });
 
     it('drops the chunks a shorter playlist no longer uses', async () => {
-      await setCachedPlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + PLAYLIST_CHUNK_SIZE + 5), [], 1000, null);
-      await setCachedPlaylist(many(3), [], 2000, null);
+      await writePlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + PLAYLIST_CHUNK_SIZE + 5), [], 1000, null);
+      await writePlaylist(many(3), [], 2000, null);
 
       expect(await playlistKeys()).toEqual(['combined-v6', playlistChunkKey('combined-v6', 0)]);
-      expect((await getCachedPlaylist(null))?.channels).toEqual(many(3));
+      expect(await readChannels()).toEqual(many(3));
     });
 
     it('counts a playlist missing a chunk as uncached', async () => {
-      await setCachedPlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1), [], 1000, null);
+      await writePlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1), [], 1000, null);
       await editPlaylistStore(store => store.delete(playlistChunkKey('combined-v6', 1)));
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       try {
-        expect(await getCachedPlaylist(null)).toBeNull();
+        expect(await readChannels()).toBeNull();
         expect(warn.mock.calls.map(call => call.filter(part => typeof part === 'string').join(' ')))
           .toContainEqual(expect.stringContaining(
             'event=playlist.cache.read.failed reason=chunk_missing chunk=1 chunks=2',
@@ -834,7 +839,7 @@ describe('idb-cache', () => {
     });
 
     it('tells a playlist cleared while it is read from a missing chunk', async () => {
-      await setCachedPlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1), [], 1000, null);
+      await writePlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1), [], 1000, null);
       const cached = await openCachedPlaylist(null);
       await clearCachedPlaylist();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -848,7 +853,7 @@ describe('idb-cache', () => {
     });
 
     it('lets the search worker read nothing of a playlist whose chunk is from another write', async () => {
-      await setCachedPlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1), [], 1000, null);
+      await writePlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1), [], 1000, null);
       const chunk = await playlistRecord(playlistChunkKey('combined-v6', 1));
       await editPlaylistStore(store => store.put({ ...chunk, timestamp: 999 }));
 
@@ -857,18 +862,18 @@ describe('idb-cache', () => {
     });
 
     it('counts a chunk left by another write as missing', async () => {
-      await setCachedPlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1), [], 1000, null);
+      await writePlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1), [], 1000, null);
       const stale = await playlistRecord(playlistChunkKey('combined-v6', 1));
-      await setCachedPlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1).reverse(), [], 2000, null);
+      await writePlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1).reverse(), [], 2000, null);
       await editPlaylistStore(store => store.put(stale));
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      expect(await getCachedPlaylist(null)).toBeNull();
+      expect(await readChannels()).toBeNull();
       warn.mockRestore();
     });
 
     it('removes a playlist\'s chunks when a full disk evicts it', async () => {
-      await setCachedPlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1), [], 1000, null);
+      await writePlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + 1), [], 1000, null);
       const put = IDBObjectStore.prototype.put;
       let failed = false;
       const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
@@ -895,7 +900,7 @@ describe('idb-cache', () => {
 
     it('lets the search worker read a chunked playlist whole', async () => {
       const channels = many(PLAYLIST_FIRST_CHUNK_SIZE + 1);
-      await setCachedPlaylist(channels, [], 1000, null);
+      await writePlaylist(channels, [], 1000, null);
 
       const raw = await new IdbSearchCacheReader(indexedDB)
         .read({ store: 'playlist-cache', key: 'combined-v6' }, 5000);
@@ -903,7 +908,7 @@ describe('idb-cache', () => {
     });
 
     it('counts the chunks into the playlist when it rebuilds the accounting', async () => {
-      await setCachedPlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + PLAYLIST_CHUNK_SIZE), [], 1000, null);
+      await writePlaylist(many(PLAYLIST_FIRST_CHUNK_SIZE + PLAYLIST_CHUNK_SIZE), [], 1000, null);
       const bytes = (await getCacheUsage()).categories.playlist.bytes;
       const db = await openPersistenceDb();
       const tx = db!.transaction(CACHE_META_STORE, 'readwrite');
@@ -943,14 +948,14 @@ describe('idb-cache', () => {
 
       it('renews only its metadata, so a launch dates it from the refresh', async () => {
         const written = Date.now() - 10 * HOUR;
-        await setCachedPlaylist(list(), epg(), written, 6 * HOUR);
+        await writePlaylist(list(), epg(), written, 6 * HOUR);
         const head = await playlistRecord('combined-v6');
         const chunk = await playlistRecord(playlistChunkKey('combined-v6', 1));
         const usage = await getCacheUsage();
         const channels = list();
         const refreshed = Date.now();
 
-        expect(await setCachedPlaylist(channels, epg(), refreshed, 6 * HOUR)).toBe(true);
+        await writePlaylist(channels, epg(), refreshed, 6 * HOUR);
 
         expect(await playlistRecord('combined-v6')).toEqual(head);
         expect(await playlistRecord(playlistChunkKey('combined-v6', 1))).toEqual(chunk);
@@ -975,17 +980,17 @@ describe('idb-cache', () => {
         ['a guide\'s playlists', (_, sources) => { sources[1].playlistIds = ['p2', 'p1']; }],
         ['the guide order', (_, sources) => { sources.reverse(); }],
       ])('rewrites it when %s changed', async (_, change) => {
-        await setCachedPlaylist(list(), epg(), 1000, null);
+        await writePlaylist(list(), epg(), 1000, null);
         const channels = list();
         const sources = epg();
         change(channels, sources);
 
-        expect(await setCachedPlaylist(channels, sources, 2000, null)).toBe(true);
+        await writePlaylist(channels, sources, 2000, null);
 
         expect((await playlistRecord('combined-v6'))?.timestamp).toBe(2000);
         expect((await playlistRecord(playlistChunkKey('combined-v6', 1)))?.timestamp).toBe(2000);
-        const cached = await getCachedPlaylist(null);
-        expect(cached?.channels).toEqual(channels);
+        const cached = await openCachedPlaylist(null);
+        expect(await cached?.readChannels()).toEqual(channels);
         expect(cached?.epgSources).toEqual(sources);
       });
 
@@ -993,23 +998,23 @@ describe('idb-cache', () => {
         ['missing', (store) => { store.delete(playlistChunkKey('combined-v6', 1)); }],
         ['from another write', (store, chunk) => { store.put({ ...chunk, timestamp: 999 }); }],
       ])('rewrites it when a chunk is %s', async (_, edit) => {
-        await setCachedPlaylist(list(), epg(), 1000, null);
+        await writePlaylist(list(), epg(), 1000, null);
         const chunk = (await playlistRecord(playlistChunkKey('combined-v6', 1)))!;
         await editPlaylistStore(store => edit(store, chunk));
 
-        expect(await setCachedPlaylist(list(), epg(), 2000, null)).toBe(true);
+        await writePlaylist(list(), epg(), 2000, null);
 
         expect((await playlistRecord('combined-v6'))?.timestamp).toBe(2000);
-        expect((await getCachedPlaylist(null))?.channels).toEqual(list());
+        expect(await readChannels()).toEqual(list());
       });
 
       it('rewrites it when its metadata is gone', async () => {
-        await setCachedPlaylist(list(), epg(), 1000, null);
+        await writePlaylist(list(), epg(), 1000, null);
         const tx = (await openPersistenceDb())!.transaction(CACHE_META_STORE, 'readwrite');
         tx.objectStore(CACHE_META_STORE).delete('entry:playlist-cache:combined-v6');
         await transactionDone(tx);
 
-        await setCachedPlaylist(list(), epg(), 2000, null);
+        await writePlaylist(list(), epg(), 2000, null);
 
         expect((await playlistRecord('combined-v6'))?.timestamp).toBe(2000);
       });
@@ -1017,12 +1022,12 @@ describe('idb-cache', () => {
       it('keeps a rename the page applied, and rewrites one dropped since', async () => {
         const renamed = (): Channel[] => list().map((ch, i) => (i === 0
           ? { ...ch, name: 'Renamed', sourceName: ch.name } : ch));
-        await setCachedPlaylist(renamed(), epg(), 1000, null);
+        await writePlaylist(renamed(), epg(), 1000, null);
 
-        await setCachedPlaylist(renamed(), epg(), 2000, null);
+        await writePlaylist(renamed(), epg(), 2000, null);
         expect((await playlistRecord('combined-v6'))?.timestamp).toBe(1000);
 
-        await setCachedPlaylist(list(), epg(), 3000, null);
+        await writePlaylist(list(), epg(), 3000, null);
         expect((await playlistRecord('combined-v6'))?.timestamp).toBe(3000);
       });
 
@@ -1046,15 +1051,15 @@ describe('idb-cache', () => {
       });
 
       it('does not renew a playlist a clear queued behind it removes', async () => {
-        await setCachedPlaylist(list(), epg(), 1000, null);
+        await writePlaylist(list(), epg(), 1000, null);
         const channels = list();
-        const renewal = setCachedPlaylist(channels, epg(), 2000, null);
+        scheduleCachedPlaylist(channels, epg(), 2000, null);
+        const renewal = flushCacheWrites();
         const cleared = clearCachedPlaylist();
 
-        expect(await renewal).toBe(true);
-        await cleared;
-        expect(cacheRecordRef(channels)?.timestamp).not.toBe(1000);
-        expect(await getCachedPlaylist(null)).toBeNull();
+        await Promise.all([renewal, cleared]);
+        expect(cacheRecordRef(channels)?.timestamp).toBe(2000);
+        expect(await openCachedPlaylist(null)).toBeNull();
       });
     });
   });
@@ -1084,9 +1089,9 @@ describe('idb-cache', () => {
       async lost => {
         const now = Date.now();
         const written = now - 2 * HOUR;
-        await setCachedPlaylist([channel('ch1')], [], written, HOUR);
+        await writePlaylist([channel('ch1')], [], written, HOUR);
         await setCachedEpg(url, guide(), null, written, HOUR);
-        await setCachedPlaylist([channel('ch1')], [], now, HOUR);
+        await writePlaylist([channel('ch1')], [], now, HOUR);
         expect(await setCachedEpg(url, guide(), null, now, HOUR, { unchangedFrom: written })).toBe(written);
         await flushCacheWrites();
         const before = await getCacheUsage();
@@ -1113,7 +1118,7 @@ describe('idb-cache', () => {
         const renewed = lost === 'marker';
         const refreshedAt = renewed ? now : written;
         expect((await fresh.getCacheUsage()).total).toEqual(before.total);
-        expect((await fresh.getCachedPlaylist(HOUR))?.timestamp).toBe(renewed ? now : undefined);
+        expect((await fresh.openCachedPlaylist(HOUR))?.timestamp).toBe(renewed ? now : undefined);
         expect(await fresh.getCachedEpg(url)).toMatchObject({ timestamp: written, refreshedAt });
         for (const entry of await readEntries()) {
           expect(entry).toMatchObject({ timestamp: written, lastAccessedAt: refreshedAt, expiresAt: refreshedAt + HOUR });
@@ -1209,7 +1214,7 @@ describe('idb-cache', () => {
 
     it('rewrites a guide whose record was cleared meanwhile', async () => {
       await setCachedEpg(url, guide(), filter(), 1000, null);
-      await clearCachedEpg();
+      await clearAllCachedData();
 
       expect(await setCachedEpg(url, guide(), filter(), 2000, null, { unchangedFrom: 1000 })).toBe(2000);
       expect((await getCachedEpg(url))?.timestamp).toBe(2000);
@@ -1227,15 +1232,15 @@ describe('idb-cache', () => {
   it('remembers which record a cached playlist or catalog came from', async () => {
     const channels = [channel('ch1')];
     expect(cacheRecordRef(channels)).toBeNull();
-    await setCachedPlaylist(channels, [], 1234);
+    await writePlaylist(channels, [], 1234);
     expect(cacheRecordRef(channels)).toEqual({
       store: 'playlist-cache',
       key: 'combined-v6',
       timestamp: 1234,
     });
-    const read = await getCachedPlaylist(null);
-    expect(read?.channels).not.toBe(channels);
-    expect(cacheRecordRef(read?.channels ?? [])).toEqual({
+    const read = await readChannels();
+    expect(read).not.toBe(channels);
+    expect(cacheRecordRef(read ?? [])).toEqual({
       store: 'playlist-cache',
       key: 'combined-v6',
       timestamp: 1234,
@@ -1575,14 +1580,12 @@ describe('idb-cache', () => {
   it('evaluates playlist freshness against the current refresh interval', async () => {
     const channels = [channel('ch1')];
     const timestamp = Date.now() - 2 * 60 * 60 * 1000;
-    await setCachedPlaylist(channels, [], timestamp, 24 * 60 * 60 * 1000);
+    await writePlaylist(channels, [], timestamp, 24 * 60 * 60 * 1000);
 
-    expect(await getCachedPlaylist(60 * 60 * 1000)).toBeNull();
-    expect(await getCachedPlaylist(null)).toEqual({
-      channels,
-      epgSources: [],
-      timestamp,
-    });
+    expect(await openCachedPlaylist(60 * 60 * 1000)).toBeNull();
+    const cached = await openCachedPlaylist(null);
+    expect(cached).toMatchObject({ epgSources: [], timestamp });
+    expect(await cached?.readChannels()).toEqual(channels);
   });
 
   it('defers playlist persistence until after worker idle termination', async () => {
@@ -1609,13 +1612,13 @@ describe('idb-cache', () => {
     );
     try {
       scheduleCachedPlaylist([channel('ch1')]);
-      expect(await getCachedPlaylist()).toBeNull();
+      expect(await openCachedPlaylist()).toBeNull();
 
       frames.shift()?.(0);
-      expect(await getCachedPlaylist()).toBeNull();
+      expect(await openCachedPlaylist()).toBeNull();
 
       frames.shift()?.(16);
-      expect(await getCachedPlaylist()).toBeNull();
+      expect(await openCachedPlaylist()).toBeNull();
       expect(timer).toHaveBeenCalledWith(
         expect.any(Function),
         CONFIG.PLAYLIST_CACHE_WRITE_DELAY_MS,
@@ -1623,7 +1626,8 @@ describe('idb-cache', () => {
 
       delayedWrite?.();
       await flushCacheWrites();
-      expect(await getCachedPlaylist()).not.toBeNull();
+      const cached = await openCachedPlaylist();
+      expect(await cached?.readChannels()).toEqual([channel('ch1')]);
     } finally {
       globalThis.requestAnimationFrame = originalRequest;
       globalThis.cancelAnimationFrame = originalCancel;
@@ -1635,13 +1639,13 @@ describe('idb-cache', () => {
     localStorage.setItem('iptv_playlists', JSON.stringify([
       { id: 'p1', name: 'Alpha', url: 'http://host/a' },
     ]));
-    await setCachedPlaylist([channel('ch1')]);
+    await writePlaylist([channel('ch1')]);
 
     localStorage.setItem('iptv_playlists', JSON.stringify([
       { id: 'p2', name: 'Bravo', url: 'http://host/b' },
     ]));
 
-    expect(await getCachedPlaylist()).toBeNull();
+    expect(await openCachedPlaylist()).toBeNull();
   });
 
   it('binds a delayed playlist write to the configuration that produced it', async () => {
@@ -1680,7 +1684,7 @@ describe('idb-cache', () => {
       delayedWrite?.();
       await flushCacheWrites();
 
-      expect(await getCachedPlaylist()).toBeNull();
+      expect(await openCachedPlaylist()).toBeNull();
     } finally {
       globalThis.requestAnimationFrame = originalRequest;
       globalThis.cancelAnimationFrame = originalCancel;
@@ -1700,7 +1704,7 @@ describe('idb-cache', () => {
     scheduleCachedPlaylist([channel('ch1')], [], Date.now(), null, token);
     await flushCacheWrites();
 
-    expect(await getCachedPlaylist(null)).toBeNull();
+    expect(await openCachedPlaylist(null)).toBeNull();
   });
 
   it.each([
@@ -1713,7 +1717,7 @@ describe('idb-cache', () => {
     scheduleCachedPlaylist([channel('ch1')], [], Date.now(), null, token);
     await flushCacheWrites();
 
-    expect(await getCachedPlaylist(null)).toBeNull();
+    expect(await openCachedPlaylist(null)).toBeNull();
   });
 
   it.each([
@@ -1750,7 +1754,7 @@ describe('idb-cache', () => {
       delayedWrite?.();
       await flushCacheWrites();
 
-      expect(await getCachedPlaylist()).toBeNull();
+      expect(await openCachedPlaylist()).toBeNull();
     } finally {
       globalThis.requestAnimationFrame = originalRequest;
       globalThis.cancelAnimationFrame = originalCancel;
@@ -1760,7 +1764,7 @@ describe('idb-cache', () => {
 
   it('accounts for cache usage by category and resets it on clear', async () => {
     await Promise.all([
-      setCachedPlaylist([channel('ch1')]),
+      writePlaylist([channel('ch1')]),
       setCachedEpg('http://host/epg', { channels: {}, programmes: {} }),
       setCachedCatalog('x1|vod_categories', ['a']),
       setCachedSubtitle('subdl:3', 'WEBVTT\n\nhello'),
@@ -1905,13 +1909,13 @@ describe('idb-cache', () => {
         return put.apply(this, args);
       });
       try {
-        expect(await setCachedPlaylist(channels, [], 1000, null)).toBe(true);
+        await writePlaylist(channels, [], 1000, null);
         expect(writes.size).toBe(1);
         writes.clear();
         vi.resetModules();
         const cold = await import('./idb-cache');
-        const loaded = (await cold.getCachedPlaylist(null))!;
-        const ref = cold.cacheRecordRef(loaded.channels)!;
+        const loaded = await readChannels(cold.openCachedPlaylist);
+        const ref = cold.cacheRecordRef(loaded!)!;
         const reader = new IdbSearchCacheReader(indexedDB);
         const saved = await reader.read({ store: SEARCH_INDEX_STORE, key: sourceIndexKey(ref) }, 1000);
         expect(parseSourceIndex(ref, localViews(saved))).toMatchObject({ length: 2 });
@@ -2278,22 +2282,20 @@ describe('idb-cache', () => {
     it('writes held playlist channels beside the page\'s EPG sources', async () => {
       const epg: EpgSource[] = [{ url: 'http://host/e', playlistIds: ['p1'], kind: 'm3u' }];
       // Other channels of the same size, so the held write is not a renewal.
-      await setCachedPlaylist([channel('ch3'), channel('ch4')], epg, 1000, null);
+      await writePlaylist([channel('ch3'), channel('ch4')], epg, 1000, null);
       const pageBytes = await entryBytes('combined-v6', 'playlist-cache');
       const channels = [channel('ch1'), channel('ch2')];
       const held = holdInWorker(channels);
 
-      await setCachedPlaylist(channels, epg, 1000, null);
+      await writePlaylist(channels, epg, 1000, null);
 
       expect(held.write).toHaveBeenCalledTimes(1);
       const request = held.write.mock.calls[0][0];
       expect(request.field).toBe('data.channels');
       expect(request.writes[0].value.data).toMatchObject({ channels: null, epgSources: epg });
-      expect(await getCachedPlaylist(null)).toEqual({
-        channels: [channel('ch1'), channel('ch2')],
-        epgSources: epg,
-        timestamp: 1000,
-      });
+      const cached = await openCachedPlaylist(null);
+      expect(cached).toMatchObject({ epgSources: epg, timestamp: 1000 });
+      expect(await cached?.readChannels()).toEqual([channel('ch1'), channel('ch2')]);
       expect(await entryBytes('combined-v6', 'playlist-cache')).toBe(pageBytes);
       expect(held.release).toHaveBeenCalledTimes(1);
     });
@@ -2302,7 +2304,7 @@ describe('idb-cache', () => {
       const channels = Array.from({ length: 2 * PLAYLIST_FIRST_CHUNK_SIZE }, (_, i) => channel(`ch${String(i)}`));
       const held = bindHeld(channels, holdBatches([channels.slice(0, 1500), channels.slice(1500)]));
 
-      expect(await setCachedPlaylist(channels, [], 1000, null)).toBe(true);
+      await writePlaylist(channels, [], 1000, null);
 
       expect(held.measure).toHaveBeenCalledOnce();
       expect(held.write.mock.calls[0][0].chunkKeyPath).toBe('key');
@@ -2318,18 +2320,19 @@ describe('idb-cache', () => {
 
       vi.resetModules();
       const cold = await import('./idb-cache');
-      const loaded = (await cold.getCachedPlaylist(null))!;
-      expect(loaded.channels).toEqual(channels);
-      const ref = cold.cacheRecordRef(loaded.channels)!;
+      const loaded = await readChannels(cold.openCachedPlaylist);
+      expect(loaded).toEqual(channels);
+      const ref = cold.cacheRecordRef(loaded!)!;
       const reader = new IdbSearchCacheReader(indexedDB);
       const readIndex = () => reader.read({ store: SEARCH_INDEX_STORE, key: sourceIndexKey(ref) }, 5000);
       const saved = localViews(await readIndex());
       expect(saved?.ends).toBeInstanceOf(Uint8Array);
       const index = parseSourceIndex(ref, saved)!;
       expect(sourceIndexValue(index, channels.length - 1, PLAYLIST_FIELD.tvgId)).toBe(channels[channels.length - 1].id);
-      expect(await cold.setCachedPlaylist(channels, [], 2000, null)).toBe(true);
+      cold.scheduleCachedPlaylist(channels, [], 2000, null);
+      await cold.flushCacheWrites();
       expect(cold.cacheRecordRef(channels)).toEqual(ref);
-      expect((await cold.getCachedPlaylist(null))?.timestamp).toBe(2000);
+      expect((await cold.openCachedPlaylist(null))?.timestamp).toBe(2000);
       expect(localViews(await readIndex())).toEqual(saved);
 
       const tx = db.transaction(CACHE_META_STORE, 'readwrite');
@@ -2375,54 +2378,60 @@ describe('idb-cache', () => {
       expect(firstHeld.write).not.toHaveBeenCalled();
       expect(secondHeld.write).toHaveBeenCalledTimes(1);
       expect(secondHeld.release).toHaveBeenCalledTimes(1);
-      expect((await getCachedPlaylist(null))?.channels).toEqual([channel('ch2')]);
+      expect(await readChannels()).toEqual([channel('ch2')]);
     });
 
     it('stores the source ids a scheduled write recorded', async () => {
       scheduleCachedPlaylist([channel('ch1')], [], Date.now(), null, playlistCacheToken(), ['p1']);
 
       await flushCacheWrites();
-      expect((await getCachedPlaylist(null))?.sourceIds).toEqual(['p1']);
+      expect((await openCachedPlaylist(null))?.sourceIds).toEqual(['p1']);
     });
 
-    it('drops held channels whose worker write failed', async () => {
+    it('releases held channels without notifying listeners when a worker write fails', async () => {
       const channels = [channel('ch1')];
       const held = holdInWorker(channels, () => 'failed');
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-
-      expect(await setCachedPlaylist(channels, [], 1000, null)).toBe(false);
-
-      expect(held.release).toHaveBeenCalledTimes(1);
-      expect(await getCachedPlaylist(null)).toBeNull();
-      warn.mockRestore();
+      const listener = vi.fn<() => void>();
+      const stop = onPlaylistCacheWritten(listener);
+      try {
+        await writePlaylist(channels, [], 1000, null);
+        expect(cacheRecordRef(channels)).toBeNull();
+        expect(held.release).toHaveBeenCalledTimes(1);
+        expect(await openCachedPlaylist(null)).toBeNull();
+        expect(listener).not.toHaveBeenCalled();
+      } finally {
+        stop();
+        warn.mockRestore();
+      }
     });
 
     it('keeps a playlist a held refresh repeats, comparing the parser\'s values the worker would write', async () => {
       const epg: EpgSource[] = [{ url: 'http://host/e', playlistIds: ['p1'], kind: 'm3u' }];
-      await setCachedPlaylist([channel('ch1'), channel('ch2')], epg, 1000, null);
+      await writePlaylist([channel('ch1'), channel('ch2')], epg, 1000, null);
       // The page renamed its copy; the worker holds the channels as parsed.
       const channels = [channel('ch1'), { ...channel('ch2'), name: 'Renamed', sourceName: 'Alpha' }];
       const held = holdInWorker(channels, undefined, false, false, [channel('ch1'), channel('ch2')]);
 
-      expect(await setCachedPlaylist(channels, epg, 2000, null)).toBe(true);
+      await writePlaylist(channels, epg, 2000, null);
 
       expect(held.write).not.toHaveBeenCalled();
       expect(held.release).toHaveBeenCalledTimes(1);
       expect(cacheRecordRef(channels)).toMatchObject({ timestamp: 1000 });
-      expect(await getCachedPlaylist(null)).toMatchObject({
-        timestamp: 2000, channels: [channel('ch1'), channel('ch2')],
-      });
+      const cached = await openCachedPlaylist(null);
+      expect(cached?.timestamp).toBe(2000);
+      expect(await cached?.readChannels()).toEqual([channel('ch1'), channel('ch2')]);
     });
 
     it('asks the worker for the size of channels it left unmeasured', async () => {
       const epg: EpgSource[] = [{ url: 'http://host/e', playlistIds: ['p1'], kind: 'm3u' }];
       // Other channels of the same size, so the held write is not a renewal.
-      await setCachedPlaylist([channel('ch3'), channel('ch4')], epg, 1000, null);
+      await writePlaylist([channel('ch3'), channel('ch4')], epg, 1000, null);
       const pageBytes = await entryBytes('combined-v6', 'playlist-cache');
       const channels = [channel('ch1'), channel('ch2')];
       const held = holdInWorker(channels, undefined, false, true);
 
-      await setCachedPlaylist(channels, epg, 1000, null);
+      await writePlaylist(channels, epg, 1000, null);
 
       expect(held.measure).toHaveBeenCalledTimes(1);
       expect(held.write).toHaveBeenCalledTimes(1);
@@ -2435,10 +2444,10 @@ describe('idb-cache', () => {
       const held = holdInWorker(channels, undefined, false, true);
       releaseHeldValue(held.token);
 
-      await setCachedPlaylist(channels, [], 1000, null);
+      await writePlaylist(channels, [], 1000, null);
 
       expect(held.write).not.toHaveBeenCalled();
-      expect((await getCachedPlaylist(null))?.channels).toEqual(channels);
+      expect(await readChannels()).toEqual(channels);
       expect((await getCacheUsage()).categories.playlist.bytes)
         .toBe(await entryBytes('combined-v6', 'playlist-cache'));
     });
@@ -2451,14 +2460,14 @@ describe('idb-cache', () => {
       // The page renames a channel after the worker measured them.
       Object.assign(channels[0], { name: 'Renamed channel', sourceName: channels[0].name });
 
-      await setCachedPlaylist(channels, epg, 1000, null);
+      await writePlaylist(channels, epg, 1000, null);
 
       const request = held.write.mock.calls[0][0];
       expect(request.field).toBe('data.channels');
       expect(channels).toHaveLength(2);
-      expect((await getCachedPlaylist(null))?.channels).toEqual(channels);
+      expect(await readChannels()).toEqual(channels);
       const heldBytes = await entryBytes('combined-v6', 'playlist-cache');
-      await setCachedPlaylist([...channels], epg, 1000, null);
+      await writePlaylist([...channels], epg, 1000, null);
       expect(heldBytes).toBe(await entryBytes('combined-v6', 'playlist-cache'));
       expect((await getCacheUsage()).categories.playlist.bytes).toBe(heldBytes);
     });
@@ -2660,13 +2669,13 @@ describe('idb-cache', () => {
       });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      await setCachedPlaylist(channels, [], 1000, null);
+      await writePlaylist(channels, [], 1000, null);
       spy.mockRestore();
       warn.mockRestore();
 
       expect(failed).toBe(true);
       expect(held.write).toHaveBeenCalledTimes(1);
-      expect((await getCachedPlaylist(null))?.channels).toEqual(channels);
+      expect(await readChannels()).toEqual(channels);
     });
 
     it('stores nothing when the worker write fails', async () => {
@@ -2786,7 +2795,7 @@ describe('idb-cache', () => {
       async change => {
         const db = (await openPersistenceDb())!;
         const guide = 'http://host/e';
-        await setCachedPlaylist([channel('ch1')], []);
+        await writePlaylist([channel('ch1')], []);
         await setCachedEpg(guide, { channels: {}, programmes: {} }, null, 1, null);
         await setCachedStreamMime('http://host/live', 'video/mp2t');
         await setCachedCatalog('x1|series_all', Array.from({ length: CATALOG_CHUNK_SIZE + 1 }, (_, i) => i));
@@ -2807,7 +2816,8 @@ describe('idb-cache', () => {
         vi.resetModules();
         const fresh = await import('./idb-cache');
         const catalogChanged = change === 'catalog' || change === 'initial';
-        expect(!!await fresh.getCachedPlaylist()).toBe(change !== 'initial' && change !== 'playlist');
+        const playlist = await fresh.openCachedPlaylist();
+        expect(!!await playlist?.readChannels()).toBe(change !== 'initial' && change !== 'playlist');
         expect(!!await fresh.getCachedEpg(guide)).toBe(change !== 'initial' && change !== 'epg');
         expect(!!await fresh.getCachedCatalogMetadata('x1|series_all')).toBe(!catalogChanged);
         expect(!!await fresh.getCachedCatalog('x1|vod_all')).toBe(!catalogChanged);
@@ -2937,7 +2947,7 @@ describe('idb-cache', () => {
       expect(await storedIndexKeys()).toEqual([]);
     });
 
-    it('goes with its source store when that store is cleared', async () => {
+    it('keeps the guide index on a catalog clear and removes it on a full clear', async () => {
       await setCachedEpg('http://host/e', { channels: {}, programmes: {} } as never, null, 1, null);
       const epg = {
         key: 'epg-cache|http://host/e|1|v1',
@@ -2957,7 +2967,7 @@ describe('idb-cache', () => {
       expect(usage.categories.catalog.entries).toBe(0);
       expect(usage.total.entries).toBe(2);
 
-      await clearCachedEpg();
+      await clearAllCachedData();
       expect(await storedIndexKeys()).toEqual([]);
       usage = await getCacheUsage();
       expect(usage.categories.search).toEqual({ bytes: 0, entries: 0 });
@@ -3000,10 +3010,9 @@ describe('idb-cache', () => {
       const listener = vi.fn();
       const stop = onPlaylistCacheWritten(listener);
       try {
-        await setCachedPlaylist([channel('ch1')], [], Date.now(), null);
-        expect(listener).not.toHaveBeenCalled();
         vi.useFakeTimers();
         scheduleCachedPlaylist([channel('ch1')], [], Date.now(), null, playlistCacheToken());
+        expect(listener).not.toHaveBeenCalled();
         await vi.runAllTimersAsync();
         vi.useRealTimers();
         await flushCacheWrites();

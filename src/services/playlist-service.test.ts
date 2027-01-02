@@ -32,10 +32,10 @@ const { storageMock, cacheMock, fetchTextMock, heldReleaseMock } = vi.hoisted(()
     }),
   },
   cacheMock: {
-    getCachedPlaylist: vi.fn(),
-    // Serves `getCachedPlaylist`'s record as one chunk.
+    playlistFixture: vi.fn(),
+    // Serve the fixture as a single chunk unless a test supplies a paged reader.
     openCachedPlaylist: vi.fn(async (maxAgeMs: number | null) => {
-      const cached = await cacheMock.getCachedPlaylist(maxAgeMs) as {
+      const cached = await cacheMock.playlistFixture(maxAgeMs) as {
         channels: unknown[];
         epgSources?: unknown[];
         timestamp?: number;
@@ -203,7 +203,7 @@ beforeEach(() => {
   storageMock.getLoadedPlaylists.mockImplementation(() =>
     loadedSources(storageMock.getPlaylists() ?? [], storageMock.selectedXtream));
   storageMock.getFavorites.mockReturnValue([]);
-  cacheMock.getCachedPlaylist.mockResolvedValue(null);
+  cacheMock.playlistFixture.mockResolvedValue(null);
   PlaylistService.allChannels = [];
   PlaylistService.channels = [];
   PlaylistService.groups = [];
@@ -725,7 +725,7 @@ http://host:8080/live/u1/p1/102.ts`;
   });
 
   function cacheXtreamChannels(): void {
-    cacheMock.getCachedPlaylist.mockResolvedValue({
+    cacheMock.playlistFixture.mockResolvedValue({
       channels: [channel({ name: 'Alpha', url: 'http://host/a', playlistIds: ['x'] })],
       sourceIds: ['x'], timestamp: Date.now(),
     });
@@ -840,7 +840,7 @@ http://host:8080/live/u1/p1/102.ts`;
     storageMock.getFavorites.mockReturnValue([manualKey]);
     expect(PlaylistService.getByGroup('builtin:favorites', 'm')).toEqual([PlaylistService.channels[0]]);
     expect(PlaylistService.indicesOfKey(manualKey)).toEqual([0]);
-    cacheMock.getCachedPlaylist.mockResolvedValue({ channels: JSON.parse(JSON.stringify(PlaylistService.channels)),
+    cacheMock.playlistFixture.mockResolvedValue({ channels: JSON.parse(JSON.stringify(PlaylistService.channels)),
       sourceIds: [a, b], timestamp: 1 });
     await PlaylistService.load(undefined, options);
     expect(PlaylistService.channels.map(channelKey)).toEqual(keys);
@@ -1083,7 +1083,7 @@ http://host:8080/live/u1/p1/102.ts`;
     });
     await PlaylistService.refresh();
     expect(PlaylistService.channels.map(channelKey)).toEqual(['xc:x:101']);
-    cacheMock.getCachedPlaylist.mockResolvedValue({ channels: JSON.parse(JSON.stringify(PlaylistService.channels)),
+    cacheMock.playlistFixture.mockResolvedValue({ channels: JSON.parse(JSON.stringify(PlaylistService.channels)),
       sourceIds: ['x'], timestamp: 1 });
     await PlaylistService.load();
     available = false;
@@ -1096,7 +1096,7 @@ http://host:8080/live/u1/p1/102.ts`;
     const rows = ['http://host:8080/u1/p1/101', 'http://host:8080/path/other/102'];
     const channels = rows.map(url => channel({ url, playlistIds: ['x'] }));
     const unrelated = channelKey(channels[1]);
-    cacheMock.getCachedPlaylist.mockResolvedValue({ channels, sourceIds: ['x'], timestamp: 1 });
+    cacheMock.playlistFixture.mockResolvedValue({ channels, sourceIds: ['x'], timestamp: 1 });
     await PlaylistService.load();
     expect(PlaylistService.channels.map(channelKey)).toEqual(['xc:x:101', unrelated]);
   });
@@ -1104,7 +1104,7 @@ http://host:8080/live/u1/p1/102.ts`;
   it('binds legacy data before showing cached channels and reuses the key on refresh', async () => {
     const old = channel({ playlistIds: ['x'], liveStreamId: '101', url: 'http://host:8080/live/u1/p1/101.m3u8' });
     const key = channelKey(old);
-    cacheMock.getCachedPlaylist.mockResolvedValue({ channels: [old], sourceIds: ['x'], timestamp: 1 });
+    cacheMock.playlistFixture.mockResolvedValue({ channels: [old], sourceIds: ['x'], timestamp: 1 });
     storageMock.liveChannelKeys.mockReturnValueOnce(initialLiveKeys(storageMock.getLoadedPlaylists(), new Set([key])));
     const shown: string[] = [];
     await PlaylistService.load(undefined, { onChannels: () => shown.push(...PlaylistService.channels.map(channelKey)) });
@@ -1120,7 +1120,7 @@ http://host:8080/live/u1/p1/102.ts`;
     const keys = initialLiveKeys(storageMock.getLoadedPlaylists(), new Set(['12345678']));
     const cached = { channels: [channel({ playlistIds: ['x'], url: 'http://host:8080/live/u1/p1/101.ts' })],
       sourceIds: ['x'], timestamp: 1 };
-    cacheMock.getCachedPlaylist.mockResolvedValue(cached);
+    cacheMock.playlistFixture.mockResolvedValue(cached);
     storageMock.liveChannelKeys.mockReturnValueOnce(keys);
     await PlaylistService.load();
     const saved = storageMock.saveLiveChannelKeys.mock.calls[0][0];
@@ -2176,7 +2176,7 @@ describe('PlaylistService.load', () => {
     storageMock.getPlaylists.mockReturnValue([
       { id: 'P1', name: 'P1', url: 'http://host/p1.m3u' },
     ]);
-    cacheMock.getCachedPlaylist.mockResolvedValue({ channels: cached, epgSources });
+    cacheMock.playlistFixture.mockResolvedValue({ channels: cached, epgSources });
     const result = await PlaylistService.load();
     expect(result).toEqual(cached);
     expect(PlaylistService.allChannels).toBe(cached);
@@ -2192,7 +2192,7 @@ describe('PlaylistService.load', () => {
     storageMock.getPlaylists.mockReturnValue([
       { id: 'P1', name: 'P1', url: 'http://host/p1.m3u' },
     ]);
-    cacheMock.getCachedPlaylist.mockImplementation(async (maxAgeMs: number | null) =>
+    cacheMock.playlistFixture.mockImplementation(async (maxAgeMs: number | null) =>
       maxAgeMs === null || Date.now() - timestamp < maxAgeMs
         ? { channels: cached, epgSources: [], timestamp }
         : null);
@@ -2217,7 +2217,7 @@ describe('PlaylistService.load', () => {
     });
 
     it('drops the disabled source from a cache without recorded source ids', async () => {
-      cacheMock.getCachedPlaylist.mockResolvedValue({ channels: cached(), epgSources: [] });
+      cacheMock.playlistFixture.mockResolvedValue({ channels: cached(), epgSources: [] });
 
       const result = await PlaylistService.load();
 
@@ -2225,7 +2225,7 @@ describe('PlaylistService.load', () => {
     });
 
     it('drops the disabled source when the cache recorded it', async () => {
-      cacheMock.getCachedPlaylist.mockResolvedValue({
+      cacheMock.playlistFixture.mockResolvedValue({
         channels: cached(), epgSources: [], sourceIds: ['P1', 'P2'],
       });
 
@@ -2241,7 +2241,7 @@ describe('PlaylistService.load', () => {
       { id: 'P1', name: 'P1', url: 'http://host/p1.m3u' },
     ]);
     const some = vi.spyOn(cached, 'some');
-    cacheMock.getCachedPlaylist.mockResolvedValue({ channels: cached, epgSources: [], sourceIds: ['P1'] });
+    cacheMock.playlistFixture.mockResolvedValue({ channels: cached, epgSources: [], sourceIds: ['P1'] });
 
     await PlaylistService.load();
 
@@ -2289,7 +2289,7 @@ describe('PlaylistService.load', () => {
 
     it('reuses the cached sources and fetches only the newly selected account', async () => {
       const shared = 'http://stream/shared';
-      cacheMock.getCachedPlaylist.mockResolvedValue({
+      cacheMock.playlistFixture.mockResolvedValue({
         channels: [
           channel({ name: 'Alpha', url: 'http://stream/u1', playlistIds: ['m'] }),
           channel({ name: 'Shared', url: shared, playlistIds: ['m', 'x1'], liveAccountId: 'x1', liveStreamId: '101' }),
@@ -2331,7 +2331,7 @@ describe('PlaylistService.load', () => {
     // fresh list with the old cache's age.
     it('refreshes in full when the cache holds only another account', async () => {
       storageMock.getPlaylists.mockReturnValue([account('x1', 'u1'), account('x2', 'u2')]);
-      cacheMock.getCachedPlaylist.mockResolvedValue({
+      cacheMock.playlistFixture.mockResolvedValue({
         channels: [channel({ name: 'u1-101', url: 'http://host:8080/live/u1/p/101.ts', playlistIds: ['x1'] })],
         epgSources: [],
         timestamp: 1000,
@@ -2357,7 +2357,7 @@ describe('PlaylistService.load', () => {
         account('x2', 'u2'),
         { id: 'm', name: 'M3U', url: 'http://host/p1.m3u' },
       ]);
-      cacheMock.getCachedPlaylist.mockResolvedValue({
+      cacheMock.playlistFixture.mockResolvedValue({
         channels: [
           channel({ name: 'u1-101', url: 'http://host:8080/live/u1/p/101.ts', playlistIds: ['x1'] }),
           channel({ name: 'Alpha', url: 'http://stream/u1', playlistIds: ['m'] }),
@@ -2376,7 +2376,7 @@ describe('PlaylistService.load', () => {
 
     it('merges a stream the newly selected account shares with a cached source', async () => {
       const playlistIds = ['m'];
-      cacheMock.getCachedPlaylist.mockResolvedValue({
+      cacheMock.playlistFixture.mockResolvedValue({
         channels: [
           channel({ name: 'Alpha', url: 'http://host:8080/live/u2/p/201.ts', playlistIds }),
           channel({ name: 'Bravo', url: 'http://stream/u1', playlistIds }),
@@ -2394,7 +2394,7 @@ describe('PlaylistService.load', () => {
     });
 
     it('keeps the cached sources shown when the newly selected account fails', async () => {
-      cacheMock.getCachedPlaylist.mockResolvedValue({
+      cacheMock.playlistFixture.mockResolvedValue({
         channels: [channel({ name: 'Alpha', url: 'http://stream/u1', playlistIds: ['m'] })],
         epgSources: [],
         timestamp: 1000,
@@ -2559,7 +2559,7 @@ describe('PlaylistService.load', () => {
           if (newer) callsAfterReplaced++;
           if (!PlaylistService.channels.length || newer) return;
           cacheMock.openCachedPlaylist.mockResolvedValue(null);
-          cacheMock.getCachedPlaylist.mockResolvedValue(null);
+          cacheMock.playlistFixture.mockResolvedValue(null);
           fetchTextMock.mockResolvedValue(P2);
           newer = PlaylistService.load(undefined, progressive ? { onChannels: () => {} } : {});
         },
@@ -2630,7 +2630,7 @@ describe('PlaylistService.load', () => {
   });
 
   it('refreshes from the network on a cache miss', async () => {
-    cacheMock.getCachedPlaylist.mockResolvedValue(null);
+    cacheMock.playlistFixture.mockResolvedValue(null);
     storageMock.getPlaylists.mockReturnValue([{ name: 'P2', url: 'http://host2/p2.m3u' }]);
     fetchTextMock.mockResolvedValue(P2);
     const result = await PlaylistService.load();
@@ -2664,7 +2664,7 @@ describe('PlaylistService.load', () => {
         xtream: { username: 'u1', password: 'p1' } },
       { id: 'm', name: 'M3U', url: 'http://host/list.m3u', source: 'url' },
     ]);
-    cacheMock.getCachedPlaylist.mockResolvedValue({ channels: cached, epgSources: [] });
+    cacheMock.playlistFixture.mockResolvedValue({ channels: cached, epgSources: [] });
 
     const result = await PlaylistService.load();
 
@@ -3194,7 +3194,7 @@ describe('PlaylistService customization', () => {
       channel({ name: 'Alpha', url: 'http://stream/u1', group: 'News', playlistIds: ['a'] }),
       channel({ name: 'Bravo', url: 'http://stream/u2', group: 'News', playlistIds: ['a'] }),
     ];
-    cacheMock.getCachedPlaylist.mockResolvedValue({ channels: cached, epgSources: [] });
+    cacheMock.playlistFixture.mockResolvedValue({ channels: cached, epgSources: [] });
     useRecord(record({ order: [KEY_B, KEY_A] }));
 
     const result = await PlaylistService.load();
@@ -3424,7 +3424,7 @@ describe('PlaylistService progressive load', () => {
     const first = PlaylistService.refresh(undefined, { onChannels: () => {} });
     await vi.waitFor(() => expect(held.started()).toBe(true));
     const cached = [channel({ id: 'a', name: 'Alpha', url: 'http://stream/a', playlistIds: ['p1'] })];
-    cacheMock.getCachedPlaylist.mockResolvedValueOnce({ channels: cached, epgSources: [], timestamp: Date.now() });
+    cacheMock.playlistFixture.mockResolvedValueOnce({ channels: cached, epgSources: [], timestamp: Date.now() });
     await PlaylistService.load();
     held.release();
     await first;

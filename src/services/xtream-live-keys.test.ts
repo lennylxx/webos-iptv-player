@@ -6,7 +6,7 @@ import type { AspectRatio } from './aspect-ratio';
 import { fnv1a } from '../utils/channel-identity';
 import { initialLiveKeys, originalKeys } from './xtream-live-keys';
 import { clearCachedPlaylist } from './idb-cache';
-import { clearAllUserData, loadUserRecords } from './idb-user-data';
+import { clearAllUserData, loadAllUserRecords } from './idb-user-data';
 
 const accounts = ['a', 'b'].map(id => ({
   id, name: id, source: 'xtream' as const, url: 'http://host/panel',
@@ -54,7 +54,7 @@ it('migrates an inactive account after a password and format change', async () =
   expect(next.getFavorites()).toEqual([stable]);
   expect(next.getParentalControl()?.itemRules).toEqual({ 'live-channel|xc%3Ab%3A101': 'protect' });
   expect(next.getReminders()).toMatchObject([{ channelKey: stable }]);
-  expect(await loadUserRecords('favorites')).toEqual([{ key: 'favorite:' + stable, value: stable }]);
+  expect((await loadAllUserRecords()).favorites).toEqual([{ key: 'favorite:' + stable, value: stable }]);
   next.setPlaylists([accounts[0]]);
   await next.flush();
   expect((await boot()).liveChannelKeys()).toEqual({});

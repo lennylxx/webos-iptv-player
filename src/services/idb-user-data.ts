@@ -39,35 +39,6 @@ export async function flushUserDataWrites(): Promise<void> {
   }
 }
 
-export async function loadUserRecords<T = unknown>(
-  storeName: UserDataStore,
-): Promise<UserDataRecord<T>[]> {
-  await writeChain;
-  const db = await openPersistenceDb();
-  if (!db) {
-    log.warn(
-      'User data storage is unavailable',
-      'event=persistence.user.unavailable',
-      'operation=read',
-      `store=${storeName}`,
-    );
-    return [];
-  }
-  try {
-    const tx = db.transaction(storeName, 'readonly');
-    return await requestResult(tx.objectStore(storeName).getAll()) as UserDataRecord<T>[];
-  } catch (err) {
-    log.error(
-      'User data read failed',
-      'event=persistence.user.read.failed',
-      'operation=read',
-      `store=${storeName}`,
-      err,
-    );
-    throw err;
-  }
-}
-
 export async function loadAllUserRecords(): Promise<
 Record<UserDataStore, UserDataRecord[]>
 > {

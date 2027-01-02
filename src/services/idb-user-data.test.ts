@@ -6,7 +6,6 @@ import {
   clearAllUserData,
   flushUserDataWrites,
   loadAllUserRecords,
-  loadUserRecords,
   restoreFallbackRecords,
 } from './idb-user-data';
 
@@ -23,7 +22,7 @@ describe('IndexedDB user-data write barrier', () => {
       { store: 'channel-state', puts: [{ key: 'migration', value: () => 1 }], deletes: [] },
     ])).rejects.toBeTruthy();
     await expect(flushUserDataWrites()).rejects.toBeTruthy();
-    expect(await loadUserRecords('favorites')).toEqual([row]);
+    expect((await loadAllUserRecords()).favorites).toEqual([row]);
   });
 
   it('waits for queued writes before resolving', async () => {
@@ -31,7 +30,7 @@ describe('IndexedDB user-data write barrier', () => {
 
     await flushUserDataWrites();
 
-    expect(await loadUserRecords('favorites')).toEqual([
+    expect((await loadAllUserRecords()).favorites).toEqual([
       { key: 'favorite:ch1', value: 'ch1' },
     ]);
   });
@@ -78,7 +77,7 @@ describe('IndexedDB user-data write barrier', () => {
       ],
     }]);
 
-    expect(await loadUserRecords('channel-state')).toEqual(expect.arrayContaining([
+    expect((await loadAllUserRecords())['channel-state']).toEqual(expect.arrayContaining([
       { key: 'audio:ch1', value: { name: 'Track 2' } },
       { key: 'audio:ch2', value: { name: 'Track 1' } },
       { key: 'audio:ch3', value: { name: 'Track 3' } },

@@ -1743,21 +1743,6 @@ export async function setCachedEpg(
   }
 }
 
-export async function clearCachedEpg(): Promise<void> {
-  try {
-    await clearStore(EPG_STORE);
-  } catch (err) {
-    log.warn(
-      'EPG cache clear failed',
-      'event=persistence.cache.clear.failed',
-      'operation=clear',
-      'category=epg',
-      err,
-    );
-    throw err;
-  }
-}
-
 // A failed read can race a successful refresh. Recheck under the mutation queue
 // before removing both the list and the metadata that advertises it to Search.
 export async function discardBrokenCatalog(
@@ -2237,42 +2222,6 @@ function logChunkMissing(reason: 'chunk_missing' | 'cleared', index: number, chu
     `chunk=${String(index)}`,
     `chunks=${String(chunks)}`,
   );
-}
-
-export async function getCachedPlaylist(
-  refreshIntervalMs: number | null = CONFIG.DEFAULT_PLAYLIST_REFRESH_INTERVAL_MS,
-): Promise<{
-  channels: Channel[];
-  epgSources: EpgSource[];
-  timestamp: number;
-  sourceIds?: string[];
-  refreshState?: PlaylistRefreshState;
-} | null> {
-  const cached = await openCachedPlaylist(refreshIntervalMs);
-  const channels = cached && await cached.readChannels();
-  if (!cached || !channels) return null;
-  return {
-    channels,
-    epgSources: cached.epgSources,
-    timestamp: cached.timestamp,
-    sourceIds: cached.sourceIds,
-    refreshState: cached.refreshState,
-  };
-}
-
-export async function setCachedPlaylist(
-  channels: Channel[],
-  epgSources: EpgSource[] = [],
-  timestamp = Date.now(),
-  refreshIntervalMs: number | null = CONFIG.DEFAULT_PLAYLIST_REFRESH_INTERVAL_MS,
-): Promise<boolean> {
-  return setCachedPlaylistWithSignature(
-    channels,
-    epgSources,
-    timestamp,
-    playlistSourceSignature(),
-    refreshIntervalMs,
-  ).then(outcome => outcome !== null);
 }
 
 type PlaylistWriteOutcome = 'written' | 'renewed';

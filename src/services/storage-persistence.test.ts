@@ -10,7 +10,7 @@ import type {
   WatchlistEntry,
 } from '../types';
 import { CONFIG } from '../config';
-import { loadUserRecords } from './idb-user-data';
+import { loadAllUserRecords } from './idb-user-data';
 import { StorageService } from './storage-service';
 
 describe('StorageService IndexedDB migration', () => {
@@ -147,8 +147,7 @@ describe('StorageService IndexedDB migration', () => {
     StorageService.clearResume('x1', 'vod', '10');
     await StorageService.flush();
 
-    const favorites = await loadUserRecords<string>('favorites');
-    const progress = await loadUserRecords('playback-progress');
+    const { favorites, 'playback-progress': progress } = await loadAllUserRecords();
     expect(favorites.map(item => item.value).sort()).toEqual(['ch1', 'ch2']);
     expect(progress.some(item => item.key === 'resume:x1|vod|10')).toBe(false);
     expect(progress.some(item => item.key === 'catchup:ch1|5000')).toBe(true);
@@ -173,7 +172,7 @@ describe('StorageService IndexedDB migration', () => {
     } finally {
       IDBObjectStore.prototype.put = originalPut;
     }
-    expect((await loadUserRecords<string>('favorites')).map(item => item.value).sort())
+    expect((await loadAllUserRecords()).favorites.map(item => item.value).sort())
       .toEqual(['ch1', 'ch2', 'ch3']);
 
     localStorage.setItem('iptv_favorites', JSON.stringify(['ch4']));
@@ -208,8 +207,9 @@ describe('StorageService IndexedDB migration', () => {
     expect(localStorage.getItem('iptv_favorites')).toBeNull();
 
     await RecoveredStorageService.clearUserData();
-    expect(await loadUserRecords('favorites')).toEqual([]);
-    expect(await loadUserRecords('playback-progress')).toEqual([]);
+    const records = await loadAllUserRecords();
+    expect(records.favorites).toEqual([]);
+    expect(records['playback-progress']).toEqual([]);
     expect(StorageService.getPlaylists()).toEqual([
       { id: 'p1', name: 'Playlist Alpha', url: 'http://host/a' },
     ]);
@@ -257,7 +257,7 @@ describe('StorageService IndexedDB migration', () => {
     await Recovered.init();
     expect(Recovered.getParentalControl()).toEqual(config(true));
     expect(localStorage.getItem('iptv_parental_control')).toBeNull();
-    expect((await loadUserRecords<ParentalControlConfig>('parental-control'))[0]?.value)
+    expect((await loadAllUserRecords())['parental-control'][0]?.value)
       .toEqual(config(true));
   });
   it('persists Live category snapshots and prunes them with their accounts', async () => {
@@ -299,7 +299,7 @@ describe('StorageService IndexedDB migration', () => {
     expect(Relaunched.getLiveCategorySnapshot('x3')).toBeNull();
     await Relaunched.flush();
 
-    const keys = (await loadUserRecords('channel-state'))
+    const keys = (await loadAllUserRecords())['channel-state']
       .map(item => item.key)
       .filter(key => key.startsWith('live-categories:'));
     expect(keys).toEqual(['live-categories:x1']);
@@ -316,7 +316,7 @@ describe('StorageService IndexedDB migration', () => {
     accountId: 'x1', kind: 'vod', itemId: 'm0', name: 'Movie Alpha', poster: '',
     ext: 'mp4', position: 100, duration: 6_000, updatedAt: 1_000, ...over,
   });
-  const resumeKeys = async () => (await loadUserRecords('playback-progress'))
+  const resumeKeys = async () => (await loadAllUserRecords())['playback-progress']
     .map(item => item.key)
     .filter(key => key.startsWith('resume:'))
     .sort();
@@ -408,7 +408,7 @@ describe('StorageService IndexedDB migration', () => {
     expect(Relaunched.catalogMarkIds('x1', 'series', 'hidden')).toEqual(new Set(['s1']));
     expect(Relaunched.getCatalogMark('x1', 'vod', 'm2')).toBeNull();
     expect(Relaunched.isWatched('x1', 'vod', 'm3')).toBe(false);
-    const keys = (await loadUserRecords('playback-progress')).map(item => item.key)
+    const keys = (await loadAllUserRecords())['playback-progress'].map(item => item.key)
       .filter(key => key.startsWith('mark:'));
     expect(keys.sort()).toEqual(['mark:x1|episode|e1', 'mark:x1|episode|e3', 'mark:x1|series|s1', 'mark:x1|vod|m1']);
     expect(Relaunched.catalogMarkIds('x1', 'episode', 'watched')).toEqual(new Set(['e1', 'e3']));
@@ -441,14 +441,14 @@ describe('StorageService IndexedDB migration', () => {
     expect(Relaunched.getChannelResume('ch-done')).toBeNull();
     expect(localStorage.getItem('iptv_channel_resume')).toBeNull();
     await Relaunched.flush();
-    const keys = (await loadUserRecords('playback-progress')).map(item => item.key)
+    const keys = (await loadAllUserRecords())['playback-progress'].map(item => item.key)
       .filter(key => key.startsWith('channel-resume:'));
     expect(keys).toHaveLength(CONFIG.PLAYER.MOVIE_FILE_RESUME_MAX_ITEMS);
     expect(keys).not.toContain('channel-resume:ch0');
 
     Relaunched.clearRecentlyWatched();
     await Relaunched.flush();
-    expect((await loadUserRecords('playback-progress')).map(item => item.key)
+    expect((await loadAllUserRecords())['playback-progress'].map(item => item.key)
       .filter(key => key.startsWith('channel-resume:'))).toEqual([]);
     await Relaunched.clearUserData();
   });
@@ -467,7 +467,7 @@ describe('StorageService IndexedDB migration', () => {
     await Relaunched.init();
     expect(Relaunched.isWatched('x1', 'vod', 'm9')).toBe(true);
     expect(localStorage.getItem('iptv_catalog_marks')).toBeNull();
-    const keys = (await loadUserRecords('playback-progress')).map(item => item.key);
+    const keys = (await loadAllUserRecords())['playback-progress'].map(item => item.key);
     expect(keys).toContain('mark:x1|vod|m9');
     await Relaunched.clearUserData();
   });
@@ -489,7 +489,7 @@ describe('StorageService IndexedDB migration', () => {
     await Relaunched.init();
     expect(Relaunched.isWatched('x1', 'vod', 'm1')).toBe(true);
     expect(Relaunched.isHidden('x1', 'series', 's2')).toBe(true);
-    const keys = (await loadUserRecords('playback-progress')).map(item => item.key)
+    const keys = (await loadAllUserRecords())['playback-progress'].map(item => item.key)
       .filter(key => key.startsWith('mark:'));
     expect(keys.sort()).toEqual(['mark:x1|series|s2', 'mark:x1|vod|m1']);
     await Relaunched.clearUserData();
@@ -529,7 +529,7 @@ describe('StorageService IndexedDB migration', () => {
     Stored.toggleWatchlist({ ...watch('s1', 1), kind: 'series' });
     Stored.clearWatchlist('x1', 'series');
     await Stored.flush();
-    const watchKeys = (await loadUserRecords('watchlist')).map(item => item.key);
+    const watchKeys = (await loadAllUserRecords()).watchlist.map(item => item.key);
     expect(watchKeys).toHaveLength(200);
     expect(watchKeys).not.toContain('watch:x1|vod|new');
     expect(watchKeys).not.toContain('watch:x1|series|s1');
@@ -547,7 +547,7 @@ describe('StorageService IndexedDB migration', () => {
       url: 'http://host/e2.mp4', title: 'Series Alpha — S1E2', poster: '', accountId: 'x1',
       itemId: 'e2', kind: 'episode' as const, subtitles: [],
     }];
-    const progress = async () => new Map((await loadUserRecords('playback-progress'))
+    const progress = async () => new Map((await loadAllUserRecords())['playback-progress']
       .map(item => [item.key, item.value]));
     Stored.setResume(resumeEntry({ kind: 'episode', itemId: 'e1', episodeQueue: queue }));
     await Stored.flush();
