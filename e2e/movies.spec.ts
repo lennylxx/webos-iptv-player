@@ -1224,6 +1224,23 @@ test('plays and translates observed MKV subtitles without a separate media fetch
   expect(reads).toEqual([]);
 });
 
+test('shows embedded MKV WebVTT with its position and without the packet header', async ({ page }) => {
+  const file = buildMkv([{ number: 2, type: 17, codec: 'D_WEBVTT/SUBTITLES', language: 'l1', name: 'Track 1' }],
+    [{ track: 2, time: 1000, duration: 2500, text: 'cue1\nline:20%\n<i>Line 1</i>' }]);
+  const found = page.waitForEvent('console', msg => msg.text().includes('event=vod.subtitle.tracks')
+    && msg.text().includes('webvtt=1'));
+  await startFakeVod(page, file.bytes);
+  await found;
+  await page.mouse.move(1900, 540);
+  const menu = page.locator('#player-menu');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.getByText('Track 1', { exact: true }).click();
+  await expect.poll(() => page.locator('#video-player').evaluate((video: HTMLVideoElement) => {
+    const cue = video.textTracks[0]?.cues?.[0] as VTTCue | undefined;
+    return cue && [cue.startTime, cue.endTime, cue.line, cue.snapToLines, cue.text];
+  })).toEqual([1, 3.5, 20, false, '<i>Line 1</i>']);
+});
+
 test('renders indexed MKV SSA dialogue after the final block loads', async ({ page }) => {
   const codecPrivate = [
     '[Script Info]', 'ScriptType: v4.00', 'PlayResX: 640', 'PlayResY: 480', '[Project]', 'Title: ignored', '[V4 Styles]',

@@ -1,5 +1,5 @@
 import { readAscii } from './media-info';
-import type { EmbeddedAudioTrack } from './inspection';
+import type { EmbeddedAudioTrack, WebVttLayout } from './inspection';
 
 export const EL = {
   Segment: 0x18538067,
@@ -63,6 +63,7 @@ export interface MkvSubtitleTrack {
   isForced: boolean;
   encoding?: MkvContentEncoding;
   assHeader?: string;
+  webVtt?: WebVttLayout;
 }
 
 export type Element = { id: number; start: number; end: number };
@@ -230,6 +231,10 @@ export function parseTrack(
     const header = assHeader(readPrivate(b, data.start, data.end));
     if (!/^\[(?:Script Info|V4\+? Styles)\]/im.test(header)) return null;
     track.assHeader = header;
+  } else if (codec === 'S_TEXT/WEBVTT') {
+    track.webVtt = 'matroska';
+  } else if (codec === 'D_WEBVTT/SUBTITLES' || codec === 'D_WEBVTT/CAPTIONS') {
+    track.webVtt = 'webm';
   } else if (codec !== TEXT_CODEC) return null;
   if (encoding) track.encoding = encoding;
   return track;

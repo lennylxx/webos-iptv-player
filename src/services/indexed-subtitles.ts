@@ -208,7 +208,7 @@ export abstract class IndexedTrackCues<P extends CuePoint, T extends InspectionT
   private beforeWindow(point: P): boolean {
     // A sign may have started well before the seek and still be on screen.
     return point.time < this.position - LOOK_BEHIND_S
-      && (!(this.assHeader || this.track.mp4Codec) || point.time + point.duration <= this.position);
+      && (!(this.assHeader || this.track.mp4Codec || this.track.webVtt) || point.time + point.duration <= this.position);
   }
 
   private queueFromPosition(): void {
@@ -224,7 +224,7 @@ export abstract class IndexedTrackCues<P extends CuePoint, T extends InspectionT
   advance(time: number): void {
     const backwards = time < this.position;
     this.position = time;
-    if (backwards && this.active && (this.assHeader || this.track.mp4Codec)) this.queueFromPosition();
+    if (backwards && this.active && (this.assHeader || this.track.mp4Codec || this.track.webVtt)) this.queueFromPosition();
     this.pump();
   }
 

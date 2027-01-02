@@ -242,6 +242,11 @@ MKV ASS/SSA tracks include `assHeader` with the script and styles from
 the proxy session). Their timed text is the original Matroska dialogue
 packet. The app reconstructs the event times and draws the overlay.
 
+For embedded WebVTT, `webVtt` identifies the block layout. The proxy
+passes the decoded text to the app unchanged. A `matroska` block holds
+the cue text. A `webm` block also carries an identifier and cue settings
+on the first two lines.
+
 For MP4, M4V and MOV, `mp4Codec` identifies `tx3g` or `wvtt`. The same
 `audioTracks` and `isForced` fields as MKV carry audio languages, default
 candidates and whole-track subtitle flags. For same-group references with

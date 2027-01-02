@@ -104,8 +104,8 @@ without independent probes. Native and external subtitles remain available.
 subtitle reads if the connection limit is one or unknown at title start.
 The media information probe is independent of this limit.
 
-The webOS native pipeline can play an MKV's video and audio without exposing its `S_TEXT/UTF8`,
-`S_TEXT/ASS`, or `S_TEXT/SSA` subtitles. The app reads them with HTTP range requests and
+The webOS native pipeline can play the video and audio without exposing embedded `S_TEXT/UTF8`,
+`S_TEXT/ASS`, `S_TEXT/SSA`, or WebVTT subtitles. The app reads them with HTTP range requests and
 never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedded-subtitles.ts`):
 
 1. **Probe** (on every `.mkv` VOD, in the background, 3 s after the item opens so the video and
@@ -134,6 +134,13 @@ never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedde
    the file to fill gaps in the index. The original text stays visible until translated.
    When the menu merges a native track with its extracted counterpart, translation
    uses the extracted text. A saved translation keeps the source's forced flag.
+
+**Embedded WebVTT.** Direct playback and the proxy use the block's timing.
+For `S_TEXT/WEBVTT` the payload is the cue text, including its inline markup.
+The reader skips style sheets, regions and metadata in BlockAdditions.
+For `D_WEBVTT/SUBTITLES` and `D_WEBVTT/CAPTIONS`, the first two lines are
+the identifier and positioning settings. The player applies the same
+settings as for a WebVTT sidecar and shows only the following text.
 
 **Embedded ASS/SSA.** Both paths read the script and styles from `CodecPrivate`
 (up to 32 KiB per track). `MkvAssWindow` reconstructs Dialogue events from block

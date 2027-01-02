@@ -350,6 +350,23 @@ describe('VodSubtitles', () => {
     let seeking: (() => void) | null;
     let timeupdate: (() => void) | null;
 
+    it('renders both MKV WebVTT layouts and drops incomplete packets from the proxy', () => {
+      const common = { language: 'l1', name: '', isDefault: false, isForced: false };
+      const observed = new ObservedSubtitles([
+        { ...common, number: 2, webVtt: 'matroska' },
+        { ...common, number: 3, webVtt: 'webm' },
+      ]);
+      observed.append([
+        { track: 2, offset: 1, start: 1, end: 2, text: '<i>Line 1</i>' },
+        { track: 3, offset: 2, start: 1, end: 2, text: 'id\nline:20%\n<b>Line 2</b>' },
+        { track: 3, offset: 3, start: 2, end: 3, text: 'id\nline:10%' },
+      ]);
+      expect(observed.tracks[0].loaded).toMatchObject([{ text: '<i>Line 1</i>' }]);
+      expect(observed.tracks[1].loaded).toMatchObject([
+        { text: '<b>Line 2</b>', settings: { line: 20, snapToLines: false } },
+      ]);
+    });
+
     it('clips fallback times even when the next observed cue arrives later or out of order', async () => {
       const observed = new ObservedSubtitles([{ number: 2, language: 'l1', name: '', isDefault: false, isForced: false }]);
       subs.attach(video, []);

@@ -16,7 +16,7 @@ import { createLogger } from '../utils/logger';
 import { srtTextCue } from '../utils/srt';
 import { decodeSubtitleText } from '../utils/subtitle-decode';
 import { contentHash } from './llm/hash';
-import type { VttCue } from '../utils/webvtt';
+import { mkvWebVttCue, type VttCue } from '../utils/webvtt';
 import {
   idbCueStore,
   persistTracks,
@@ -63,7 +63,9 @@ export class MkvTrackCues extends IndexedTrackCues<MkvSubtitleCuePoint, MkvSubti
     const next = this.points[index + 1];
     const end = point.time + (block?.duration || point.duration
       || Math.min(FALLBACK_CUE_S, next ? Math.max(next.time - point.time, 0.5) : FALLBACK_CUE_S));
-    return !block || !block.text.trim() ? null : this.assHeader
+    if (!block || !block.text.trim()) return null;
+    if (this.track.webVtt) return mkvWebVttCue(this.track.webVtt, point.time, end, block.text);
+    return this.assHeader
       ? { start: point.time, end, text: block.text } : srtTextCue(point.time, end, block.text);
   }
 
@@ -173,7 +175,8 @@ function loadInflate(): Promise<Inflate> {
 
 function mkvFileId(header: MkvSubtitleHeader): string {
   const tracks = header.tracks.map(track => {
-    const style = track.assHeader ? `/ass/${contentHash([track.assHeader])}` : '';
+    const style = track.assHeader ? `/ass/${contentHash([track.assHeader])}`
+      : track.webVtt ? `/webvtt/${track.webVtt}` : '';
     return `${track.number}/${track.language}/${track.encoding?.kind ?? ''}${style}`;
   });
   return [header.segmentStart, header.cuesPosition, header.nextSeekHead, header.timecodeScale, ...tracks].join(':');
