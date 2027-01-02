@@ -498,6 +498,12 @@ for (const field of compatibilityFields) {
   }
 }
 
+const pipeline = 'parsers.xmltvPipeline';
+if (metricPaths.some(path => path.startsWith(`${pipeline}.`)) && measurement(latest, pipeline)
+    && !isDeepStrictEqual(measurement(baseline, `${pipeline}.retention`), measurement(latest, `${pipeline}.retention`))) {
+  throw new Error('XMLTV retention policy mismatch; rerun the core baseline for this target');
+}
+
 // Heap growth scales with the playlist and the rounds it is measured over.
 const baselineRefresh = baseline.suites?.memory?.largePlaylistRefresh;
 const latestRefresh = latest.suites?.memory?.largePlaylistRefresh;

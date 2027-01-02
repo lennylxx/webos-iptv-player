@@ -1,7 +1,8 @@
 import { parseM3U } from '../../src/parsers/m3u-parser';
 import { fetchAndParseM3UInWorker } from '../../src/parsers/m3u-loader';
-import { parseXMLTVWithStats } from '../../src/parsers/xmltv-parser';
-import { fetchAndParseXMLTV, fetchAndParseXMLTVInWorker } from '../../src/parsers/xmltv-loader';
+import { parseXMLTVWithStats } from '../../src/test/xmltv';
+import { fetchAndParseXMLTVInWorker } from '../../src/parsers/xmltv-loader';
+import { loadXMLTV, type BenchmarkXMLTVOptions } from './xmltv';
 import { appWorkerGeneration } from '../../src/workers/app-worker-client';
 import { PlaylistService } from '../../src/services/playlist-service';
 import { ensureMetadata, getCacheUsage } from '../../src/services/idb-cache';
@@ -20,12 +21,6 @@ interface BenchmarkParseResult {
   retained?: unknown;
 }
 
-interface BenchmarkXMLTVOptions {
-  channelIds?: string[];
-  channelNames?: string[];
-  retainChannelCatalog?: boolean;
-}
-
 interface BenchmarkParserApi {
   measureGroupOrder: typeof measureGroupOrder;
   measureGuideSearch: () => ReturnType<typeof measureGuideSearch>;
@@ -39,8 +34,7 @@ interface BenchmarkParserApi {
   measureDerivedIndexes(): BenchmarkDerivedIndexSample;
   clearDerivedIndexes(): void;
   parseXMLTV(text: string, options?: BenchmarkXMLTVOptions): BenchmarkParseResult;
-  loadXMLTV(url: string, options?: BenchmarkXMLTVOptions): Promise<BenchmarkXMLTVLoadResult>;
-  profileXMLTV(url: string, options?: BenchmarkXMLTVOptions): Promise<BenchmarkParseResult>;
+  loadXMLTV: typeof loadXMLTV;
   workerRunning(): boolean;
   /** The app's own rebuild of its cache accounting, when the entry index is missing. */
   rebuildCacheAccounting(): Promise<{ bytes: number; entries: number }>;
@@ -50,13 +44,6 @@ interface BenchmarkDerivedIndexSample {
   durationMs: number;
   channels: number;
   groups: number;
-}
-
-interface BenchmarkXMLTVLoadResult extends BenchmarkParseResult {
-  durationMs: number;
-  catalogChannels: number;
-  programmes: number;
-  programmesSeen: number;
 }
 
 type BenchmarkChannels = ReturnType<typeof parseM3U>['channels'];
@@ -150,35 +137,5 @@ window.__IPTV_BENCHMARK__ = {
       retained: data,
     };
   },
-  async loadXMLTV(url, options) {
-    const parseOptions = {
-      channelIds: options?.channelIds ? new Set(options.channelIds) : undefined,
-      channelNames: options?.channelNames ? new Set(options.channelNames) : undefined,
-      retainChannelCatalog: options?.retainChannelCatalog,
-    };
-    const started = performance.now();
-    const parsed = await fetchAndParseXMLTV(url, 120000, parseOptions);
-    return {
-      durationMs: performance.now() - started,
-      channels: Object.keys(parsed.data.programmes).length,
-      catalogChannels: Object.keys(parsed.data.channels).length,
-      programmes: parsed.stats.programmesKept,
-      programmesSeen: parsed.stats.programmesSeen,
-      retained: parsed.data,
-    };
-  },
-  async profileXMLTV(url, options) {
-    const parsed = await fetchAndParseXMLTV(url, 120000, {
-      channelIds: options?.channelIds ? new Set(options.channelIds) : undefined,
-      channelNames: options?.channelNames ? new Set(options.channelNames) : undefined,
-      retainChannelCatalog: options?.retainChannelCatalog,
-    });
-    return {
-      channels: Object.keys(parsed.data.programmes).length,
-      catalogChannels: Object.keys(parsed.data.channels).length,
-      programmes: parsed.stats.programmesKept,
-      programmesSeen: parsed.stats.programmesSeen,
-      retained: parsed.data,
-    };
-  },
+  loadXMLTV,
 };

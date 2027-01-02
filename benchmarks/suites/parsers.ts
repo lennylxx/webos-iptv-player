@@ -227,6 +227,8 @@ export async function runXMLTVPipelineTimingBenchmark(options: XMLTVPipelineBenc
     return {
       durationMs: Math.round(result.durationMs * 10) / 10,
       maxFrameGapMs: Math.round(maxFrameGapMs * 10) / 10,
+      retention: result.retention,
+      droppedBudget: result.droppedBudget,
       channels: result.channels,
       catalogChannels: result.catalogChannels,
       programmes: result.programmes,
@@ -238,7 +240,7 @@ export function startXMLTVPipelineMemoryBenchmark(options: XMLTVPipelineBenchmar
     const api = window.__IPTV_BENCHMARK__;
     if (!api) throw new Error('Parser benchmark bundle was not installed');
     window.__IPTV_PIPELINE_MEMORY__ = { done: false, result: null, error: null };
-    void api.profileXMLTV(options.url, {
+    void api.loadXMLTV(options.url, {
       channelIds: options.channelIds,
       channelNames: options.channelNames,
       retainChannelCatalog: true,

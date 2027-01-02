@@ -39,21 +39,17 @@ vi.mock('./channel-customization', () => ({
     epgChannelIdsFor: epgChannelIdsForMock,
   },
 }));
-vi.mock('../parsers/xmltv-parser', () => {
+const guideResult = vi.fn((xml: string, options?: XMLTVParseOptions) => {
+  const data = parseXMLTVMock(xml, options) as ParsedEpg | undefined;
+  const kept = Object.values(data?.programmes ?? {}).reduce((n, list) => n + list.length, 0);
   return {
-    parseXMLTVWithStats: vi.fn((xml: string, options?: unknown) => {
-      const data = parseXMLTVMock(xml, options) as ParsedEpg | undefined;
-      const kept = Object.values(data?.programmes ?? {}).reduce((n, list) => n + list.length, 0);
-      return {
-        data,
-        stats: {
-          channelsKept: Object.keys(data?.channels ?? {}).length,
-          programmesSeen: kept,
-          programmesMatched: kept,
-          programmesKept: kept,
-        },
-      };
-    }),
+    data,
+    stats: {
+      channelsKept: Object.keys(data?.channels ?? {}).length,
+      programmesSeen: kept,
+      programmesMatched: kept,
+      programmesKept: kept,
+    },
   };
 });
 
@@ -61,7 +57,7 @@ import { EpgService, onEpgCacheWritten } from './epg-service';
 import { XtreamEpg } from './xtream-epg';
 import { getCachedEpg, setCachedEpg } from './idb-cache';
 import { holdRecord } from './held-records';
-import { parseXMLTVWithStats, type XMLTVParseOptions } from '../parsers/xmltv-parser';
+import type { XMLTVParseOptions } from '../parsers/xmltv-parser';
 import type { Channel, EpgSource, ParsedEpg, Programme } from '../types';
 import type { CachedEpgFilter } from './idb-cache';
 import { CONFIG } from '../config';
@@ -106,7 +102,7 @@ beforeEach(() => {
     url: string,
     timeout: number,
     options?: XMLTVParseOptions,
-  ) => parseXMLTVWithStats(await fetchXmlMock(url, timeout), options));
+  ) => guideResult(await fetchXmlMock(url, timeout), options));
   channelOverrideMock.mockReturnValue(null);
   epgChannelIdsMock.mockReturnValue([]);
   epgRefreshIntervalMock.mockReturnValue(6 * 60 * 60 * 1000);
@@ -395,7 +391,7 @@ describe('EpgService multi-source matching', () => {
 
     const id = EpgService.findChannelId(playlistChannel);
     expect(EpgService.getNowPlaying(id!)?.title).toBe('Mapped');
-    expect(vi.mocked(parseXMLTVWithStats).mock.calls[0][1]).toMatchObject({
+    expect(fetchAndParseXMLTVMock.mock.calls[0][2]).toMatchObject({
       channelIds: new Set(['wrong', 'epg.8']),
       retainChannelCatalog: true,
     });
@@ -421,7 +417,7 @@ describe('EpgService multi-source matching', () => {
     ], [playlistChannel]);
 
     expect(EpgService.findChannelId(playlistChannel)).toBeNull();
-    expect(parseXMLTVWithStats).not.toHaveBeenCalled();
+    expect(fetchAndParseXMLTVMock).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -456,7 +452,7 @@ describe('EpgService multi-source matching', () => {
     const scoped = epgChannelIdsForMock.mock.calls[0][0];
     expect(scoped.has(channelKey(visible))).toBe(true);
     expect(scoped.has(channelKey(hidden))).toBe(false);
-    const options = vi.mocked(parseXMLTVWithStats).mock.calls[0][1] as {
+    const options = fetchAndParseXMLTVMock.mock.calls[0][2] as {
       channelIds: Set<string>;
     };
     expect([...options.channelIds]).toEqual(['a']);
@@ -468,12 +464,12 @@ describe('EpgService multi-source matching', () => {
       id: 'a', name: 'Alpha', url: 'http://host/a', playlistIds: ['a'],
     })];
     await EpgService.load([source('http://a', ['a'])], channels);
-    expect(vi.mocked(parseXMLTVWithStats)).toHaveBeenCalledTimes(1);
+    expect(fetchAndParseXMLTVMock).toHaveBeenCalledTimes(1);
 
     // Entering edit mode rebuilds the array without changing the selection.
     await EpgService.load([source('http://a', ['a'])], channels.slice());
 
-    expect(vi.mocked(parseXMLTVWithStats)).toHaveBeenCalledTimes(1);
+    expect(fetchAndParseXMLTVMock).toHaveBeenCalledTimes(1);
     expect(getCachedEpg).toHaveBeenCalledTimes(1);
   });
 
@@ -491,7 +487,7 @@ describe('EpgService multi-source matching', () => {
       applied: { memo: { channels: Channel[] | null } } | null;
     }).applied;
     expect(applied?.memo.channels).toBe(refreshed);
-    expect(vi.mocked(parseXMLTVWithStats)).toHaveBeenCalledTimes(1);
+    expect(fetchAndParseXMLTVMock).toHaveBeenCalledTimes(1);
   });
 
   it('skips a reload after a restore that left a source idle', async () => {
@@ -1270,8 +1266,8 @@ describe('EpgService channel pre-filter', () => {
       channel({ id: 'b', name: 'Bravo', playlistIds: ['b'] }),
     ]);
 
-    const options = vi.mocked(parseXMLTVWithStats).mock.calls
-      .find(call => call[0] === 'http://a')?.[1] as
+    const options = fetchAndParseXMLTVMock.mock.calls
+      .find(call => call[0] === 'http://a')?.[2] as
       { channelIds: Set<string>; channelNames: Set<string> };
     expect([...options.channelIds]).toEqual(['a']);
     expect([...options.channelNames].sort()).toEqual(['alpha', 'my alpha']);
@@ -1295,7 +1291,7 @@ describe('EpgService channel pre-filter', () => {
       now.mockRestore();
     }
 
-    const options = vi.mocked(parseXMLTVWithStats).mock.calls[0][1] as
+    const options = fetchAndParseXMLTVMock.mock.calls[0][2] as
       { channelIds: Set<string>; channelNames: Set<string> };
     expect(options.channelIds.size).toBe(6000);
     expect(options.channelNames.has('ch 5999')).toBe(true);
@@ -1403,20 +1399,20 @@ describe('EpgService channel pre-filter', () => {
     await EpgService.load([source('http://m', [], 'manual')], [
       channel({ id: 'a', name: 'Alpha', playlistIds: ['a'] }),
     ]);
-    const manual = vi.mocked(parseXMLTVWithStats).mock.calls[0][1] as { channelIds: Set<string> };
+    const manual = fetchAndParseXMLTVMock.mock.calls[0][2] as { channelIds: Set<string> };
     expect([...manual.channelIds]).toEqual(['a']);
 
-    vi.mocked(parseXMLTVWithStats).mockClear();
+    fetchAndParseXMLTVMock.mockClear();
     EpgService.reset();
     await EpgService.load([source('http://a', ['a'])]);
-    expect(vi.mocked(parseXMLTVWithStats).mock.calls[0][1]).toEqual({
+    expect(fetchAndParseXMLTVMock.mock.calls[0][2]).toEqual({
       maxProgrammes: CONFIG.EPG.MAX_RETAINED_PROGRAMMES,
       pastWeight: CONFIG.EPG.RETAINED_PAST_WEIGHT,
     });
   });
 
   it('keeps an unmatched filter instead of retaining the entire feed', async () => {
-    vi.mocked(parseXMLTVWithStats).mockReturnValueOnce({
+    guideResult.mockReturnValueOnce({
       data: { channels: {}, programmes: {}, tzOffsetMinutes: null },
       stats: {
         channelsKept: 0,
@@ -1429,7 +1425,7 @@ describe('EpgService channel pre-filter', () => {
       channel({ id: 'zz', name: 'Zulu', playlistIds: ['a'] }),
     ]);
 
-    expect(vi.mocked(parseXMLTVWithStats)).toHaveBeenCalledTimes(1);
+    expect(fetchAndParseXMLTVMock).toHaveBeenCalledTimes(1);
     expect(setCachedEpg).not.toHaveBeenCalled();
   });
 
@@ -1445,7 +1441,7 @@ describe('EpgService channel pre-filter', () => {
       parseXMLTVMock.mockReturnValue(parsed('a', 'Alpha', 'Whole'));
       await EpgService.load([source('http://a', ['a'])]);
       vi.mocked(setCachedEpg).mockClear();
-      vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(cutOff('Partial'));
+      guideResult.mockReturnValueOnce(cutOff('Partial'));
 
       await EpgService.refresh(undefined, true);
 
@@ -1458,11 +1454,11 @@ describe('EpgService channel pre-filter', () => {
     // A feed that always ends early must still move on from its first fragment.
     it('replaces a partial guide with a fuller partial one, but not with a smaller one', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
-      vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(cutOff('First'));
+      guideResult.mockReturnValueOnce(cutOff('First'));
       await EpgService.load([source('http://a', ['a'])]);
       const fuller = parsed('a', 'Alpha', 'Fuller');
       fuller.programmes.a.push(prog({ title: 'Later', start: h(1), stop: h(2) }));
-      vi.mocked(parseXMLTVWithStats).mockReturnValueOnce({
+      guideResult.mockReturnValueOnce({
         data: fuller,
         stats: { channelsKept: 1, programmesSeen: 2, programmesMatched: 2, programmesKept: 2, incomplete: true },
       } as never);
@@ -1470,7 +1466,7 @@ describe('EpgService channel pre-filter', () => {
       await EpgService.refresh(undefined, true);
       expect(nowPlaying()).toBe('Fuller');
 
-      vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(cutOff('Smaller'));
+      guideResult.mockReturnValueOnce(cutOff('Smaller'));
       await EpgService.refresh(undefined, true);
       expect(nowPlaying()).toBe('Fuller');
       expect(setCachedEpg).not.toHaveBeenCalled();
@@ -1484,7 +1480,7 @@ describe('EpgService channel pre-filter', () => {
         tzOffsetMinutes: null,
       });
       await EpgService.load([source('http://a', ['a'])]);
-      vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(cutOff('Partial'));
+      guideResult.mockReturnValueOnce(cutOff('Partial'));
 
       await EpgService.refresh(undefined, true);
 
@@ -1496,7 +1492,7 @@ describe('EpgService channel pre-filter', () => {
       vi.mocked(getCachedEpg).mockResolvedValueOnce({
         url: 'http://a', timestamp: NOON, data: parsed('a', 'Alpha', 'Cached'), filter: { ids: ['b'], names: ['bravo'] },
       });
-      vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(cutOff('Fresh'));
+      guideResult.mockReturnValueOnce(cutOff('Fresh'));
       const alpha = channel({ id: 'a', name: 'Alpha', playlistIds: ['a'] });
 
       await EpgService.load([source('http://a', ['a'])], [alpha]);
@@ -1506,7 +1502,7 @@ describe('EpgService channel pre-filter', () => {
 
     it('fetches a partial guide again only after a pause, unless forced', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
-      for (let i = 0; i < 3; i++) vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(cutOff('Partial'));
+      for (let i = 0; i < 3; i++) guideResult.mockReturnValueOnce(cutOff('Partial'));
       await EpgService.load([source('http://a', ['a'])]);
       expect(EpgService.getNextRefreshDelayMs(6 * 3600_000)).toBe(CONFIG.EPG.INCOMPLETE_RETRY_MS);
 
@@ -1526,7 +1522,7 @@ describe('EpgService channel pre-filter', () => {
       await EpgService.load([source('http://a', ['a'])]);
       // The whole guide is due; the feed now ends early and is turned away.
       vi.setSystemTime(Date.now() + 6 * 3600_000);
-      vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(cutOff('Partial'));
+      guideResult.mockReturnValueOnce(cutOff('Partial'));
       await EpgService.refresh();
       expect(fetchXmlMock).toHaveBeenCalledTimes(2);
 
@@ -1540,7 +1536,7 @@ describe('EpgService channel pre-filter', () => {
 
     it('shows what arrived when nothing else is loaded, without caching it', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(cutOff('Partial'));
+      guideResult.mockReturnValueOnce(cutOff('Partial'));
 
       await EpgService.load([source('http://a', ['a'])]);
 
@@ -1552,7 +1548,7 @@ describe('EpgService channel pre-filter', () => {
   });
 
   it('does not cache a guide the retention ceiling truncated', async () => {
-    vi.mocked(parseXMLTVWithStats).mockReturnValueOnce({
+    guideResult.mockReturnValueOnce({
       data: parsed('a', 'Alpha', 'Program'),
       stats: {
         channelsKept: 1,
@@ -1586,7 +1582,7 @@ describe('EpgService channel pre-filter', () => {
         droppedBudget: 499,
       },
     }) as never;
-    for (let i = 0; i < 3; i++) vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(truncated());
+    for (let i = 0; i < 3; i++) guideResult.mockReturnValueOnce(truncated());
     const alpha = channel({ id: 'a', name: 'Alpha', playlistIds: ['a'] });
     const bravo = channel({ id: 'b', name: 'Bravo', playlistIds: ['a'] });
     await EpgService.load([source('http://a', ['a'])], [alpha, bravo]);
@@ -1619,7 +1615,7 @@ describe('EpgService channel pre-filter', () => {
     const alpha = channel({ id: 'a', name: 'Alpha', playlistIds: ['a'] });
 
     it('is fetched again an hour before the programmes it kept run out', async () => {
-      vi.mocked(parseXMLTVWithStats)
+      guideResult
         .mockReturnValueOnce(trimmed(Date.now() + 5 * HOUR))
         .mockReturnValueOnce(trimmed(Date.now() + 9 * HOUR));
       await EpgService.load([source('http://a', ['a'])], [alpha]);
@@ -1635,7 +1631,7 @@ describe('EpgService channel pre-filter', () => {
     });
 
     it('waits at least two hours when it kept only minutes ahead', async () => {
-      vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(trimmed(Date.now() + 10 * 60_000));
+      guideResult.mockReturnValueOnce(trimmed(Date.now() + 10 * 60_000));
       await EpgService.load([source('http://a', ['a'])], [alpha]);
 
       expect(CONFIG.EPG.TRUNCATED_REFRESH_MIN_MS).toBe(2 * HOUR);
@@ -1643,7 +1639,7 @@ describe('EpgService channel pre-filter', () => {
     });
 
     it('times the refresh after one that failed elsewhere by its own due time', async () => {
-      vi.mocked(parseXMLTVWithStats).mockReturnValueOnce(trimmed(Date.now() + 5 * HOUR));
+      guideResult.mockReturnValueOnce(trimmed(Date.now() + 5 * HOUR));
       await EpgService.load([source('http://a', ['a'])], [alpha]);
 
       expect(EpgService.getRefreshDelayAfterMs(6 * HOUR, true)).toBe(4 * HOUR);
@@ -1662,7 +1658,7 @@ describe('EpgService channel pre-filter', () => {
 
     it('is fetched again before it runs out with scheduled refresh off', async () => {
       epgRefreshIntervalMock.mockReturnValue(null);
-      vi.mocked(parseXMLTVWithStats)
+      guideResult
         .mockReturnValueOnce(trimmed(Date.now() + 5 * HOUR))
         .mockReturnValueOnce(trimmed(Date.now() + 9 * HOUR));
       await EpgService.load([source('http://a', ['a'])], [alpha]);
@@ -1674,7 +1670,7 @@ describe('EpgService channel pre-filter', () => {
   });
 
   it('caches a guide that stayed under the retention ceiling', async () => {
-    vi.mocked(parseXMLTVWithStats).mockReturnValueOnce({
+    guideResult.mockReturnValueOnce({
       data: parsed('a', 'Alpha', 'Program'),
       stats: {
         channelsKept: 1,
@@ -1716,7 +1712,7 @@ describe('EpgService channel pre-filter', () => {
   });
 
   it('keeps a valid filter when its programmes are outside the time window', async () => {
-    vi.mocked(parseXMLTVWithStats).mockReturnValueOnce({
+    guideResult.mockReturnValueOnce({
       data: {
         channels: { a: { name: 'Alpha', icon: '' } },
         programmes: {},
@@ -1734,7 +1730,7 @@ describe('EpgService channel pre-filter', () => {
       channel({ id: 'a', name: 'Alpha', playlistIds: ['a'] }),
     ]);
 
-    expect(vi.mocked(parseXMLTVWithStats)).toHaveBeenCalledTimes(1);
+    expect(fetchAndParseXMLTVMock).toHaveBeenCalledTimes(1);
     expect(setCachedEpg).not.toHaveBeenCalled();
   });
 
@@ -1994,7 +1990,7 @@ describe('EpgService channel pre-filter', () => {
 
       await EpgService.load([source('http://a', ['a'])], [vodAlpha]);
 
-      const options = vi.mocked(parseXMLTVWithStats).mock.calls[0][1] as XMLTVParseOptions;
+      const options = fetchAndParseXMLTVMock.mock.calls[0][2] as XMLTVParseOptions;
       expect([...options.catchupIdChannelIds!].sort()).toEqual(['a', 'epg.8']);
     });
 

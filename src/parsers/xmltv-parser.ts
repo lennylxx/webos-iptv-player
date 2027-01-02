@@ -663,21 +663,6 @@ export class XMLTVStreamParser {
   }
 }
 
-export function parseXMLTVWithStats(
-  xmlString: string,
-  options: XMLTVParseOptions = {},
-): { data: ParsedEpg; stats: XMLTVParseStats } {
-  const parser = new XMLTVStreamParser(options);
-  parser.write(xmlString);
-  let data = parser.finish();
-  if (!parser.needsOrderRetry()) return { data, stats: parser.stats };
-
-  const retry = new XMLTVStreamParser(parser.retryOptions(options));
-  retry.write(xmlString);
-  data = retry.finish();
-  return { data, stats: retry.stats };
-}
-
 function retainDisplayNames(
   displayNames: string[],
   matchedNames: ReadonlySet<string> | undefined,

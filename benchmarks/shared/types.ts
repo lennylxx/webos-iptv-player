@@ -69,6 +69,8 @@ export interface DerivedIndexBenchmarkIo {
 }
 
 export interface XMLTVPipelineBenchmark {
+  retention: { maxProgrammes: number; pastWeight: number; holdForCache: boolean };
+  droppedBudget: number;
   durationMs: number;
   maxFrameGapMs: number;
   memoryScope: string;

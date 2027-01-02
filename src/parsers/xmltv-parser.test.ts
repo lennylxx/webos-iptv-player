@@ -2,11 +2,8 @@
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { describe, it, expect, vi } from 'vitest';
-import {
-  ProgrammeLists,
-  parseXMLTVWithStats,
-  XMLTVStreamParser,
-} from './xmltv-parser';
+import { parseXMLTVWithStats } from '../test/xmltv';
+import { ProgrammeLists, XMLTVStreamParser } from './xmltv-parser';
 
 // Format a Date as an XMLTV UTC timestamp: YYYYMMDDHHMMSS +0000
 function xmltvDate(d: Date): string {

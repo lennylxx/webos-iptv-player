@@ -958,6 +958,16 @@ describe('compare', () => {
     });
   });
 
+  it('compares XMLTV timings only under the same retention policy', async () => {
+    const sample = (maxProgrammes: number) => ({
+      parsers: { xmltvPipeline: { durationMs: 100, retention: { maxProgrammes, pastWeight: 2, holdForCache: true } } },
+    });
+    await run(sample(100), sample(100));
+    await expect(run({ parsers: { xmltvPipeline: { durationMs: 100 } } }, sample(100)))
+      .rejects.toThrow(/XMLTV retention policy mismatch/);
+    await expect(run(sample(100), sample(200))).rejects.toThrow(/XMLTV retention policy mismatch/);
+  });
+
   it('allows a frame metric one missed frame', async () => {
     await expect(run(
       { epg: { firstFrameMs: 16.7 }, parsers: { xmltvPipeline: { maxFrameGapMs: 16.7 } } },

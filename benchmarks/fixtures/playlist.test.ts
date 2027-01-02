@@ -2,6 +2,7 @@
 import 'fake-indexeddb/auto';
 import '../probes/parser-entry.ts';
 import { expect, it } from 'vitest';
+import { openCachedPlaylist } from '../../src/services/idb-cache';
 import { joinPlaylistRecord, PLAYLIST_CHUNK_SIZE, PLAYLIST_FIRST_CHUNK_SIZE, playlistChunkKey, playlistChunkRange } from '../../src/services/playlist-chunks';
 import { FIXTURE_FORMATS } from '../shared/types.ts';
 import { installBenchmarkFixture, rebuildBenchmarkCacheAccounting, rebuildBenchmarkDatabase } from './storage.ts';
@@ -71,4 +72,13 @@ it('keeps production playlist blocks readable across guide, search and group fix
 it('accepts a pristine cache before the first record publishes the accounting index', async () => {
   await rebuildBenchmarkDatabase();
   await expect(rebuildBenchmarkCacheAccounting()).resolves.toEqual({ bytes: 0, entries: 0 });
+});
+
+it('loads the seeded playlist through the selected Xtream account without a network refresh', async () => {
+  await rebuildBenchmarkDatabase();
+  const fixture = { ...FIXTURE_FORMATS, scale: 60, accountId: 'a1', epgUrl: 'http://host/guide', backupKey: 'seed' };
+  await installBenchmarkFixture(fixture);
+  await rebuildBenchmarkCacheAccounting();
+  const cached = await openCachedPlaylist(null, fixture.accountId);
+  expect(await cached?.readChannels()).toHaveLength(fixture.scale);
 });

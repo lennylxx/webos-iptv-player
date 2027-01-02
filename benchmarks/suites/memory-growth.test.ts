@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseXMLTVWithStats } from '../../src/parsers/xmltv-parser.ts';
+import { parseXMLTVWithStats } from '../../src/test/xmltv.ts';
 import { indexGuideChannelName, matchGuideChannel } from '../../src/services/epg-channel-match.ts';
 import { generateInteractiveFixture } from '../fixtures/interactive.ts';
 import { footprintHeap, growthHeap, growthPeaks, searchHeapTimeline } from '../metrics/memory.ts';

@@ -23,6 +23,7 @@ function measured(suites: Fields) {
     'logos',
     ...performanceMetricPaths,
     ...coreDiagnostics,
+    'parsers.xmltvPipeline.retention',
     'memory.footprint',
     ...['rounds', 'liveEntries', 'totalEntries', 'playlistBytes'].map(k => `memory.largePlaylistRefresh.${k}`),
     ...['channels', 'programmes', 'offsetMinutes'].map(k => `memory.afterLeave.guide.${k}`),

@@ -3,7 +3,7 @@ import { faultFetch } from '../test/fault-fetch';
 import { XtreamPanel, type FullPanelOptions } from '../test/xtream/panel';
 import type { XtreamReferenceProfile } from '../test/xtream/live';
 import { parseM3U } from '../parsers/m3u-parser';
-import { parseXMLTVWithStats } from '../parsers/xmltv-parser';
+import { parseXMLTVWithStats } from '../test/xmltv';
 import { xtreamEpgUrl, xtreamPlaylistUrl } from '../utils/xtream-url';
 import { LegacyAbortController } from '../test/legacy-fetch';
 import type { Fault } from '../test/fault-plan';

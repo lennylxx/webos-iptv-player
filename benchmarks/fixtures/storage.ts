@@ -451,6 +451,7 @@ export async function installBenchmarkFixture(options: BenchmarkFixtureOptions) 
       timestamp: Date.now(),
       data: {
         sourceSignature: (sourceHash >>> 0).toString(16),
+        liveIds: true,
         channels,
         epgSources,
         timestamp: Date.now(),
