@@ -170,4 +170,20 @@ describe('SearchIndexPrewarmer worker lifetime', () => {
       release();
     }
   });
+
+  it('lets the worker terminate on idle after an earlier one could not start', async () => {
+    vi.stubGlobal('Worker', class {
+      constructor() { throw new Error('no worker'); }
+    });
+    await expect(runAppWorkerTask('search.index', { owner: 'search', sessionId: 1 })).rejects.toThrow('no worker');
+
+    vi.stubGlobal('Worker', FakeWorker);
+    const next = runAppWorkerTask('search.index', { owner: 'search', sessionId: 2 });
+    await vi.advanceTimersByTimeAsync(1);
+    await next;
+    expect(appWorkerGeneration()).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(CONFIG.WORKER_IDLE_TERMINATION_MS);
+    expect(appWorkerGeneration()).toBeNull();
+    expect(FakeWorker.terminations).toBe(1);
+  });
 });

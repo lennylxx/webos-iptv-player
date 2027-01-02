@@ -53,8 +53,9 @@ export async function runAppWorkerTask<TaskName extends keyof AppWorkerTasks & s
   ) => void,
 ): Promise<AppWorkerTasks[TaskName]['response']> {
   clearIdleTimer();
-  activeRequests++;
+  // Throws when the worker cannot start, so no task may count as active before it.
   const taskClient = appWorkerClient();
+  activeRequests++;
   const generation = currentGeneration;
   const started = Date.now();
   let batches = 0;
