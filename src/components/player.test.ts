@@ -1840,17 +1840,30 @@ describe('Player playlist movie files', () => {
       expect(tsEvents(info)).toEqual([expect.stringContaining('outcome=live reason=unseekable')]);
     });
 
-    it('drops the live pause it took before it turned into a movie file', () => {
-      const internals = player as unknown as { liveDvr: { isPaused(): boolean }; dvrPauseTick: unknown };
+    it('drops the live pause when a stream becomes a movie and later turns live again', () => {
       playTs(tsVideo(0));
       loaded();
-      player.handleAction('pause');
-      expect(internals.liveDvr.isPaused()).toBe(true);
-      report(1800, 1800);
+      const start = vi.spyOn(globalThis, 'setInterval');
+      const clear = vi.spyOn(globalThis, 'clearInterval');
+      try {
+        player.handleAction('pause');
+        expect(video.paused).toBe(true);
+        expect(container.querySelector('[data-golive]')?.textContent).toBe(t('player.goLive'));
+        expect(start).toHaveBeenCalledOnce();
+        const tick = start.mock.results[0].value;
+        clear.mockClear();
+        report(1800, 1800);
+        video.dispatchEvent(new Event('durationchange'));
+        expect(player.canSeek()).toBe(true);
+        expect(clear).toHaveBeenCalledWith(tick);
+      } finally {
+        start.mockRestore();
+        clear.mockRestore();
+      }
+      report(Infinity, 0);
       video.dispatchEvent(new Event('durationchange'));
-      expect(player.canSeek()).toBe(true);
-      expect(internals.liveDvr.isPaused()).toBe(false);
-      expect(internals.dvrPauseTick).toBeNull();
+      expect(player.canSeek()).toBe(false);
+      expect(container.querySelector('[data-golive]')).toBeNull();
     });
 
     it('resumes once where the file was left', () => {
@@ -4681,6 +4694,16 @@ describe('Player live playback', () => {
   });
 });
 
+function guide(programme: { start: Date; stop: Date }): void {
+  const entry = { ...programme, title: 'Programme 1', description: '', category: '', icon: '' };
+  vi.mocked(EpgService.findChannelId).mockReturnValue('c1');
+  vi.mocked(EpgService.getNowPlaying).mockReturnValue(entry);
+  onTestFinished(() => {
+    vi.mocked(EpgService.findChannelId).mockReturnValue(null);
+    vi.mocked(EpgService.getNowPlaying).mockReturnValue(null);
+  });
+}
+
 describe('Player Luna suspend and resume', () => {
   type LunaPipeline = { isLunaActive(): boolean; lunaClock(): (() => number) | null };
 
@@ -4746,15 +4769,19 @@ describe('Player Luna suspend and resume', () => {
   });
 
   it('keeps counting a paused live stream as behind once a resume pauses it again', () => {
+    const now = Date.now();
+    guide({ start: new Date(now - 600_000), stop: new Date(now + 600_000) });
     const luna = startOnLuna(Infinity, 30);
-    (player as unknown as { pauseToggle(): void }).pauseToggle();
+    player.handleAction('pause');
     player.suspend();
     luna.unload();
     player.resume();
-    const { fresh } = reloaded(Infinity);
+    const { fresh, pause } = reloaded(Infinity);
     fresh.dispatchEvent(new Event('playing'));
-    expect((player as unknown as { liveDvr: LiveDvrClock }).liveDvr.isPaused()).toBe(true);
+    expect(pause).toHaveBeenCalledOnce();
     expect(container.querySelector('[data-golive]')?.textContent).toBe(t('player.goLive'));
+    vi.advanceTimersByTime(2000);
+    expect(container.querySelector('.osd-dvr-offset')?.textContent).toBe('-0:02');
   });
 
   function startProxied(duration: number, at: number) {
@@ -6071,16 +6098,6 @@ describe('Player live DVR', () => {
     expect(player['osd'].seekAtPointer(250, 18)).toBe(true); // a quarter of the 20-minute program
     expect(hour.currentTime).toBe(1800 + 300);
   });
-
-  const guide = (programme: { start: Date; stop: Date }) => {
-    const entry = { ...programme, title: 'Programme 1', description: '', category: '', icon: '' };
-    vi.mocked(EpgService.findChannelId).mockReturnValue('c1');
-    vi.mocked(EpgService.getNowPlaying).mockReturnValue(entry);
-    onTestFinished(() => {
-      vi.mocked(EpgService.findChannelId).mockReturnValue(null);
-      vi.mocked(EpgService.getNowPlaying).mockReturnValue(null);
-    });
-  };
 
   it('looks for NEXT from the DVR playhead in a guide gap, not from live', () => {
     const now = Date.UTC(2026, 0, 1, 12, 30);

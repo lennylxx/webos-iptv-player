@@ -59,10 +59,6 @@ export class LiveDvrClock {
     return this.lagMs > CONFIG.PLAYER.DVR_LIVE_EDGE * 1000 ? this.lagMs : 0;
   }
 
-  isPaused(): boolean {
-    return this.pausedAt !== null;
-  }
-
   pause(): void {
     this.pausedAt = Date.now();
   }

@@ -256,18 +256,6 @@ export function bpsOption(rule: QualityRule, tiers: readonly QualityTier[]): Bps
   return range(tiers, low(tier), high(tier));
 }
 
-/** The tiers inside a bps range, as indices; every tier when there is none. */
-export function tiersInRange(bps: BpsOption | null, tiers: readonly QualityTier[]): number[] {
-  const indices: number[] = [];
-  tiers.forEach((tier, index) => {
-    const value = rate(tier);
-    if (bps?.minimum !== undefined && value < bps.minimum) return;
-    if (bps?.maximum !== undefined && value > bps.maximum) return;
-    indices.push(index);
-  });
-  return indices;
-}
-
 export function capHeight(quality: VideoQuality): number {
   return CAP_HEIGHT[quality] ?? 0;
 }

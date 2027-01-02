@@ -3,7 +3,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlayerPipelineOptions } from './player-pipeline';
 import type { QualityRule } from '../utils/video-quality';
+import type { WebOSMediaOption } from '../utils/webos-media-option';
 import { CONFIG } from '../config';
+
+function sourceOption(video: HTMLVideoElement): WebOSMediaOption | null {
+  const type = video.querySelector('source')?.type ?? '';
+  const encoded = type.split(';mediaOption=')[1];
+  return encoded === undefined ? null : JSON.parse(decodeURIComponent(encoded)) as WebOSMediaOption;
+}
 
 const cacheMocks = vi.hoisted(() => ({
   getCachedStreamMime: vi.fn(),
@@ -629,7 +636,6 @@ describe('PlayerPipeline webOS DASH', () => {
     });
     const video = videoElement();
     const pipeline = await pipelineFor(video);
-    const { parseMediaOption } = await import('../utils/webos-media-option');
 
     pipeline.load('http://host/a.mpd', {
       'inputstream.adaptive.license_type': 'com.microsoft.playready',
@@ -644,7 +650,7 @@ describe('PlayerPipeline webOS DASH', () => {
       'getRightsError',
       'sendDrmMessage',
     ]);
-    expect(parseMediaOption(video.querySelector('source')?.type ?? '')).toEqual({
+    expect(sourceOption(video)).toEqual({
       mediaTransportType: 'MPEG-DASH',
       option: {
         drm: {
@@ -746,14 +752,13 @@ describe('PlayerPipeline webOS DASH', () => {
     vi.stubGlobal('fetch', fetchMock);
     const video = videoElement();
     const pipeline = await pipelineFor(video);
-    const { parseMediaOption } = await import('../utils/webos-media-option');
 
     pipeline.load('http://host/a.mpd', null);
 
     await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
     const source = video.querySelector('source');
     expect(source?.src).toBe('http://host/a.mpd');
-    expect(parseMediaOption(source?.type ?? ''))
+    expect(sourceOption(video))
       .toEqual({ mediaTransportType: 'MPEG-DASH' });
     expect(source?.type).not.toContain('application/dash+xml');
     expect(cacheMocks.getCachedStreamMime).not.toHaveBeenCalled();
@@ -764,7 +769,6 @@ describe('PlayerPipeline webOS DASH', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(MPD)));
     const video = videoElement();
     const pipeline = await pipelineFor(video);
-    const { parseMediaOption } = await import('../utils/webos-media-option');
 
     pipeline.load('http://host/live/ch1', null);
 
@@ -773,7 +777,7 @@ describe('PlayerPipeline webOS DASH', () => {
     // A cached classification skips probing and storage; routing still fetches
     // the MPD for track labels.
     expect(cacheMocks.setCachedStreamMime).not.toHaveBeenCalled();
-    expect(parseMediaOption(video.querySelector('source')?.type ?? ''))
+    expect(sourceOption(video))
       .toEqual({ mediaTransportType: 'MPEG-DASH' });
     await vi.waitFor(() => expect(pipeline.opts.onManifest).toHaveBeenCalledOnce());
   });
@@ -786,14 +790,13 @@ describe('PlayerPipeline webOS DASH', () => {
     ));
     const video = videoElement();
     const pipeline = await pipelineFor(video);
-    const { parseMediaOption } = await import('../utils/webos-media-option');
 
     pipeline.load('http://host/live/ch1', null);
 
     await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
     expect(cacheMocks.setCachedStreamMime)
       .toHaveBeenCalledWith('http://host/live', 'application/dash+xml');
-    expect(parseMediaOption(video.querySelector('source')?.type ?? ''))
+    expect(sourceOption(video))
       .toEqual({ mediaTransportType: 'MPEG-DASH' });
   });
 
@@ -806,12 +809,11 @@ describe('PlayerPipeline webOS DASH', () => {
     ));
     const video = videoElement();
     const pipeline = await pipelineFor(video);
-    const { parseMediaOption } = await import('../utils/webos-media-option');
 
     pipeline.load('http://host/live/ch1', null);
 
     await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
-    expect(parseMediaOption(video.querySelector('source')?.type ?? ''))
+    expect(sourceOption(video))
       .toEqual({ mediaTransportType: 'MPEG-DASH' });
     // A sniffed classification is cached like any other, keyed by route.
     expect(cacheMocks.setCachedStreamMime)
@@ -829,12 +831,11 @@ describe('PlayerPipeline webOS DASH', () => {
         })));
       const video = videoElement();
       const pipeline = await pipelineFor(video);
-      const { parseMediaOption } = await import('../utils/webos-media-option');
 
       pipeline.load('http://host/live/1', null);
 
       await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
-      expect(parseMediaOption(video.querySelector('source')?.type ?? ''))
+      expect(sourceOption(video))
         .toEqual({ mediaTransportType: 'MPEG-DASH' });
       expect(cacheMocks.setCachedStreamMime)
         .toHaveBeenCalledWith('http://host/live', 'application/dash+xml');
@@ -2429,8 +2430,7 @@ describe('PlayerPipeline webOS Luna routing', () => {
       await vi.waitFor(() => expect(video.querySelector('source')).not.toBeNull());
       expect(drmCalls).toContain('load');
       expect(drmCalls.filter(call => call === 'unload')).toHaveLength(1);
-      const { parseMediaOption } = await import('../utils/webos-media-option');
-      expect(parseMediaOption(video.querySelector('source')?.type ?? '')).toMatchObject({
+      expect(sourceOption(video)).toMatchObject({
         mediaTransportType: 'MPEG-DASH',
         option: { drm: { type: 'playready', clientId: 'client-1' } },
       });
@@ -3000,11 +3000,6 @@ describe('PlayerPipeline webOS Video quality', () => {
     return Object.assign(pipeline, { opts });
   }
 
-  async function sourceOption(video: HTMLVideoElement) {
-    const { parseMediaOption } = await import('../utils/webos-media-option');
-    return parseMediaOption(video.querySelector('source')?.type ?? '');
-  }
-
   it('holds a native HLS source until its master names the variants, then caps them', async () => {
     let respond: (response: Response) => void = () => {};
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { respond = resolve; })));
@@ -3016,7 +3011,7 @@ describe('PlayerPipeline webOS Video quality', () => {
     respond(new Response(LADDER));
 
     await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
-    expect(await sourceOption(video)).toEqual({
+    expect(sourceOption(video)).toEqual({
       mediaTransportType: 'HLS',
       option: { adaptiveStreaming: { bps: { maximum: 3000000 } } },
     });
@@ -3071,7 +3066,7 @@ describe('PlayerPipeline webOS Video quality', () => {
     expect(pipeline.isSourcePending()).toBe(true);
 
     await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
-    expect((await sourceOption(video))?.option).toEqual({ adaptiveStreaming: { bps: { start: 4000000 } } });
+    expect(sourceOption(video)?.option).toEqual({ adaptiveStreaming: { bps: { start: 4000000 } } });
   });
 
   it('leaves webOS 4 its own start for Highest when the master cannot be read', async () => {
@@ -3115,7 +3110,7 @@ describe('PlayerPipeline webOS Video quality', () => {
     await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(video.play).toHaveBeenCalledOnce();
-    expect((await sourceOption(video))?.option).toEqual({ adaptiveStreaming: { bps: { maximum: 3000000 } } });
+    expect(sourceOption(video)?.option).toEqual({ adaptiveStreaming: { bps: { maximum: 3000000 } } });
     expect(logs.join('\n')).not.toContain('event=playback.quality.skipped');
   });
 
@@ -3127,7 +3122,7 @@ describe('PlayerPipeline webOS Video quality', () => {
     pipeline.load('http://host/a.m3u8', null);
 
     expect(video.play).toHaveBeenCalledOnce();
-    expect((await sourceOption(video))?.option).toEqual({
+    expect(sourceOption(video)?.option).toEqual({
       adaptiveStreaming: { bps: { start: 1000000000 } },
     });
   });
@@ -3152,7 +3147,7 @@ describe('PlayerPipeline webOS Video quality', () => {
     pipeline.load('http://host/movie/m1.m3u8', null, { direct: true });
 
     await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
-    expect((await sourceOption(video))?.option).toEqual({
+    expect(sourceOption(video)?.option).toEqual({
       adaptiveStreaming: { bps: { minimum: 2000000, maximum: 3000000 } },
     });
   });
@@ -3165,7 +3160,7 @@ describe('PlayerPipeline webOS Video quality', () => {
     pipeline.load('http://host/a.mpd', null);
 
     await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
-    expect(await sourceOption(video)).toEqual({
+    expect(sourceOption(video)).toEqual({
       mediaTransportType: 'MPEG-DASH',
       option: { adaptiveStreaming: { bps: { minimum: 2000000, maximum: 2000000 } } },
     });
@@ -3200,7 +3195,7 @@ describe('PlayerPipeline webOS Video quality', () => {
     });
 
     await vi.waitFor(() => expect(video.play).toHaveBeenCalledOnce());
-    expect(await sourceOption(video)).toEqual({
+    expect(sourceOption(video)).toEqual({
       mediaTransportType: 'MPEG-DASH',
       option: {
         drm: { type: 'playready', clientId: 'client-1' },
@@ -3261,7 +3256,7 @@ describe('PlayerPipeline webOS Video quality', () => {
 
     await vi.waitFor(() => expect(video.play).toHaveBeenCalled());
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect((await sourceOption(video))?.option).toEqual({ adaptiveStreaming: { bps: { maximum: 3000000 } } });
+    expect(sourceOption(video)?.option).toEqual({ adaptiveStreaming: { bps: { maximum: 3000000 } } });
     expect(logs.filter(line => line.includes('event=playback.quality.applied'))).toHaveLength(1);
     const calls = vi.mocked(pipeline.opts.onManifest).mock.calls;
     expect(calls[calls.length - 1][0].variants).toHaveLength(4);
@@ -3335,7 +3330,7 @@ describe('PlayerPipeline webOS Video quality', () => {
 
     await vi.waitFor(() => expect(video.querySelector('source')?.src).toBe(PROXIED));
     expect(fetchMock).toHaveBeenCalledWith(PROXIED, expect.anything());
-    expect((await sourceOption(video))?.option).toEqual({
+    expect(sourceOption(video)?.option).toEqual({
       adaptiveStreaming: { bps: { maximum: 3000000 } },
     });
     pipeline.destroy();

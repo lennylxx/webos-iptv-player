@@ -6,7 +6,6 @@ import {
   qualityTiers,
   serializeOverride,
   tierIndex,
-  tiersInRange,
   type QualityTier,
 } from './video-quality';
 import type { StreamVariant } from './stream-info';
@@ -66,7 +65,7 @@ describe('bpsOption', () => {
     const tiers = qualityTiers([
       variant(360, 1000000), variant(1440, 2000000), variant(720, 3000000), variant(1080, 4000000),
     ]);
-    expect(tiersInRange(bpsOption(qualityRule('max1080', null), tiers), tiers)).toEqual([2, 3]);
+    expect(selected(bpsOption(qualityRule('max1080', null), tiers), tiers, 'average')).toEqual([2, 3]);
   });
 
   it('bounds both sides when peak and average rates rank the variants differently', () => {
@@ -101,10 +100,10 @@ describe('bpsOption', () => {
       { ...variant(1068, 8000000), width: 2560 },
       { ...variant(1600, 16000000), width: 3840 },
     ]);
-    expect(tiersInRange(bpsOption(qualityRule('max1080', null), tiers), tiers)).toEqual([0, 1]);
-    expect(tiersInRange(bpsOption(qualityRule('max1440', null), tiers), tiers)).toEqual([0, 1, 2]);
+    expect(selected(bpsOption(qualityRule('max1080', null), tiers), tiers, 'average')).toEqual([0, 1]);
+    expect(selected(bpsOption(qualityRule('max1440', null), tiers), tiers, 'average')).toEqual([0, 1, 2]);
     const pin = qualityRule('max1080', { height: 1068, bandwidth: 8000000 });
-    expect(tiersInRange(bpsOption(pin, tiers), tiers)).toEqual([2]);
+    expect(selected(bpsOption(pin, tiers), tiers, 'average')).toEqual([2]);
   });
 
   it('leaves Auto to the TV and starts Highest above every variant', () => {
@@ -127,6 +126,7 @@ describe('bpsOption', () => {
   });
 
   it('applies no cap when every tier fits, and pins the lowest when none does', () => {
+    expect(selected(bpsOption(qualityRule('max1080', null), LADDER), LADDER, 'average')).toEqual([0, 1, 2, 3]);
     expect(bpsOption(qualityRule('max2160', null), LADDER)).toBeNull();
     const ladder = qualityTiers([variant(1080, 6000000), variant(2160, 16000000)]);
     expect(selected(bpsOption(qualityRule('max720', null), ladder), ladder, 'bandwidth')).toEqual([0]);
@@ -164,13 +164,6 @@ describe('tierIndex', () => {
     expect(tierIndex(qualityRule('auto', { height: 720, bandwidth: 2800000 }), LADDER)).toBe(2);
     expect(tierIndex(qualityRule('auto', { height: 900, bandwidth: 5000000 }), LADDER)).toBe(2);
     expect(tierIndex(qualityRule('auto', { height: 144, bandwidth: 100000 }), LADDER)).toBe(0);
-  });
-});
-
-describe('tiersInRange', () => {
-  it('lists the tiers a range keeps', () => {
-    expect(tiersInRange(bpsOption(qualityRule('max1080', null), LADDER), LADDER)).toEqual([0, 1, 2, 3]);
-    expect(tiersInRange(bpsOption(qualityRule('max720', null), LADDER), LADDER)).toEqual([0, 1, 2]);
   });
 });
 
