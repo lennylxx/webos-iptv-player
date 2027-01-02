@@ -387,7 +387,11 @@ export class ChannelList {
     // after it. Focus a re-render already detached waits for the next key.
     const attached = this.nav.focused && this.container.contains(this.nav.focused)
       ? this.nav.focused : null;
-    const prevFocusedKey = attached?.getAttribute('data-key') ?? null;
+    // An empty list leaves focus on the pencil. The first channels to show take
+    // it from there, or the next OK would open the editor.
+    const arrived = filteredChannels.length > 0 && attached?.dataset.editChannels !== undefined
+      && !this.container.querySelector('.channel-main [data-channel-index]');
+    const prevFocusedKey = arrived ? null : attached?.getAttribute('data-key') ?? null;
     const wantedKey = this.editor.takeRefocusKey(pending?.key ?? reloadKey ?? prevFocusedKey);
     const previousMain = this.container.querySelector<HTMLElement>('.channel-main');
     const previousGroupList = this.container.querySelector<HTMLElement>('.group-list');
@@ -408,7 +412,7 @@ export class ChannelList {
       ? positionOfGlobal(filteredChannels, wantedIndex) : -1;
     if (!showingRecent && (ensureFocus || pending) && wantedPosition >= 0) {
       this.channelVirtualizer.ensureVisible(wantedPosition, this.channelViewportHeight(previousMain));
-    } else if (!showingRecent && ensureFocus && !wantedKey && !this.detachedKey()
+    } else if (!showingRecent && (ensureFocus || arrived) && !wantedKey && !this.detachedKey()
         && this.playingIndex >= 0) {
       wantedPosition = positionOfGlobal(filteredChannels, this.playingIndex);
       if (wantedPosition >= 0) this.channelVirtualizer.centerOn(wantedPosition, viewportHeight);
@@ -533,13 +537,13 @@ export class ChannelList {
     }
     let playingChannel: HTMLElement | null = null;
     // A detached focus waits for the next key to resume near where the list was scrolled.
-    if (!target && ensureFocus && !this.detachedKey()) {
+    if (!target && (ensureFocus || arrived) && !this.detachedKey()) {
       playingChannel = this.playingIndex >= 0
         ? this.container.querySelector<HTMLElement>(showingRecent ? '.channel-main .recent-item.playing'
           : `.channel-main [data-channel-index="${this.playingIndex}"]`)
         : null;
       // Default focus: the first channel (an empty list falls through to the
-      // first focusable — a group or playlist tab — below).
+      // first focusable, such as the pencil, below).
       const target0 = this.container.querySelector<HTMLElement>('.channel-main [data-channel-index]');
       target = playingChannel ?? target0;
       if (!target) this.nav.focusFirst();
