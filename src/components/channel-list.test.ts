@@ -403,6 +403,55 @@ describe('ChannelList.render', () => {
     expect(ringed(container.querySelector('.group-item'))).toBe(true);
   });
 
+  describe('when its first channels arrive', () => {
+    const edit = () => container.querySelector<HTMLElement>('[data-edit-channels]')!;
+    let arriving: Channel[];
+    const arrive = (ensureFocus = true) => {
+      data.channels.push(...arriving);
+      playlistMock.groupsRevision++;
+      playlistMock.complete = true;
+      list.render(ensureFocus);
+    };
+
+    beforeEach(() => {
+      arriving = data.channels.splice(0);
+      playlistMock.groupsRevision++;
+      playlistMock.complete = false;
+      list.render();
+      expect(ringed(edit())).toBe(true);
+    });
+
+    it('moves focus from the pencil to the first one, also after an early OK', () => {
+      list.handleAction('select');
+      expect(toastMock.showToast).toHaveBeenCalledWith('Loading channels…');
+      arrive();
+      expect(ringed(channelItems()[0])).toBe(true);
+      list.handleAction('select');
+      expect(list.isEditing).toBe(false);
+      expect(onSelect).toHaveBeenCalledWith(0, undefined, expect.anything(), 'expand-current');
+    });
+
+    // As the live preview draws them when it returns from the Guide.
+    it('moves focus to the one playing in a render that asks for none', () => {
+      list.setPlaying(2);
+      arrive(false);
+      expect(ringed(channelItems()[2])).toBe(true);
+    });
+
+    it('leaves focus on the group a viewer moved to', () => {
+      list.handleAction('down');
+      arrive();
+      expect(ringed(container.querySelector('[data-group="builtin:all"]'))).toBe(true);
+    });
+
+    it('leaves focus on the pencil a viewer goes to after that', () => {
+      arrive();
+      hover(edit());
+      list.render();
+      expect(ringed(edit())).toBe(true);
+    });
+  });
+
   it('initial focus is the first channel when channels exist', () => {
     list.render();
     expect(ringed(channelItems()[0])).toBe(true);

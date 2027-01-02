@@ -559,6 +559,35 @@ test('Live shows at once and takes keys before any channel arrives', async ({ pa
   }
 });
 
+// Until a channel arrives, focus rests on the pencil, where OK opens the editor.
+for (const [meanwhile, before, after] of [
+  ['an early OK', ['Enter'], []],
+  ['a wait on the tab bar', ['ArrowUp'], ['ArrowDown']],
+] as const) {
+  test(`OK plays the first channel after ${meanwhile} while the list loads`, async ({ page }) => {
+    const playlist = await serveHeldPlaylist();
+    try {
+      playlist.silenceNext();
+      await routeLiveManifest(page);
+      await seedPlaylist(page, playlist.url);
+      await page.goto('/');
+
+      await expect(page.locator('#view-channels .empty-state')).toHaveText('Loading channels…');
+      for (const key of before) await page.keyboard.press(key);
+
+      await expect.poll(playlist.requests).toBe(1);
+      playlist.releaseRequest(0);
+      await expect(page.locator('.tab-bar-progress.active')).toHaveCount(0);
+      for (const key of after) await page.keyboard.press(key);
+      await expect(page.locator('.channel-main .channel-item.focused')).toContainText('Channel 0');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.osd-channel-name')).toHaveText('Channel 0');
+    } finally {
+      await playlist.close();
+    }
+  });
+}
+
 test('a playlist read from the cache focuses its first channel', async ({ page }) => {
   await routePlaylist(page);
   // Seed once: a new source id on reload would miss the cache.
