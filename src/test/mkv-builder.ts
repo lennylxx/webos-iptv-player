@@ -145,6 +145,8 @@ export interface TestMkvOptions {
   clusterSizeLength?: number;
   /** Leave the Cues out of the SeekHead. */
   noSeek?: boolean;
+  /** Put the index before the first Cluster. */
+  cuesFirst?: boolean;
   /** Leave CueRelativePosition out of the index. */
   noRelative?: boolean;
   /** Name the Cues only in a second SeekHead at the end, which the first one points to. */
@@ -200,9 +202,9 @@ export function buildMkv(tracks: TestTrack[], blocks: TestBlock[], options: Test
     clusters.push(cluster);
     at += cluster.length;
   }
-  const cues = el(ID.Cues, positions.map((p, i) => {
+  const index = (shift: number) => el(ID.Cues, positions.map((p, i) => {
     const location = (track: number, relative: number) => el(ID.CueTrackPositions, [
-      el(ID.CueTrack, uint(track)), el(ID.CueClusterPosition, uint(p.cluster)),
+      el(ID.CueTrack, uint(track)), el(ID.CueClusterPosition, uint(p.cluster + shift, options.cuesFirst ? 4 : 0)),
       ...(options.noRelative ? [] : [el(ID.CueRelativePosition, uint(relative))]),
       ...(track === p.block.track && p.block.cueDuration ? [el(ID.CueDuration, uint(p.block.cueDuration))] : []),
     ]);
@@ -213,9 +215,15 @@ export function buildMkv(tracks: TestTrack[], blocks: TestBlock[], options: Test
       ...(!indexed || indexed.includes(i) ? [location(p.block.track, p.relative)] : []),
     ]);
   }));
+  const cues = index(0);
   let tail: Uint8Array[] = options.omitCues ? [] : [cues];
   let front0 = seekHead(at);
-  if (options.secondSeekHead && !options.omitCues) {
+  if (options.cuesFirst && !options.omitCues) {
+    at = front;
+    front0 = seekHead(at);
+    clusters.unshift(index(cues.length));
+    tail = [];
+  } else if (options.secondSeekHead && !options.omitCues) {
     const second = seekHead(at + seekHead(0).length);
     tail = [second, cues];
     front0 = seekHead(at, ID.SeekHead);

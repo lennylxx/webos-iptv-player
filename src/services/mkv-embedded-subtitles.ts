@@ -6,6 +6,7 @@ import {
   parseMkvSubtitleBlock,
   parseMkvSubtitleCues,
   parseMkvSubtitleHeader,
+  trailingMkvCues,
   type MkvSubtitleCuePoint,
   type MkvSubtitleHeader,
 } from '../parsers/mkv-subtitles';
@@ -30,6 +31,7 @@ const log = createLogger('MkvSubs');
 
 export const HEADER_BYTES = 256 * 1024;
 const SEEK_HEAD_BYTES = 4096;
+const TAIL_BYTES = 512 * 1024;
 const CUES_MAX_BYTES = 8 * 1024 * 1024;
 const BLOCK_BYTES = 1024;
 const LONG_BLOCK_BYTES = 16 * 1024;
@@ -184,13 +186,18 @@ async function probe(
   signal: AbortSignal,
   cache: { key: string; store: CueStore } | null,
 ): Promise<MkvSubtitleProbe> {
-  const header = parseMkvSubtitleHeader(await reader.read(0, HEADER_BYTES, signal));
+  const front = await reader.read(0, HEADER_BYTES, signal);
+  const header = parseMkvSubtitleHeader(front);
   if (!header || !header.tracks.length) return { outcome: 'none' };
-  const file = mkvFileId(header);
+  let file = mkvFileId(header);
+  // A front index can stay at the same offset even when the movie changes.
+  if (cache && (header.cuesInFront || header.cuesPosition < 0)) {
+    file += `:${reader.fileSize}:${contentHash([new TextDecoder('latin1').decode(front)])}`;
+  }
   const saved = cache ? await readSavedTracks<MkvSubtitleCuePoint>(cache.store, cache.key, file) : null;
   const result = saved
     ? await tracksFrom(reader, header, track => saved[track.number] ?? null)
-    : await probeIndex(reader, header, signal);
+    : await probeIndex(reader, header, front, signal);
   if (result.outcome === 'found') {
     if (cache) persistTracks(cache.store, cache.key, file, result.tracks);
     if (saved) result.saved = true;
@@ -222,15 +229,47 @@ async function tracksFrom(
   return tracks.length ? { outcome: 'found', tracks, audioTracks: header.audioTracks } : { outcome: 'no_index' };
 }
 
-async function probeIndex(reader: RangeReader, header: MkvSubtitleHeader, signal: AbortSignal): Promise<MkvSubtitleProbe> {
+async function readTailIndex(
+  reader: RangeReader, front: Uint8Array, segmentStart: number, signal: AbortSignal,
+): Promise<Uint8Array | null> {
+  const size = reader.fileSize;
+  if (!size || size < front.length) return null;
+  if (size === front.length) return trailingMkvCues(front, segmentStart);
+  const start = Math.max(0, size - TAIL_BYTES);
+  const unread = Math.max(front.length, start);
+  const tail = await reader.read(unread, size - unread, signal);
+  if (tail.length !== size - unread) return null;
+  if (start === unread) return trailingMkvCues(tail);
+  // A short file's index can straddle the two reads.
+  const joined = new Uint8Array(size - start);
+  joined.set(front.subarray(start));
+  joined.set(tail, unread - start);
+  return trailingMkvCues(joined, start ? undefined : segmentStart);
+}
+
+async function readIndex(
+  reader: RangeReader, header: MkvSubtitleHeader, front: Uint8Array, signal: AbortSignal,
+): Promise<Uint8Array | null> {
   let cuesPosition = header.cuesPosition;
   if (cuesPosition < 0 && header.nextSeekHead >= 0) {
     cuesPosition = parseMkvSeekHeadCues(await reader.read(header.nextSeekHead, SEEK_HEAD_BYTES, signal),
       header.segmentStart);
   }
-  if (cuesPosition < 0) return { outcome: 'no_index' };
-  const length = mkvCuesLength(await reader.read(cuesPosition, CLUSTER_HEADER_MAX, signal));
-  if (!length || length > CUES_MAX_BYTES) return { outcome: 'no_index' };
+  if (cuesPosition < 0) return readTailIndex(reader, front, header.segmentStart, signal);
+  const prefix = header.cuesInFront ? front.subarray(cuesPosition)
+    : await reader.read(cuesPosition, CLUSTER_HEADER_MAX, signal);
+  const length = mkvCuesLength(prefix);
+  if (!length) return readTailIndex(reader, front, header.segmentStart, signal);
+  if (length > CUES_MAX_BYTES) return null;
+  if (length <= prefix.length) return prefix.subarray(0, length);
   const index = await reader.read(cuesPosition, length, signal);
+  return index.length === length ? index : null;
+}
+
+async function probeIndex(
+  reader: RangeReader, header: MkvSubtitleHeader, front: Uint8Array, signal: AbortSignal,
+): Promise<MkvSubtitleProbe> {
+  const index = await readIndex(reader, header, front, signal);
+  if (!index) return { outcome: 'no_index' };
   return tracksFrom(reader, header, track => ({ points: parseMkvSubtitleCues(index, header, track.number), cues: [] }));
 }

@@ -8,8 +8,9 @@ import {
   parseMkvSubtitleBlock,
   parseMkvSubtitleCues,
   parseMkvSubtitleHeader,
+  trailingMkvCues,
 } from './mkv-subtitles';
-import { buildMkv, type TestBlock, type TestTrack } from '../test/mkv-builder';
+import { buildMkv, el, ID, type TestBlock, type TestTrack } from '../test/mkv-builder';
 
 const VIDEO: TestTrack = { number: 1, type: 1, codec: 'V_MPEG4/ISO/AVC' };
 const AUDIO_1: TestTrack = { number: 4, type: 2, codec: 'A_AC3', language: 'l3' };
@@ -109,13 +110,38 @@ describe('parseMkvSubtitleHeader', () => {
       .toBe(mkv.cuesPosition);
   });
 
-  it('reports no Cues when the SeekHead does not name them', () => {
+  it('finds Cues before the first Cluster even without a SeekHead', () => {
+    const tracks = el(ID.Tracks, []);
+    const cues = el(ID.Cues, [el(ID.CuePoint, [])]);
+    const cluster = el(ID.Cluster, []);
+    const bytes = el(ID.Segment, [tracks, cues, cluster]);
+    const header = parseMkvSubtitleHeader(bytes);
+    expect(header?.cuesPosition).toBe(bytes.length - cues.length - cluster.length);
+  });
+
+  it('stops the header scan at the first Cluster when the SeekHead names no Cues', () => {
     const mkv = buildMkv([VIDEO, TEXT_1], BLOCKS, { noSeek: true });
     expect(parseMkvSubtitleHeader(mkv.bytes)?.cuesPosition).toBe(-1);
   });
 
   it('returns null for bytes that are not an MKV', () => {
     expect(parseMkvSubtitleHeader(new Uint8Array([1, 2, 3, 4]))).toBeNull();
+  });
+});
+
+describe('trailingMkvCues', () => {
+  it('accepts a final Tags element after the Cues', () => {
+    const mkv = buildMkv([VIDEO, TEXT_1], BLOCKS, { noSeek: true });
+    const cues = mkv.bytes.subarray(mkv.cuesPosition);
+    expect(trailingMkvCues(el(ID.Segment, [cues, el(0x1254c367, [])]))).toEqual(cues);
+  });
+
+  it('skips a signature inside a frame and a Cues element of unknown size', () => {
+    const embedded = el(ID.SimpleBlock, [el(ID.Cues, []), [0, 1, 2]]);
+    expect(trailingMkvCues(embedded)).toBeNull();
+    const unknown = el(ID.Cues, []);
+    unknown[4] = 0xff;
+    expect(trailingMkvCues(unknown)).toBeNull();
   });
 });
 

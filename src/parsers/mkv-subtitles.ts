@@ -12,14 +12,17 @@ import { decodeSubtitleText } from '../utils/subtitle-decode';
 // A Cluster's header is its 4-byte ID plus a 1–8 byte size.
 export const CLUSTER_HEADER_MIN = 5;
 export const CLUSTER_HEADER_MAX = 12;
+const TAGS = 0x1254c367;
 
 export interface MkvSubtitleHeader {
   /** File offset of the Segment's data, which every Segment position counts from. */
   segmentStart: number;
   /** Nanoseconds per timestamp tick. */
   timecodeScale: number;
-  /** File offset of the Cues element, or -1 when the SeekHead doesn't name one. */
+  /** File offset of the Cues element, or -1 when the header doesn't locate it. */
   cuesPosition: number;
+  /** The Cues element itself precedes the first Cluster. */
+  cuesInFront?: boolean;
   /** File offset of a second SeekHead the first one points to, or -1. */
   nextSeekHead: number;
   /** Bytes from a Cluster's start to its data, read from the first Cluster seen; 0 when none. */
@@ -59,6 +62,7 @@ export function parseMkvSubtitleHeader(b: Uint8Array): MkvSubtitleHeader | null 
   const seg: Element = segment;
   let timecodeScale = 1000000;
   let cuesPosition = -1;
+  let cuesInFront = -1;
   let nextSeekHead = -1;
   let clusterHeader = 0;
   let tracks: MkvSubtitleTrack[] | null = null;
@@ -75,6 +79,8 @@ export function parseMkvSubtitleHeader(b: Uint8Array): MkvSubtitleHeader | null 
       const seeks = readSeeks(b, el, seg.start);
       if (seeks.cues >= 0) cuesPosition = seeks.cues;
       if (seeks.seekHead >= 0 && nextSeekHead < 0) nextSeekHead = seeks.seekHead;
+    } else if (el.id === EL.Cues) {
+      cuesInFront = pos;
     } else if (el.id === EL.Info) {
       eachElement(b, el.start, el.end, (field) => {
         if (field.id === EL.TimecodeScale) timecodeScale = readUint(b, field.start, field.end) || timecodeScale;
@@ -94,7 +100,10 @@ export function parseMkvSubtitleHeader(b: Uint8Array): MkvSubtitleHeader | null 
     pos = el.next;
   }
   if (!tracks) return null;
-  return { segmentStart: seg.start, timecodeScale, cuesPosition, nextSeekHead, clusterHeader, tracks, audioTracks };
+  return {
+    segmentStart: seg.start, timecodeScale, nextSeekHead, clusterHeader, tracks, audioTracks,
+    ...(cuesInFront < 0 ? { cuesPosition } : { cuesPosition: cuesInFront, cuesInFront: true }),
+  };
 }
 
 function readSeeks(b: Uint8Array, el: Element, segmentStart: number): { cues: number; seekHead: number } {
@@ -125,6 +134,33 @@ export function mkvCuesLength(b: Uint8Array): number {
   const el = readElement(b, 0, Number.MAX_SAFE_INTEGER);
   if (!el || el.id !== EL.Cues || el.next === Number.MAX_SAFE_INTEGER) return 0;
   return el.next;
+}
+
+// A tail read can start inside a video frame. Accept only a complete index
+// ending at EOF, or followed by the file's final Tags.
+export function trailingMkvCues(bytes: Uint8Array, segmentStart?: number): Uint8Array | null {
+  // When the whole file fits, skip frames and attachments by their declared sizes.
+  if (segmentStart !== undefined) {
+    let pos = segmentStart;
+    while (pos < bytes.length) {
+      const el = readElement(bytes, pos, bytes.length);
+      if (!el || el.next > bytes.length) return null;
+      if (el.id === EL.Cues && mkvCuesLength(bytes.subarray(pos))) return bytes.subarray(pos, el.next);
+      pos = el.next;
+    }
+    return null;
+  }
+  for (let pos = bytes.length - 5; pos >= 0; pos--) {
+    if (bytes[pos] !== (EL.Cues >>> 24)) continue;
+    const length = mkvCuesLength(bytes.subarray(pos));
+    if (!length || pos + length > bytes.length) continue;
+    if (pos + length < bytes.length) {
+      const tags = readElement(bytes, pos + length, bytes.length);
+      if (tags?.id !== TAGS || tags.next !== bytes.length) continue;
+    }
+    return bytes.subarray(pos, pos + length);
+  }
+  return null;
 }
 
 /**

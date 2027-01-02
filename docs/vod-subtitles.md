@@ -110,9 +110,11 @@ never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedde
 
 1. **Probe** (on every `.mkv` VOD, in the background, 3 s after the item opens so the video and
    the stream probe open the file first): read the first 256 KB for the Tracks (number, name,
-   language, forced, content encoding) and the SeekHead's pointer to the **Cues** index near the
-   end of the file (following a second SeekHead when the first only points to it), then read the
-   Cues (about 150 KB for a feature film). Muxers such as mkvmerge index every subtitle block with
+   language, forced, content encoding) and the **Cues** index or its position. The reader
+   follows up to two SeekHeads and also recognizes Cues before the first Cluster. If neither
+   locates the index and the server supplied the file size in Content-Range, the reader checks
+   the last 512 KiB in at most one more range read. It accepts a complete index at the end of
+   the file or just before the final Tags. Muxers such as mkvmerge index every subtitle block with
    its Cluster and relative position, so each block can be read alone.
 2. The tracks join the picker as text sidecars (`VodSubtitles.addProgressive`); the menu and OSD
    refresh. Native tracks stay available even if the TV exposes only some tracks or adds them

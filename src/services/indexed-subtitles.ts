@@ -52,6 +52,9 @@ export class RangeReader {
   private current: string;
   private queue: Promise<unknown> = Promise.resolve();
   private lastStart = -Infinity;
+  private total = 0;
+
+  get fileSize(): number { return this.total; }
 
   constructor(private readonly url: string, private readonly gapMs = MIN_REQUEST_GAP_MS) {
     this.current = url;
@@ -92,6 +95,11 @@ export class RangeReader {
       if (res.status !== 206) throw new RangeReadError(`http_${res.status}`);
       const range = res.headers.get('Content-Range');
       if (range && Number(/^bytes (\d+)-/i.exec(range)?.[1]) !== start) throw new RangeReadError('invalid_range');
+      if (start === 0 && range) {
+        const match = /^bytes 0-(\d+)\/(\d+)$/i.exec(range);
+        const total = Number(match?.[2]);
+        if (Number.isSafeInteger(total) && total > Number(match?.[1])) this.total = total;
+      }
       if (res.url) this.current = res.url;
       return await session.readPrefix(length);
     } finally {

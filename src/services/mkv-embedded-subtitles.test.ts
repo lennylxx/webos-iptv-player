@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LOOKAHEAD_S, MAX_FAILURES } from './indexed-subtitles';
 import {
+  HEADER_BYTES,
   probeMkvSubtitles,
   type MkvTrackCues,
   type ProbeOptions,
 } from './mkv-embedded-subtitles';
-import { buildMkv, type TestBlock, type TestTrack } from '../test/mkv-builder';
+import { buildMkv, el, ID, type TestBlock, type TestTrack } from '../test/mkv-builder';
 import { SAVE_DELAY_MS } from './indexed-cue-cache';
 
 const URL_1 = 'http://host/movie/1.mkv';
@@ -49,6 +50,12 @@ function isBlock(mkv: { cuesPosition: number }, start: number): boolean {
   return start > 0 && start < mkv.cuesPosition;
 }
 
+function serveRanges(file: Uint8Array): void {
+  serve(file, (_, start, end) => new Response(file.slice(start, end + 1), {
+    status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${file.length}` },
+  }));
+}
+
 function trackOf(result: Awaited<ReturnType<typeof probeMkvSubtitles>>, number = 2): MkvTrackCues {
   if (result.outcome !== 'found') throw new Error(result.outcome);
   return result.tracks.find(cues => cues.track.number === number)!;
@@ -82,6 +89,30 @@ function memoryStore() {
 }
 
 describe('saved tracks', () => {
+  it('invalidates cached cues when a front index changes at the same position', async () => {
+    const options = { ...FAST, cacheKey: 'a1:vod:1', store: memoryStore() };
+    for (const time of [1000, 2000]) {
+      const mkv = buildMkv([VIDEO, TEXT_1], [{ ...BLOCKS[0], time }], { noSeek: true, cuesFirst: true });
+      serveRanges(mkv.bytes);
+      const track = trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, options));
+      expect(requests.map(r => r.start)).toEqual([0]);
+      track.focus(0);
+      expect((await track.done)[0].start).toBe(time / 1000);
+      track.stop();
+      requests = [];
+    }
+  });
+
+  it('never saves an incomplete range as a complete index', async () => {
+    const mkv = buildMkv([VIDEO, TEXT_1], BLOCKS);
+    serve(mkv.bytes, (_, start, end) => start === mkv.cuesPosition && end === mkv.bytes.length - 1
+      ? new Response(mkv.bytes.slice(start, end - 20), { status: 206 }) : null);
+    const store = memoryStore();
+    const result = await probeMkvSubtitles(URL_1, new AbortController().signal, { ...FAST, cacheKey: 'a1:vod:1', store });
+    expect(result.outcome).toBe('no_index');
+    expect(store.data.size).toBe(0);
+  });
+
   it('invalidates cached ASS dialogue when an equal-length header changes', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const options = { ...FAST, cacheKey: 'a1:vod:1', store: memoryStore() };
@@ -231,6 +262,85 @@ describe('probeMkvSubtitles', () => {
 
     expect(trackOf(result).size).toBe(6);
     expect(requests).toHaveLength(4);
+  });
+
+  it('uses the final Cues without a pointer and remembers them for the next play', async () => {
+    const mkv = buildMkv([VIDEO, TEXT_1], [
+      ...BLOCKS, { track: 1, time: 70000, text: 'x'.repeat(5 * HEADER_BYTES) },
+    ], { noSeek: true });
+    serveRanges(mkv.bytes);
+    const options = { ...FAST, cacheKey: 'a1:vod:1', store: memoryStore() };
+    const openTrack = async () => trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, options));
+    const track = await openTrack();
+    expect(track.size).toBe(6);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].start).toBeGreaterThan(HEADER_BYTES);
+    track.focus(0);
+    expect((await track.done).map(cue => cue.text)).toEqual(BLOCKS.map(block => block.text));
+    track.stop();
+
+    requests = [];
+    (await openTrack()).stop();
+    expect(requests.map(r => r.start)).toEqual([0]);
+
+    serveRanges(buildMkv([VIDEO, TEXT_1], BLOCKS.slice(0, 2), { noSeek: true }).bytes);
+    requests = [];
+    const replacement = await openTrack();
+    expect(replacement.size).toBe(2);
+    expect(requests.map(r => r.start)).toEqual([0]);
+    replacement.stop();
+  });
+
+  it('does not guess the end of a file of unknown size', async () => {
+    serve(buildMkv([VIDEO, TEXT_1], BLOCKS, { noSeek: true }).bytes);
+    await expect(probeMkvSubtitles(URL_1, new AbortController().signal, FAST)).resolves.toEqual({ outcome: 'no_index' });
+    expect(requests).toHaveLength(1);
+  });
+
+  it('joins a final index split across the front and the tail without reading bytes twice', async () => {
+    const blocks = [...BLOCKS, { track: 1, time: 70000, text: '' }];
+    const build = () => buildMkv([VIDEO, TEXT_1], blocks, { noSeek: true });
+    blocks[blocks.length - 1].text = 'x'.repeat(HEADER_BYTES - build().cuesPosition - 16);
+    const { bytes, cuesPosition } = build();
+    expect(cuesPosition).toBeLessThan(HEADER_BYTES);
+    expect(bytes.length).toBeGreaterThan(HEADER_BYTES);
+    serveRanges(bytes);
+    const track = trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, FAST));
+    expect(track.size).toBe(6);
+    expect(requests.map(r => r.start)).toEqual([0, HEADER_BYTES]);
+    track.stop();
+  });
+
+  it('stops after one bounded tail read if there is no index', async () => {
+    const { bytes } = buildMkv([VIDEO, TEXT_1], [
+      { track: 1, time: 0, text: 'x'.repeat(5 * HEADER_BYTES) },
+    ], { omitCues: true });
+    serveRanges(bytes);
+    await expect(probeMkvSubtitles(URL_1, new AbortController().signal, FAST)).resolves.toEqual({ outcome: 'no_index' });
+    expect(requests.map(r => r.start)).toEqual([0, bytes.length - 512 * 1024]);
+  });
+
+  it('rejects a truncated index even if some cue points survived', async () => {
+    const { bytes } = buildMkv([VIDEO, TEXT_1], BLOCKS, { noSeek: true });
+    serveRanges(bytes.slice(0, -1));
+    await expect(probeMkvSubtitles(URL_1, new AbortController().signal, FAST)).resolves.toEqual({ outcome: 'no_index' });
+    expect(requests).toHaveLength(1);
+  });
+
+  it('ignores an index inside an attachment when the Segment boundaries are available', async () => {
+    const outer = buildMkv([VIDEO, TEXT_1], BLOCKS, { omitCues: true });
+    const inner = buildMkv([VIDEO, TEXT_1], BLOCKS);
+    const attachment = el(0x1941a469, [el(0x61a7, [el(0x465c, inner.bytes)])]);
+    serveRanges(el(ID.Segment, [outer.bytes.subarray(outer.segmentStart), attachment]));
+    await expect(probeMkvSubtitles(URL_1, new AbortController().signal, FAST)).resolves.toEqual({ outcome: 'no_index' });
+  });
+
+  it('recovers the final index if the pointer names another element', async () => {
+    const { bytes } = buildMkv([VIDEO, TEXT_1], BLOCKS);
+    const offset = bytes.indexOf(ID.SeekPosition & 0xff) + 2;
+    bytes.fill(0, offset, offset + 4);
+    serveRanges(bytes);
+    expect(trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, FAST)).size).toBe(6);
   });
 
   it('reports a file with no text subtitles', async () => {
