@@ -25,8 +25,11 @@ export interface Tx3gRun extends Tx3gStyle {
   to: number;
 }
 
+export type WebVttLayout = 'matroska' | 'webm';
+
 export interface InspectionTrack {
   mp4Codec?: 'tx3g' | 'wvtt';
+  webVtt?: WebVttLayout;
   tx3gStyle?: Tx3gStyle;
   // Languages of same-group forc sources, normalized by the app's ISO tables.
   forcedBy?: string[];

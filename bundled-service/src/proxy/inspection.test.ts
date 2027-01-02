@@ -338,6 +338,28 @@ describe('VOD response inspection', () => {
     expect(bytes[cues[1].offset]).toBe(ID.SimpleBlock);
   });
 
+  it('reports the WebVTT packet layout with each MKV track and skips encrypted tracks', () => {
+    const { read, updates, cues } = inspect();
+    const { bytes } = buildMkv([
+      video, { ...subtitle, codec: 'S_TEXT/WEBVTT', forced: true },
+      { ...subtitle, number: 3, codec: 'D_WEBVTT/SUBTITLES' },
+      { ...subtitle, number: 4, codec: 'S_TEXT/WEBVTT', encoding: 'encrypted' },
+      { ...subtitle, number: 5, codec: 'D_WEBVTT/METADATA' },
+    ], [
+      { ...line, duration: 500, text: '<i>Line 1</i>' },
+      { ...line, track: 3, duration: 500, text: '\nline:20%\nLine 2' },
+    ], { omitCues: true });
+    read(bytes, 0, 3);
+    expect(updates[0].tracks).toMatchObject([
+      { number: 2, webVtt: 'matroska', isForced: true },
+      { number: 3, webVtt: 'webm' },
+    ]);
+    expect(cues).toMatchObject([
+      { track: 2, start: 1.5, end: 2, text: '<i>Line 1</i>' },
+      { track: 3, start: 1.5, end: 2, text: '\nline:20%\nLine 2' },
+    ]);
+  });
+
   it.each(['ASS', 'SSA'])('streams %s styles and packets without Cues or the track-name length limit', codec => {
     const header = '[Script Info]\n;' + 'x'.repeat(600) + '\nPlayResX: 640';
     const text = '4,1,Default,,0,0,0,,{\\i1}Alpha, Bravo';

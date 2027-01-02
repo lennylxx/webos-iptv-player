@@ -2,6 +2,8 @@
 // LOCAL anchor and each cue's start/end/text (markup like <c.cyan> is kept — Blink
 // parses it when the cue is rendered). Tolerant of messy real-world segments.
 
+import type { WebVttLayout } from '../../shared/inspection';
+
 export interface VttCue {
   start: number; // seconds, in the WebVTT LOCAL timeline
   end: number;
@@ -82,6 +84,21 @@ export function parseWebVTT(text: string): ParsedVtt {
     }
   }
   return { mapLocal, cues };
+}
+
+export function mkvWebVttCue(layout: WebVttLayout, start: number, end: number, payload: string): VttCue | null {
+  let text = payload.replace(/\r\n?/g, '\n');
+  let settings: VttCueSettings | undefined;
+  if (layout === 'webm') {
+    // D_WEBVTT prefixes the cue with two lines, even when both are empty.
+    const idEnd = text.indexOf('\n');
+    const settingsEnd = text.indexOf('\n', idEnd + 1);
+    if (idEnd < 0 || settingsEnd < 0) return null;
+    settings = parseCueSettings(text.slice(idEnd + 1, settingsEnd).split(/\s+/));
+    text = text.slice(settingsEnd + 1);
+  }
+  if (!text.trim()) return null;
+  return settings ? { start, end, text, settings } : { start, end, text };
 }
 
 function percentage(value: string): number | null {

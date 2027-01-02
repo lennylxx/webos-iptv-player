@@ -330,7 +330,7 @@ export class PlayerTracks {
         && cues.track.forcedBy?.some(source => subtitleTrackLanguage(source) === lang));
       if (forced) forcedCount++;
       if (cues.track.assHeader) styled++;
-      if ('mp4Codec' in cues.track && cues.track.mp4Codec === 'wvtt') webvtt++;
+      if (cues.track.webVtt || ('mp4Codec' in cues.track && cues.track.mp4Codec === 'wvtt')) webvtt++;
       if ('size' in cues) {
         samples += cues.size;
         restored += cues.resolvedSamples;
@@ -350,7 +350,8 @@ export class PlayerTracks {
       `container=${mp4 ? 'mp4' : 'mkv'}`, `source=${this.observed ? 'proxy' : 'range'}`,
       `tracks=${found.length}`, `forced=${forcedCount}`, `audio=${this.embeddedAudio.length}`,
       `paired=${+(!!this.embeddedAudio.length && this.audioOrderMatches(this.audioOptions()))}`,
-      ...(mp4 ? [`tx3g=${found.length - webvtt}`, `wvtt=${webvtt}`] : [`ass=${styled}`, `utf8=${found.length - styled}`]),
+      ...(mp4 ? [`tx3g=${found.length - webvtt}`, `wvtt=${webvtt}`]
+        : [`ass=${styled}`, `utf8=${found.length - styled - webvtt}`, `webvtt=${webvtt}`]),
       ...(this.observed ? [] : [`samples=${samples}`, `resolved=${restored}`]));
     this.applyNativeSubtitleSelection();
     this.options.onChanged?.();
@@ -1837,7 +1838,7 @@ export class PlayerTracks {
     const entry = at && source < 0 ? at.entry : source;
     const embedded = this.embeddedSubtitles && at?.kind === 'text' ? this.vodSubs.progressiveOf(entry)?.track : undefined;
     const format = embedded ? embedded.mp4Codec === 'tx3g' || embedded.mp4Codec === 'wvtt'
-      ? embedded.mp4Codec : embedded.assHeader ? 'ass' : 'utf8'
+      ? embedded.mp4Codec : embedded.assHeader ? 'ass' : embedded.webVtt ? 'webvtt' : 'utf8'
       : index < 0 ? 'off' : at?.kind ?? 'native';
     const detail = `reason=${reason} index=${index} format=${format} embedded=${+!!embedded}`
       + ` forced=${+!!(at && this.sidecarsOf(at.kind)[entry]?.forced)} ai=${+(source >= 0)}`

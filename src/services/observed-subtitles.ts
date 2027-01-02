@@ -2,7 +2,7 @@ import {
   MAX_INSPECTION_CUES, MAX_INSPECTION_TEXT, type InspectionCue, type InspectionTrack,
 } from '../../shared/inspection';
 import type { CueListener, ProgressiveCueSource } from './vod-subtitles';
-import { parseCueSettings, type VttCue } from '../utils/webvtt';
+import { mkvWebVttCue, parseCueSettings, type VttCue } from '../utils/webvtt';
 import { escapeCueText, tx3gText } from './tx3g-styles';
 
 export function embeddedCue(track: InspectionTrack, cue: InspectionCue): VttCue {
@@ -70,7 +70,10 @@ export class ObservedSubtitles {
     for (const cue of cues) {
       const source = this.tracks.find(item => item.track.number === cue.track);
       if (!source || source.loaded.some(item => item.offset === cue.offset)) continue;
-      const parsed = embeddedCue(source.track, cue);
+      const parsed = source.track.webVtt
+        ? mkvWebVttCue(source.track.webVtt, cue.start, cue.end, cue.text)
+        : embeddedCue(source.track, cue);
+      if (!parsed) continue;
       source.add({ track: cue.track, offset: cue.offset, fallback: cue.fallback, ...parsed });
       this.history.push(source);
       this.length += parsed.text.length;

@@ -314,6 +314,7 @@ export class VodInspector implements Sink {
       if (!isSafeInteger(number) || language.length > 64 || tracks.length >= MAX_TRACKS || this.subtitles[number]) return;
       if (encoding?.kind === 'strip' && encoding.prefix.length > MAX_TEXT_BYTES) return;
       const item: InspectionTrack = { number, name, language, isDefault, isForced };
+      if (track.webVtt) item.webVtt = track.webVtt;
       if (track.assHeader) {
         const size = Buffer.byteLength(JSON.stringify(track.assHeader), 'utf8');
         if (size > headerBudget) return this.degraded('ass_headers');

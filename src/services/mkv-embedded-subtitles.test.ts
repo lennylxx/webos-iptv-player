@@ -258,6 +258,54 @@ describe('probeMkvSubtitles', () => {
 });
 
 describe('MkvTrackCues', () => {
+  it('keeps Matroska WebVTT markup and timing without interpreting SRT position tags', async () => {
+    const text = '{\\an7}<i>Line 1</i>\r\nLine 2';
+    serve(buildMkv([VIDEO, { ...TEXT_1, codec: 'S_TEXT/WEBVTT', encoding: 'zlib' }],
+      [{ track: 2, time: 1000, duration: 2500, text }]).bytes);
+    const cues = trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, FAST));
+    cues.focus(0);
+    await expect(cues.done).resolves.toEqual([{ start: 1, end: 3.5, text: '{\\an7}<i>Line 1</i>\nLine 2' }]);
+    cues.stop();
+  });
+
+  it.each(['SUBTITLES', 'CAPTIONS'])('reads D_WEBVTT/%s identifiers and settings apart from the text', async kind => {
+    serve(buildMkv([VIDEO, { ...TEXT_1, codec: 'D_WEBVTT/' + kind }], [
+      { ...BLOCKS[0], text: 'cue1\r\nline:10% align:start\r\n<b>Line 1</b>' },
+      { ...BLOCKS[1], text: '\n\nLine 2' },
+      { ...BLOCKS[2], text: 'incomplete\nline:30%' },
+    ]).bytes);
+    const cues = trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, FAST));
+    cues.focus(0);
+    await expect(cues.done).resolves.toEqual([
+      { start: 10, end: 12, text: '<b>Line 1</b>', settings: { line: 10, snapToLines: false, align: 'start' } },
+      { start: 20, end: 22, text: 'Line 2' },
+    ]);
+    cues.stop();
+  });
+
+  it('loads a WebVTT cue still showing after an offset change and restores its position', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const options = { ...FAST, cacheKey: 'a1:vod:1', store: memoryStore() };
+    const mkv = buildMkv([VIDEO, { ...TEXT_1, codec: 'D_WEBVTT/SUBTITLES' }], [
+      { track: 2, time: 0, cueDuration: 30000, text: '\nline:20%\nLine 1' },
+    ]);
+    serve(mkv.bytes);
+    const openTrack = async () => trackOf(await probeMkvSubtitles(URL_1, new AbortController().signal, options));
+    const first = await openTrack();
+    first.focus(30);
+    first.advance(29);
+    const expected = [{ start: 0, end: 30, text: 'Line 1', settings: { line: 20, snapToLines: false } }];
+    await expect(first.done).resolves.toEqual(expected);
+    expect(requests.filter(r => isBlock(mkv, r.start))).toHaveLength(1);
+    first.stop();
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+    requests = [];
+    const again = await openTrack();
+    expect(again.loaded).toEqual(expected);
+    expect(requests.map(r => r.start)).toEqual([0]);
+    again.stop();
+  });
+
   it.each(['select', 'seek', 'offset'])('loads a long ASS sign still active after %s but skips expired signs', async action => {
     const header = '[Script Info]\n[Project]\nTitle: ignored\n[V4+ Styles]\nFormat: Name, Alignment\nStyle: Top,8';
     const track = { ...TEXT_1, codec: 'S_TEXT/ASS', codecPrivate: header };
