@@ -18,6 +18,28 @@ function xmltvDate(d: Date): string {
 }
 
 describe('parseXMLTV', () => {
+  it.each([
+    { zone: ' +0200', offset: 120, hour: 10 },
+    { zone: ' -0500', offset: -300, hour: 17 },
+    { zone: '', offset: null, hour: 12 },
+  ])('converts "12:00$zone" to UTC and records only an explicit feed offset', ({ zone, offset, hour }) => {
+    const parser = new XMLTVStreamParser({ nowMs: Date.UTC(2024, 5, 1, 12) });
+    parser.write(`<tv><programme channel="ch1" start="20240601120000${zone}" stop="20240601130000${zone}"/></tv>`);
+    const result = parser.finish();
+    expect(result.tzOffsetMinutes).toBe(offset);
+    expect(result.programmes.ch1[0].start.getTime()).toBe(Date.UTC(2024, 5, 1, hour));
+    expect(result.programmes.ch1[0].stop.getTime()).toBe(Date.UTC(2024, 5, 1, hour + 1));
+  });
+
+  it('skips missing, empty and malformed start times', () => {
+    const parser = new XMLTVStreamParser({ nowMs: Date.UTC(2024, 5, 1, 12) });
+    const entries = ['', 'start=""', 'start="2024-06-01"', 'start="not a date"']
+      .map(attr => `<programme channel="ch1" ${attr} stop="20240601130000 +0000"/>`);
+    parser.write(`<tv>${entries.join('')}</tv>`);
+    expect(parser.finish().programmes.ch1).toBeUndefined();
+    expect(parser.stats.skippedDate).toBe(entries.length);
+  });
+
   it('reuses identical time slots without sharing Dates or mixing offsets', () => {
     const nowMs = Date.UTC(2024, 5, 1, 12);
     const utc = vi.spyOn(Date, 'UTC');

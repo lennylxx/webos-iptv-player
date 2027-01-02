@@ -69,25 +69,6 @@ function displayParts(date: Date): DisplayParts {
   };
 }
 
-export function parseXmltvDate(str: string | null): Date | null {
-  if (!str) return null;
-  const match = str.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\s*([+-]\d{4})?$/);
-  if (!match) return null;
-  const [, y, mo, d, h, mi, s, tz] = match;
-  const iso = `${y}-${mo}-${d}T${h}:${mi}:${s}${tz ? tz.slice(0, 3) + ':' + tz.slice(3) : 'Z'}`;
-  return new Date(iso);
-}
-
-// Minutes east of UTC declared by an XMLTV timestamp's offset (`+0100` -> 60),
-// or null when the stamp carries no offset.
-export function parseXmltvOffsetMinutes(str: string | null): number | null {
-  if (!str) return null;
-  const m = str.match(/([+-])(\d{2})(\d{2})\s*$/);
-  if (!m) return null;
-  const sign = m[1] === '-' ? -1 : 1;
-  return sign * (parseInt(m[2], 10) * 60 + parseInt(m[3], 10));
-}
-
 export function formatTime(date: Date): string {
   const p = displayParts(date);
   return `${pad2(p.hours)}:${pad2(p.minutes)}`;
@@ -178,17 +159,6 @@ export function formatDuration(ms: number): string {
   const m = totalMin % 60;
   if (h > 0) return t('duration.hoursMinutes', { hours: h, minutes: m });
   return t('duration.minutes', { minutes: m });
-}
-
-export function getTimeSlots(startTime: Date, hours: number, slotMinutes = 30): Date[] {
-  const slots: Date[] = [];
-  const start = new Date(startTime);
-  start.setMinutes(Math.floor(start.getMinutes() / slotMinutes) * slotMinutes, 0, 0);
-  const totalSlots = (hours * 60) / slotMinutes;
-  for (let i = 0; i < totalSlots; i++) {
-    slots.push(new Date(start.getTime() + i * slotMinutes * 60000));
-  }
-  return slots;
 }
 
 export function isNow(start: Date, stop: Date): boolean {

@@ -1,7 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
-  parseXmltvDate,
-  parseXmltvOffsetMinutes,
   formatTime,
   formatDayLabel,
   displayDayKey,
@@ -9,7 +7,6 @@ import {
   addDisplayDays,
   formatPosition,
   formatDuration,
-  getTimeSlots,
   isNow,
   getProgress,
   setDisplayTz,
@@ -21,46 +18,9 @@ afterEach(() => {
   setDisplayTz('device', null);
 });
 
-describe('parseXmltvDate', () => {
-  it('parses a timestamp with an explicit timezone offset', () => {
-    const d = parseXmltvDate('20240601120000 +0200');
-    expect(d?.getTime()).toBe(Date.UTC(2024, 5, 1, 10, 0, 0));
-  });
-
-  it('treats a timestamp without a timezone as UTC', () => {
-    const d = parseXmltvDate('20240601120000');
-    expect(d?.getTime()).toBe(Date.UTC(2024, 5, 1, 12, 0, 0));
-  });
-
-  it('handles a negative timezone offset', () => {
-    const d = parseXmltvDate('20240601120000 -0500');
-    expect(d?.getTime()).toBe(Date.UTC(2024, 5, 1, 17, 0, 0));
-  });
-
-  it('returns null for empty or malformed input', () => {
-    expect(parseXmltvDate(null)).toBeNull();
-    expect(parseXmltvDate('')).toBeNull();
-    expect(parseXmltvDate('2024-06-01')).toBeNull();
-    expect(parseXmltvDate('not a date')).toBeNull();
-  });
-});
-
-describe('parseXmltvOffsetMinutes', () => {
-  it('extracts the offset in minutes east of UTC', () => {
-    expect(parseXmltvOffsetMinutes('20240601120000 +0100')).toBe(60);
-    expect(parseXmltvOffsetMinutes('20240601120000 -0500')).toBe(-300);
-    expect(parseXmltvOffsetMinutes('20240601120000 +0530')).toBe(330);
-  });
-
-  it('returns null when the stamp carries no offset', () => {
-    expect(parseXmltvOffsetMinutes('20240601120000')).toBeNull();
-    expect(parseXmltvOffsetMinutes(null)).toBeNull();
-  });
-});
-
 describe('feed time mode', () => {
   // 00:17 at +0100 is 23:17 UTC the previous day.
-  const d = parseXmltvDate('20240310001700 +0100')!;
+  const d = new Date('2024-03-09T23:17:00Z');
 
   it('formatTime renders the feed wall clock, not the device clock', () => {
     setDisplayTz('feed', 60);
@@ -167,21 +127,6 @@ describe('formatDuration', () => {
   it('formats hour-plus durations with hours and minutes', () => {
     expect(formatDuration(65 * 60000)).toBe('1h 5m');
     expect(formatDuration(120 * 60000)).toBe('2h 0m');
-  });
-});
-
-describe('getTimeSlots', () => {
-  it('rounds the start down to the slot boundary and returns one slot per interval', () => {
-    const slots = getTimeSlots(new Date(2024, 0, 1, 10, 20), 2, 30);
-    expect(slots).toHaveLength(4); // 2h / 30m
-    expect(formatTime(slots[0])).toBe('10:00');
-    expect(formatTime(slots[1])).toBe('10:30');
-    expect(formatTime(slots[3])).toBe('11:30');
-  });
-
-  it('renders post-midnight slots as 00:xx, never 24:xx', () => {
-    const slots = getTimeSlots(new Date(2024, 0, 1, 23, 20), 2, 30);
-    expect(slots.map(formatTime)).toEqual(['23:00', '23:30', '00:00', '00:30']);
   });
 });
 

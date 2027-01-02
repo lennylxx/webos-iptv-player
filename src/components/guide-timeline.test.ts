@@ -58,6 +58,14 @@ describe('GuideTimeline', () => {
     expect(tl.focusedProgramme()?.title).toBe('A1');
   });
 
+  it('rounds down to the half hour and marks midnight with the next day on the ruler', () => {
+    vi.setSystemTime(at(23, 20));
+    const { day, labels } = timeline().ruler();
+    expect(day).toBe('Sat 06/15');
+    expect(labels.map(label => label.text)).toEqual(['23:00', '23:30', 'Sun 06/16', '00:30', '01:00', '01:30']);
+    expect(labels[2].day).toBe(true);
+  });
+
   it('draws overlapping programs side by side and drops one inside another', () => {
     rows[0] = [prog(12, 0, 13, 0, 'Long'), prog(12, 15, 12, 45, 'Inside'), prog(12, 50, 13, 30, 'Overlap')];
     const tl = timeline();
