@@ -165,15 +165,6 @@ class ReminderServiceImpl {
     }
   }
 
-  markAnswered(chKey: string, startMs: number): void {
-    const list = this.list();
-    const r = findReminder(list, chKey, startMs);
-    if (!r) return;
-    r.answered = true;
-    this.save(list);
-    this.notifyChange();
-  }
-
   resolveChannelIndex(channelKey: string, playlistIds?: readonly string[]): number {
     return reminderChannelIndex(PlaylistService.channels, { channelKey, playlistIds }, true);
   }
@@ -290,14 +281,6 @@ class ReminderServiceImpl {
   resolveLaunchChannel(rawLaunchParams: unknown): number {
     const channel = launchChannel(rawLaunchParams);
     return channel ? PlaylistService.channels.indexOf(channel) : -1;
-  }
-
-  // A hidden locked channel isn't in the visible list; a reminder for it
-  // still needs it to ask for the PIN.
-  concealedChannel(channelKey: string, playlistIds?: readonly string[]): Channel | null {
-    if (this.resolveChannelIndex(channelKey, playlistIds) >= 0) return null;
-    const channels = PlaylistService.getUnconcealedChannels();
-    return channels[reminderChannelIndex(channels, { channelKey, playlistIds }, true)] ?? null;
   }
 
   resolveConcealedLaunchChannel(rawLaunchParams: unknown): { key: string; channel: Channel } | null {

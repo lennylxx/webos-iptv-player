@@ -91,14 +91,15 @@ describe('ReminderService store', () => {
     expect(ReminderService.resolveChannelIndex(target)).toBe(48);
   });
 
-  it.each(['remove', 'markAnswered'] as const)('does not repeat an alert after %s when another source claims its alias', action => {
+  it('removes a due reminder even when another source claims its alias', () => {
     const shared = chan('http://host/a?token=1', 'A', ['a', 'x']);
     bindChannelKey(shared, 'xc:x:101');
     state.channels = [shared, chan('http://host/a?token=2', 'B', ['b'])];
     StorageService.setReminders([rem({ playlistIds: ['b'] })]);
     const [due] = ReminderService.dueNow(1500);
     expect(due).toBeDefined();
-    ReminderService[action](due.channelKey, due.startMs);
+    ReminderService.remove(due.channelKey, due.startMs);
+    expect(ReminderService.list()).toEqual([]);
     expect(ReminderService.dueNow(1500)).toEqual([]);
   });
 
@@ -137,13 +138,17 @@ describe('ReminderService store', () => {
     expect(ReminderService.list()).toEqual([other]);
   });
 
-  it('dueNow returns only on-air, unanswered, resolvable reminders', () => {
+  it('returns a reminder only while its program is on air', () => {
     ReminderService.add(rem({ startMs: 1000, stopMs: 3000 }));
     expect(ReminderService.dueNow(500)).toHaveLength(0);   // before start
     expect(ReminderService.dueNow(4000)).toHaveLength(0);  // after stop
     expect(ReminderService.dueNow(2000)).toHaveLength(1);  // on air
-    ReminderService.markAnswered(keyA, 1000);
-    expect(ReminderService.dueNow(2000)).toHaveLength(0);  // answered
+  });
+
+  it('skips on-air reminders marked answered by older versions', () => {
+    StorageService.setReminders([rem({ answered: true })]);
+    expect(ReminderService.list()).toHaveLength(1);
+    expect(ReminderService.dueNow(1500)).toEqual([]);
   });
 
   it('prune drops ended reminders and vanished channels', () => {
@@ -179,8 +184,11 @@ describe('ReminderService store', () => {
     state.concealed = state.channels.filter(ch => ch.name === 'A');
     state.channels = state.channels.filter(ch => ch.name !== 'A');
 
-    expect(ReminderService.dueNow(2000).map(r => r.channelKey)).toEqual([keyA]);
-    expect(ReminderService.concealedChannel(keyA)?.name).toBe('A');
+    const due = ReminderService.dueNow(2000);
+    expect(due.map(r => r.channelKey)).toEqual([keyA]);
+    const target = ReminderService.resolveReminder(due[0]);
+    expect(target).toBe(state.concealed[0]);
+    expect(state.channels).not.toContain(target);
   });
 
   it('lists manageable reminders in start order and excludes dormant ones', () => {
@@ -300,7 +308,8 @@ describe('ReminderService store', () => {
     state.concealed = [shared];
     ReminderService.prune(500);
     expect(ReminderService.has(keyA, 1000)).toBe(true);
-    expect(ReminderService.concealedChannel(keyA)).toBe(shared);
+    const [due] = ReminderService.dueNow(1500);
+    expect(ReminderService.resolveReminder(due)).toBe(shared);
   });
 
   it('keeps a legacy reminder while its account can recover the stream', () => {
@@ -721,7 +730,9 @@ describe('ReminderService scheduling', () => {
     expect(request).not.toHaveBeenCalled();
     ReminderService.reschedulePending(500);
     expect(request).toHaveBeenCalledOnce();
-    expect(ReminderService.dueNow(1500)).toHaveLength(1);
+    const due = ReminderService.dueNow(1500);
+    expect(due).toHaveLength(1);
+    expect(ReminderService.resolveReminder(due[0])).toBe(target);
     const params = { reminderChannelKey: keyA };
     expect(ReminderService.resolveLaunchChannel(params)).toBe(1);
     expect(ReminderService.resolveChannelIndex(keyA, ['b'])).toBe(1);
@@ -729,7 +740,7 @@ describe('ReminderService scheduling', () => {
     state.concealed = [target];
     expect(ReminderService.resolveLaunchChannel(params)).toBe(-1);
     expect(ReminderService.resolveConcealedLaunchChannel(params)?.channel).toBe(target);
-    expect(ReminderService.concealedChannel(keyA, ['b'])).toBe(target);
+    expect(ReminderService.resolveReminder(due[0])).toBe(target);
   });
 
   it('reschedules only future unanswered reminders', () => {
